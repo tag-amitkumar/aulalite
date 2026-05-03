@@ -1,0 +1,12 @@
+# crates/shell-web/Cargo.toml
+[package]
+name = "shell-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus = { workspace = true, features = ["web"] }
+features-auth = { path = "../features-auth" }
+design-system = { path = "../design-system" }
