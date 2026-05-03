@@ -9,6 +9,7 @@ members = [
     "crates/shell-web",
     "crates/shell-desktop",
     "crates/shell-mobile",
+    "crates/backend",
 ]
 
 [workspace.package]
