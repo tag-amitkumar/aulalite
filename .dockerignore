@@ -1,0 +1,9 @@
+target
+dist
+.git
+.env
+.env.local
+node_modules
+ios/build
+android/build
+docs
