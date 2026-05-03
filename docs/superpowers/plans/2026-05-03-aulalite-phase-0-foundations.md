@@ -6,7 +6,7 @@
 
 **Architecture:** Cargo workspace housing a Dioxus client (web + mobile + desktop shells, shared feature crates), a Rust + Axum backend, and Postgres + Redis + MinIO + MediaMTX running under Docker Compose on Dokploy (Traefik provided by Dokploy). Firebase Auth handles identity only; the API verifies ID tokens against Google's JWKS, JIT-creates Postgres rows, sets `app.tenant_id` per request via Postgres GUC, and uses RLS to isolate tenant data.
 
-**Tech Stack:** Rust 1.85+, Dioxus 0.6+, Axum 0.7, sqlx 0.8 + Postgres 16, Redis 7, MinIO (RELEASE.2025+), MediaMTX latest stable, Docker Compose v2, Firebase Auth + Admin SDK (token verification via `jsonwebtoken` + cached JWKS).
+**Tech Stack:** Rust 1.94 (pinned via `rust-toolchain.toml`), Dioxus 0.7.4 (exact pin), Axum 0.7, sqlx 0.8 + Postgres 16, Redis 7, MinIO (RELEASE.2025+), MediaMTX latest stable, Docker Compose v2, Firebase Auth + Admin SDK (token verification via `jsonwebtoken` + cached JWKS).
 
 **Companion spec:** `docs/superpowers/specs/2026-05-03-aulalite-scope-design.md` (full design context).
 
@@ -16,8 +16,8 @@
 
 These are environment-level setup items that aren't part of the iterative TDD loop. Do them once before starting, and verify each command succeeds.
 
-- **Rust toolchain:** `rustup default stable` and `rustup target add wasm32-unknown-unknown`. Verify `rustc --version` ≥ 1.85.
-- **Dioxus CLI:** `cargo install dioxus-cli --locked --version ^0.6`. Verify `dx --version`.
+- **Rust toolchain:** `rustup default stable` and `rustup target add wasm32-unknown-unknown`. Verify `rustc --version` ≥ 1.94. (Workspace pins `channel = "1.94"` in `rust-toolchain.toml`.)
+- **Dioxus CLI:** `cargo install dioxus-cli --locked --version =0.7.4`. Verify `dx --version` reports 0.7.4. (The workspace pins `dioxus = "=0.7.4"`; 0.7.5+ pulls an unpublished `dioxus-fullstack` until upstream republishes.)
 - **Docker Desktop** (or Docker Engine on Linux) ≥ 25, with Docker Compose v2. Verify `docker compose version`.
 - **sqlx CLI:** `cargo install sqlx-cli --no-default-features --features rustls,postgres --locked`. Verify `sqlx --version`.
 - **Postgres client (psql)** for local debugging. Verify `psql --version`.
