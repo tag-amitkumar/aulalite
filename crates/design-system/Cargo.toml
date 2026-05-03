@@ -1,0 +1,10 @@
+# crates/design-system/Cargo.toml
+[package]
+name = "design-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus = { workspace = true }
