@@ -2,15 +2,6 @@
 resolver = "2"
 members = [
     "crates/core-types",
-    "crates/api-client",
-    "crates/design-system",
-    "crates/platform-bridge",
-    "crates/features-auth",
-    "crates/shell-web",
-    "crates/shell-mobile",
-    "crates/shell-desktop",
-    "crates/backend",
-    "tools/aulalite-admin",
 ]
 
 [workspace.package]
