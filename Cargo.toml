@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core-types",
+    "crates/api-client",
 ]
 
 [workspace.package]
