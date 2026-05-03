@@ -1,0 +1,12 @@
+/target
+/dist
+**/*.rs.bk
+.env
+.env.local
+node_modules/
+.DS_Store
+.idea/
+.vscode/
+ios/build/
+android/build/
+*.xcuserstate
