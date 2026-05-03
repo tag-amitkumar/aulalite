@@ -5,6 +5,7 @@ members = [
     "crates/api-client",
     "crates/design-system",
     "crates/platform-bridge",
+    "crates/features-auth",
 ]
 
 [workspace.package]
