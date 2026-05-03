@@ -1,0 +1,12 @@
+# crates/shell-desktop/Cargo.toml
+[package]
+name = "shell-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus = { workspace = true, features = ["desktop"] }
+features-auth = { path = "../features-auth" }
+design-system = { path = "../design-system" }
