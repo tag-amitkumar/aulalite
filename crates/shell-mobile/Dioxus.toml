@@ -1,0 +1,9 @@
+[application]
+name = "aulalite-mobile"
+default_platform = "mobile"
+
+[bundle]
+identifier = "guru.elementors.aulalite"
+publisher = "Elementors"
+icon = []
+resources = []
