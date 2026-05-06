@@ -2,6 +2,7 @@
 pub mod auth;
 pub mod context;
 pub mod db;
+pub mod error;
 pub mod handlers;
 
 use axum::{routing::get, Router};
