@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # sqlx migrations.
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
+COPY tools/ tools/
 COPY migrations/ migrations/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
