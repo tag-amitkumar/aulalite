@@ -944,7 +944,7 @@ POSTGRES_PASSWORD=changeme
 POSTGRES_DB=aulalite
 
 DATABASE_URL=postgres://aulalite:changeme@postgres:5432/aulalite
-DATABASE_URL_LOCAL=postgres://aulalite:changeme@localhost:5432/aulalite
+DATABASE_URL_LOCAL=postgres://aulalite:changeme@localhost:55432/aulalite
 
 REDIS_URL=redis://redis:6379
 
@@ -974,7 +974,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5432:5432"
+      - "55432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -1265,7 +1265,7 @@ touch migrations/.gitkeep
 
 ```bash
 docker compose up -d postgres
-export DATABASE_URL=postgres://aulalite:changeme@localhost:5432/aulalite
+export DATABASE_URL=postgres://aulalite:changeme@localhost:55432/aulalite
 sqlx migrate info --source migrations
 ```
 

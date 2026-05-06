@@ -1,4 +1,5 @@
 // crates/backend/src/lib.rs
+pub mod db;
 pub mod handlers;
 
 use axum::{routing::get, Router};

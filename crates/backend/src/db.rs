@@ -1,0 +1,15 @@
+use sqlx::postgres::{PgPool, PgPoolOptions};
+
+pub async fn pool_from_env() -> anyhow::Result<PgPool> {
+    let url = std::env::var("DATABASE_URL")?;
+    let pool = PgPoolOptions::new()
+        .max_connections(20)
+        .connect(&url)
+        .await?;
+    Ok(pool)
+}
+
+pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::migrate!("../../migrations").run(pool).await?;
+    Ok(())
+}
