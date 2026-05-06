@@ -11,3 +11,9 @@ dioxus = { workspace = true }
 core-types = { path = "../core-types" }
 design-system = { path = "../design-system" }
 platform-bridge = { path = "../platform-bridge" }
+
+[dev-dependencies]
+dioxus-ssr = "=0.7.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"

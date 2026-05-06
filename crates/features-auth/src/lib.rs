@@ -1,2 +1,6 @@
 // crates/features-auth/src/lib.rs
-//! Auth screens. Real components in Section G.
+//! Auth screens.
+
+pub mod login;
+
+pub use login::{Login, LoginProps};

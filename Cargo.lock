@@ -1893,7 +1893,9 @@ dependencies = [
  "core-types",
  "design-system",
  "dioxus",
+ "dioxus-ssr",
  "platform-bridge",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
