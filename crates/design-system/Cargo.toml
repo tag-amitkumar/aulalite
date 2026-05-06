@@ -8,3 +8,6 @@ publish.workspace = true
 
 [dependencies]
 dioxus = { workspace = true }
+
+[dev-dependencies]
+dioxus-ssr = "=0.7.4"
