@@ -1,4 +1,5 @@
 // crates/backend/src/lib.rs
+pub mod auth;
 pub mod db;
 pub mod handlers;
 
