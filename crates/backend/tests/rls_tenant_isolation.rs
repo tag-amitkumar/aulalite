@@ -140,8 +140,7 @@ async fn rls_blocks_cross_tenant_reads_on_tenant_memberships() -> anyhow::Result
     let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
 
     assert_eq!(
-        test_result?,
-        0,
+        test_result?, 0,
         "tenant B must not see tenant A's memberships"
     );
 
@@ -188,11 +187,7 @@ async fn rls_allows_same_tenant_reads_on_tenant_memberships() -> anyhow::Result<
 
     let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
 
-    assert_eq!(
-        test_result?,
-        1,
-        "same tenant must see its own memberships"
-    );
+    assert_eq!(test_result?, 1, "same tenant must see its own memberships");
 
     Ok(())
 }

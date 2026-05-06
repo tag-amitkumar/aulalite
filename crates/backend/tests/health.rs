@@ -8,7 +8,12 @@ use tower::ServiceExt;
 async fn healthz_returns_ok() {
     let app = backend::router_for_tests();
     let response = app
-        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
 

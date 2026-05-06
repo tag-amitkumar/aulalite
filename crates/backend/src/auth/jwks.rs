@@ -115,6 +115,9 @@ mod tests {
         let cache = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(60));
         let result = cache.key_for_kid("nope").await;
 
-        assert!(result.is_err(), "expected error from unreachable JWKS endpoint");
+        assert!(
+            result.is_err(),
+            "expected error from unreachable JWKS endpoint"
+        );
     }
 }

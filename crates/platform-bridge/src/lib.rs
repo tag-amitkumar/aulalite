@@ -15,8 +15,16 @@ pub enum BridgeError {
 #[async_trait]
 pub trait PlatformBridge: Send + Sync {
     async fn current_id_token(&self) -> Result<String, BridgeError>;
-    async fn sign_in_email_password(&self, email: &str, password: &str) -> Result<String, BridgeError>;
-    async fn sign_up_email_password(&self, email: &str, password: &str) -> Result<String, BridgeError>;
+    async fn sign_in_email_password(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<String, BridgeError>;
+    async fn sign_up_email_password(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<String, BridgeError>;
     async fn sign_out(&self) -> Result<(), BridgeError>;
     async fn send_password_reset(&self, email: &str) -> Result<(), BridgeError>;
 }
