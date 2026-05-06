@@ -5,12 +5,34 @@ pub mod db;
 pub mod error;
 pub mod handlers;
 
-use axum::{routing::get, Router};
+use std::sync::Arc;
 
-pub fn router() -> Router {
-    Router::new().route("/healthz", get(handlers::health::healthz))
+use axum::{middleware, routing::get, Router};
+use sqlx::PgPool;
+
+use crate::auth::middleware::{require_auth, AuthState};
+use crate::auth::verify::Verifier;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub verifier: Arc<Verifier>,
+}
+
+pub fn router(state: AppState) -> Router {
+    let auth_state = AuthState {
+        pool: state.pool.clone(),
+        verifier: state.verifier.clone(),
+    };
+
+    let public = Router::new().route("/healthz", get(handlers::health::healthz));
+    let authed = Router::new()
+        .route("/v1/me", get(handlers::me::me))
+        .layer(middleware::from_fn_with_state(auth_state, require_auth));
+
+    Router::new().merge(public).merge(authed)
 }
 
 pub fn router_for_tests() -> Router {
-    router()
+    Router::new().route("/healthz", get(handlers::health::healthz))
 }

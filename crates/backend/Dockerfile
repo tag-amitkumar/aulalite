@@ -7,10 +7,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the current workspace inputs. Later plan tasks add migrations/tools and
-# can extend this list when those paths exist.
+# Copy the workspace inputs needed to compile the backend, including embedded
+# sqlx migrations.
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
+COPY migrations/ migrations/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
