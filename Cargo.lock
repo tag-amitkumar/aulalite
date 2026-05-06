@@ -5351,6 +5351,7 @@ version = "0.1.0"
 dependencies = [
  "design-system",
  "dioxus",
+ "dioxus-ssr",
  "features-auth",
 ]
 
