@@ -4262,7 +4262,11 @@ name = "platform-bridge"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "js-sys",
  "thiserror 1.0.69",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
