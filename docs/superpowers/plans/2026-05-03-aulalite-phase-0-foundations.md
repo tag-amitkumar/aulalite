@@ -1343,7 +1343,7 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 - [ ] **Step 2: Apply it**
 
 ```bash
-export DATABASE_URL=postgres://aulalite:changeme@localhost:5432/aulalite
+export DATABASE_URL=postgres://aulalite:changeme@localhost:55432/aulalite
 sqlx migrate run --source migrations
 ```
 
