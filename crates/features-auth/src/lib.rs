@@ -2,5 +2,7 @@
 //! Auth screens.
 
 pub mod login;
+pub mod signup;
 
 pub use login::{Login, LoginProps};
+pub use signup::{Signup, SignupProps};
