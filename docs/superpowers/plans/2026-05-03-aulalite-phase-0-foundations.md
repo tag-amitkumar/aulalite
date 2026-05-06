@@ -1551,7 +1551,7 @@ use uuid::Uuid;
 
 async fn pool() -> sqlx::PgPool {
     let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://aulalite:changeme@localhost:5432/aulalite".into());
+        .unwrap_or_else(|_| "postgres://aulalite:changeme@localhost:55432/aulalite".into());
     PgPoolOptions::new()
         .max_connections(4)
         .connect(&url)
@@ -1706,7 +1706,7 @@ async fn rls_allows_same_tenant_reads_on_tenant_memberships() {
 
 ```bash
 docker compose up -d postgres
-export DATABASE_URL=postgres://aulalite:changeme@localhost:5432/aulalite
+export DATABASE_URL=postgres://aulalite:changeme@localhost:55432/aulalite
 sqlx migrate run --source migrations
 cargo test -p backend --test rls_tenant_isolation
 ```
