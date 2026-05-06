@@ -10,3 +10,6 @@ publish.workspace = true
 dioxus = { workspace = true, features = ["web"] }
 features-auth = { path = "../features-auth" }
 design-system = { path = "../design-system" }
+
+[dev-dependencies]
+dioxus-ssr = "=0.7.4"
