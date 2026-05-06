@@ -1,0 +1,34 @@
+# Phase 0 minimal config; auth and recording are wired in Phase 1.
+logLevel: info
+
+# Local-dev only: Docker Desktop host requests do not appear as container
+# localhost, so the default API/metrics localhost-only admin rule rejects them.
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: playback
+      - action: api
+      - action: metrics
+
+api: yes
+apiAddress: :9997
+
+metrics: yes
+metricsAddress: :9998
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcEncryption: no
+webrtcAdditionalHosts: []
+
+hls: yes
+hlsAddress: :8888
+hlsEncryption: no
+hlsVariant: lowLatency
+
+paths:
+  all_others:

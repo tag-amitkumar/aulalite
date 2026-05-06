@@ -76,7 +76,23 @@ services:
     ports:
       - "8080:8080"
 
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    restart: unless-stopped
+    # Local dev uses explicit ports because this workspace runs on Docker Desktop.
+    # Production Dokploy should use network_mode: host for WebRTC UDP/TCP.
+    ports:
+      - "8888:8888"
+      - "8889:8889/tcp"
+      - "8889:8889/udp"
+      - "9997:9997"
+      - "9998:9998"
+    volumes:
+      - ./ops/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+      - mediamtx_recordings:/recordings
+
 volumes:
   pg_data:
   redis_data:
   minio_data:
+  mediamtx_recordings:
