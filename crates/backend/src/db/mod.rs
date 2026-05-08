@@ -1,5 +1,6 @@
 // crates/backend/src/db/mod.rs
 pub mod audit;
+pub mod courses;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
