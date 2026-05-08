@@ -1,9 +1,11 @@
+// crates/backend/src/error.rs
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    // Phase 0 variants (unchanged)
     #[error("unauthorized: {0}")]
     Unauthorized(String),
     #[error("forbidden")]
@@ -14,6 +16,18 @@ pub enum ApiError {
     BadRequest(String),
     #[error("internal: {0}")]
     Internal(String),
+
+    // Phase 1a variants
+    #[error("course not found")]
+    CourseNotFound,
+    #[error("enrollment code is invalid, expired, or fully used")]
+    EnrollmentCodeInvalid,
+    #[error("invitation is invalid, expired, or already accepted")]
+    InvitationInvalid,
+    #[error("lesson type not yet supported: {0}")]
+    LessonTypeNotSupported(String),
+    #[error("recurrence shape invalid: {0}")]
+    RecurrenceShapeInvalid(String),
 }
 
 impl IntoResponse for ApiError {
@@ -24,6 +38,26 @@ impl IntoResponse for ApiError {
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
             ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message.clone()),
             ApiError::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, message.clone()),
+            ApiError::CourseNotFound => (
+                StatusCode::NOT_FOUND,
+                "course not found or not accessible".into(),
+            ),
+            ApiError::EnrollmentCodeInvalid => (
+                StatusCode::BAD_REQUEST,
+                "enrollment code is invalid, expired, or fully used".into(),
+            ),
+            ApiError::InvitationInvalid => (
+                StatusCode::BAD_REQUEST,
+                "invitation is invalid, expired, or already accepted".into(),
+            ),
+            ApiError::LessonTypeNotSupported(t) => (
+                StatusCode::BAD_REQUEST,
+                format!("lesson type not yet supported: {t}"),
+            ),
+            ApiError::RecurrenceShapeInvalid(reason) => (
+                StatusCode::BAD_REQUEST,
+                format!("recurrence shape invalid: {reason}"),
+            ),
         };
 
         (status, axum::Json(json!({ "error": message }))).into_response()
