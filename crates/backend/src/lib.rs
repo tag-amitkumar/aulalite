@@ -31,7 +31,9 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new().route("/healthz", get(handlers::health::healthz));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
-        .layer(middleware::from_fn_with_state(auth_state, require_auth));
+        .merge(handlers::courses::routes())
+        .layer(middleware::from_fn_with_state(auth_state, require_auth))
+        .with_state(state.clone());
 
     Router::new().merge(public).merge(authed)
 }

@@ -1,0 +1,359 @@
+// crates/backend/src/handlers/courses.rs
+use axum::extract::{Extension, Path, State};
+use axum::{routing, Json, Router};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::context::RequestContext;
+use crate::db;
+use crate::error::ApiError;
+use crate::services::slugger;
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct CreateCourse {
+    pub title: String,
+    pub description: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CourseDto {
+    pub id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub owner_user_id: Uuid,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl From<db::courses::CourseRow> for CourseDto {
+    fn from(r: db::courses::CourseRow) -> Self {
+        Self {
+            id: r.id,
+            slug: r.slug,
+            title: r.title,
+            description: r.description,
+            status: r.status,
+            owner_user_id: r.owner_user_id,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct PatchCourse {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/courses", routing::post(create).get(list))
+        .route(
+            "/v1/courses/:id",
+            routing::get(get_one).patch(patch).delete(delete_one),
+        )
+}
+
+#[doc(hidden)]
+pub fn router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/courses", routing::post(create_t).get(list_t))
+        .route(
+            "/v1/courses/:id",
+            routing::get(get_one_t).patch(patch_t).delete(delete_one_t),
+        )
+        .with_state(TestState { pool })
+}
+
+#[derive(Clone)]
+struct TestState {
+    pool: PgPool,
+}
+
+// Production handlers
+async fn create(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<CreateCourse>,
+) -> Result<Json<CourseDto>, ApiError> {
+    create_inner(&state.pool, &ctx, body).await
+}
+async fn list(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    list_inner(&state.pool, &ctx).await
+}
+async fn get_one(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CourseDto>, ApiError> {
+    get_one_inner(&state.pool, &ctx, id).await
+}
+async fn patch(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchCourse>,
+) -> Result<Json<CourseDto>, ApiError> {
+    patch_inner(&state.pool, &ctx, id, body).await
+}
+async fn delete_one(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    delete_inner(&state.pool, &ctx, id).await
+}
+
+// Test mirrors
+async fn create_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<CreateCourse>,
+) -> Result<Json<CourseDto>, ApiError> {
+    create_inner(&state.pool, &ctx, body).await
+}
+async fn list_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    list_inner(&state.pool, &ctx).await
+}
+async fn get_one_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CourseDto>, ApiError> {
+    get_one_inner(&state.pool, &ctx, id).await
+}
+async fn patch_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchCourse>,
+) -> Result<Json<CourseDto>, ApiError> {
+    patch_inner(&state.pool, &ctx, id, body).await
+}
+async fn delete_one_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    delete_inner(&state.pool, &ctx, id).await
+}
+
+// Inner logic (state-agnostic)
+fn require_teacher_or_admin(ctx: &RequestContext) -> Result<(), ApiError> {
+    use core_types::TenantRole::*;
+    match ctx.tenant_role {
+        Some(OrgAdmin) | Some(Teacher) => Ok(()),
+        _ => Err(ApiError::Forbidden),
+    }
+}
+
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+}
+
+async fn create_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    body: CreateCourse,
+) -> Result<Json<CourseDto>, ApiError> {
+    require_teacher_or_admin(ctx)?;
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
+
+    let base = slugger::slugify(&body.title);
+    if base.is_empty() {
+        return Err(ApiError::BadRequest("title produces empty slug".into()));
+    }
+    let existing: Vec<String> = sqlx::query_scalar(
+        "SELECT slug FROM courses WHERE tenant_id = $1 AND slug LIKE $2",
+    )
+    .bind(tenant_id)
+    .bind(format!("{base}%"))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let slug = slugger::dedup(&base, &existing);
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let row = db::courses::insert_course(
+        &mut tx,
+        tenant_id,
+        &slug,
+        &body.title,
+        body.description.as_deref(),
+        ctx.user_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    db::courses::insert_owner_membership(&mut tx, row.id, ctx.user_id, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "course.create",
+        "course",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(row.into()))
+}
+
+async fn list_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    let rows = db::courses::list_for_caller(pool, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+async fn get_one_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<CourseDto>, ApiError> {
+    let row = db::courses::fetch_course(pool, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::CourseNotFound)?;
+    let allowed = db::courses::caller_can_read_course(pool, id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::CourseNotFound); // mask existence to non-members
+    }
+    Ok(Json(row.into()))
+}
+
+async fn patch_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+    body: PatchCourse,
+) -> Result<Json<CourseDto>, ApiError> {
+    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+
+    if let Some(new_status) = &body.status {
+        let row = db::courses::fetch_course(pool, id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::CourseNotFound)?;
+        if !db::courses::is_valid_status_transition(&row.status, new_status) {
+            return Err(ApiError::BadRequest(format!(
+                "invalid status transition {} -> {}",
+                row.status, new_status
+            )));
+        }
+    }
+
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let updated = db::courses::update_course(
+        &mut tx,
+        id,
+        body.title.as_deref(),
+        body.description.as_deref(),
+        body.status.as_deref(),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::CourseNotFound)?;
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "course.update",
+        "course",
+        id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(updated.into()))
+}
+
+async fn delete_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let deleted = db::courses::delete_course(&mut tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !deleted {
+        return Err(ApiError::CourseNotFound);
+    }
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "course.delete",
+        "course",
+        id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
