@@ -1,0 +1,69 @@
+// crates/shell-web/tests/dashboard_smoke.rs
+//! SSR smoke test confirming the role-aware dashboard wires up correctly
+//! for a teacher (no admin-only nav items leaked).
+
+use dioxus::prelude::*;
+use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::dashboard::Dashboard;
+
+#[test]
+fn renders_role_aware_dashboard_for_teacher() {
+    fn app() -> Element {
+        rsx! {
+            AppShell {
+                user: ShellUser {
+                    display_name: "Teach".to_string(),
+                    email: "t@x".to_string(),
+                    tenant_role: Some(core_types::TenantRole::Teacher),
+                    is_platform_admin: false,
+                },
+                on_signout: |_| {},
+                Dashboard {
+                    display_name: "Teach".to_string(),
+                    courses: vec![],
+                    upcoming_count: 0,
+                }
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        html.contains("Welcome back, Teach"),
+        "expected dashboard greeting in SSR output: {html}"
+    );
+    assert!(
+        !html.contains("All Tenant Courses"),
+        "teacher should not see admin-only nav items: {html}"
+    );
+}
+
+#[test]
+fn renders_admin_nav_for_org_admin() {
+    fn app() -> Element {
+        rsx! {
+            AppShell {
+                user: ShellUser {
+                    display_name: "Admin".to_string(),
+                    email: "a@x".to_string(),
+                    tenant_role: Some(core_types::TenantRole::OrgAdmin),
+                    is_platform_admin: false,
+                },
+                on_signout: |_| {},
+                Dashboard {
+                    display_name: "Admin".to_string(),
+                    courses: vec![],
+                    upcoming_count: 0,
+                }
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        html.contains("All Tenant Courses"),
+        "org_admin should see admin nav: {html}"
+    );
+}
