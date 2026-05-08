@@ -6,6 +6,14 @@
 use chrono::{DateTime, Datelike, Utc};
 use uuid::Uuid;
 
+fn truncate_to_byte_boundary(s: &str, max_bytes: usize) -> &str {
+    let mut idx = max_bytes.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    &s[..idx]
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ValidateError {
     #[error("content type {0} not allowed for purpose {1}")]
@@ -43,6 +51,7 @@ pub fn validate_request(purpose: &str, content_type: &str, size_bytes: i64) -> R
     if size_bytes < 0 {
         return Err(ValidateError::SizeNegative);
     }
+    let content_type = content_type.trim();
     let (allowed, cap) = match purpose {
         "cover" => (COVER_TYPES, COVER_MAX_SIZE),
         "video" => (VIDEO_TYPES, VIDEO_MAX_SIZE),
@@ -121,10 +130,10 @@ pub fn sanitize_filename(input: &str) -> String {
         let ext = &buf[dot..];
         if ext.len() <= 16 {
             let prefix_len = 200 - ext.len();
-            return format!("{}{}", &buf[..prefix_len.min(dot)], ext);
+            return format!("{}{}", truncate_to_byte_boundary(&buf, prefix_len.min(dot)), ext);
         }
     }
-    buf[..200].to_string()
+    truncate_to_byte_boundary(&buf, 200).to_string()
 }
 
 pub fn object_key(tenant_id: Uuid, asset_id: Uuid, filename: &str, now: DateTime<Utc>) -> String {
@@ -175,6 +184,34 @@ mod tests {
         assert_eq!(sanitize_filename(""), "unnamed");
         assert_eq!(sanitize_filename("   "), "unnamed");
         assert_eq!(sanitize_filename("///"), "unnamed");
+    }
+
+    #[test]
+    fn sanitize_truncates_at_char_boundary_for_multibyte() {
+        // "学" is 3 bytes in UTF-8. 70 × 3 = 210 bytes — exceeds the 200-byte cap.
+        // The plan extension-preserving path uses 200 - ext.len() = 196 byte budget,
+        // and 196 / 3 = 65.33 — so we must end on a char boundary at byte 195 (65 chars).
+        let stem: String = "学".repeat(70);
+        let with_ext = format!("{stem}.pdf");
+        let out = sanitize_filename(&with_ext);
+        assert!(out.len() <= 200, "len was {}", out.len());
+        assert!(out.ends_with(".pdf"));
+        // No panic == primary success criterion. Output must be valid UTF-8.
+        assert!(out.is_char_boundary(out.len()));
+    }
+
+    #[test]
+    fn sanitize_truncates_at_char_boundary_no_ext() {
+        // 67 × 3 = 201 bytes, no extension — falls through to the final `[..200]` branch.
+        let s: String = "学".repeat(67);
+        let out = sanitize_filename(&s);
+        assert!(out.len() <= 200);
+        assert!(out.is_char_boundary(out.len()));
+    }
+
+    #[test]
+    fn validate_trims_whitespace_in_content_type() {
+        assert!(validate_request("cover", "  image/jpeg  ", 1000).is_ok());
     }
 
     #[test]
