@@ -103,3 +103,163 @@ async fn student_cannot_create_course() {
         Some(json!({ "title": "x" }))).await;
     assert_eq!(status, 403);
 }
+
+#[tokio::test]
+async fn owner_can_patch_title_and_status() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, fbuid, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "teacher").await;
+
+    let stub = StubAuth {
+        pool: pool.clone(),
+        user_id: user,
+        firebase_uid: fbuid,
+        email,
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        stub,
+    );
+
+    let (_, body) = fire(&app, "POST", "/v1/courses",
+        Some(serde_json::json!({ "title": "Stats" }))).await;
+    let id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "title": "Statistics", "status": "published" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["title"], "Statistics");
+    assert_eq!(body["status"], "published");
+}
+
+#[tokio::test]
+async fn invalid_status_transition_rejected() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, fbuid, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "teacher").await;
+
+    let stub = StubAuth {
+        pool: pool.clone(),
+        user_id: user,
+        firebase_uid: fbuid,
+        email,
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        stub,
+    );
+    let (_, body) = fire(&app, "POST", "/v1/courses",
+        Some(serde_json::json!({ "title": "x" }))).await;
+    let id = body["id"].as_str().unwrap().to_string();
+
+    fire(&app, "PATCH", &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "status": "archived" }))).await;
+    let (status, body) = fire(&app, "PATCH", &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "status": "draft" }))).await;
+    assert_eq!(status, 400, "expected reject; got body {body}");
+}
+
+#[tokio::test]
+async fn other_teacher_cannot_edit_my_course() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (owner, fbuid_o, email_o) = create_user(&pool).await;
+    attach_membership(&pool, tenant, owner, "teacher").await;
+    let (other, fbuid_x, email_x) = create_user(&pool).await;
+    attach_membership(&pool, tenant, other, "teacher").await;
+
+    let owner_app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: owner,
+            firebase_uid: fbuid_o,
+            email: email_o,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (_, body) = fire(&owner_app, "POST", "/v1/courses",
+        Some(serde_json::json!({ "title": "Mine" }))).await;
+    let id = body["id"].as_str().unwrap().to_string();
+
+    let other_app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: other,
+            firebase_uid: fbuid_x,
+            email: email_x,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (status, _) = fire(
+        &other_app,
+        "PATCH",
+        &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "title": "Hijacked" })),
+    )
+    .await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn org_admin_can_edit_any_course_in_tenant() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (owner, fbuid_o, email_o) = create_user(&pool).await;
+    attach_membership(&pool, tenant, owner, "teacher").await;
+    let (admin, fbuid_a, email_a) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+
+    let owner_app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: owner,
+            firebase_uid: fbuid_o,
+            email: email_o,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (_, body) = fire(&owner_app, "POST", "/v1/courses",
+        Some(serde_json::json!({ "title": "Course" }))).await;
+    let id = body["id"].as_str().unwrap().to_string();
+
+    let admin_app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fbuid_a,
+            email: email_a,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+    let (status, body) = fire(
+        &admin_app,
+        "PATCH",
+        &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "title": "Renamed by admin" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["title"], "Renamed by admin");
+
+    let (status, _) = fire(&admin_app, "DELETE", &format!("/v1/courses/{id}"), None).await;
+    assert_eq!(status, 204);
+}
