@@ -1,3 +1,6 @@
+// crates/backend/src/db/mod.rs
+pub mod audit;
+
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 pub async fn pool_from_env() -> anyhow::Result<PgPool> {
