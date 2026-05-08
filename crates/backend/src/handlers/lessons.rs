@@ -182,7 +182,7 @@ async fn create_inner(
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    if !db::lessons::type_supported_at_1a(&b.r#type) {
+    if !db::lessons::type_supported_at_1b_alpha(&b.r#type) {
         return Err(ApiError::LessonTypeNotSupported(b.r#type));
     }
     let tenant_id = ctx
@@ -194,6 +194,8 @@ async fn create_inner(
             "live_session lesson requires live_session_id".into(),
         ));
     }
+    // video lesson may be created without video_asset_id; teacher uploads later.
+    // file_bundle lesson has no payload at create-time; attachments come via /v1/uploads/begin.
 
     let mut tx = pool
         .begin()

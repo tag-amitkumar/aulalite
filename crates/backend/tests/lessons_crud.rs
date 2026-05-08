@@ -85,7 +85,7 @@ async fn rich_text_lesson_create_and_reorder() {
 }
 
 #[tokio::test]
-async fn video_lesson_rejected_at_phase_1a() {
+async fn video_lesson_creates_without_asset_id() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (user, fb, em) = create_user(&pool).await;
@@ -108,12 +108,41 @@ async fn video_lesson_rejected_at_phase_1a() {
         &app,
         "POST",
         &format!("/v1/courses/{course}/modules/{module}/lessons"),
-        Some(json!({ "type": "video", "title": "x" })),
+        Some(json!({ "type": "video", "title": "Week 1 video" })),
     )
     .await;
-    assert_eq!(s, 400, "{b}");
-    assert!(b["error"]
-        .as_str()
-        .unwrap()
-        .contains("not yet supported"));
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["type"], "video");
+    assert!(b["video_asset_id"].is_null());
+}
+
+#[tokio::test]
+async fn file_bundle_lesson_creates_without_attachments() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "teacher").await;
+    let (course, module) = course_with_module(&pool, tenant, user).await;
+
+    let app = build_test_app(
+        backend::handlers::lessons::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: user,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (s, b) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/modules/{module}/lessons"),
+        Some(json!({ "type": "file_bundle", "title": "Handouts" })),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["type"], "file_bundle");
 }

@@ -158,6 +158,6 @@ pub async fn delete_lesson(
         > 0)
 }
 
-pub fn type_supported_at_1a(t: &str) -> bool {
-    matches!(t, "rich_text" | "live_session")
+pub fn type_supported_at_1b_alpha(t: &str) -> bool {
+    matches!(t, "rich_text" | "live_session" | "video" | "file_bundle")
 }
