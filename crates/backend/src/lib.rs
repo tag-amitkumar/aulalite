@@ -4,6 +4,7 @@ pub mod context;
 pub mod db;
 pub mod error;
 pub mod handlers;
+pub mod services;
 
 use std::sync::Arc;
 
