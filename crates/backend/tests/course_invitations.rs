@@ -104,6 +104,9 @@ async fn accept_rejects_when_email_mismatch() {
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
 
+    let real_email = format!("real-{}@example.test", uuid::Uuid::new_v4());
+    let other_email = format!("other-{}@example.test", uuid::Uuid::new_v4());
+
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
@@ -116,13 +119,13 @@ async fn accept_rejects_when_email_mismatch() {
     sqlx::query(
         "INSERT INTO course_invitations
             (tenant_id, course_id, email, role, token, expires_at, created_by)
-         VALUES ($1,$2,'real@example.test','student',$3, now()+interval '14 days', $4)",
-    ).bind(tenant).bind(course).bind(&token).bind(teacher).execute(&mut *tx).await.unwrap();
+         VALUES ($1,$2,$3,'student',$4, now()+interval '14 days', $5)",
+    ).bind(tenant).bind(course).bind(&real_email).bind(&token).bind(teacher).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 
     let (other_user, fb, _) = create_user(&pool).await;
-    sqlx::query("UPDATE users SET email = 'other@example.test' WHERE id = $1")
-        .bind(other_user).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET email = $1 WHERE id = $2")
+        .bind(&other_email).bind(other_user).execute(&pool).await.unwrap();
 
     let mock = std::sync::Arc::new(
         backend::services::invitations::mock::MockEmailLinkSender::new(),
@@ -132,7 +135,7 @@ async fn accept_rejects_when_email_mismatch() {
             pool.clone(), mock, "http://localhost:3000".into()),
         StubAuth {
             pool: pool.clone(), user_id: other_user, firebase_uid: fb,
-            email: "other@example.test".into(), tenant_id: None, tenant_role: None,
+            email: other_email, tenant_id: None, tenant_role: None,
         },
     );
     let (status, _) = fire(&app, "POST",
