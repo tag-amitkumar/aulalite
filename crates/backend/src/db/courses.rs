@@ -12,6 +12,7 @@ pub struct CourseRow {
     pub description: Option<String>,
     pub status: String,
     pub visibility: String,
+    pub cover_asset_id: Option<Uuid>,
     pub owner_user_id: Uuid,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -30,7 +31,7 @@ pub async fn insert_course(
             (tenant_id, slug, title, description, owner_user_id)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id, tenant_id, slug, title, description, status, visibility,
-                   owner_user_id, created_at, updated_at",
+                   cover_asset_id, owner_user_id, created_at, updated_at",
     )
     .bind(tenant_id)
     .bind(slug)
@@ -62,7 +63,7 @@ pub async fn insert_owner_membership(
 pub async fn fetch_course(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<CourseRow>> {
     sqlx::query_as::<_, CourseRow>(
         "SELECT id, tenant_id, slug, title, description, status, visibility,
-                owner_user_id, created_at, updated_at
+                cover_asset_id, owner_user_id, created_at, updated_at
            FROM courses
           WHERE id = $1",
     )
@@ -79,7 +80,7 @@ pub async fn list_for_caller(
     if is_org_admin {
         sqlx::query_as::<_, CourseRow>(
             "SELECT id, tenant_id, slug, title, description, status, visibility,
-                    owner_user_id, created_at, updated_at
+                    cover_asset_id, owner_user_id, created_at, updated_at
                FROM courses
               ORDER BY created_at DESC",
         )
@@ -88,7 +89,7 @@ pub async fn list_for_caller(
     } else {
         sqlx::query_as::<_, CourseRow>(
             "SELECT c.id, c.tenant_id, c.slug, c.title, c.description, c.status,
-                    c.visibility, c.owner_user_id, c.created_at, c.updated_at
+                    c.visibility, c.cover_asset_id, c.owner_user_id, c.created_at, c.updated_at
                FROM courses c
                LEFT JOIN course_memberships cm
                  ON cm.course_id = c.id
@@ -109,23 +110,52 @@ pub async fn update_course(
     title: Option<&str>,
     description: Option<&str>,
     status: Option<&str>,
+    cover_asset_id: Option<Option<Uuid>>,
 ) -> sqlx::Result<Option<CourseRow>> {
-    sqlx::query_as::<_, CourseRow>(
-        "UPDATE courses
-            SET title       = COALESCE($2, title),
-                description = COALESCE($3, description),
-                status      = COALESCE($4, status),
-                updated_at  = now()
-          WHERE id = $1
-        RETURNING id, tenant_id, slug, title, description, status, visibility,
-                  owner_user_id, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(title)
-    .bind(description)
-    .bind(status)
-    .fetch_optional(&mut **tx)
-    .await
+    // The COALESCE pattern can't express "set to NULL"; so we branch on the
+    // double-Option: when the caller asks to clear, we issue an explicit
+    // SET cover_asset_id = NULL.
+    let (set_cover, cover_value): (bool, Option<Uuid>) = match cover_asset_id {
+        None => (false, None),
+        Some(v) => (true, v),
+    };
+    if set_cover {
+        sqlx::query_as::<_, CourseRow>(
+            "UPDATE courses
+                SET title           = COALESCE($2, title),
+                    description     = COALESCE($3, description),
+                    status          = COALESCE($4, status),
+                    cover_asset_id  = $5,
+                    updated_at      = now()
+              WHERE id = $1
+            RETURNING id, tenant_id, slug, title, description, status, visibility,
+                      cover_asset_id, owner_user_id, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(description)
+        .bind(status)
+        .bind(cover_value)
+        .fetch_optional(&mut **tx)
+        .await
+    } else {
+        sqlx::query_as::<_, CourseRow>(
+            "UPDATE courses
+                SET title           = COALESCE($2, title),
+                    description     = COALESCE($3, description),
+                    status          = COALESCE($4, status),
+                    updated_at      = now()
+              WHERE id = $1
+            RETURNING id, tenant_id, slug, title, description, status, visibility,
+                      cover_asset_id, owner_user_id, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(description)
+        .bind(status)
+        .fetch_optional(&mut **tx)
+        .await
+    }
 }
 
 pub async fn delete_course(

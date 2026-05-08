@@ -12,6 +12,7 @@ pub struct LessonRow {
     pub r#type: String,
     pub title: String,
     pub body_md: Option<String>,
+    pub video_asset_id: Option<Uuid>,
     pub live_session_id: Option<Uuid>,
     pub sort_order: i32,
 }
@@ -46,7 +47,7 @@ pub async fn insert_lesson(
              live_session_id, sort_order)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          RETURNING id, tenant_id, course_id, module_id, type, title,
-                   body_md, live_session_id, sort_order",
+                   body_md, video_asset_id, live_session_id, sort_order",
     )
     .bind(tenant_id)
     .bind(course_id)
@@ -85,24 +86,64 @@ pub async fn update_lesson(
     id: Uuid,
     title: Option<&str>,
     body_md: Option<&str>,
-    live_session_id: Option<Uuid>,
+    video_asset_id: Option<Option<Uuid>>,
+    live_session_id: Option<Option<Uuid>>,
 ) -> sqlx::Result<Option<LessonRow>> {
-    sqlx::query_as::<_, LessonRow>(
-        "UPDATE lessons
-            SET title           = COALESCE($2, title),
-                body_md         = COALESCE($3, body_md),
-                live_session_id = COALESCE($4, live_session_id),
-                updated_at      = now()
-          WHERE id = $1
-        RETURNING id, tenant_id, course_id, module_id, type, title,
-                  body_md, live_session_id, sort_order",
-    )
-    .bind(id)
-    .bind(title)
-    .bind(body_md)
-    .bind(live_session_id)
-    .fetch_optional(&mut **tx)
-    .await
+    let (set_video, video_value): (bool, Option<Uuid>) = match video_asset_id {
+        None => (false, None),
+        Some(v) => (true, v),
+    };
+    let (set_live, live_value): (bool, Option<Uuid>) = match live_session_id {
+        None => (false, None),
+        Some(v) => (true, v),
+    };
+
+    let sql = match (set_video, set_live) {
+        (false, false) => "UPDATE lessons
+                SET title           = COALESCE($2, title),
+                    body_md         = COALESCE($3, body_md),
+                    updated_at      = now()
+              WHERE id = $1
+            RETURNING id, tenant_id, course_id, module_id, type, title,
+                      body_md, video_asset_id, live_session_id, sort_order",
+        (true, false) => "UPDATE lessons
+                SET title           = COALESCE($2, title),
+                    body_md         = COALESCE($3, body_md),
+                    video_asset_id  = $4,
+                    updated_at      = now()
+              WHERE id = $1
+            RETURNING id, tenant_id, course_id, module_id, type, title,
+                      body_md, video_asset_id, live_session_id, sort_order",
+        (false, true) => "UPDATE lessons
+                SET title           = COALESCE($2, title),
+                    body_md         = COALESCE($3, body_md),
+                    live_session_id = $4,
+                    updated_at      = now()
+              WHERE id = $1
+            RETURNING id, tenant_id, course_id, module_id, type, title,
+                      body_md, video_asset_id, live_session_id, sort_order",
+        (true, true) => "UPDATE lessons
+                SET title           = COALESCE($2, title),
+                    body_md         = COALESCE($3, body_md),
+                    video_asset_id  = $4,
+                    live_session_id = $5,
+                    updated_at      = now()
+              WHERE id = $1
+            RETURNING id, tenant_id, course_id, module_id, type, title,
+                      body_md, video_asset_id, live_session_id, sort_order",
+    };
+
+    let q = sqlx::query_as::<_, LessonRow>(sql)
+        .bind(id)
+        .bind(title)
+        .bind(body_md);
+    let q = match (set_video, set_live) {
+        (false, false) => q,
+        (true, false) => q.bind(video_value),
+        (false, true) => q.bind(live_value),
+        (true, true) => q.bind(video_value).bind(live_value),
+    };
+    q.fetch_optional(&mut **tx).await
 }
 
 pub async fn delete_lesson(

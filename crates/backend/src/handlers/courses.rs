@@ -24,6 +24,7 @@ pub struct CourseDto {
     pub title: String,
     pub description: Option<String>,
     pub status: String,
+    pub cover_asset_id: Option<Uuid>,
     pub owner_user_id: Uuid,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -36,6 +37,7 @@ impl From<db::courses::CourseRow> for CourseDto {
             title: r.title,
             description: r.description,
             status: r.status,
+            cover_asset_id: r.cover_asset_id,
             owner_user_id: r.owner_user_id,
             created_at: r.created_at,
         }
@@ -47,6 +49,8 @@ pub struct PatchCourse {
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub cover_asset_id: Option<Option<Uuid>>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -282,6 +286,29 @@ async fn patch_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
 
+    if let Some(Some(asset_id)) = body.cover_asset_id {
+        let asset = db::file_assets::fetch(pool, asset_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::FileAssetNotFound)?;
+        if asset.tenant_id != tenant_id {
+            return Err(ApiError::FileAssetNotFound);
+        }
+        if asset.status != "available" {
+            return Err(ApiError::BadRequest(format!(
+                "asset is in status '{}'; must be 'available'",
+                asset.status
+            )));
+        }
+        let valid_link = asset.linked_entity_type.as_deref() == Some("course")
+            && asset.linked_entity_id == Some(id);
+        if !valid_link {
+            return Err(ApiError::BadRequest(
+                "asset is not linked to this course".into(),
+            ));
+        }
+    }
+
     let mut tx = pool
         .begin()
         .await
@@ -292,6 +319,7 @@ async fn patch_inner(
         body.title.as_deref(),
         body.description.as_deref(),
         body.status.as_deref(),
+        body.cover_asset_id,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?

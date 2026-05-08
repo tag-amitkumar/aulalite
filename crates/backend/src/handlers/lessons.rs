@@ -18,11 +18,14 @@ pub struct CreateLesson {
     pub live_session_id: Option<Uuid>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct PatchLesson {
     pub title: Option<String>,
     pub body_md: Option<String>,
-    pub live_session_id: Option<Uuid>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub video_asset_id: Option<Option<Uuid>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub live_session_id: Option<Option<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +41,7 @@ pub struct LessonDto {
     pub r#type: String,
     pub title: String,
     pub body_md: Option<String>,
+    pub video_asset_id: Option<Uuid>,
     pub live_session_id: Option<Uuid>,
     pub sort_order: i32,
 }
@@ -51,6 +55,7 @@ impl From<db::lessons::LessonRow> for LessonDto {
             r#type: r.r#type,
             title: r.title,
             body_md: r.body_md,
+            video_asset_id: r.video_asset_id,
             live_session_id: r.live_session_id,
             sort_order: r.sort_order,
         }
@@ -260,6 +265,33 @@ async fn patch_inner(
     if !allowed {
         return Err(ApiError::Forbidden);
     }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    if let Some(Some(asset_id)) = b.video_asset_id {
+        let asset = db::file_assets::fetch(pool, asset_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::FileAssetNotFound)?;
+        if asset.tenant_id != tenant_id {
+            return Err(ApiError::FileAssetNotFound);
+        }
+        if asset.status != "available" {
+            return Err(ApiError::BadRequest(format!(
+                "asset is in status '{}'; must be 'available'",
+                asset.status
+            )));
+        }
+        let valid_link = asset.linked_entity_type.as_deref() == Some("lesson")
+            && asset.linked_entity_id == Some(lesson_id);
+        if !valid_link {
+            return Err(ApiError::BadRequest(
+                "asset is not linked to this lesson".into(),
+            ));
+        }
+    }
+
     let mut tx = pool
         .begin()
         .await
@@ -269,6 +301,7 @@ async fn patch_inner(
         lesson_id,
         b.title.as_deref(),
         b.body_md.as_deref(),
+        b.video_asset_id,
         b.live_session_id,
     )
     .await
