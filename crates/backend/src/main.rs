@@ -30,11 +30,31 @@ async fn main() -> anyhow::Result<()> {
             firebase_web_api_key,
         ));
 
+    let s3_endpoint_url = std::env::var("S3_ENDPOINT_URL")?;
+    let s3_region = std::env::var("S3_REGION")?;
+    let bucket_name = std::env::var("S3_BUCKET")?;
+    let aws_access_key_id = std::env::var("AWS_ACCESS_KEY_ID")?;
+    let aws_secret_access_key = std::env::var("AWS_SECRET_ACCESS_KEY")?;
+
+    let storage: Arc<dyn backend::storage::S3Client> = Arc::new(
+        backend::storage::minio::MinIoClient::new(backend::storage::minio::MinIoConfig {
+            endpoint_url: s3_endpoint_url,
+            region: s3_region,
+            bucket: bucket_name.clone(),
+            access_key_id: aws_access_key_id,
+            secret_access_key: aws_secret_access_key,
+        }),
+    );
+    storage.ensure_bucket(&bucket_name).await?;
+    tracing::info!(%bucket_name, "minio bucket ready");
+
     let app = backend::router(AppState {
         pool,
         verifier,
         email_link_sender,
         app_origin,
+        storage,
+        bucket_name,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

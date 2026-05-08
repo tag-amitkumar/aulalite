@@ -21,6 +21,8 @@ pub struct AppState {
     pub verifier: Arc<Verifier>,
     pub email_link_sender: Arc<dyn crate::services::invitations::EmailLinkSender>,
     pub app_origin: String,
+    pub storage: Arc<dyn crate::storage::S3Client>,
+    pub bucket_name: String,
 }
 
 pub fn router(state: AppState) -> Router {
