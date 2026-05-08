@@ -28,6 +28,14 @@ pub enum ApiError {
     LessonTypeNotSupported(String),
     #[error("recurrence shape invalid: {0}")]
     RecurrenceShapeInvalid(String),
+
+    // Phase 1b-alpha variants
+    #[error("file asset not found")]
+    FileAssetNotFound,
+    #[error("upload validation failed: {0}")]
+    UploadValidationFailed(String),
+    #[error("upload object missing or size mismatch")]
+    UploadObjectMissing,
 }
 
 impl IntoResponse for ApiError {
@@ -57,6 +65,18 @@ impl IntoResponse for ApiError {
             ApiError::RecurrenceShapeInvalid(reason) => (
                 StatusCode::BAD_REQUEST,
                 format!("recurrence shape invalid: {reason}"),
+            ),
+            ApiError::FileAssetNotFound => (
+                StatusCode::NOT_FOUND,
+                "file asset not found".into(),
+            ),
+            ApiError::UploadValidationFailed(reason) => (
+                StatusCode::BAD_REQUEST,
+                format!("upload validation failed: {reason}"),
+            ),
+            ApiError::UploadObjectMissing => (
+                StatusCode::BAD_REQUEST,
+                "upload object missing or size mismatch".into(),
             ),
         };
 
