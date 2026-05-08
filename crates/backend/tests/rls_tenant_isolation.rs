@@ -191,3 +191,238 @@ async fn rls_allows_same_tenant_reads_on_tenant_memberships() -> anyhow::Result<
 
     Ok(())
 }
+
+/// Phase 1a tables that all carry `tenant_id` and `FORCE ROW LEVEL SECURITY`.
+const PHASE_1A_TENANT_TABLES: &[&str] = &[
+    "courses",
+    "modules",
+    "lessons",
+    "course_memberships",
+    "enrollment_codes",
+    "course_invitations",
+    "live_session_series",
+    "live_sessions",
+    "file_assets",
+];
+
+async fn create_rls_test_role_phase_1a(
+    conn: &mut sqlx::PgConnection,
+) -> anyhow::Result<String> {
+    let role_name = format!("rls_test_p1a_{}", Uuid::new_v4().simple());
+    let role = role_ident(&role_name);
+
+    sqlx::query(&format!("CREATE ROLE {role}"))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(&format!("GRANT USAGE ON SCHEMA public TO {role}"))
+        .execute(&mut *conn)
+        .await?;
+    let grants = PHASE_1A_TENANT_TABLES.join(", ");
+    sqlx::query(&format!("GRANT SELECT ON {grants} TO {role}"))
+        .execute(&mut *conn)
+        .await?;
+
+    Ok(role_name)
+}
+
+#[tokio::test]
+async fn rls_phase_1a_tables_force_row_security() -> anyhow::Result<()> {
+    let pool = pool().await;
+
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT relname, relforcerowsecurity
+         FROM pg_class
+         WHERE relname = ANY($1::text[])
+           AND relkind = 'r'
+           AND relnamespace = 'public'::regnamespace
+         ORDER BY relname",
+    )
+    .bind(PHASE_1A_TENANT_TABLES)
+    .fetch_all(&pool)
+    .await?;
+
+    let actual_forced: Vec<String> = rows
+        .iter()
+        .filter(|(_, force)| *force)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut expected: Vec<String> = PHASE_1A_TENANT_TABLES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    expected.sort();
+
+    assert_eq!(
+        actual_forced, expected,
+        "every Phase 1a tenant table must exist in public schema and FORCE RLS"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn rls_blocks_cross_tenant_reads_on_phase_1a_tables() -> anyhow::Result<()> {
+    let pool = pool().await;
+
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let course_id = Uuid::new_v4();
+    let module_id = Uuid::new_v4();
+    let lesson_id = Uuid::new_v4();
+    let series_id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let invite_id = Uuid::new_v4();
+    let code_id = Uuid::new_v4();
+    let asset_id = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let test_result = async {
+        seed_membership(&mut *conn, tenant_a, "a").await?;
+        seed_membership(&mut *conn, tenant_b, "b").await?;
+        seed_user(&mut *conn, user_id).await?;
+
+        // Run all Phase 1a inserts under tenant A's GUC, as the connection
+        // role (aulalite/superuser/BYPASSRLS — needed to satisfy CHECKs and
+        // pre-policy seed before we step down to a non-superuser role).
+        set_local_tenant(&mut *conn, tenant_a).await?;
+
+        sqlx::query(
+            "INSERT INTO courses (id, tenant_id, slug, title, owner_user_id)
+             VALUES ($1, $2, $3, 'C', $4)",
+        )
+        .bind(course_id)
+        .bind(tenant_a)
+        .bind(format!("rls-c-{}", Uuid::new_v4().simple()))
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO modules (id, tenant_id, course_id, title, sort_order)
+             VALUES ($1, $2, $3, 'M', 10)",
+        )
+        .bind(module_id)
+        .bind(tenant_a)
+        .bind(course_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO lessons (id, tenant_id, course_id, module_id, type, title, sort_order)
+             VALUES ($1, $2, $3, $4, 'rich_text', 'L', 10)",
+        )
+        .bind(lesson_id)
+        .bind(tenant_a)
+        .bind(course_id)
+        .bind(module_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
+             VALUES ($1, $2, $3, 'teacher')",
+        )
+        .bind(course_id)
+        .bind(user_id)
+        .bind(tenant_a)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO enrollment_codes (id, tenant_id, course_id, code, created_by)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(code_id)
+        .bind(tenant_a)
+        .bind(course_id)
+        .bind(format!("RLS{}", &Uuid::new_v4().simple().to_string()[..8]))
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO course_invitations
+                (id, tenant_id, course_id, email, role, token, expires_at, created_by)
+             VALUES ($1, $2, $3, 'rls@example.test', 'student', $4, now() + interval '14 days', $5)",
+        )
+        .bind(invite_id)
+        .bind(tenant_a)
+        .bind(course_id)
+        .bind(format!("tok-{}", Uuid::new_v4().simple()))
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO live_session_series
+                (id, tenant_id, course_id, title, starts_at, duration_minutes,
+                 frequency, byweekday, end_kind, occurrence_count, primary_teacher_id)
+             VALUES ($1, $2, $3, 'S', now(), 60, 'none', NULL, 'count', 1, $4)",
+        )
+        .bind(series_id)
+        .bind(tenant_a)
+        .bind(course_id)
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO live_sessions
+                (id, tenant_id, course_id, series_id, occurrence_index, title,
+                 starts_at, duration_minutes, primary_teacher_id, recording_enabled)
+             VALUES ($1, $2, $3, $4, 0, 'S', now(), 60, $5, true)",
+        )
+        .bind(session_id)
+        .bind(tenant_a)
+        .bind(course_id)
+        .bind(series_id)
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO file_assets
+                (id, tenant_id, owner_user_id, bucket, object_key, content_type, size_bytes)
+             VALUES ($1, $2, $3, 'aulalite', $4, 'application/octet-stream', 1)",
+        )
+        .bind(asset_id)
+        .bind(tenant_a)
+        .bind(user_id)
+        .bind(format!("k-{}", Uuid::new_v4().simple()))
+        .execute(&mut *conn)
+        .await?;
+
+        // Now step down to a non-superuser role and switch tenant context.
+        let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn)
+            .await?;
+        set_local_tenant(&mut *conn, tenant_b).await?;
+
+        // For each table, count rows visible under tenant B — must be 0.
+        let mut visible_counts: Vec<(String, i64)> = Vec::new();
+        for table in PHASE_1A_TENANT_TABLES {
+            let q = format!("SELECT COUNT(*) FROM {table}");
+            let (count,): (i64,) = sqlx::query_as(&q).fetch_one(&mut *conn).await?;
+            visible_counts.push(((*table).to_string(), count));
+        }
+
+        anyhow::Ok(visible_counts)
+    }
+    .await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+
+    let counts = test_result?;
+    for (table, count) in counts {
+        assert_eq!(
+            count, 0,
+            "tenant B must not see tenant A's rows in {table} (got {count})"
+        );
+    }
+
+    Ok(())
+}
