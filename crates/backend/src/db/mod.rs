@@ -2,6 +2,7 @@
 pub mod audit;
 pub mod courses;
 pub mod enrollments;
+pub mod file_assets;
 pub mod lessons;
 pub mod live_sessions;
 pub mod modules;
