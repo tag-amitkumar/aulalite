@@ -18,6 +18,8 @@ use crate::auth::verify::Verifier;
 pub struct AppState {
     pub pool: PgPool,
     pub verifier: Arc<Verifier>,
+    pub email_link_sender: Arc<dyn crate::services::invitations::EmailLinkSender>,
+    pub app_origin: String,
 }
 
 pub fn router(state: AppState) -> Router {

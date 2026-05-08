@@ -23,7 +23,19 @@ async fn main() -> anyhow::Result<()> {
     let jwks = JwksCache::new(jwks_url, Duration::from_secs(3600));
     let verifier = Arc::new(Verifier::new(jwks, project_id, issuer));
 
-    let app = backend::router(AppState { pool, verifier });
+    let firebase_web_api_key = std::env::var("FIREBASE_WEB_API_KEY")?;
+    let app_origin = std::env::var("APP_ORIGIN")?;
+    let email_link_sender: Arc<dyn backend::services::invitations::EmailLinkSender> =
+        Arc::new(backend::services::invitations::FirebaseEmailLinkSender::new(
+            firebase_web_api_key,
+        ));
+
+    let app = backend::router(AppState {
+        pool,
+        verifier,
+        email_link_sender,
+        app_origin,
+    });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
         .parse()?;
