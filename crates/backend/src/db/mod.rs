@@ -1,6 +1,7 @@
 // crates/backend/src/db/mod.rs
 pub mod audit;
 pub mod courses;
+pub mod enrollments;
 pub mod lessons;
 pub mod modules;
 
