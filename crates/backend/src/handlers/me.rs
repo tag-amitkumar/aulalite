@@ -1,9 +1,11 @@
-use axum::Extension;
+use axum::extract::{Extension, Query, State};
 use axum::Json;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::context::RequestContext;
 use crate::error::ApiError;
+use crate::AppState;
 
 #[derive(Serialize)]
 pub struct MeResponse {
@@ -26,4 +28,112 @@ pub async fn me(Extension(ctx): Extension<RequestContext>) -> Result<Json<MeResp
         tenant_role: ctx.tenant_role,
         is_platform_admin: ctx.is_platform_admin,
     }))
+}
+
+#[derive(Serialize)]
+pub struct MyCourse {
+    pub course_id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub status: String,
+    pub role: String,
+    pub next_session_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn my_courses(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<MyCourse>>, ApiError> {
+    let rows: Vec<(Uuid, String, String, String, String, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as(
+            r#"
+            SELECT
+                c.id, c.slug, c.title, c.status,
+                cm.role,
+                (SELECT MIN(starts_at) FROM live_sessions
+                  WHERE course_id = c.id
+                    AND starts_at >= now()
+                    AND status IN ('scheduled','live')) AS next_session_at
+              FROM course_memberships cm
+              JOIN courses c ON c.id = cm.course_id
+             WHERE cm.user_id = $1 AND cm.status = 'active'
+             ORDER BY c.title
+            "#,
+        )
+        .bind(ctx.user_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(course_id, slug, title, status, role, next_session_at)| MyCourse {
+                course_id,
+                slug,
+                title,
+                status,
+                role,
+                next_session_at,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ScheduleQuery {
+    pub days: Option<i64>,
+}
+#[derive(Serialize)]
+pub struct ScheduleEntry {
+    pub session_id: Uuid,
+    pub course_id: Uuid,
+    pub course_title: String,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub status: String,
+}
+
+pub async fn my_schedule(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Query(q): Query<ScheduleQuery>,
+) -> Result<Json<Vec<ScheduleEntry>>, ApiError> {
+    let days = q.days.unwrap_or(30);
+    let rows: Vec<(Uuid, Uuid, String, String, chrono::DateTime<chrono::Utc>, i32, String)> =
+        sqlx::query_as(
+            r#"
+            SELECT ls.id, ls.course_id, c.title, ls.title, ls.starts_at,
+                   ls.duration_minutes, ls.status
+              FROM live_sessions ls
+              JOIN course_memberships cm
+                ON cm.course_id = ls.course_id
+               AND cm.user_id = $1
+               AND cm.status = 'active'
+              JOIN courses c ON c.id = ls.course_id
+             WHERE ls.starts_at >= now()
+               AND ls.starts_at <= now() + ($2::int || ' days')::interval
+               AND ls.status IN ('scheduled','live')
+             ORDER BY ls.starts_at
+            "#,
+        )
+        .bind(ctx.user_id)
+        .bind(days as i32)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(session_id, course_id, course_title, title, starts_at, dur, status)| {
+                ScheduleEntry {
+                    session_id,
+                    course_id,
+                    course_title,
+                    title,
+                    starts_at,
+                    duration_minutes: dur,
+                    status,
+                }
+            })
+            .collect(),
+    ))
 }

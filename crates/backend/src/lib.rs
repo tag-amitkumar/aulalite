@@ -31,6 +31,8 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new().route("/healthz", get(handlers::health::healthz));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
+        .route("/v1/me/courses", axum::routing::get(handlers::me::my_courses))
+        .route("/v1/me/schedule", axum::routing::get(handlers::me::my_schedule))
         .merge(handlers::courses::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())
