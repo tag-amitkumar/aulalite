@@ -180,3 +180,72 @@ async fn redeem_rejects_when_max_uses_exhausted() {
     assert_eq!(status, 400);
     assert!(body["error"].as_str().unwrap().contains("invalid"));
 }
+
+#[tokio::test]
+async fn concurrent_redemption_only_one_wins() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb_t, em_t) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let course = course_for(&pool, tenant, teacher).await;
+
+    let app_t = build_test_app(
+        backend::handlers::enrollments::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb_t,
+            email: em_t,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (_, body) = fire(
+        &app_t,
+        "POST",
+        &format!("/v1/courses/{course}/codes"),
+        Some(serde_json::json!({ "max_uses": 1 })),
+    )
+    .await;
+    let code = body["code"].as_str().unwrap().to_string();
+
+    let (s1, fb1, em1) = create_user(&pool).await;
+    let (s2, fb2, em2) = create_user(&pool).await;
+
+    let app1 = build_test_app(
+        backend::handlers::enrollments::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: s1,
+            firebase_uid: fb1,
+            email: em1,
+            tenant_id: None,
+            tenant_role: None,
+        },
+    );
+    let app2 = build_test_app(
+        backend::handlers::enrollments::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: s2,
+            firebase_uid: fb2,
+            email: em2,
+            tenant_id: None,
+            tenant_role: None,
+        },
+    );
+
+    let code1 = code.clone();
+    let code2 = code.clone();
+    let (r1, r2) = tokio::join!(
+        fire(&app1, "POST", "/v1/codes/redeem", Some(serde_json::json!({ "code": code1 }))),
+        fire(&app2, "POST", "/v1/codes/redeem", Some(serde_json::json!({ "code": code2 }))),
+    );
+
+    let statuses = (r1.0.as_u16(), r2.0.as_u16());
+    assert!(
+        statuses == (200, 400) || statuses == (400, 200),
+        "expected exactly one winner, got {:?}",
+        statuses
+    );
+}
