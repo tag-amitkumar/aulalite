@@ -1,0 +1,176 @@
+// crates/backend/src/db/live_sessions.rs
+use serde::Serialize;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct SeriesRow {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub course_id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub frequency: String,
+    pub byweekday: Option<Vec<String>>,
+    pub end_kind: String,
+    pub occurrence_count: Option<i32>,
+    pub end_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub primary_teacher_id: Uuid,
+    pub recording_enabled: Option<bool>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct OccurrenceRow {
+    pub id: Uuid,
+    pub series_id: Uuid,
+    pub course_id: Uuid,
+    pub occurrence_index: i32,
+    pub title: String,
+    pub status: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub primary_teacher_id: Uuid,
+    pub recording_enabled: bool,
+    pub diverged: bool,
+}
+
+pub async fn insert_series(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    title: &str,
+    starts_at: chrono::DateTime<chrono::Utc>,
+    duration_minutes: i32,
+    frequency: &str,
+    byweekday: Option<&[String]>,
+    end_kind: &str,
+    occurrence_count: Option<i32>,
+    end_until: Option<chrono::DateTime<chrono::Utc>>,
+    primary_teacher_id: Uuid,
+    recording_enabled: Option<bool>,
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO live_session_series
+            (tenant_id, course_id, title, starts_at, duration_minutes,
+             frequency, byweekday, end_kind, occurrence_count, end_until,
+             primary_teacher_id, recording_enabled)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(title)
+    .bind(starts_at)
+    .bind(duration_minutes)
+    .bind(frequency)
+    .bind(byweekday)
+    .bind(end_kind)
+    .bind(occurrence_count)
+    .bind(end_until)
+    .bind(primary_teacher_id)
+    .bind(recording_enabled)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn insert_occurrence(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    series_id: Uuid,
+    occurrence_index: i32,
+    title: &str,
+    starts_at: chrono::DateTime<chrono::Utc>,
+    duration_minutes: i32,
+    primary_teacher_id: Uuid,
+    recording_enabled: bool,
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO live_sessions
+            (tenant_id, course_id, series_id, occurrence_index, title,
+             starts_at, duration_minutes, primary_teacher_id, recording_enabled)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(series_id)
+    .bind(occurrence_index)
+    .bind(title)
+    .bind(starts_at)
+    .bind(duration_minutes)
+    .bind(primary_teacher_id)
+    .bind(recording_enabled)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn fetch_series(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<SeriesRow>> {
+    sqlx::query_as::<_, SeriesRow>(
+        "SELECT id, tenant_id, course_id, title, starts_at, duration_minutes,
+                frequency, byweekday, end_kind, occurrence_count, end_until,
+                primary_teacher_id, recording_enabled
+           FROM live_session_series WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn list_occurrences_for_series(
+    pool: &PgPool,
+    series_id: Uuid,
+) -> sqlx::Result<Vec<OccurrenceRow>> {
+    sqlx::query_as::<_, OccurrenceRow>(
+        "SELECT id, series_id, course_id, occurrence_index, title, status,
+                starts_at, duration_minutes, primary_teacher_id, recording_enabled,
+                diverged
+           FROM live_sessions WHERE series_id = $1 ORDER BY occurrence_index",
+    )
+    .bind(series_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn delete_series(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    Ok(sqlx::query("DELETE FROM live_session_series WHERE id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+        > 0)
+}
+
+pub async fn patch_occurrence(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    starts_at: Option<chrono::DateTime<chrono::Utc>>,
+    duration_minutes: Option<i32>,
+    title: Option<&str>,
+    status: Option<&str>,
+    diverged: bool,
+) -> sqlx::Result<Option<OccurrenceRow>> {
+    sqlx::query_as::<_, OccurrenceRow>(
+        "UPDATE live_sessions SET
+            starts_at = COALESCE($2, starts_at),
+            duration_minutes = COALESCE($3, duration_minutes),
+            title = COALESCE($4, title),
+            status = COALESCE($5, status),
+            diverged = diverged OR $6,
+            updated_at = now()
+          WHERE id = $1
+        RETURNING id, series_id, course_id, occurrence_index, title, status,
+                  starts_at, duration_minutes, primary_teacher_id,
+                  recording_enabled, diverged",
+    )
+    .bind(id)
+    .bind(starts_at)
+    .bind(duration_minutes)
+    .bind(title)
+    .bind(status)
+    .bind(diverged)
+    .fetch_optional(&mut **tx)
+    .await
+}

@@ -1,0 +1,452 @@
+// crates/backend/src/handlers/live_sessions.rs
+use axum::extract::{Extension, Path, State};
+use axum::{routing, Json, Router};
+use chrono::Weekday;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::context::RequestContext;
+use crate::db;
+use crate::error::ApiError;
+use crate::services::recurrence::{EndKind, ExpandError, Frequency, SeriesSpec};
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct CreateSeries {
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub frequency: String,
+    pub byweekday: Option<Vec<String>>,
+    pub end_kind: String,
+    pub occurrence_count: Option<i32>,
+    pub end_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub primary_teacher_id: Option<Uuid>,
+    pub recording_enabled: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub struct SeriesDto {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub title: String,
+    pub frequency: String,
+    pub end_kind: String,
+}
+#[derive(Serialize)]
+pub struct OccurrenceDto {
+    pub id: Uuid,
+    pub series_id: Uuid,
+    pub occurrence_index: i32,
+    pub title: String,
+    pub status: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub diverged: bool,
+}
+#[derive(Serialize)]
+pub struct SeriesCreatedDto {
+    pub series: SeriesDto,
+    pub occurrences: Vec<OccurrenceDto>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct PatchOccurrence {
+    pub starts_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub duration_minutes: Option<i32>,
+    pub title: Option<String>,
+    pub primary_teacher_id: Option<Uuid>,
+    pub status: Option<String>,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/courses/:cid/sessions", routing::post(create_series))
+        .route("/v1/series/:sid", routing::get(get_series).delete(delete_series))
+        .route("/v1/sessions/:id", routing::patch(patch_occurrence_h))
+}
+
+#[doc(hidden)]
+pub fn router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/courses/:cid/sessions", routing::post(create_series_t))
+        .route("/v1/series/:sid", routing::get(get_series_t).delete(delete_series_t))
+        .route("/v1/sessions/:id", routing::patch(patch_occurrence_t))
+        .with_state(TestState { pool })
+}
+
+#[derive(Clone)]
+struct TestState {
+    pool: PgPool,
+}
+
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+}
+
+fn parse_freq(s: &str) -> Result<Frequency, ApiError> {
+    Ok(match s {
+        "none" => Frequency::None,
+        "daily" => Frequency::Daily,
+        "weekly" => Frequency::Weekly,
+        "biweekly" => Frequency::Biweekly,
+        "monthly" => Frequency::Monthly,
+        other => return Err(ApiError::BadRequest(format!("invalid frequency: {other}"))),
+    })
+}
+
+fn parse_weekday(s: &str) -> Result<Weekday, ApiError> {
+    Ok(match s.to_lowercase().as_str() {
+        "mon" => Weekday::Mon,
+        "tue" => Weekday::Tue,
+        "wed" => Weekday::Wed,
+        "thu" => Weekday::Thu,
+        "fri" => Weekday::Fri,
+        "sat" => Weekday::Sat,
+        "sun" => Weekday::Sun,
+        other => return Err(ApiError::BadRequest(format!("invalid weekday: {other}"))),
+    })
+}
+
+// Production handlers
+async fn create_series(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+    Json(b): Json<CreateSeries>,
+) -> Result<Json<SeriesCreatedDto>, ApiError> {
+    create_series_inner(&s.pool, &ctx, cid, b).await
+}
+async fn get_series(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(sid): Path<Uuid>,
+) -> Result<Json<SeriesCreatedDto>, ApiError> {
+    get_series_inner(&s.pool, &ctx, sid).await
+}
+async fn delete_series(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(sid): Path<Uuid>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    delete_series_inner(&s.pool, &ctx, sid).await
+}
+async fn patch_occurrence_h(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(b): Json<PatchOccurrence>,
+) -> Result<Json<OccurrenceDto>, ApiError> {
+    patch_occurrence_inner(&s.pool, &ctx, id, b).await
+}
+
+// Test mirrors
+async fn create_series_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+    Json(b): Json<CreateSeries>,
+) -> Result<Json<SeriesCreatedDto>, ApiError> {
+    create_series_inner(&s.pool, &ctx, cid, b).await
+}
+async fn get_series_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(sid): Path<Uuid>,
+) -> Result<Json<SeriesCreatedDto>, ApiError> {
+    get_series_inner(&s.pool, &ctx, sid).await
+}
+async fn delete_series_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(sid): Path<Uuid>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    delete_series_inner(&s.pool, &ctx, sid).await
+}
+async fn patch_occurrence_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(b): Json<PatchOccurrence>,
+) -> Result<Json<OccurrenceDto>, ApiError> {
+    patch_occurrence_inner(&s.pool, &ctx, id, b).await
+}
+
+async fn create_series_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+    b: CreateSeries,
+) -> Result<Json<SeriesCreatedDto>, ApiError> {
+    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let teacher = b.primary_teacher_id.unwrap_or(ctx.user_id);
+
+    let frequency = parse_freq(&b.frequency)?;
+    let byweekday: Vec<Weekday> = match &b.byweekday {
+        Some(list) => list.iter().map(|s| parse_weekday(s)).collect::<Result<_, _>>()?,
+        None => vec![],
+    };
+    let end_kind = match b.end_kind.as_str() {
+        "count" => EndKind::Count(
+            b.occurrence_count
+                .ok_or_else(|| ApiError::BadRequest("count requires occurrence_count".into()))?
+                as u32,
+        ),
+        "until" => EndKind::Until(
+            b.end_until
+                .ok_or_else(|| ApiError::BadRequest("until requires end_until".into()))?,
+        ),
+        "open" => EndKind::Open,
+        other => return Err(ApiError::BadRequest(format!("invalid end_kind: {other}"))),
+    };
+
+    let spec = SeriesSpec {
+        starts_at: b.starts_at,
+        duration_minutes: b.duration_minutes as u32,
+        frequency,
+        byweekday,
+        end_kind,
+    };
+    let occurrences = crate::services::recurrence::expand(&spec).map_err(|e| match e {
+        ExpandError::MissingByweekday => {
+            ApiError::RecurrenceShapeInvalid("byweekday required".into())
+        }
+        ExpandError::ExtraByweekday => {
+            ApiError::RecurrenceShapeInvalid("byweekday forbidden for this frequency".into())
+        }
+        ExpandError::InvalidCount => ApiError::RecurrenceShapeInvalid("count must be > 0".into()),
+        ExpandError::InvalidUntil => {
+            ApiError::RecurrenceShapeInvalid("until must be > starts_at".into())
+        }
+    })?;
+
+    let recording_enabled_resolved = match b.recording_enabled {
+        Some(v) => v,
+        None => sqlx::query_scalar::<_, bool>(
+            "SELECT recording_default FROM tenants WHERE id = $1",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?,
+    };
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let series_id = db::live_sessions::insert_series(
+        &mut tx,
+        tenant_id,
+        course_id,
+        &b.title,
+        b.starts_at,
+        b.duration_minutes,
+        &b.frequency,
+        b.byweekday.as_deref(),
+        &b.end_kind,
+        b.occurrence_count,
+        b.end_until,
+        teacher,
+        b.recording_enabled,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mut occ_dtos = Vec::new();
+    for occ in &occurrences {
+        let id = db::live_sessions::insert_occurrence(
+            &mut tx,
+            tenant_id,
+            course_id,
+            series_id,
+            occ.occurrence_index as i32,
+            &b.title,
+            occ.starts_at,
+            occ.duration_minutes as i32,
+            teacher,
+            recording_enabled_resolved,
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        occ_dtos.push(OccurrenceDto {
+            id,
+            series_id,
+            occurrence_index: occ.occurrence_index as i32,
+            title: b.title.clone(),
+            status: "scheduled".into(),
+            starts_at: occ.starts_at,
+            duration_minutes: occ.duration_minutes as i32,
+            diverged: false,
+        });
+    }
+
+    db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
+        "live_session_series.create", "live_session_series", series_id, None)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(SeriesCreatedDto {
+        series: SeriesDto {
+            id: series_id,
+            course_id,
+            title: b.title,
+            frequency: b.frequency,
+            end_kind: b.end_kind,
+        },
+        occurrences: occ_dtos,
+    }))
+}
+
+async fn get_series_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    sid: Uuid,
+) -> Result<Json<SeriesCreatedDto>, ApiError> {
+    let series = db::live_sessions::fetch_series(pool, sid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        series.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::NotFound);
+    }
+    let occs = db::live_sessions::list_occurrences_for_series(pool, sid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(SeriesCreatedDto {
+        series: SeriesDto {
+            id: series.id,
+            course_id: series.course_id,
+            title: series.title.clone(),
+            frequency: series.frequency.clone(),
+            end_kind: series.end_kind.clone(),
+        },
+        occurrences: occs
+            .into_iter()
+            .map(|o| OccurrenceDto {
+                id: o.id,
+                series_id: o.series_id,
+                occurrence_index: o.occurrence_index,
+                title: o.title,
+                status: o.status,
+                starts_at: o.starts_at,
+                duration_minutes: o.duration_minutes,
+                diverged: o.diverged,
+            })
+            .collect(),
+    }))
+}
+
+async fn delete_series_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    sid: Uuid,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let series = db::live_sessions::fetch_series(pool, sid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        series.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::live_sessions::delete_series(&mut tx, sid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+async fn patch_occurrence_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+    b: PatchOccurrence,
+) -> Result<Json<OccurrenceDto>, ApiError> {
+    let course_id: Uuid = sqlx::query_scalar("SELECT course_id FROM live_sessions WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+
+    if let Some(ref new_status) = b.status {
+        if !matches!(new_status.as_str(), "scheduled" | "cancelled") {
+            return Err(ApiError::BadRequest(format!(
+                "status '{new_status}' not allowed at 1a"
+            )));
+        }
+    }
+
+    let diverged = b.starts_at.is_some() || b.duration_minutes.is_some() || b.title.is_some();
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::live_sessions::patch_occurrence(
+        &mut tx,
+        id,
+        b.starts_at,
+        b.duration_minutes,
+        b.title.as_deref(),
+        b.status.as_deref(),
+        diverged,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(OccurrenceDto {
+        id: row.id,
+        series_id: row.series_id,
+        occurrence_index: row.occurrence_index,
+        title: row.title,
+        status: row.status,
+        starts_at: row.starts_at,
+        duration_minutes: row.duration_minutes,
+        diverged: row.diverged,
+    }))
+}

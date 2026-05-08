@@ -3,6 +3,7 @@ pub mod audit;
 pub mod courses;
 pub mod enrollments;
 pub mod lessons;
+pub mod live_sessions;
 pub mod modules;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
