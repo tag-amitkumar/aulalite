@@ -1,6 +1,7 @@
 //! Phase 1a feature crate: courses, modules, lessons, enrollment, schedule.
 //! Real screens added in subsequent tasks.
 
+pub mod api;
 pub mod app_shell;
 pub mod dashboard;
 pub mod course_list;
