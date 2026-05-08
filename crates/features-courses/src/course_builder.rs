@@ -1,2 +1,155 @@
 // crates/features-courses/src/course_builder.rs
-//! Stub. Real impl lands in a later Phase 1a task.
+use design_system::{Button, ButtonVariant, Card, EmptyState};
+use dioxus::prelude::*;
+
+#[derive(Clone, PartialEq)]
+pub struct LessonNode {
+    pub id: String,
+    pub title: String,
+    pub r#type: String,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ModuleNode {
+    pub id: String,
+    pub title: String,
+    pub lessons: Vec<LessonNode>,
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct CourseBuilderProps {
+    pub modules: Vec<ModuleNode>,
+    pub on_add_module: EventHandler<()>,
+    pub on_add_lesson: EventHandler<String>,
+    pub on_lesson_clicked: EventHandler<String>,
+    pub on_modules_reordered: EventHandler<Vec<String>>,
+    pub on_lessons_reordered: EventHandler<(String, Vec<String>)>,
+}
+
+/// Pure-function reorder helper.
+pub fn move_to_index<T: Clone + PartialEq>(items: &[T], moving: &T, target_idx: usize) -> Vec<T> {
+    let mut out: Vec<T> = items.iter().filter(|x| *x != moving).cloned().collect();
+    let idx = target_idx.min(out.len());
+    out.insert(idx, moving.clone());
+    out
+}
+
+#[component]
+pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
+    let mut dragging_module = use_signal(|| None::<String>);
+    let on_add_module = props.on_add_module.clone();
+
+    if props.modules.is_empty() {
+        return rsx! {
+            div { class: "course-builder",
+                EmptyState {
+                    title: "No modules yet".to_string(),
+                    description: "Start by adding the first module — for example 'Week 1'.".to_string(),
+                    cta: Some(rsx! {
+                        Button {
+                            label: "Add module".to_string(),
+                            variant: ButtonVariant::Primary,
+                            on_click: move |_| on_add_module.call(()),
+                        }
+                    }),
+                }
+            }
+        };
+    }
+
+    rsx! {
+        div { class: "course-builder",
+            div { class: "builder-toolbar",
+                Button {
+                    label: "+ Module".to_string(),
+                    variant: ButtonVariant::Primary,
+                    on_click: move |_| on_add_module.call(()),
+                }
+            }
+            ol { class: "builder-modules",
+                for (m_idx, m) in props.modules.iter().enumerate() {
+                    {
+                        let module_id = m.id.clone();
+                        let module_id_for_drop = module_id.clone();
+                        let on_modules_reordered = props.on_modules_reordered.clone();
+                        let modules_snapshot: Vec<String> =
+                            props.modules.iter().map(|m| m.id.clone()).collect();
+                        let on_add_lesson = props.on_add_lesson.clone();
+                        rsx! {
+                            li {
+                                key: "{module_id}",
+                                class: "builder-module",
+                                draggable: "true",
+                                ondragstart: move |_| dragging_module.set(Some(module_id.clone())),
+                                ondragover: move |evt| evt.prevent_default(),
+                                ondrop: move |evt| {
+                                    evt.prevent_default();
+                                    if let Some(moving) = dragging_module.read().clone() {
+                                        let new_order = move_to_index(
+                                            &modules_snapshot,
+                                            &moving,
+                                            m_idx,
+                                        );
+                                        on_modules_reordered.call(new_order);
+                                    }
+                                    dragging_module.set(None);
+                                },
+                                Card {
+                                    h3 { "{m.title}" }
+                                    ol { class: "builder-lessons",
+                                        for l in &m.lessons {
+                                            {
+                                                let lesson_id_click = l.id.clone();
+                                                let on_click = props.on_lesson_clicked.clone();
+                                                rsx! {
+                                                    li {
+                                                        key: "{l.id}",
+                                                        class: "builder-lesson",
+                                                        onclick: move |_| on_click.call(lesson_id_click.clone()),
+                                                        span { class: "type-pill", "{l.r#type}" }
+                                                        span { class: "lesson-title", "{l.title}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "linkish",
+                                        onclick: move |_| on_add_lesson.call(module_id_for_drop.clone()),
+                                        "+ Add lesson"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_to_index;
+
+    #[test]
+    fn move_first_to_last() {
+        let v = vec!["a", "b", "c"];
+        let out = move_to_index(&v, &"a", 3);
+        assert_eq!(out, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn move_last_to_first() {
+        let v = vec!["a", "b", "c"];
+        let out = move_to_index(&v, &"c", 0);
+        assert_eq!(out, vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn target_index_clamped() {
+        let v = vec!["a", "b"];
+        let out = move_to_index(&v, &"a", 99);
+        assert_eq!(out, vec!["b", "a"]);
+    }
+}
