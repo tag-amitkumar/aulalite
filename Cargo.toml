@@ -6,6 +6,7 @@ members = [
     "crates/design-system",
     "crates/platform-bridge",
     "crates/features-auth",
+    "crates/features-courses",
     "crates/shell-web",
     "crates/shell-desktop",
     "crates/shell-mobile",

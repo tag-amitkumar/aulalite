@@ -1238,6 +1238,7 @@ dependencies = [
  "dioxus-html",
  "dioxus-logger",
  "dioxus-signals",
+ "dioxus-ssr",
  "dioxus-stores",
  "dioxus-web",
  "manganis",
@@ -2006,6 +2007,22 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "platform-bridge",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "features-courses"
+version = "0.1.0"
+dependencies = [
+ "api-client",
+ "chrono",
+ "core-types",
+ "design-system",
+ "dioxus",
+ "platform-bridge",
+ "serde",
+ "serde_json",
+ "uuid",
  "wasm-bindgen-futures",
 ]
 

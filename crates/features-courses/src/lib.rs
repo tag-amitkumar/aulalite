@@ -1,0 +1,18 @@
+//! Phase 1a feature crate: courses, modules, lessons, enrollment, schedule.
+//! Real screens added in subsequent tasks.
+
+pub mod app_shell;
+pub mod dashboard;
+pub mod course_list;
+pub mod course_create;
+pub mod course_detail;
+pub mod course_builder;
+pub mod lesson_editor;
+pub mod course_people;
+pub mod invite_modal;
+pub mod code_modal;
+pub mod redeem_code;
+pub mod accept_invite;
+pub mod series_scheduler;
+pub mod schedule_view;
+pub mod error_messages;
