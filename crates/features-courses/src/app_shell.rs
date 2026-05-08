@@ -1,2 +1,119 @@
 // crates/features-courses/src/app_shell.rs
-//! Stub. Real impl lands in a later Phase 1a task.
+use dioxus::prelude::*;
+
+#[derive(Clone, PartialEq)]
+pub struct ShellUser {
+    pub display_name: String,
+    pub email: String,
+    pub tenant_role: Option<core_types::TenantRole>,
+    pub is_platform_admin: bool,
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct AppShellProps {
+    pub user: ShellUser,
+    pub on_signout: EventHandler<()>,
+    pub children: Element,
+}
+
+#[component]
+pub fn AppShell(props: AppShellProps) -> Element {
+    let role = props.user.tenant_role.clone();
+    let on_signout = props.on_signout.clone();
+
+    let menu = match role {
+        Some(core_types::TenantRole::OrgAdmin) => vec![
+            ("Dashboard", "/dashboard"),
+            ("My Courses", "/courses"),
+            ("All Tenant Courses", "/courses?scope=all"),
+        ],
+        Some(core_types::TenantRole::Teacher) => vec![
+            ("Dashboard", "/dashboard"),
+            ("My Courses", "/courses"),
+        ],
+        Some(core_types::TenantRole::Ta) => vec![
+            ("Dashboard", "/dashboard"),
+            ("My Courses", "/courses"),
+        ],
+        Some(core_types::TenantRole::Student) | None => vec![
+            ("Dashboard", "/dashboard"),
+            ("My Courses", "/courses"),
+            ("My Schedule", "/me/schedule"),
+            ("Redeem Code", "/redeem"),
+        ],
+        Some(core_types::TenantRole::Parent) => vec![("Dashboard", "/dashboard")],
+    };
+
+    rsx! {
+        div { class: "app-shell-layout",
+            aside { class: "app-side",
+                div { class: "app-brand", "AulaLite" }
+                nav { class: "app-nav",
+                    for (label, href) in &menu {
+                        a { class: "nav-link", href: "{href}", "{label}" }
+                    }
+                }
+            }
+            main { class: "app-main",
+                header { class: "app-topbar",
+                    div { class: "user-menu",
+                        span { class: "user-name", "{props.user.display_name}" }
+                        button { class: "linkish", onclick: move |_| on_signout.call(()), "Sign out" }
+                    }
+                }
+                section { class: "app-content", {props.children} }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    use super::*;
+
+    #[test]
+    fn app_shell_renders_admin_menu() {
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Admin".into(),
+                        email: "a@x".into(),
+                        tenant_role: Some(core_types::TenantRole::OrgAdmin),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div { "child" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("All Tenant Courses"));
+        assert!(html.contains("child"));
+    }
+
+    #[test]
+    fn app_shell_renders_student_menu() {
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Stu".into(),
+                        email: "s@x".into(),
+                        tenant_role: Some(core_types::TenantRole::Student),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Redeem Code"));
+        assert!(!html.contains("All Tenant Courses"));
+    }
+}
