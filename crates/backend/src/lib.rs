@@ -35,6 +35,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())
         .merge(handlers::enrollments::routes())
+        .merge(handlers::enrollments::invitation_routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 

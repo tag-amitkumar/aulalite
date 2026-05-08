@@ -150,3 +150,142 @@ pub async fn ensure_course_membership_student(
     .await?;
     Ok(())
 }
+
+// ---- Invitations ---------------------------------------------------------
+
+pub fn generate_invitation_token() -> String {
+    use base64::Engine;
+    let mut bytes = [0u8; 32];
+    use rand::RngCore;
+    rand::thread_rng().fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub async fn lazy_expire_stale_pending(
+    tx: &mut Transaction<'_, Postgres>,
+    course_id: Uuid,
+    email: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE course_invitations SET status='expired'
+          WHERE course_id = $1
+            AND lower(email::text) = lower($2)
+            AND status = 'pending'
+            AND expires_at < now()",
+    )
+    .bind(course_id)
+    .bind(email)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn insert_invitation(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    email: &str,
+    role: &str,
+    token: &str,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    created_by: Uuid,
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO course_invitations
+            (tenant_id, course_id, email, role, token, expires_at, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(email)
+    .bind(role)
+    .bind(token)
+    .bind(expires_at)
+    .bind(created_by)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn list_invitations_for_course(
+    pool: &PgPool,
+    course_id: Uuid,
+) -> sqlx::Result<Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>)>> {
+    sqlx::query_as(
+        "SELECT id, email::text, role, status, expires_at
+           FROM course_invitations
+          WHERE course_id = $1 AND status = 'pending'
+          ORDER BY created_at DESC",
+    )
+    .bind(course_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn revoke_invitation(
+    tx: &mut Transaction<'_, Postgres>,
+    invitation_id: Uuid,
+) -> sqlx::Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE course_invitations
+            SET status = 'revoked'
+          WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(invitation_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+#[derive(Debug)]
+pub struct LookedUpInvitation {
+    pub invitation_id: Uuid,
+    pub tenant_id: Uuid,
+    pub course_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn lookup_invitation_bypass_rls(
+    pool: &PgPool,
+    token: &str,
+) -> sqlx::Result<Option<LookedUpInvitation>> {
+    let row: Option<(Uuid, Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as(
+            "SELECT invitation_id, tenant_id, course_id, email::text, role, status, expires_at
+               FROM lookup_invitation_by_token($1)",
+        )
+        .bind(token)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|(invitation_id, tenant_id, course_id, email, role, status, expires_at)| {
+        LookedUpInvitation {
+            invitation_id,
+            tenant_id,
+            course_id,
+            email,
+            role,
+            status,
+            expires_at,
+        }
+    }))
+}
+
+pub async fn mark_invitation_accepted(
+    tx: &mut Transaction<'_, Postgres>,
+    invitation_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE course_invitations
+            SET status = 'accepted', accepted_by = $2, accepted_at = now()
+          WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(invitation_id)
+    .bind(user_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}

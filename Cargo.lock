@@ -411,6 +411,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum 0.7.9",
+ "base64",
  "chrono",
  "core-types",
  "http-body-util",
