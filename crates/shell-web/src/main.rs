@@ -1,5 +1,13 @@
 use dioxus::prelude::*;
 use features_auth::{ForgotPassword, Login, Signup};
+use features_courses::accept_invite::{AcceptInvite, AcceptState};
+use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::course_detail::CourseDetail;
+use features_courses::course_list::CourseList;
+use features_courses::course_create::CourseCreate;
+use features_courses::dashboard::Dashboard;
+use features_courses::redeem_code::RedeemCode;
+use features_courses::schedule_view::ScheduleView;
 
 #[derive(Clone, PartialEq)]
 enum Route {
@@ -7,10 +15,25 @@ enum Route {
     Signup,
     Forgot,
     Dashboard { token: String },
+    AcceptInvite { token: String },
+    CourseList,
+    CourseNew,
+    CourseDetail { slug: String },
+    Redeem,
+    MySchedule,
 }
 
 fn main() {
     dioxus::launch(App);
+}
+
+fn placeholder_user() -> ShellUser {
+    ShellUser {
+        display_name: "User".to_string(),
+        email: "user@example.com".to_string(),
+        tenant_role: None,
+        is_platform_admin: false,
+    }
 }
 
 #[component]
@@ -74,13 +97,87 @@ fn App() -> Element {
                         let token_preview = token.chars().take(40).collect::<String>();
 
                         rsx! {
-                            div { class: "dashboard",
-                                h1 { "Welcome to AulaLite" }
-                                p { "You are signed in." }
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                Dashboard {
+                                    display_name: "User".to_string(),
+                                    courses: vec![],
+                                    upcoming_count: 0usize,
+                                }
                                 details {
                                     summary { "Debug: ID token (truncated)" }
                                     code { "{token_preview}..." }
                                 }
+                            }
+                        }
+                    },
+                    Route::AcceptInvite { token } => rsx! {
+                        AcceptInvite {
+                            state: AcceptState::Failure {
+                                reason: format!("Invite flow not yet wired (token: {}…)", token.chars().take(8).collect::<String>()),
+                            },
+                        }
+                    },
+                    Route::CourseList => rsx! {
+                        AppShell {
+                            user: placeholder_user(),
+                            on_signout: move |_| route.set(Route::Login),
+                            CourseList {
+                                courses: vec![],
+                                can_create: false,
+                                on_create_clicked: move |_| route.set(Route::CourseNew),
+                            }
+                        }
+                    },
+                    Route::CourseNew => rsx! {
+                        AppShell {
+                            user: placeholder_user(),
+                            on_signout: move |_| route.set(Route::Login),
+                            CourseCreate {
+                                on_created: move |slug: String| route.set(Route::CourseDetail { slug }),
+                                create_fn: move |(_t, _d, cb): (String, String, EventHandler<Result<String, String>>)| {
+                                    cb.call(Err("Course creation API not yet wired".to_string()));
+                                },
+                            }
+                        }
+                    },
+                    Route::CourseDetail { slug } => {
+                        let title = slug.clone();
+                        rsx! {
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                CourseDetail {
+                                    course_title: title,
+                                    course_status: "draft".to_string(),
+                                    can_admin: false,
+                                    active_tab: "outline".to_string(),
+                                    on_tab_change: move |_| {},
+                                    div { "Course content not yet wired." }
+                                }
+                            }
+                        }
+                    },
+                    Route::Redeem => rsx! {
+                        AppShell {
+                            user: placeholder_user(),
+                            on_signout: move |_| route.set(Route::Login),
+                            RedeemCode {
+                                on_submit: move |_code: String| {},
+                                submitting: false,
+                                error: None,
+                            }
+                        }
+                    },
+                    Route::MySchedule => rsx! {
+                        AppShell {
+                            user: placeholder_user(),
+                            on_signout: move |_| route.set(Route::Login),
+                            ScheduleView {
+                                entries: vec![],
+                                on_cancel: move |_id: String| {},
+                                on_reschedule: move |_id: String| {},
                             }
                         }
                     },

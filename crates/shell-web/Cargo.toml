@@ -9,7 +9,12 @@ publish.workspace = true
 [dependencies]
 dioxus = { workspace = true, features = ["web"] }
 features-auth = { path = "../features-auth" }
+features-courses = { path = "../features-courses" }
 design-system = { path = "../design-system" }
+core-types = { path = "../core-types" }
 
 [dev-dependencies]
+dioxus = { workspace = true, features = ["web"] }
 dioxus-ssr = "=0.7.4"
+features-courses = { path = "../features-courses" }
+core-types = { path = "../core-types" }
