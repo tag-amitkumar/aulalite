@@ -3,7 +3,7 @@
 //! aws-sdk-s3 against MinIO; tests inject MockS3Client.
 
 pub mod mock;
-// minio.rs is added in Task 5.
+pub mod minio;
 
 use async_trait::async_trait;
 use std::time::Duration;
