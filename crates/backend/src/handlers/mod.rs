@@ -6,3 +6,4 @@ pub mod lessons;
 pub mod live_sessions;
 pub mod me;
 pub mod modules;
+pub mod uploads;

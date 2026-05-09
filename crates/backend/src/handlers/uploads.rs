@@ -1,0 +1,318 @@
+// crates/backend/src/handlers/uploads.rs
+use axum::extract::{Extension, Path, State};
+use axum::{routing, Json, Router};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+use crate::context::RequestContext;
+use crate::db;
+use crate::error::ApiError;
+use crate::services::file_assets as fa_svc;
+use crate::storage::S3Client;
+use crate::AppState;
+
+const PUT_TTL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Deserialize)]
+pub struct BeginUpload {
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub linked_entity_type: String,
+    pub linked_entity_id: Uuid,
+    pub purpose: String,
+}
+
+#[derive(Serialize)]
+pub struct BeginUploadDto {
+    pub asset_id: Uuid,
+    pub presigned_put_url: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+pub struct AssetCompletedDto {
+    pub asset_id: Uuid,
+    pub status: String,
+    pub size_bytes: i64,
+    pub content_type: String,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/uploads/begin", routing::post(begin))
+        .route("/v1/uploads/:asset_id/complete", routing::post(complete))
+}
+
+#[doc(hidden)]
+pub fn router_for_tests(
+    pool: PgPool,
+    storage: Arc<dyn S3Client>,
+    bucket: String,
+) -> Router {
+    Router::new()
+        .route("/v1/uploads/begin", routing::post(begin_t))
+        .route("/v1/uploads/:asset_id/complete", routing::post(complete_t))
+        .with_state(TestState { pool, storage, bucket })
+}
+
+#[derive(Clone)]
+struct TestState {
+    pool: PgPool,
+    storage: Arc<dyn S3Client>,
+    bucket: String,
+}
+
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+}
+
+async fn begin(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(b): Json<BeginUpload>,
+) -> Result<Json<BeginUploadDto>, ApiError> {
+    begin_inner(&s.pool, s.storage.as_ref(), &s.bucket_name, &ctx, b).await
+}
+
+async fn complete(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(asset_id): Path<Uuid>,
+) -> Result<Json<AssetCompletedDto>, ApiError> {
+    complete_inner(&s.pool, s.storage.as_ref(), &ctx, asset_id).await
+}
+
+async fn begin_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(b): Json<BeginUpload>,
+) -> Result<Json<BeginUploadDto>, ApiError> {
+    begin_inner(&s.pool, s.storage.as_ref(), &s.bucket, &ctx, b).await
+}
+
+async fn complete_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(asset_id): Path<Uuid>,
+) -> Result<Json<AssetCompletedDto>, ApiError> {
+    complete_inner(&s.pool, s.storage.as_ref(), &ctx, asset_id).await
+}
+
+async fn require_admin_for_course(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn begin_inner(
+    pool: &PgPool,
+    storage: &dyn S3Client,
+    bucket: &str,
+    ctx: &RequestContext,
+    b: BeginUpload,
+) -> Result<Json<BeginUploadDto>, ApiError> {
+    match (b.linked_entity_type.as_str(), b.purpose.as_str()) {
+        ("course", "cover") => {
+            require_admin_for_course(pool, ctx, b.linked_entity_id).await?;
+        }
+        ("lesson", "video") => {
+            let course_id: Option<Uuid> = sqlx::query_scalar(
+                "SELECT course_id FROM lessons WHERE id = $1",
+            )
+            .bind(b.linked_entity_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id = course_id.ok_or(ApiError::NotFound)?;
+            let lesson_type: String = sqlx::query_scalar(
+                "SELECT type FROM lessons WHERE id = $1",
+            )
+            .bind(b.linked_entity_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            if lesson_type != "video" {
+                return Err(ApiError::BadRequest("lesson is not type 'video'".into()));
+            }
+            require_admin_for_course(pool, ctx, course_id).await?;
+        }
+        ("lesson", "attachment") => {
+            let row: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT course_id, type FROM lessons WHERE id = $1",
+            )
+            .bind(b.linked_entity_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let (course_id, lesson_type) = row.ok_or(ApiError::NotFound)?;
+            if lesson_type != "file_bundle" {
+                return Err(ApiError::BadRequest(
+                    "lesson is not type 'file_bundle'".into(),
+                ));
+            }
+            require_admin_for_course(pool, ctx, course_id).await?;
+        }
+        _ => {
+            return Err(ApiError::BadRequest(format!(
+                "unsupported (entity_type, purpose) pair: ({}, {})",
+                b.linked_entity_type, b.purpose
+            )));
+        }
+    }
+
+    fa_svc::validate_request(&b.purpose, &b.content_type, b.size_bytes)
+        .map_err(|e| ApiError::UploadValidationFailed(e.to_string()))?;
+
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    let asset_id = Uuid::new_v4();
+    let now = chrono::Utc::now();
+    let object_key = fa_svc::object_key(tenant_id, asset_id, &b.filename, now);
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    db::file_assets::insert_pending(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        bucket,
+        &object_key,
+        &b.content_type,
+        b.size_bytes,
+        Some(b.linked_entity_type.as_str()),
+        Some(b.linked_entity_id),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // We need the asset_id from insert_pending — but we generated it ourselves.
+    // The insert_pending function doesn't accept a caller-supplied id, so we
+    // read back by object_key to get the DB-assigned id, OR we just emit the
+    // audit event using our locally generated asset_id (which was used as the
+    // object key component — but the DB auto-generates its own UUID).
+    // To avoid a second query, emit audit after fetching the real id.
+    let real_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM file_assets WHERE object_key = $1",
+    )
+    .bind(&object_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "file_asset.begin",
+        "file_asset",
+        real_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let presigned_put_url = storage
+        .presigned_put_url(&object_key, &b.content_type, b.size_bytes, PUT_TTL)
+        .await
+        .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
+    let expires_at = now + chrono::Duration::seconds(PUT_TTL.as_secs() as i64);
+
+    Ok(Json(BeginUploadDto {
+        asset_id: real_id,
+        presigned_put_url,
+        expires_at,
+    }))
+}
+
+async fn complete_inner(
+    pool: &PgPool,
+    storage: &dyn S3Client,
+    ctx: &RequestContext,
+    asset_id: Uuid,
+) -> Result<Json<AssetCompletedDto>, ApiError> {
+    let asset = db::file_assets::fetch(pool, asset_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::FileAssetNotFound)?;
+
+    if asset.owner_user_id != ctx.user_id {
+        return Err(ApiError::Forbidden);
+    }
+
+    if asset.status == "available" {
+        return Ok(Json(AssetCompletedDto {
+            asset_id: asset.id,
+            status: asset.status,
+            size_bytes: asset.size_bytes,
+            content_type: asset.content_type,
+        }));
+    }
+    if asset.status == "failed" {
+        return Err(ApiError::UploadObjectMissing);
+    }
+
+    let head = storage.head_object(&asset.object_key).await;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    match head {
+        Ok(h) if h.size_bytes == asset.size_bytes => {
+            let updated = db::file_assets::mark_available(&mut tx, asset_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .ok_or(ApiError::FileAssetNotFound)?;
+            db::audit::emit_audit_event(
+                &mut tx,
+                asset.tenant_id,
+                ctx.user_id,
+                "file_asset.complete",
+                "file_asset",
+                asset_id,
+                None,
+            )
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            tx.commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            Ok(Json(AssetCompletedDto {
+                asset_id: updated.id,
+                status: updated.status,
+                size_bytes: updated.size_bytes,
+                content_type: updated.content_type,
+            }))
+        }
+        Ok(_) | Err(_) => {
+            db::file_assets::mark_failed(&mut tx, asset_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            tx.commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            Err(ApiError::UploadObjectMissing)
+        }
+    }
+}
