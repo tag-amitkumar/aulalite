@@ -43,3 +43,6 @@ aws-config = { version = "1", default-features = false, features = ["rustls", "r
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rustls", "rt-tokio", "behavior-version-latest"] }
 aws-credential-types = "1"
 serde_with = "3"
+base64 = "0.22"
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem"] }

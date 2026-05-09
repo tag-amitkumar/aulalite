@@ -845,6 +845,7 @@ dependencies = [
  "jsonwebtoken",
  "rand 0.8.6",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
  "serde_with",

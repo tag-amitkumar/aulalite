@@ -58,6 +58,116 @@ pub fn parse_path(path: &str) -> Result<ParsedPath, PathParseError> {
     })
 }
 
+use jsonwebtoken::{
+    Algorithm, DecodingKey, EncodingKey, Header, Validation,
+    decode, encode,
+};
+use rsa::{
+    RsaPrivateKey,
+    pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, DecodeRsaPrivateKey},
+    traits::PublicKeyParts,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct MediaMtxPermission {
+    pub action: String,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ViewerClaims {
+    pub iss: String,
+    pub sub: String,
+    pub tnt: String,
+    pub mediamtx_permissions: Vec<MediaMtxPermission>,
+    pub exp: i64,
+}
+
+#[derive(Clone)]
+pub struct JwtSigner {
+    inner: Arc<JwtSignerInner>,
+}
+
+struct JwtSignerInner {
+    encoding: EncodingKey,
+    decoding: DecodingKey,
+    jwks_json: String,
+    kid: String,
+}
+
+impl JwtSigner {
+    pub fn new_ephemeral() -> Self {
+        let mut rng = rand::thread_rng();
+        let priv_key = RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
+        Self::from_private(priv_key)
+    }
+
+    pub fn from_pem(pem: &str) -> anyhow::Result<Self> {
+        let priv_key = RsaPrivateKey::from_pkcs1_pem(pem)
+            .map_err(|e| anyhow::anyhow!("rsa pem parse: {e}"))?;
+        Ok(Self::from_private(priv_key))
+    }
+
+    fn from_private(priv_key: RsaPrivateKey) -> Self {
+        let pub_key = priv_key.to_public_key();
+        let priv_pem = priv_key
+            .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
+            .expect("pem encode");
+        let pub_pem = pub_key
+            .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
+            .expect("pub pem encode");
+        let encoding = EncodingKey::from_rsa_pem(priv_pem.as_bytes()).expect("encoding key");
+        let decoding = DecodingKey::from_rsa_pem(pub_pem.as_bytes()).expect("decoding key");
+        let kid = format!("aulalite-{}", uuid::Uuid::new_v4().simple());
+        let jwks_json = build_jwks_json(&pub_key, &kid);
+        Self {
+            inner: Arc::new(JwtSignerInner { encoding, decoding, jwks_json, kid }),
+        }
+    }
+
+    pub fn mint_viewer_jwt(&self, mut claims: ViewerClaims, ttl: Duration) -> String {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        claims.exp = now + ttl.as_secs() as i64;
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(self.inner.kid.clone());
+        encode(&header, &claims, &self.inner.encoding).expect("jwt encode")
+    }
+
+    pub fn verify_viewer_jwt(&self, token: &str) -> Result<ViewerClaims, String> {
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_issuer(&["aulalite"]);
+        decode::<ViewerClaims>(token, &self.inner.decoding, &validation)
+            .map(|d| d.claims)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn public_jwks(&self) -> &str {
+        &self.inner.jwks_json
+    }
+}
+
+fn build_jwks_json(pub_key: &rsa::RsaPublicKey, kid: &str) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.n().to_bytes_be());
+    let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be());
+    serde_json::json!({
+        "keys": [{
+            "kty": "RSA",
+            "use": "sig",
+            "alg": "RS256",
+            "kid": kid,
+            "n": n_b64,
+            "e": e_b64,
+        }]
+    }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +222,50 @@ mod tests {
     fn parse_path_rejects_bad_uuid() {
         let err = parse_path("aula/notauuid/notauuid/notauuid").unwrap_err();
         assert!(matches!(err, PathParseError::InvalidUuid(_, _)));
+    }
+
+    #[test]
+    fn jwt_signer_mints_and_verifies_round_trip() {
+        let signer = JwtSigner::new_ephemeral();
+        let claims = ViewerClaims {
+            iss: "aulalite".into(),
+            sub: "user-uuid".into(),
+            tnt: "tenant-uuid".into(),
+            mediamtx_permissions: vec![
+                MediaMtxPermission { action: "read".into(), path: "aula/x/y/z".into() },
+            ],
+            exp: 0,
+        };
+        let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));
+        let decoded = signer.verify_viewer_jwt(&token).unwrap();
+        assert_eq!(decoded.iss, "aulalite");
+        assert_eq!(decoded.mediamtx_permissions.len(), 1);
+        assert!(decoded.exp > 0);
+    }
+
+    #[test]
+    fn jwt_signer_rejects_tampered_token() {
+        let signer = JwtSigner::new_ephemeral();
+        let claims = ViewerClaims {
+            iss: "aulalite".into(),
+            sub: "u".into(),
+            tnt: "t".into(),
+            mediamtx_permissions: vec![],
+            exp: 0,
+        };
+        let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));
+        let mut bad = token.clone();
+        let last = bad.pop().unwrap();
+        let flipped = if last == 'A' { 'B' } else { 'A' };
+        bad.push(flipped);
+        assert!(signer.verify_viewer_jwt(&bad).is_err());
+    }
+
+    #[test]
+    fn jwt_signer_jwks_round_trip() {
+        let signer = JwtSigner::new_ephemeral();
+        let jwks = signer.public_jwks();
+        assert!(jwks.contains("\"kty\":\"RSA\""), "got: {jwks}");
+        assert!(jwks.contains("\"n\":"), "got: {jwks}");
     }
 }
