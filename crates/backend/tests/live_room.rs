@@ -613,3 +613,90 @@ async fn mediamtx_auth_read_rejects_jwt_for_different_path() {
     }))).await;
     assert_eq!(s, 403);
 }
+
+#[tokio::test]
+async fn mediamtx_auth_read_accepts_wildcard_jwt_for_student_path() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let signer = backend::services::mediamtx::JwtSigner::new_ephemeral();
+    let claims = backend::services::mediamtx::ViewerClaims {
+        iss: "aulalite".into(),
+        sub: uuid::Uuid::new_v4().to_string(),
+        tnt: tenant.to_string(),
+        mediamtx_permissions: vec![backend::services::mediamtx::MediaMtxPermission {
+            action: "read".into(),
+            path: format!("aula/{}/{}/{}/student/*", tenant.simple(), course.simple(), session.simple()),
+        }],
+        exp: 0,
+    };
+    let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer_arc = Arc::new(signer);
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer_arc,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let student_path = format!(
+        "aula/{}/{}/{}/student/abcdef0123456789abcdef0123456789",
+        tenant.simple(), course.simple(), session.simple()
+    );
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "read",
+        "path": student_path,
+        "password": token,
+    }))).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn mediamtx_auth_publish_accepts_student_nonce_for_per_student_path() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (student, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+
+    let plaintext = "student-publish-nonce-xyz";
+    let hash = backend::db::live_sessions::hash_nonce(plaintext);
+    let mut tx = pool.begin().await.unwrap();
+    backend::db::live_room::set_student_publish_nonce(
+        &mut tx, session, student, &hash,
+        chrono::Utc::now() + chrono::Duration::hours(1),
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let student_path = format!(
+        "aula/{}/{}/{}/student/{}",
+        tenant.simple(), course.simple(), session.simple(), student.simple()
+    );
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "publish",
+        "path": student_path,
+        "password": plaintext,
+    }))).await;
+    assert_eq!(s, 200);
+    // Second attempt with same nonce should be rejected (single-use).
+    let (s2, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "publish",
+        "path": student_path,
+        "password": plaintext,
+    }))).await;
+    assert_eq!(s2, 403);
+}

@@ -889,28 +889,62 @@ pub struct MediaMtxAuthRequest {
     pub query: Option<String>,
 }
 
+/// Extract the session UUID from an aula path. Accepts both the standard
+/// 4-segment form `aula/<t>/<c>/<s>` and the extended student form
+/// `aula/<t>/<c>/<s>/student/<sid_simple>`, as well as the screen suffix.
+fn session_id_from_path(path: &str) -> Option<uuid::Uuid> {
+    // Use the strict parser for known shapes first.
+    if let Ok(p) = crate::services::mediamtx::parse_path(path) {
+        return Some(p.session_id);
+    }
+    // Fallback: extract segment index 3 (0-based after "aula").
+    let segs: Vec<&str> = path.split('/').collect();
+    if segs.len() >= 4 && segs[0] == "aula" {
+        return uuid::Uuid::parse_str(segs[3]).ok();
+    }
+    None
+}
+
 async fn mediamtx_auth_publish_inner(
     pool: &PgPool,
     signer: &JwtSigner,
     body: MediaMtxAuthRequest,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let parsed = crate::services::mediamtx::parse_path(&body.path)
-        .map_err(|_| ApiError::Forbidden)?;
-
     match body.action.as_str() {
         "publish" => {
+            let session_id = session_id_from_path(&body.path)
+                .ok_or(ApiError::Forbidden)?;
             let candidate = body.password.clone().unwrap_or_default();
             if candidate.is_empty() {
                 return Err(ApiError::PublishNonceInvalid);
             }
             let candidate_hash = db::live_sessions::hash_nonce(&candidate);
-            let row = db::live_sessions::consume_publish_nonce(pool, parsed.session_id, &candidate_hash)
+
+            // Try the teacher's main nonce first (Phase 1b-β behavior).
+            let row = db::live_sessions::consume_publish_nonce(pool, session_id, &candidate_hash)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
-            match row {
-                Some(_) => Ok(axum::http::StatusCode::OK),
-                None => Err(ApiError::PublishNonceInvalid),
+            if row.is_some() {
+                return Ok(axum::http::StatusCode::OK);
             }
+
+            // Fall through: maybe this is a student publishing via a
+            // hand-raise-promoted path. Path shape:
+            //   aula/<t>/<c>/<s>/student/<student_uuid_simple>
+            let last = body.path.rsplit('/').next().unwrap_or("");
+            let middle = body.path.rsplit('/').nth(1).unwrap_or("");
+            if middle == "student" && last.len() == 32 {
+                if let Ok(student_id) = uuid::Uuid::parse_str(last) {
+                    let consumed = db::live_room::consume_student_publish_nonce(
+                        pool, session_id, student_id, &candidate_hash,
+                    ).await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                    if consumed {
+                        return Ok(axum::http::StatusCode::OK);
+                    }
+                }
+            }
+            Err(ApiError::PublishNonceInvalid)
         }
         "read" => {
             // Try password first (Bearer token typically coalesced here),
@@ -930,8 +964,10 @@ async fn mediamtx_auth_publish_inner(
             let token = candidate_jwt.ok_or(ApiError::Forbidden)?;
             let claims = signer.verify_viewer_jwt(&token)
                 .map_err(|_| ApiError::Forbidden)?;
+            // Wildcard-aware match (Phase 1b-γ).
             let allowed = claims.mediamtx_permissions.iter().any(|p| {
-                p.action == "read" && p.path == body.path
+                p.action == "read"
+                    && crate::services::live_room::matches_wildcard_path(&p.path, &body.path)
             });
             if allowed {
                 Ok(axum::http::StatusCode::OK)
