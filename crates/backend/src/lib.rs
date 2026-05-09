@@ -27,6 +27,7 @@ pub struct AppState {
     pub jwt_signer: Arc<crate::services::mediamtx::JwtSigner>,
     pub mediamtx_public_webrtc_url: String,
     pub mediamtx_public_hls_url: String,
+    pub live_room: Arc<dyn crate::services::live_room::LiveRoomBroker>,
 }
 
 pub fn router(state: AppState) -> Router {

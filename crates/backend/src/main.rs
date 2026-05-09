@@ -69,6 +69,13 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    let redis_url = std::env::var("REDIS_URL")
+        .unwrap_or_else(|_| "redis://redis:6379".into());
+    let live_room: Arc<dyn backend::services::live_room::LiveRoomBroker> = Arc::new(
+        backend::services::live_room_redis::RedisLiveRoomBroker::connect(&redis_url).await
+            .map_err(|e| anyhow::anyhow!("live_room broker connect: {e}"))?,
+    );
+
     // Auto-end overdue live sessions every 60s.
     let pool_for_sweep = pool.clone();
     tokio::spawn(async move {
@@ -97,6 +104,7 @@ async fn main() -> anyhow::Result<()> {
         jwt_signer,
         mediamtx_public_webrtc_url,
         mediamtx_public_hls_url,
+        live_room,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
