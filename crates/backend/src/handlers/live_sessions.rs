@@ -450,3 +450,164 @@ async fn patch_occurrence_inner(
         diverged: row.diverged,
     }))
 }
+
+// ============================================================================
+// Phase 1b-beta: Live Room handlers
+// ============================================================================
+
+use crate::services::mediamtx::{JwtSigner, MediaMtxClient};
+use rand::RngCore;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+
+const PUBLISH_NONCE_TTL: StdDuration = StdDuration::from_secs(4 * 3600);
+const GO_LIVE_WINDOW_BEFORE: chrono::Duration = chrono::Duration::minutes(30);
+const GO_LIVE_WINDOW_AFTER: chrono::Duration = chrono::Duration::hours(4);
+
+#[derive(serde::Serialize)]
+pub struct GoLiveResponse {
+    pub session_id: Uuid,
+    pub main_publish_url: String,
+    pub screen_publish_url: String,
+    pub publish_password: String,
+    pub transport_mode: String,
+}
+
+fn mint_publish_nonce() -> String {
+    let mut buf = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut buf);
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf)
+}
+
+async fn require_admin_for_session_course(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    let allowed = db::courses::caller_can_admin_course(
+        pool, course_id, ctx.user_id, is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn go_live_inner(
+    pool: &PgPool,
+    mediamtx_client: &dyn MediaMtxClient,
+    public_webrtc_url: &str,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<GoLiveResponse>, ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
+    require_admin_for_session_course(pool, ctx, session.course_id).await?;
+
+    if !matches!(session.status.as_str(), "scheduled" | "live") {
+        return Err(ApiError::SessionStateInvalid(format!(
+            "session is {}; cannot go live", session.status
+        )));
+    }
+
+    let now = chrono::Utc::now();
+    let earliest = session.starts_at - GO_LIVE_WINDOW_BEFORE;
+    let latest = session.starts_at + GO_LIVE_WINDOW_AFTER;
+    if now < earliest || now > latest {
+        return Err(ApiError::SessionWindowClosed(format!(
+            "go-live allowed between {earliest} and {latest}; now is {now}"
+        )));
+    }
+
+    let main_path = crate::services::mediamtx::path_for_session(
+        tenant_id, session.course_id, session_id,
+    );
+    let screen_path = crate::services::mediamtx::screen_path_for_session(
+        tenant_id, session.course_id, session_id,
+    );
+    let nonce_plain = mint_publish_nonce();
+    let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
+    let nonce_expires_at = now + chrono::Duration::from_std(PUBLISH_NONCE_TTL).unwrap();
+
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let _row = db::live_sessions::go_live(
+        &mut tx, session_id, &main_path, Some(&screen_path),
+        &nonce_hash, nonce_expires_at,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::SessionStateInvalid("session no longer in valid state".into()))?;
+    db::audit::emit_audit_event(
+        &mut tx, tenant_id, ctx.user_id,
+        "live_session.go_live", "live_session", session_id, None,
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    if let Err(e) = mediamtx_client.publish_started(&main_path).await {
+        tracing::warn!(?e, %main_path, "publish_started best-effort failed");
+    }
+
+    Ok(Json(GoLiveResponse {
+        session_id,
+        main_publish_url: format!("{public_webrtc_url}/{main_path}/whip"),
+        screen_publish_url: format!("{public_webrtc_url}/{screen_path}/whip"),
+        publish_password: nonce_plain,
+        transport_mode: session.transport_mode,
+    }))
+}
+
+#[derive(Clone)]
+pub struct LiveRoomTestState {
+    pub pool: PgPool,
+    pub mediamtx: Arc<dyn MediaMtxClient>,
+    pub signer: Arc<JwtSigner>,
+    pub public_webrtc_url: String,
+    pub public_hls_url: String,
+}
+
+async fn go_live_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<GoLiveResponse>, ApiError> {
+    go_live_inner(&s.pool, s.mediamtx.as_ref(), &s.public_webrtc_url, &ctx, session_id).await
+}
+
+async fn go_live(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<GoLiveResponse>, ApiError> {
+    go_live_inner(&s.pool, s.mediamtx.as_ref(), &s.mediamtx_public_webrtc_url, &ctx, session_id).await
+}
+
+pub fn live_room_routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/sessions/:id/go-live", routing::post(go_live))
+}
+
+#[doc(hidden)]
+pub fn live_room_router_for_tests(
+    pool: PgPool,
+    mediamtx: Arc<dyn MediaMtxClient>,
+    signer: Arc<JwtSigner>,
+    public_webrtc_url: String,
+    public_hls_url: String,
+) -> Router {
+    Router::new()
+        .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
+        .with_state(LiveRoomTestState {
+            pool, mediamtx, signer, public_webrtc_url, public_hls_url,
+        })
+}

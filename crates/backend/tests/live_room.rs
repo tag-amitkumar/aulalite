@@ -1,0 +1,152 @@
+// crates/backend/tests/live_room.rs
+mod fixtures;
+
+use fixtures::*;
+use serde_json::json;
+use std::sync::Arc;
+
+async fn course_with_session(
+    pool: &sqlx::PgPool,
+    tenant: uuid::Uuid,
+    teacher: uuid::Uuid,
+    starts_at: chrono::DateTime<chrono::Utc>,
+) -> (uuid::Uuid, uuid::Uuid) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx).await.unwrap();
+    let course: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
+         VALUES ($1, $2, 'C', $3) RETURNING id",
+    ).bind(tenant).bind(format!("c-{}", uuid::Uuid::new_v4())).bind(teacher)
+        .fetch_one(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
+         VALUES ($1, $2, $3, 'teacher')",
+    ).bind(course).bind(teacher).bind(tenant).execute(&mut *tx).await.unwrap();
+    // live_sessions.series_id is NOT NULL — create a minimal series first
+    let series: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO live_session_series
+            (tenant_id, course_id, title, starts_at, duration_minutes,
+             frequency, end_kind, primary_teacher_id)
+         VALUES ($1, $2, 'S', $3, 60, 'none', 'open', $4)
+         RETURNING id",
+    ).bind(tenant).bind(course).bind(starts_at).bind(teacher)
+        .fetch_one(&mut *tx).await.unwrap();
+    let session: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO live_sessions (tenant_id, course_id, series_id, occurrence_index,
+                                    title, status, starts_at, duration_minutes,
+                                    primary_teacher_id, mode, recording_enabled,
+                                    transport_mode)
+         VALUES ($1, $2, $3, 0, 'L', 'scheduled', $4, 60, $5, 'lecture', false, 'webrtc')
+         RETURNING id",
+    ).bind(tenant).bind(course).bind(series).bind(starts_at).bind(teacher)
+        .fetch_one(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    (course, session)
+}
+
+#[tokio::test]
+async fn go_live_happy_path() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let now = chrono::Utc::now();
+    let (_course, session) = course_with_session(&pool, tenant, teacher, now).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            mediamtx.clone(),
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/sessions/{session}/go-live"),
+        Some(json!({})),
+    ).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["main_publish_url"].as_str().unwrap().contains("/whip"));
+    assert!(body["publish_password"].as_str().unwrap().len() >= 32);
+    assert_eq!(body["transport_mode"], "webrtc");
+
+    let row: (String,) = sqlx::query_as(
+        "SELECT status FROM live_sessions WHERE id = $1"
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "live");
+}
+
+#[tokio::test]
+async fn go_live_outside_window_returns_400() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let starts = chrono::Utc::now() + chrono::Duration::hours(5);
+    let (_course, session) = course_with_session(&pool, tenant, teacher, starts).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, _) = fire(
+        &app, "POST", &format!("/v1/sessions/{session}/go-live"), Some(json!({}))
+    ).await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn go_live_by_non_teacher_returns_403() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb_s, em_s) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: student, firebase_uid: fb_s, email: em_s,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+
+    let (status, _) = fire(
+        &app, "POST", &format!("/v1/sessions/{session}/go-live"), Some(json!({}))
+    ).await;
+    assert_eq!(status, 403);
+}
