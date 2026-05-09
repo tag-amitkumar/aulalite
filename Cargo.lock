@@ -6276,6 +6276,7 @@ dependencies = [
  "dioxus-ssr",
  "features-auth",
  "features-courses",
+ "serde",
 ]
 
 [[package]]
