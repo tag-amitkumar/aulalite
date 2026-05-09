@@ -334,3 +334,33 @@ pub async fn load_for_join(
     .fetch_optional(pool)
     .await
 }
+
+/// Atomically validates and consumes a publish nonce. Returns `Some(row)`
+/// if the candidate matches the stored hash AND has not expired AND the
+/// session is in a publishable state. The nonce is NULL'd in the same
+/// statement, so a second call with the same candidate fails.
+pub async fn consume_publish_nonce(
+    pool: &PgPool,
+    session_id: Uuid,
+    candidate_hash: &str,
+) -> sqlx::Result<Option<LiveSessionRow>> {
+    sqlx::query_as::<_, LiveSessionRow>(
+        "UPDATE live_sessions
+            SET publish_nonce = NULL
+          WHERE id = $1
+            AND publish_nonce = $2
+            AND publish_nonce_expires_at IS NOT NULL
+            AND publish_nonce_expires_at > now()
+            AND status IN ('scheduled', 'live')
+        RETURNING id, tenant_id, course_id, series_id, occurrence_index, title,
+                  status, starts_at, duration_minutes, actual_started_at,
+                  actual_ended_at, primary_teacher_id, mode, recording_enabled,
+                  main_path, hls_fallback_enabled, diverged,
+                  screen_path, transport_mode,
+                  publish_nonce, publish_nonce_expires_at",
+    )
+    .bind(session_id)
+    .bind(candidate_hash)
+    .fetch_optional(pool)
+    .await
+}
