@@ -587,6 +587,7 @@ pub struct LiveRoomTestState {
     pub public_webrtc_url: String,
     pub public_hls_url: String,
     pub broker: Arc<dyn crate::services::live_room::LiveRoomBroker>,
+    pub s3_client: Arc<dyn crate::storage::S3Client>,
 }
 
 async fn go_live_t(
@@ -856,6 +857,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/messages", routing::get(messages))
         .route("/v1/sessions/:id/socket", routing::get(socket))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
+        .route("/v1/sessions/:id/recording", routing::get(recording))
 }
 
 #[doc(hidden)]
@@ -868,6 +870,8 @@ pub fn live_room_router_for_tests(
 ) -> Router {
     let broker: Arc<dyn crate::services::live_room::LiveRoomBroker> =
         Arc::new(crate::services::live_room::MockLiveRoomBroker::new());
+    let s3_client: Arc<dyn crate::storage::S3Client> =
+        Arc::new(crate::storage::mock::MockS3Client::new());
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
@@ -876,8 +880,9 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/:id/messages", routing::get(messages_t))
         .route("/v1/sessions/:id/socket", routing::get(socket_t))
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
+        .route("/v1/sessions/:id/recording", routing::get(recording_t))
         .with_state(LiveRoomTestState {
-            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker,
+            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
         })
 }
 
@@ -890,6 +895,8 @@ pub fn live_room_router_for_tests_with_broker(
     public_hls_url: String,
     broker: Arc<dyn crate::services::live_room::LiveRoomBroker>,
 ) -> Router {
+    let s3_client: Arc<dyn crate::storage::S3Client> =
+        Arc::new(crate::storage::mock::MockS3Client::new());
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
@@ -898,8 +905,9 @@ pub fn live_room_router_for_tests_with_broker(
         .route("/v1/sessions/:id/messages", routing::get(messages_t))
         .route("/v1/sessions/:id/socket", routing::get(socket_t))
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
+        .route("/v1/sessions/:id/recording", routing::get(recording_t))
         .with_state(LiveRoomTestState {
-            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker,
+            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
         })
 }
 
@@ -1494,4 +1502,92 @@ async fn socket_t(
             Ok(e.into_response())
         }
     }
+}
+
+// ============================================================================
+// Phase 1b-delta: Recording handlers
+// ============================================================================
+
+const RECORDING_PLAYBACK_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+#[derive(serde::Serialize)]
+pub struct RecordingDto {
+    pub session_id: Uuid,
+    pub processing_status: String,
+    pub processing_error: Option<String>,
+    pub duration_seconds: Option<i32>,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub playback_url: Option<String>,
+    pub course_title: String,
+    pub instructor_user_id: Option<Uuid>,
+}
+
+async fn recording_inner(
+    pool: &PgPool,
+    storage: &dyn crate::storage::S3Client,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<RecordingDto>, ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id.ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    let allowed = db::courses::caller_can_read_course(
+        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed { return Err(ApiError::Forbidden); }
+
+    let row = db::recordings::fetch_by_session(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    let playback_url = if row.processing_status == "available" {
+        if let Some(file_asset_id) = row.file_asset_id {
+            let asset = db::file_assets::fetch(pool, file_asset_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .ok_or_else(|| ApiError::Internal("recording file_asset missing".into()))?;
+            let url = storage.presigned_get_url(&asset.object_key, RECORDING_PLAYBACK_TTL)
+                .await
+                .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
+            Some(url)
+        } else { None }
+    } else { None };
+
+    let duration = if row.processing_status == "available" {
+        Some(row.duration_seconds)
+    } else { None };
+    let started = if row.processing_status == "available" {
+        Some(row.started_at)
+    } else { None };
+
+    Ok(Json(RecordingDto {
+        session_id,
+        processing_status: row.processing_status,
+        processing_error: row.processing_error,
+        duration_seconds: duration,
+        started_at: started,
+        playback_url,
+        course_title: session.course_title,
+        instructor_user_id: session.primary_teacher_id,
+    }))
+}
+
+async fn recording(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<RecordingDto>, ApiError> {
+    recording_inner(&s.pool, s.storage.as_ref(), &ctx, session_id).await
+}
+
+async fn recording_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<RecordingDto>, ApiError> {
+    recording_inner(&s.pool, s.s3_client.as_ref(), &ctx, session_id).await
 }
