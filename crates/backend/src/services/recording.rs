@@ -59,6 +59,81 @@ pub fn video_offset_seconds(
     if secs < 0.0 { 0.0 } else { secs }
 }
 
+use async_trait::async_trait;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+#[async_trait]
+pub trait RecorderTool: Send + Sync {
+    /// Concatenate fmp4 segments via ffmpeg `-c copy` (no re-encode).
+    /// Writes the produced MP4 to `output`.
+    async fn remux_to_mp4(
+        &self,
+        segments: &[PathBuf],
+        output: &Path,
+    ) -> Result<(), RecorderError>;
+
+    /// Probe duration in seconds via ffprobe.
+    async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecorderCall {
+    Remux { segments: Vec<PathBuf>, output: PathBuf },
+    ProbeDuration { path: PathBuf },
+}
+
+#[derive(Clone, Default)]
+pub struct MockRecorderTool {
+    pub calls: Arc<Mutex<Vec<RecorderCall>>>,
+    pub duration_seconds: Arc<Mutex<i32>>,
+}
+
+impl MockRecorderTool {
+    pub fn new() -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            duration_seconds: Arc::new(Mutex::new(60)),
+        }
+    }
+
+    pub fn set_duration_seconds(&self, s: i32) {
+        *self.duration_seconds.lock().unwrap() = s;
+    }
+
+    pub fn calls(&self) -> Vec<RecorderCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn record(&self, call: RecorderCall) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+#[async_trait]
+impl RecorderTool for MockRecorderTool {
+    async fn remux_to_mp4(
+        &self,
+        segments: &[PathBuf],
+        output: &Path,
+    ) -> Result<(), RecorderError> {
+        self.record(RecorderCall::Remux {
+            segments: segments.to_vec(),
+            output: output.to_path_buf(),
+        });
+        std::fs::write(output, b"\x00\x00\x00\x18ftypmp42")
+            .map_err(|e| RecorderError::Io(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError> {
+        self.record(RecorderCall::ProbeDuration {
+            path: path.to_path_buf(),
+        });
+        Ok(*self.duration_seconds.lock().unwrap())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +201,41 @@ mod tests {
         let started = chrono::Utc.with_ymd_and_hms(2026, 5, 9, 12, 0, 0).unwrap();
         let msg = started + chrono::Duration::milliseconds(500);
         assert!((video_offset_seconds(msg, started) - 0.5).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn mock_recorder_remux_writes_stub_file() {
+        let recorder = MockRecorderTool::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out.mp4");
+        recorder.remux_to_mp4(&[PathBuf::from("seg1.mp4")], &out).await.unwrap();
+        assert!(out.exists());
+        let contents = std::fs::read(&out).unwrap();
+        assert!(!contents.is_empty(), "stub MP4 must be non-empty");
+    }
+
+    #[tokio::test]
+    async fn mock_recorder_probe_returns_configured_duration() {
+        let recorder = MockRecorderTool::new();
+        recorder.set_duration_seconds(120);
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out.mp4");
+        recorder.remux_to_mp4(&[PathBuf::from("seg1.mp4")], &out).await.unwrap();
+        let dur = recorder.probe_duration_seconds(&out).await.unwrap();
+        assert_eq!(dur, 120);
+    }
+
+    #[tokio::test]
+    async fn mock_recorder_records_calls() {
+        let recorder = MockRecorderTool::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out.mp4");
+        let segs = vec![PathBuf::from("a.mp4"), PathBuf::from("b.mp4")];
+        recorder.remux_to_mp4(&segs, &out).await.unwrap();
+        let _ = recorder.probe_duration_seconds(&out).await.unwrap();
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(calls[0], RecorderCall::Remux { .. }));
+        assert!(matches!(calls[1], RecorderCall::ProbeDuration { .. }));
     }
 }

@@ -49,3 +49,4 @@ http-body-util = "0.1"
 tower = { workspace = true }
 tokio-tungstenite = "0.24"
 futures-util = "0.3"
+tempfile = "3"
