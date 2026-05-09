@@ -272,3 +272,23 @@ pub async fn end_class(
     .fetch_optional(&mut **tx)
     .await
 }
+
+/// Ends all `live` sessions whose `actual_started_at + duration_minutes + 30min`
+/// is in the past. Returns `(id, tenant_id)` tuples for ended sessions, so
+/// callers can emit audit events.
+pub async fn sweep_auto_end(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE live_sessions
+            SET status = 'ended',
+                actual_ended_at = now(),
+                publish_nonce = NULL,
+                publish_nonce_expires_at = NULL
+          WHERE status = 'live'
+            AND actual_started_at IS NOT NULL
+            AND actual_started_at + (duration_minutes + 30) * interval '1 minute' < now()
+        RETURNING id, tenant_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
