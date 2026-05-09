@@ -213,6 +213,8 @@ struct JoinResp {
     instructor_user_id: Option<String>,
     course_title: String,
     scheduled_starts_at: String,
+    #[serde(default)]
+    has_recording: bool,
 }
 
 #[component]
@@ -256,6 +258,8 @@ fn LiveSessionPage(props: LiveSessionPageProps) -> Element {
                     viewer_jwt: payload.viewer_jwt.clone(),
                     main_url: payload.main_url.clone(),
                     screen_url: payload.screen_url.clone(),
+                    has_recording: payload.has_recording,
+                    is_teacher: false,
                 }
             }
         }

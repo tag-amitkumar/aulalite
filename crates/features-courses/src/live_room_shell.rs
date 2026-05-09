@@ -51,6 +51,10 @@ pub struct LiveRoomShellProps {
     pub viewer_jwt: Option<String>,
     pub main_url: Option<String>,
     pub screen_url: Option<String>,
+    #[props(default)]
+    pub has_recording: bool,
+    #[props(default)]
+    pub is_teacher: bool,
 }
 
 pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
@@ -84,9 +88,24 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                 }
             }
         },
-        Branch::Ended => rsx! {
-            div { class: "live-room-shell",
-                div { class: "live-room-ended", "Class has ended." }
+        Branch::Ended => {
+            if props.has_recording {
+                rsx! {
+                    div { class: "live-room-shell",
+                        crate::live_room_replay::LiveRoomReplay {
+                            session_id: props.session_id.clone(),
+                            course_title: props.course_title.clone(),
+                            instructor_name: props.instructor_name.clone(),
+                            is_teacher: props.is_teacher,
+                        }
+                    }
+                }
+            } else {
+                rsx! {
+                    div { class: "live-room-shell",
+                        div { class: "live-room-ended", "Class has ended." }
+                    }
+                }
             }
         },
         Branch::Cancelled => rsx! {
