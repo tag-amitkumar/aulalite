@@ -44,6 +44,7 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rustls", "r
 aws-credential-types = "1"
 serde_with = "3"
 base64 = "0.22"
+fred = { version = "10", default-features = false, features = ["subscriber-client", "i-pubsub", "i-keys", "i-hashes", "i-lists", "i-sorted-sets", "enable-rustls-ring"] }
 rand = "0.8"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10"
