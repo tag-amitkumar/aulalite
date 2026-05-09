@@ -948,3 +948,73 @@ async fn socket_hand_raise_appends_to_queue_and_broadcasts() {
     }
     assert!(got);
 }
+
+#[tokio::test]
+async fn socket_accept_hand_promotes_with_publish_credentials() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb_t, em_t) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb_s, em_s) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query("INSERT INTO course_memberships (course_id, user_id, tenant_id, role) VALUES ($1,$2,$3,'student')")
+        .bind(course).bind(student).bind(tenant).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+
+    // SHARED broker so teacher and student see each other's events.
+    let shared_broker: Arc<dyn backend::services::live_room::LiveRoomBroker> =
+        Arc::new(backend::services::live_room::MockLiveRoomBroker::new());
+
+    let teacher_router = backend::handlers::live_sessions::live_room_router_for_tests_with_broker(
+        pool.clone(), mediamtx.clone(), signer.clone(),
+        "http://localhost:8889".into(), "http://localhost:8888".into(),
+        shared_broker.clone(),
+    );
+    let student_router = backend::handlers::live_sessions::live_room_router_for_tests_with_broker(
+        pool.clone(), mediamtx, signer,
+        "http://localhost:8889".into(), "http://localhost:8888".into(),
+        shared_broker,
+    );
+
+    let teacher_addr = bind_test_server(teacher_router, StubAuth {
+        pool: pool.clone(), user_id: teacher, firebase_uid: fb_t, email: em_t,
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    }).await;
+    let student_addr = bind_test_server(student_router, StubAuth {
+        pool: pool.clone(), user_id: student, firebase_uid: fb_s, email: em_s,
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    }).await;
+
+    let (mut t_ws, _) = tokio_tungstenite::connect_async(format!("ws://{teacher_addr}/v1/sessions/{session}/socket")).await.unwrap();
+    let (mut s_ws, _) = tokio_tungstenite::connect_async(format!("ws://{student_addr}/v1/sessions/{session}/socket")).await.unwrap();
+
+    // Give both sockets a moment to subscribe.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    // Teacher sends accept_hand for the student.
+    let payload = serde_json::json!({"type": "accept_hand", "user_id": student}).to_string();
+    t_ws.send(tokio_tungstenite::tungstenite::Message::Text(payload)).await.unwrap();
+
+    // Student receives Promoted (direct).
+    let mut got = false;
+    for _ in 0..15 {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), s_ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "promoted" {
+                    assert!(v["publish_url"].as_str().unwrap().contains("/student/"));
+                    assert!(v["publish_password"].as_str().unwrap().len() >= 24);
+                    got = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert!(got, "student should receive Promoted event");
+}

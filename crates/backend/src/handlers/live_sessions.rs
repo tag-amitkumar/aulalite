@@ -1294,10 +1294,10 @@ async fn handle_client_envelope(
     user_id: Uuid,
     tenant_id: Uuid,
     session_id: Uuid,
-    _course_id: Uuid,
+    course_id: Uuid,
     is_teacher: bool,
     display_name: &str,
-    _public_webrtc_url: &str,
+    public_webrtc_url: &str,
     chat_bucket: &mut crate::services::live_room::TokenBucket,
     hand_bucket: &mut crate::services::live_room::TokenBucket,
     env: ClientEnvelope,
@@ -1361,11 +1361,41 @@ async fn handle_client_envelope(
                 user_id, raised: raise, queue_position: pos,
             }).await;
         }
-        // Other variants (Kick, AcceptHand, DemoteHand)
-        // land in Tasks 14-15. For now, ignore them silently.
-        _ => {
-            let _ = (is_teacher, _course_id); // suppress unused warnings
+        ClientEnvelope::AcceptHand { user_id: target_user_id } => {
+            if !is_teacher { return; }
+            let mut buf = [0u8; 24];
+            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut buf);
+            use base64::Engine;
+            let nonce_plain = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
+            let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
+            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
+            if db::live_room::set_student_publish_nonce(
+                &mut tx, session_id, target_user_id, &nonce_hash,
+                chrono::Utc::now() + chrono::Duration::hours(4),
+            ).await.is_err() { return; }
+            if tx.commit().await.is_err() { return; }
+            let _ = broker.hand_lower(session_id, target_user_id).await;
+            let path = format!("aula/{}/{}/{}/student/{}",
+                tenant_id.simple(), course_id.simple(), session_id.simple(), target_user_id.simple());
+            let publish_url = format!("{}/{}/whip", public_webrtc_url, path);
+            let _ = broker.publish(session_id, BrokerEvent::Promoted {
+                user_id: target_user_id,
+                publish_url,
+                publish_password: nonce_plain,
+            }).await;
+            let _ = broker.publish(session_id, BrokerEvent::HandRaiseChanged {
+                user_id: target_user_id, raised: false, queue_position: None,
+            }).await;
         }
+        ClientEnvelope::DemoteHand { user_id: target_user_id } => {
+            if !is_teacher { return; }
+            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
+            let _ = db::live_room::clear_student_publish_nonce(&mut tx, session_id, target_user_id).await;
+            let _ = tx.commit().await;
+            let _ = broker.publish(session_id, BrokerEvent::Demoted { user_id: target_user_id }).await;
+        }
+        // Other variants (Kick) land in Task 15. Ignore silently.
+        _ => {}
     }
 }
 
