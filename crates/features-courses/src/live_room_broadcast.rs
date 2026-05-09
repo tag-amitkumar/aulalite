@@ -1,15 +1,18 @@
 // crates/features-courses/src/live_room_broadcast.rs
 //! Teacher publish UI. Web-only (wasm32). Native build renders a fallback.
+//! Task 25: Adds chat / presence / hand-raise sidebars (is_teacher = true).
+//! WebSocket wiring uses no-op closures for 1b-γ minimum.
 
 use design_system::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use crate::live_room_shell::SessionStatus;
+use crate::live_room_chat::{ChatMessage, LiveRoomChat};
+use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
+use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
 
-#[derive(Props, Clone, PartialEq)]
-pub struct LiveRoomBroadcastProps {
-    pub session_id: String,
-    pub status: SessionStatus,
-}
+// ---------------------------------------------------------------------------
+// Broadcast publish state (unchanged)
+// ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq)]
 enum PublishState {
@@ -19,6 +22,32 @@ enum PublishState {
     Error(String),
 }
 
+// ---------------------------------------------------------------------------
+// Sidebar state for the teacher view
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default, PartialEq)]
+struct BroadcastSidebarState {
+    messages: Vec<ChatMessage>,
+    presence_count: u32,
+    participants: Option<Vec<PresenceParticipant>>,
+    queue: Vec<HandRaiseEntry>,
+}
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
+
+#[derive(Props, Clone, PartialEq)]
+pub struct LiveRoomBroadcastProps {
+    pub session_id: String,
+    pub status: SessionStatus,
+}
+
+// ---------------------------------------------------------------------------
+// Root component
+// ---------------------------------------------------------------------------
+
 pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     let mut state = use_signal(|| {
         if props.status == SessionStatus::Live {
@@ -27,6 +56,22 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             PublishState::Idle
         }
     });
+
+    // TODO 1b-γ exit-checklist: persistent WebSocket connection + state hydration.
+    // Sidebar state starts empty; real hydration requires a persistent socket per
+    // session. The one-shot send pattern was considered but omitted to keep the
+    // build clean — the persistent-socket refactor is the exit-checklist follow-up.
+    let sidebar_state = use_signal(BroadcastSidebarState::default);
+
+    // No-op sidebar action closures — teacher view, so is_teacher = true throughout.
+    // These will be replaced by real WebSocket sends in the exit-checklist polish.
+    let send_no_op = EventHandler::new(|_body: String| {});
+    let delete_no_op = EventHandler::new(|_id: String| {});
+    // Hand-raise: teachers don't raise their own hand; on_raise is unreachable
+    // from the teacher branch of LiveRoomHandRaise but the prop is required.
+    let raise_no_op = EventHandler::new(|_raise: bool| {});
+    let accept_no_op = EventHandler::new(|_uid: String| {});
+    let demote_no_op = EventHandler::new(|_uid: String| {});
 
     let session_id = props.session_id.clone();
     let on_go_live = {
@@ -75,43 +120,74 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     rsx! {
         div { class: "live-room-broadcast",
             h2 { "Broadcast" }
-            match current {
-                PublishState::Idle => rsx! {
-                    p { "Click 'Go Live' to start streaming." }
-                    Button {
-                        label: "Go Live".to_string(),
-                        variant: ButtonVariant::Primary,
-                        on_click: on_go_live,
-                    }
-                },
-                PublishState::GoingLive => rsx! {
-                    p { "Going live… requesting camera + mic permissions." }
-                },
-                PublishState::Live { main_active, screen_active } => rsx! {
-                    div { class: "broadcast-status",
-                        span { class: "live-pill", "● LIVE" }
-                        if main_active { span { class: "track-active", "camera+mic" } }
-                        if screen_active { span { class: "track-active", "screen" } }
-                    }
-                    p { "(Camera preview + screen-share toggle UI lands incrementally — for 1b-β minimum we render the live indicator and end-class control.)" }
-                    Button {
-                        label: "End Class".to_string(),
-                        variant: ButtonVariant::Secondary,
-                        on_click: on_end,
-                    }
-                },
-                PublishState::Error(msg) => rsx! {
-                    div { class: "form-error", "{msg}" }
-                    Button {
-                        label: "Try again".to_string(),
-                        variant: ButtonVariant::Secondary,
-                        on_click: move |_| state.set(PublishState::Idle),
-                    }
-                },
+
+            // Publish controls
+            div { class: "live-room-broadcast-controls",
+                match current {
+                    PublishState::Idle => rsx! {
+                        p { "Click 'Go Live' to start streaming." }
+                        Button {
+                            label: "Go Live".to_string(),
+                            variant: ButtonVariant::Primary,
+                            on_click: on_go_live,
+                        }
+                    },
+                    PublishState::GoingLive => rsx! {
+                        p { "Going live… requesting camera + mic permissions." }
+                    },
+                    PublishState::Live { main_active, screen_active } => rsx! {
+                        div { class: "broadcast-status",
+                            span { class: "live-pill", "● LIVE" }
+                            if main_active { span { class: "track-active", "camera+mic" } }
+                            if screen_active { span { class: "track-active", "screen" } }
+                        }
+                        p { "(Camera preview + screen-share toggle UI lands incrementally — for 1b-β minimum we render the live indicator and end-class control.)" }
+                        Button {
+                            label: "End Class".to_string(),
+                            variant: ButtonVariant::Secondary,
+                            on_click: on_end,
+                        }
+                    },
+                    PublishState::Error(msg) => rsx! {
+                        div { class: "form-error", "{msg}" }
+                        Button {
+                            label: "Try again".to_string(),
+                            variant: ButtonVariant::Secondary,
+                            on_click: move |_| state.set(PublishState::Idle),
+                        }
+                    },
+                }
+            }
+
+            // Teacher sidebars — is_teacher = true
+            div { class: "live-room-sidebars",
+                LiveRoomChat {
+                    messages: sidebar_state.read().messages.clone(),
+                    is_teacher: true,
+                    on_send: send_no_op,
+                    on_delete: delete_no_op,
+                }
+                LiveRoomPresence {
+                    count: sidebar_state.read().presence_count,
+                    participants: sidebar_state.read().participants.clone(),
+                    is_teacher: true,
+                }
+                LiveRoomHandRaise {
+                    is_teacher: true,
+                    my_hand_raised: false,
+                    queue: sidebar_state.read().queue.clone(),
+                    on_raise: raise_no_op,
+                    on_accept: accept_no_op,
+                    on_demote: demote_no_op,
+                }
             }
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Async helpers (wasm-only, unchanged from Task 23 baseline)
+// ---------------------------------------------------------------------------
 
 #[cfg(target_arch = "wasm32")]
 async fn go_live_flow(session_id: &str) -> Result<(), String> {
