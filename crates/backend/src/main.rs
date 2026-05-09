@@ -76,6 +76,12 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("live_room broker connect: {e}"))?,
     );
 
+    let recorder: Arc<dyn backend::services::recording::RecorderTool> = Arc::new(
+        backend::services::recording::RealFfmpegRecorder::new(),
+    );
+    let recordings_dir = std::env::var("RECORDINGS_DIR")
+        .unwrap_or_else(|_| "/recordings".into());
+
     // Auto-end overdue live sessions every 60s.
     let pool_for_sweep = pool.clone();
     tokio::spawn(async move {
@@ -136,6 +142,8 @@ async fn main() -> anyhow::Result<()> {
         mediamtx_public_webrtc_url,
         mediamtx_public_hls_url,
         live_room,
+        recorder,
+        recordings_dir,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

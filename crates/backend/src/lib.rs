@@ -28,6 +28,8 @@ pub struct AppState {
     pub mediamtx_public_webrtc_url: String,
     pub mediamtx_public_hls_url: String,
     pub live_room: Arc<dyn crate::services::live_room::LiveRoomBroker>,
+    pub recorder: Arc<dyn crate::services::recording::RecorderTool>,
+    pub recordings_dir: String,
 }
 
 pub fn router(state: AppState) -> Router {
