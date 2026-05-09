@@ -3,8 +3,12 @@
 //! token-bucket rate limiter. Pure helpers in this file; trait + Mock in
 //! Task 4; Redis impl in Task 5.
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -111,6 +115,155 @@ impl TokenBucket {
     }
 }
 
+#[async_trait]
+pub trait LiveRoomBroker: Send + Sync {
+    async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError>;
+    async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError>;
+    async fn presence_join(&self, session_id: Uuid, entry: PresenceEntry) -> Result<(), BrokerError>;
+    async fn presence_heartbeat(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError>;
+    async fn presence_leave(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError>;
+    async fn presence_count(&self, session_id: Uuid) -> Result<u32, BrokerError>;
+    async fn presence_list(&self, session_id: Uuid) -> Result<Vec<PresenceEntry>, BrokerError>;
+    async fn presence_evict_stale(&self, session_id: Uuid, older_than_ms: i64) -> Result<u32, BrokerError>;
+    async fn hand_raise(&self, session_id: Uuid, user_id: Uuid) -> Result<u32, BrokerError>;
+    async fn hand_lower(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError>;
+    async fn hand_queue(&self, session_id: Uuid) -> Result<Vec<HandRaiseEntry>, BrokerError>;
+    async fn kick_set(&self, session_id: Uuid, user_id: Uuid, ttl: Duration) -> Result<(), BrokerError>;
+    async fn is_kicked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, BrokerError>;
+}
+
+pub struct BrokerSubscription {
+    pub rx: mpsc::Receiver<BrokerEvent>,
+}
+
+impl BrokerSubscription {
+    pub async fn recv(&mut self) -> Option<BrokerEvent> {
+        self.rx.recv().await
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct MockLiveRoomBroker {
+    inner: Arc<Mutex<MockBrokerInner>>,
+}
+
+#[derive(Default)]
+struct MockBrokerInner {
+    subs: HashMap<Uuid, Vec<mpsc::Sender<BrokerEvent>>>,
+    presence: HashMap<Uuid, HashMap<Uuid, PresenceEntry>>,
+    queue: HashMap<Uuid, VecDeque<HandRaiseEntry>>,
+    kicks: HashMap<Uuid, HashSet<Uuid>>,
+}
+
+impl MockLiveRoomBroker {
+    pub fn new() -> Self { Self::default() }
+}
+
+#[async_trait]
+impl LiveRoomBroker for MockLiveRoomBroker {
+    async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError> {
+        let senders = {
+            let g = self.inner.lock().unwrap();
+            g.subs.get(&session_id).cloned().unwrap_or_default()
+        };
+        for s in senders {
+            let _ = s.send(event.clone()).await;
+        }
+        Ok(())
+    }
+
+    async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError> {
+        let (tx, rx) = mpsc::channel(64);
+        self.inner.lock().unwrap().subs.entry(session_id).or_default().push(tx);
+        Ok(BrokerSubscription { rx })
+    }
+
+    async fn presence_join(&self, session_id: Uuid, entry: PresenceEntry) -> Result<(), BrokerError> {
+        self.inner.lock().unwrap()
+            .presence.entry(session_id).or_default()
+            .insert(entry.user_id, entry);
+        Ok(())
+    }
+
+    async fn presence_heartbeat(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(map) = g.presence.get_mut(&session_id) {
+            if let Some(entry) = map.get_mut(&user_id) {
+                entry.last_seen_ms = chrono::Utc::now().timestamp_millis();
+            }
+        }
+        Ok(())
+    }
+
+    async fn presence_leave(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
+        if let Some(map) = self.inner.lock().unwrap().presence.get_mut(&session_id) {
+            map.remove(&user_id);
+        }
+        Ok(())
+    }
+
+    async fn presence_count(&self, session_id: Uuid) -> Result<u32, BrokerError> {
+        Ok(self.inner.lock().unwrap()
+            .presence.get(&session_id).map(|m| m.len() as u32).unwrap_or(0))
+    }
+
+    async fn presence_list(&self, session_id: Uuid) -> Result<Vec<PresenceEntry>, BrokerError> {
+        Ok(self.inner.lock().unwrap()
+            .presence.get(&session_id)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    async fn presence_evict_stale(&self, session_id: Uuid, older_than_ms: i64) -> Result<u32, BrokerError> {
+        let mut count = 0u32;
+        if let Some(map) = self.inner.lock().unwrap().presence.get_mut(&session_id) {
+            let stale: Vec<Uuid> = map.iter()
+                .filter(|(_, e)| e.last_seen_ms < older_than_ms)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in stale {
+                map.remove(&k);
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    async fn hand_raise(&self, session_id: Uuid, user_id: Uuid) -> Result<u32, BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        let q = g.queue.entry(session_id).or_default();
+        if !q.iter().any(|e| e.user_id == user_id) {
+            q.push_back(HandRaiseEntry {
+                user_id,
+                display_name: String::new(),
+                raised_at_ms: chrono::Utc::now().timestamp_millis(),
+            });
+        }
+        Ok(q.len() as u32)
+    }
+
+    async fn hand_lower(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
+        if let Some(q) = self.inner.lock().unwrap().queue.get_mut(&session_id) {
+            q.retain(|e| e.user_id != user_id);
+        }
+        Ok(())
+    }
+
+    async fn hand_queue(&self, session_id: Uuid) -> Result<Vec<HandRaiseEntry>, BrokerError> {
+        Ok(self.inner.lock().unwrap()
+            .queue.get(&session_id).map(|q| q.iter().cloned().collect()).unwrap_or_default())
+    }
+
+    async fn kick_set(&self, session_id: Uuid, user_id: Uuid, _ttl: Duration) -> Result<(), BrokerError> {
+        self.inner.lock().unwrap().kicks.entry(session_id).or_default().insert(user_id);
+        Ok(())
+    }
+
+    async fn is_kicked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, BrokerError> {
+        Ok(self.inner.lock().unwrap().kicks.get(&session_id).is_some_and(|s| s.contains(&user_id)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +345,82 @@ mod tests {
         let s = serde_json::to_string(&evt).unwrap();
         let d: BrokerEvent = serde_json::from_str(&s).unwrap();
         assert!(matches!(d, BrokerEvent::SessionEnded));
+    }
+
+    #[tokio::test]
+    async fn mock_broker_publish_received_by_subscriber() {
+        let session_id = Uuid::new_v4();
+        let broker = MockLiveRoomBroker::new();
+        let mut sub = broker.subscribe(session_id).await.unwrap();
+        broker.publish(session_id, BrokerEvent::SessionEnded).await.unwrap();
+        let evt = sub.recv().await.unwrap();
+        assert!(matches!(evt, BrokerEvent::SessionEnded));
+    }
+
+    #[tokio::test]
+    async fn mock_broker_isolated_per_session() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let broker = MockLiveRoomBroker::new();
+        let mut sub = broker.subscribe(s1).await.unwrap();
+        broker.publish(s2, BrokerEvent::SessionEnded).await.unwrap();
+        let timeout = tokio::time::timeout(Duration::from_millis(100), sub.recv()).await;
+        assert!(timeout.is_err(), "subscriber on s1 must not receive s2's events");
+    }
+
+    #[tokio::test]
+    async fn mock_broker_presence_join_increments_count() {
+        let session_id = Uuid::new_v4();
+        let broker = MockLiveRoomBroker::new();
+        broker.presence_join(session_id, PresenceEntry {
+            user_id: Uuid::new_v4(),
+            display_name: "A".into(),
+            role: "student".into(),
+            last_seen_ms: 0,
+        }).await.unwrap();
+        assert_eq!(broker.presence_count(session_id).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn mock_broker_presence_evict_stale() {
+        let session_id = Uuid::new_v4();
+        let broker = MockLiveRoomBroker::new();
+        broker.presence_join(session_id, PresenceEntry {
+            user_id: Uuid::new_v4(),
+            display_name: "old".into(),
+            role: "student".into(),
+            last_seen_ms: 1_000,
+        }).await.unwrap();
+        broker.presence_join(session_id, PresenceEntry {
+            user_id: Uuid::new_v4(),
+            display_name: "fresh".into(),
+            role: "student".into(),
+            last_seen_ms: 9_999_999_999_999,
+        }).await.unwrap();
+        let evicted = broker.presence_evict_stale(session_id, 5_000_000_000).await.unwrap();
+        assert_eq!(evicted, 1);
+        assert_eq!(broker.presence_count(session_id).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn mock_broker_hand_raise_appends_and_returns_position() {
+        let session_id = Uuid::new_v4();
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        let broker = MockLiveRoomBroker::new();
+        let p1 = broker.hand_raise(session_id, u1).await.unwrap();
+        let p2 = broker.hand_raise(session_id, u2).await.unwrap();
+        assert_eq!(p1, 1);
+        assert_eq!(p2, 2);
+    }
+
+    #[tokio::test]
+    async fn mock_broker_kick_then_is_kicked() {
+        let session_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let broker = MockLiveRoomBroker::new();
+        assert!(!broker.is_kicked(session_id, user_id).await.unwrap());
+        broker.kick_set(session_id, user_id, Duration::from_secs(3600)).await.unwrap();
+        assert!(broker.is_kicked(session_id, user_id).await.unwrap());
     }
 }
