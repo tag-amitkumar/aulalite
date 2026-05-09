@@ -13,6 +13,12 @@ pub fn humanize_error(raw: &str) -> &'static str {
         "That lesson type isn't available yet. Use a rich-text or live-session lesson for now."
     } else if raw.contains("recurrence shape invalid") {
         "Pick a valid recurrence: weekly/biweekly need at least one weekday; daily and monthly don't accept weekdays."
+    } else if raw.contains("file asset not found") {
+        "That file is no longer available."
+    } else if raw.contains("upload validation failed") {
+        "Couldn't upload that file. Check the type and size."
+    } else if raw.contains("upload object missing") {
+        "The upload didn't finish. Please try again."
     } else if raw.contains("forbidden") {
         "You don't have permission to do that."
     } else if raw.contains("missing bearer token") {
@@ -38,6 +44,9 @@ mod tests {
             .contains("isn't available yet"));
         assert!(humanize_error("recurrence shape invalid: byweekday required")
             .contains("Pick a valid recurrence"));
+        assert!(humanize_error("file asset not found").contains("no longer available"));
+        assert!(humanize_error("upload validation failed: size 6000000 exceeds 5242880").contains("Check the type"));
+        assert!(humanize_error("upload object missing or size mismatch").contains("didn't finish"));
         assert!(humanize_error("forbidden").contains("permission"));
     }
 
