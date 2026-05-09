@@ -1103,3 +1103,49 @@ async fn chat_prune_older_than_removes_old_messages() {
     assert_eq!(remaining.0, 1);
 }
 
+#[tokio::test]
+async fn socket_chat_rate_limit_drops_excess() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let addr = bind_test_server(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    ).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(
+        format!("ws://{addr}/v1/sessions/{session}/socket")
+    ).await.unwrap();
+
+    // Send 5 chat messages back-to-back; expect at least one rate_limited reply.
+    for i in 0..5 {
+        let payload = serde_json::json!({"type": "chat", "body": format!("msg {i}")}).to_string();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(payload)).await.unwrap();
+    }
+
+    let mut rate_limited = false;
+    for _ in 0..15 {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                if t.contains("\"type\":\"rate_limited\"") {
+                    rate_limited = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert!(rate_limited, "expected at least one rate_limited reply");
+}
+
