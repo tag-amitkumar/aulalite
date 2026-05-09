@@ -346,3 +346,107 @@ async fn refresh_token_returns_new_jwt_for_live_session() {
     assert_eq!(s, 200, "{body}");
     assert!(body["viewer_jwt"].as_str().unwrap().contains('.'));
 }
+
+#[tokio::test]
+async fn mediamtx_auth_publish_accepts_valid_nonce() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let plaintext = "test-publish-nonce-abc";
+    let hash = backend::db::live_sessions::hash_nonce(plaintext);
+    let main_path = backend::services::mediamtx::path_for_session(tenant, course, session);
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status='live', actual_started_at=now(), main_path=$2,
+                publish_nonce=$3, publish_nonce_expires_at = now() + interval '1 hour'
+          WHERE id=$1",
+    ).bind(session).bind(&main_path).bind(&hash).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "publish",
+        "path": main_path,
+        "ip": "127.0.0.1",
+        "user": "teacher",
+        "password": plaintext,
+        "protocol": "webrtc",
+        "query": ""
+    }))).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn mediamtx_auth_publish_rejects_used_nonce() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let plaintext = "test-nonce-once";
+    let hash = backend::db::live_sessions::hash_nonce(plaintext);
+    let main_path = backend::services::mediamtx::path_for_session(tenant, course, session);
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status='live', actual_started_at=now(), main_path=$2,
+                publish_nonce=$3, publish_nonce_expires_at = now() + interval '1 hour'
+          WHERE id=$1",
+    ).bind(session).bind(&main_path).bind(&hash).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let body = json!({
+        "action": "publish", "path": main_path, "ip": "127.0.0.1",
+        "user": "teacher", "password": plaintext, "protocol": "webrtc", "query": ""
+    });
+    let (s1, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(body.clone())).await;
+    assert_eq!(s1, 200);
+    let (s2, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(body)).await;
+    assert_eq!(s2, 403);
+}
+
+#[tokio::test]
+async fn mediamtx_auth_publish_rejects_wrong_password() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let hash = backend::db::live_sessions::hash_nonce("the-real-nonce");
+    let main_path = backend::services::mediamtx::path_for_session(tenant, course, session);
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status='live', actual_started_at=now(), main_path=$2,
+                publish_nonce=$3, publish_nonce_expires_at = now() + interval '1 hour'
+          WHERE id=$1",
+    ).bind(session).bind(&main_path).bind(&hash).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "publish", "path": main_path, "ip": "127.0.0.1",
+        "user": "teacher", "password": "wrong", "protocol": "webrtc", "query": ""
+    }))).await;
+    assert_eq!(s, 403);
+}

@@ -52,7 +52,14 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
-    Router::new().merge(public).merge(authed)
+    let mediamtx_callbacks = Router::new()
+        .route(
+            "/v1/mediamtx/auth/publish",
+            axum::routing::post(handlers::live_sessions::mediamtx_auth_publish_pub),
+        )
+        .with_state(state.clone());
+
+    Router::new().merge(public).merge(authed).merge(mediamtx_callbacks)
 }
 
 pub fn router_for_tests() -> Router {

@@ -855,7 +855,60 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
         .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
+        .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url,
         })
+}
+
+// ============================================================================
+// Phase 1b-beta: MediaMTX auth-publish callback
+// ============================================================================
+
+#[derive(serde::Deserialize)]
+pub struct MediaMtxAuthRequest {
+    pub action: String,
+    pub path: String,
+    pub ip: Option<String>,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub protocol: Option<String>,
+    pub query: Option<String>,
+}
+
+async fn mediamtx_auth_publish_inner(
+    pool: &PgPool,
+    body: MediaMtxAuthRequest,
+) -> Result<axum::http::StatusCode, ApiError> {
+    if body.action != "publish" {
+        return Err(ApiError::Forbidden);
+    }
+    let parsed = crate::services::mediamtx::parse_path(&body.path)
+        .map_err(|_| ApiError::Forbidden)?;
+    let candidate = body.password.unwrap_or_default();
+    if candidate.is_empty() {
+        return Err(ApiError::PublishNonceInvalid);
+    }
+    let candidate_hash = db::live_sessions::hash_nonce(&candidate);
+    let row = db::live_sessions::consume_publish_nonce(pool, parsed.session_id, &candidate_hash)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    match row {
+        Some(_) => Ok(axum::http::StatusCode::OK),
+        None => Err(ApiError::PublishNonceInvalid),
+    }
+}
+
+pub async fn mediamtx_auth_publish_pub(
+    State(s): State<AppState>,
+    Json(body): Json<MediaMtxAuthRequest>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    mediamtx_auth_publish_inner(&s.pool, body).await
+}
+
+async fn mediamtx_auth_publish_t(
+    State(s): State<LiveRoomTestState>,
+    Json(body): Json<MediaMtxAuthRequest>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    mediamtx_auth_publish_inner(&s.pool, body).await
 }

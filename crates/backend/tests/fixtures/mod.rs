@@ -127,6 +127,12 @@ pub fn build_test_app(app_router: Router, stub: StubAuth) -> Router {
     app_router.layer(middleware::from_fn_with_state(stub, stub_middleware))
 }
 
+/// Build a test app WITHOUT the StubAuth middleware. Used for routes that
+/// are server-to-server (no Firebase ID token).
+pub fn build_test_app_no_auth(router: Router) -> Router {
+    router
+}
+
 /// Fire an HTTP request against the test app, return (status, json body).
 pub async fn fire(
     app: &Router,
