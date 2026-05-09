@@ -81,6 +81,8 @@ services:
     restart: unless-stopped
     # Local dev uses explicit ports because this workspace runs on Docker Desktop.
     # Production Dokploy should use network_mode: host for WebRTC UDP/TCP.
+    environment:
+      MEDIAMTX_AUTH_SHARED_HEADER: ${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
     ports:
       - "8888:8888"
       - "8889:8889/tcp"

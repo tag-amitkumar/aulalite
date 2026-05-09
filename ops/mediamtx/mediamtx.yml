@@ -1,18 +1,32 @@
-# Phase 0 minimal config; auth and recording are wired in Phase 1.
+# Phase 1b-beta: HTTP-only auth (Pattern B).
+#
+# MediaMTX supports only ONE authMethod at a time. The running version
+# (confirmed via /v3/config/global/get) uses a single `authMethod` string
+# with separate `authHTTPAddress`/`authJWTJWKS` fields that are only active
+# when their respective authMethod is selected.
+#
+# Pattern A (authMethod: jwt globally + HTTP for publish) cannot be expressed
+# in a single MediaMTX config — authHTTPAddress is only consulted when
+# authMethod: http is active.
+#
+# Choice: authMethod: http for everything. The backend's
+# /v1/mediamtx/auth/publish endpoint validates:
+#   - action=publish  → nonce/Basic-auth issued at session-start
+#   - action=read     → viewer JWT (RS256) via JwtSigner::verify_viewer_jwt
+# JWT-read enforcement in the backend is deferred to a follow-up task.
+#
+# X-MediaMTX-Auth-Shared is forwarded from the MEDIAMTX_AUTH_SHARED_HEADER
+# env var (set in docker-compose.yml) to prevent unauthenticated external
+# callers from spoofing auth callbacks.
+
 logLevel: info
 
-# Local-dev only: Docker Desktop host requests do not appear as container
-# localhost, so the default API/metrics localhost-only admin rule rejects them.
-authInternalUsers:
-  - user: any
-    pass:
-    ips: []
-    permissions:
-      - action: publish
-      - action: read
-      - action: playback
-      - action: api
-      - action: metrics
+authMethod: http
+authHTTPAddress: http://backend:8080/v1/mediamtx/auth/publish
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
 
 api: yes
 apiAddress: :9997
