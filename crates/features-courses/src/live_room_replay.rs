@@ -94,6 +94,34 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     let video_seconds = use_signal(|| 0.0_f64);
     let chat_window = use_signal(Vec::<ChatMessage>::new);
 
+    // 500ms polling effect: reads video.currentTime and drives video_seconds signal.
+    let mut video_seconds_for_poll = video_seconds;
+    use_effect(move || {
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    if let Some(win) = web_sys::window() {
+                        if let Some(doc) = win.document() {
+                            if let Some(el) = doc.get_element_by_id("live-room-replay-video") {
+                                use wasm_bindgen::JsCast;
+                                if let Ok(media) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                                    let t = media.current_time();
+                                    video_seconds_for_poll.set(t);
+                                }
+                            }
+                        }
+                    }
+                    gloo_timers::future::TimeoutFuture::new(500).await;
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = video_seconds_for_poll;
+        }
+    });
+
     let cx = use_context::<ApiContext>();
     let session_id_for_effect = session_id.clone();
     let cx_for_effect = cx.clone();
