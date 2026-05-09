@@ -74,13 +74,14 @@ pub async fn insert_series(
     end_until: Option<chrono::DateTime<chrono::Utc>>,
     primary_teacher_id: Uuid,
     recording_enabled: Option<bool>,
+    transport_mode: &str,
 ) -> sqlx::Result<Uuid> {
     sqlx::query_scalar(
         "INSERT INTO live_session_series
             (tenant_id, course_id, title, starts_at, duration_minutes,
              frequency, byweekday, end_kind, occurrence_count, end_until,
-             primary_teacher_id, recording_enabled)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
+             primary_teacher_id, recording_enabled, transport_mode)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id",
     )
     .bind(tenant_id)
     .bind(course_id)
@@ -94,6 +95,7 @@ pub async fn insert_series(
     .bind(end_until)
     .bind(primary_teacher_id)
     .bind(recording_enabled)
+    .bind(transport_mode)
     .fetch_one(&mut **tx)
     .await
 }
@@ -109,12 +111,14 @@ pub async fn insert_occurrence(
     duration_minutes: i32,
     primary_teacher_id: Uuid,
     recording_enabled: bool,
+    transport_mode: &str,
 ) -> sqlx::Result<Uuid> {
     sqlx::query_scalar(
         "INSERT INTO live_sessions
             (tenant_id, course_id, series_id, occurrence_index, title,
-             starts_at, duration_minutes, primary_teacher_id, recording_enabled)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+             starts_at, duration_minutes, primary_teacher_id, recording_enabled,
+             transport_mode)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
     )
     .bind(tenant_id)
     .bind(course_id)
@@ -125,6 +129,7 @@ pub async fn insert_occurrence(
     .bind(duration_minutes)
     .bind(primary_teacher_id)
     .bind(recording_enabled)
+    .bind(transport_mode)
     .fetch_one(&mut **tx)
     .await
 }

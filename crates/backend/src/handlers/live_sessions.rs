@@ -24,7 +24,11 @@ pub struct CreateSeries {
     pub end_until: Option<chrono::DateTime<chrono::Utc>>,
     pub primary_teacher_id: Option<Uuid>,
     pub recording_enabled: Option<bool>,
+    #[serde(default = "default_transport_mode")]
+    pub transport_mode: String,
 }
+
+fn default_transport_mode() -> String { "webrtc".to_string() }
 
 #[derive(Serialize)]
 pub struct SeriesDto {
@@ -244,6 +248,12 @@ async fn create_series_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !matches!(b.transport_mode.as_str(), "webrtc" | "hls") {
+        return Err(ApiError::BadRequest(format!(
+            "transport_mode must be 'webrtc' or 'hls', got '{}'", b.transport_mode
+        )));
+    }
+
     let series_id = db::live_sessions::insert_series(
         &mut tx,
         tenant_id,
@@ -258,6 +268,7 @@ async fn create_series_inner(
         b.end_until,
         teacher,
         b.recording_enabled,
+        &b.transport_mode,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -275,6 +286,7 @@ async fn create_series_inner(
             occ.duration_minutes as i32,
             teacher,
             recording_enabled_resolved,
+            &b.transport_mode,
         )
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
