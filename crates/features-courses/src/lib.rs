@@ -38,3 +38,4 @@ pub mod live_room_whep;
 pub mod live_room_whip;
 pub mod live_room_audio_publisher;
 pub mod live_room_chat;
+pub mod live_room_presence;
