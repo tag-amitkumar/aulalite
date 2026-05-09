@@ -1,0 +1,129 @@
+// crates/features-courses/src/live_room_shell.rs
+//! State-machine wrapper that picks Lobby / Broadcast / View based on
+//! (caller_role, session_status).
+
+use dioxus::prelude::*;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum CallerRole {
+    Teacher,
+    Student,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum SessionStatus {
+    Scheduled,
+    Live,
+    Ended,
+    Cancelled,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Branch {
+    Broadcast,
+    Lobby,
+    View,
+    Ended,
+    Cancelled,
+}
+
+pub fn route_for(role: &CallerRole, status: &SessionStatus) -> Branch {
+    match (role, status) {
+        (CallerRole::Teacher, SessionStatus::Scheduled) => Branch::Broadcast,
+        (CallerRole::Teacher, SessionStatus::Live)      => Branch::Broadcast,
+        (CallerRole::Student, SessionStatus::Scheduled) => Branch::Lobby,
+        (CallerRole::Student, SessionStatus::Live)      => Branch::View,
+        (_,                   SessionStatus::Ended)     => Branch::Ended,
+        (_,                   SessionStatus::Cancelled) => Branch::Cancelled,
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct LiveRoomShellProps {
+    pub session_id: String,
+    pub course_slug: String,
+    pub caller_role: CallerRole,
+    pub status: SessionStatus,
+    pub course_title: String,
+    pub instructor_name: Option<String>,
+    pub scheduled_starts_at_iso: String,
+    pub transport_mode: String,
+    pub viewer_jwt: Option<String>,
+    pub main_url: Option<String>,
+    pub screen_url: Option<String>,
+}
+
+pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
+    let branch = route_for(&props.caller_role, &props.status);
+    match branch {
+        Branch::Broadcast => rsx! {
+            div { class: "live-room-shell",
+                crate::live_room_broadcast::LiveRoomBroadcast {
+                    session_id: props.session_id.clone(),
+                    status: props.status.clone(),
+                }
+            }
+        },
+        Branch::Lobby => rsx! {
+            div { class: "live-room-shell",
+                crate::live_room_lobby::LiveRoomLobby {
+                    course_title: props.course_title.clone(),
+                    instructor_name: props.instructor_name.clone(),
+                    scheduled_starts_at_iso: props.scheduled_starts_at_iso.clone(),
+                }
+            }
+        },
+        Branch::View => rsx! {
+            div { class: "live-room-shell",
+                crate::live_room_view::LiveRoomView {
+                    transport_mode: props.transport_mode.clone(),
+                    viewer_jwt: props.viewer_jwt.clone(),
+                    main_url: props.main_url.clone(),
+                    screen_url: props.screen_url.clone(),
+                }
+            }
+        },
+        Branch::Ended => rsx! {
+            div { class: "live-room-shell",
+                div { class: "live-room-ended", "Class has ended." }
+            }
+        },
+        Branch::Cancelled => rsx! {
+            div { class: "live-room-shell",
+                div { class: "live-room-cancelled", "Class was cancelled." }
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teacher_scheduled_renders_broadcast() {
+        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Scheduled), Branch::Broadcast);
+    }
+    #[test]
+    fn teacher_live_renders_broadcast() {
+        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Live), Branch::Broadcast);
+    }
+    #[test]
+    fn student_scheduled_renders_lobby() {
+        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Scheduled), Branch::Lobby);
+    }
+    #[test]
+    fn student_live_renders_view() {
+        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Live), Branch::View);
+    }
+    #[test]
+    fn ended_for_any_role() {
+        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Ended), Branch::Ended);
+        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Ended), Branch::Ended);
+    }
+    #[test]
+    fn cancelled_for_any_role() {
+        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Cancelled), Branch::Cancelled);
+        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Cancelled), Branch::Cancelled);
+    }
+}
