@@ -48,6 +48,27 @@ async fn main() -> anyhow::Result<()> {
     storage.ensure_bucket(&bucket_name).await?;
     tracing::info!(%bucket_name, "minio bucket ready");
 
+    let mediamtx_http_url = std::env::var("MEDIAMTX_HTTP_URL")
+        .unwrap_or_else(|_| "http://mediamtx:9997".into());
+    let mediamtx_public_webrtc_url = std::env::var("MEDIAMTX_PUBLIC_WEBRTC_URL")
+        .unwrap_or_else(|_| "http://localhost:8889".into());
+    let mediamtx_public_hls_url = std::env::var("MEDIAMTX_PUBLIC_HLS_URL")
+        .unwrap_or_else(|_| "http://localhost:8888".into());
+    let mediamtx: Arc<dyn backend::services::mediamtx::MediaMtxClient> = Arc::new(
+        backend::services::mediamtx::HttpMediaMtxClient::new(mediamtx_http_url),
+    );
+    let jwt_signer = match std::env::var("JWT_RS256_PRIVATE_KEY_PEM") {
+        Ok(pem) if !pem.trim().is_empty() => {
+            Arc::new(backend::services::mediamtx::JwtSigner::from_pem(&pem)?)
+        }
+        _ => {
+            tracing::warn!(
+                "JWT_RS256_PRIVATE_KEY_PEM unset; generating ephemeral keypair (15-min TTL viewer JWTs survive only until next restart)"
+            );
+            Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral())
+        }
+    };
+
     let app = backend::router(AppState {
         pool,
         verifier,
@@ -55,6 +76,10 @@ async fn main() -> anyhow::Result<()> {
         app_origin,
         storage,
         bucket_name,
+        mediamtx,
+        jwt_signer,
+        mediamtx_public_webrtc_url,
+        mediamtx_public_hls_url,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

@@ -23,6 +23,10 @@ pub struct AppState {
     pub app_origin: String,
     pub storage: Arc<dyn crate::storage::S3Client>,
     pub bucket_name: String,
+    pub mediamtx: Arc<dyn crate::services::mediamtx::MediaMtxClient>,
+    pub jwt_signer: Arc<crate::services::mediamtx::JwtSigner>,
+    pub mediamtx_public_webrtc_url: String,
+    pub mediamtx_public_hls_url: String,
 }
 
 pub fn router(state: AppState) -> Router {
