@@ -205,10 +205,11 @@ const PHASE_1A_TENANT_TABLES: &[&str] = &[
     "file_assets",
 ];
 
-/// Phase 1b-γ tables that carry `tenant_id` and `FORCE ROW LEVEL SECURITY`.
+/// Phase 1b-γ/δ tables that carry `tenant_id` and `FORCE ROW LEVEL SECURITY`.
 const PHASE_1B_GAMMA_TABLES: &[&str] = &[
     "live_room_messages",
     "live_room_kicks",
+    "recordings",
 ];
 
 async fn create_rls_test_role_phase_1a(
@@ -692,5 +693,60 @@ async fn cross_tenant_live_room_kicks_masked() -> anyhow::Result<()> {
 
     let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
     assert_eq!(result?, 0, "tenant B must not see tenant A's kick records");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_tenant_recordings_masked() -> anyhow::Result<()> {
+    let pool = pool().await;
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let user_a = Uuid::new_v4();
+    let course_a = Uuid::new_v4();
+    let series_a = Uuid::new_v4();
+    let session_a = Uuid::new_v4();
+    let recording_a = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let result = async {
+        seed_membership(&mut *conn, tenant_a, "a").await?;
+        seed_membership(&mut *conn, tenant_b, "b").await?;
+        seed_user(&mut *conn, user_a).await?;
+        sqlx::query("INSERT INTO courses (id, tenant_id, slug, title, owner_user_id) VALUES ($1,$2,$3,'C',$4)")
+            .bind(course_a).bind(tenant_a).bind(format!("c-{}", Uuid::new_v4())).bind(user_a)
+            .execute(&mut *conn).await?;
+        sqlx::query(
+            "INSERT INTO live_session_series (id, tenant_id, course_id, title, starts_at,
+                                              duration_minutes, frequency, end_kind,
+                                              transport_mode, primary_teacher_id, recording_enabled)
+             VALUES ($1, $2, $3, 'S', now(), 60, 'none', 'open', 'webrtc', $4, true)"
+        ).bind(series_a).bind(tenant_a).bind(course_a).bind(user_a).execute(&mut *conn).await?;
+        sqlx::query(
+            "INSERT INTO live_sessions (id, tenant_id, course_id, series_id, occurrence_index, title,
+                                        status, starts_at, duration_minutes, primary_teacher_id, mode,
+                                        recording_enabled, transport_mode)
+             VALUES ($1, $2, $3, $4, 0, 'L', 'ended', now(), 60, $5, 'lecture', true, 'webrtc')"
+        ).bind(session_a).bind(tenant_a).bind(course_a).bind(series_a).bind(user_a).execute(&mut *conn).await?;
+        sqlx::query(
+            "INSERT INTO recordings (id, tenant_id, session_id, started_at, ended_at,
+                                     duration_seconds, processing_status)
+             VALUES ($1, $2, $3, now() - interval '1 hour', now(), 3600, 'available')"
+        ).bind(recording_a).bind(tenant_a).bind(session_a).execute(&mut *conn).await?;
+
+        let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn).await?;
+        set_local_tenant(&mut *conn, tenant_b).await?;
+
+        let visible: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM recordings WHERE id = $1"
+        ).bind(recording_a).fetch_one(&mut *conn).await?;
+        anyhow::Ok(visible.0)
+    }.await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+    assert_eq!(result?, 0, "tenant B must not see tenant A's recordings");
     Ok(())
 }
