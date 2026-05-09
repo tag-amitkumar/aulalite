@@ -1334,8 +1334,18 @@ async fn handle_client_envelope(
                 created_at: row.created_at,
             }).await;
         }
-        // Other variants (HandRaise, DeleteMessage, Kick, AcceptHand, DemoteHand)
-        // land in Tasks 12-15. For now, ignore them silently.
+        ClientEnvelope::DeleteMessage { message_id } => {
+            if !is_teacher { return; }
+            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
+            let row = match db::live_room::soft_delete(&mut tx, message_id, user_id).await {
+                Ok(Some(r)) => r,
+                _ => return,
+            };
+            if tx.commit().await.is_err() { return; }
+            let _ = broker.publish(session_id, BrokerEvent::ChatDeleted { id: row.id }).await;
+        }
+        // Other variants (HandRaise, Kick, AcceptHand, DemoteHand)
+        // land in Tasks 13-15. For now, ignore them silently.
         _ => {
             let _ = (is_teacher, _course_id, _hand_bucket); // suppress unused warnings
         }

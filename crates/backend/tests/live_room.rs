@@ -849,3 +849,56 @@ async fn socket_chat_message_persists_and_broadcasts() {
     ).bind(session).fetch_one(&pool).await.unwrap();
     assert_eq!(row.0, "hello world");
 }
+
+#[tokio::test]
+async fn socket_chat_delete_by_teacher_succeeds() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let msg_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO live_room_messages (tenant_id, session_id, sender_user_id, body)
+         VALUES ($1, $2, $3, 'gone soon') RETURNING id"
+    ).bind(tenant).bind(session).bind(teacher).fetch_one(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let addr = bind_test_server(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    ).await;
+
+    let ws_url = format!("ws://{addr}/v1/sessions/{session}/socket");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let payload = serde_json::json!({"type": "delete_message", "message_id": msg_id}).to_string();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(payload)).await.unwrap();
+
+    let mut deleted = false;
+    for _ in 0..5 {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "chat_deleted" && v["id"] == msg_id.to_string() {
+                    deleted = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert!(deleted);
+
+    let r: (Option<chrono::DateTime<chrono::Utc>>,) = sqlx::query_as(
+        "SELECT deleted_at FROM live_room_messages WHERE id = $1"
+    ).bind(msg_id).fetch_one(&pool).await.unwrap();
+    assert!(r.0.is_some());
+}
