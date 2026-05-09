@@ -245,3 +245,30 @@ pub async fn go_live(
     .fetch_optional(&mut **tx)
     .await
 }
+
+/// Atomically transitions a session from `live` → `ended` (idempotent — if
+/// already `ended`, returns the row without modification). Returns `None` if
+/// the session doesn't exist or is in a terminal state other than `ended`.
+pub async fn end_class(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> sqlx::Result<Option<LiveSessionRow>> {
+    sqlx::query_as::<_, LiveSessionRow>(
+        "UPDATE live_sessions
+            SET status = 'ended',
+                actual_ended_at = COALESCE(actual_ended_at, now()),
+                publish_nonce = NULL,
+                publish_nonce_expires_at = NULL
+          WHERE id = $1
+            AND status IN ('live', 'ended')
+        RETURNING id, tenant_id, course_id, series_id, occurrence_index, title,
+                  status, starts_at, duration_minutes, actual_started_at,
+                  actual_ended_at, primary_teacher_id, mode, recording_enabled,
+                  main_path, hls_fallback_enabled, diverged,
+                  screen_path, transport_mode,
+                  publish_nonce, publish_nonce_expires_at",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+}
