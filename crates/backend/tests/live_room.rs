@@ -902,3 +902,49 @@ async fn socket_chat_delete_by_teacher_succeeds() {
     ).bind(msg_id).fetch_one(&pool).await.unwrap();
     assert!(r.0.is_some());
 }
+
+#[tokio::test]
+async fn socket_hand_raise_appends_to_queue_and_broadcasts() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query("INSERT INTO course_memberships (course_id, user_id, tenant_id, role) VALUES ($1,$2,$3,'student')")
+        .bind(course).bind(student).bind(tenant).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let addr = bind_test_server(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: student, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    ).await;
+    let ws_url = format!("ws://{addr}/v1/sessions/{session}/socket");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let payload = serde_json::json!({"type": "hand_raise", "raise": true}).to_string();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(payload)).await.unwrap();
+
+    let mut got = false;
+    for _ in 0..5 {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "hand_raise_changed" && v["raised"] == true {
+                    got = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert!(got);
+}

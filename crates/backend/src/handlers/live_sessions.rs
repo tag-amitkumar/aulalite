@@ -1299,7 +1299,7 @@ async fn handle_client_envelope(
     display_name: &str,
     _public_webrtc_url: &str,
     chat_bucket: &mut crate::services::live_room::TokenBucket,
-    _hand_bucket: &mut crate::services::live_room::TokenBucket,
+    hand_bucket: &mut crate::services::live_room::TokenBucket,
     env: ClientEnvelope,
     sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
 ) {
@@ -1344,10 +1344,27 @@ async fn handle_client_envelope(
             if tx.commit().await.is_err() { return; }
             let _ = broker.publish(session_id, BrokerEvent::ChatDeleted { id: row.id }).await;
         }
-        // Other variants (HandRaise, Kick, AcceptHand, DemoteHand)
-        // land in Tasks 13-15. For now, ignore them silently.
+        ClientEnvelope::HandRaise { raise } => {
+            if hand_bucket.try_consume().is_err() {
+                let _ = sender.send(axum::extract::ws::Message::Text(
+                    serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 12000 }).unwrap()
+                )).await;
+                return;
+            }
+            let pos = if raise {
+                broker.hand_raise(session_id, user_id).await.ok()
+            } else {
+                let _ = broker.hand_lower(session_id, user_id).await;
+                None
+            };
+            let _ = broker.publish(session_id, BrokerEvent::HandRaiseChanged {
+                user_id, raised: raise, queue_position: pos,
+            }).await;
+        }
+        // Other variants (Kick, AcceptHand, DemoteHand)
+        // land in Tasks 14-15. For now, ignore them silently.
         _ => {
-            let _ = (is_teacher, _course_id, _hand_bucket); // suppress unused warnings
+            let _ = (is_teacher, _course_id); // suppress unused warnings
         }
     }
 }
