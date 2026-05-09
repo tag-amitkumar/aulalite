@@ -484,3 +484,94 @@ async fn cross_tenant_get_url_route_returns_404() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn cross_tenant_live_session_with_publish_nonce_masked() -> anyhow::Result<()> {
+    let pool = pool().await;
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let user_a = Uuid::new_v4();
+    let course_a = Uuid::new_v4();
+    let series_a = Uuid::new_v4();
+    let session_a = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let test_result = async {
+        seed_membership(&mut *conn, tenant_a, "a").await?;
+        seed_membership(&mut *conn, tenant_b, "b").await?;
+        seed_user(&mut *conn, user_a).await?;
+
+        sqlx::query(
+            "INSERT INTO courses (id, tenant_id, slug, title, owner_user_id)
+             VALUES ($1, $2, $3, 'C', $4)",
+        )
+        .bind(course_a)
+        .bind(tenant_a)
+        .bind(format!("c-{}", Uuid::new_v4().simple()))
+        .bind(user_a)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO live_session_series
+                (id, tenant_id, course_id, title, starts_at, duration_minutes,
+                 frequency, byweekday, end_kind, occurrence_count,
+                 primary_teacher_id, transport_mode)
+             VALUES ($1, $2, $3, 'S', now(), 60,
+                     'none', NULL, 'count', 1,
+                     $4, 'webrtc')",
+        )
+        .bind(series_a)
+        .bind(tenant_a)
+        .bind(course_a)
+        .bind(user_a)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO live_sessions
+                (id, tenant_id, course_id, series_id, occurrence_index, title, status,
+                 starts_at, duration_minutes, primary_teacher_id, mode,
+                 recording_enabled, transport_mode,
+                 main_path, screen_path, publish_nonce, publish_nonce_expires_at)
+             VALUES ($1, $2, $3, $4, 0, 'L', 'live',
+                     now(), 60, $5, 'lecture',
+                     false, 'webrtc',
+                     'aula/main', 'aula/main/screen', 'somenoncehash',
+                     now() + interval '1 hour')",
+        )
+        .bind(session_a)
+        .bind(tenant_a)
+        .bind(course_a)
+        .bind(series_a)
+        .bind(user_a)
+        .execute(&mut *conn)
+        .await?;
+
+        let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn)
+            .await?;
+        set_local_tenant(&mut *conn, tenant_b).await?;
+
+        let visible: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM live_sessions WHERE id = $1",
+        )
+        .bind(session_a)
+        .fetch_one(&mut *conn)
+        .await?;
+
+        anyhow::Ok(visible.0)
+    }
+    .await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+    assert_eq!(
+        test_result?,
+        0,
+        "tenant B must not see tenant A's live_sessions row"
+    );
+    Ok(())
+}
