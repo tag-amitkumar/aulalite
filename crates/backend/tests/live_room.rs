@@ -1077,3 +1077,29 @@ async fn presence_evict_stale_helper_decrements_count() {
     assert_eq!(evicted, 1);
 }
 
+#[tokio::test]
+async fn chat_prune_older_than_removes_old_messages() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    sqlx::query(
+        "INSERT INTO live_room_messages (tenant_id, session_id, sender_user_id, body, created_at)
+         VALUES ($1, $2, $3, 'old', now() - interval '100 days')"
+    ).bind(tenant).bind(session).bind(teacher).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO live_room_messages (tenant_id, session_id, sender_user_id, body)
+         VALUES ($1, $2, $3, 'fresh')"
+    ).bind(tenant).bind(session).bind(teacher).execute(&pool).await.unwrap();
+
+    let pruned = backend::db::live_room::prune_older_than(&pool, 90).await.unwrap();
+    assert!(pruned >= 1);
+
+    let remaining: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM live_room_messages WHERE session_id = $1"
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(remaining.0, 1);
+}
+

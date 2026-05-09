@@ -107,6 +107,23 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Daily live-room chat prune (default 90 days).
+    let pool_for_prune = pool.clone();
+    let retention_days: i64 = std::env::var("LIVE_ROOM_CHAT_RETENTION_DAYS")
+        .ok().and_then(|s| s.parse().ok()).unwrap_or(90);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            match backend::db::live_room::prune_older_than(&pool_for_prune, retention_days).await {
+                Ok(n) if n > 0 => tracing::info!(rows = n, days = retention_days, "live_room chat prune"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(?e, "live_room chat prune failed"),
+            }
+        }
+    });
+
     let app = backend::router(AppState {
         pool,
         verifier,
