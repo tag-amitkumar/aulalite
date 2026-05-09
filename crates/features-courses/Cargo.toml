@@ -21,6 +21,7 @@ pulldown-cmark = { workspace = true }
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 futures-channel = "0.3"
+base64 = { workspace = true }
 web-sys = { version = "0.3", features = [
     # Phase 1b-α (preserved):
     "Window","Location","Request","RequestInit","Response","Headers",
@@ -30,7 +31,7 @@ web-sys = { version = "0.3", features = [
     # Phase 1b-β (WebRTC + media-devices):
     "RtcPeerConnection","RtcConfiguration","RtcSessionDescription","RtcSessionDescriptionInit",
     "RtcSdpType","RtcIceCandidate","RtcIceCandidateInit","RtcOfferOptions",
-    "RtcRtpTransceiver","RtcRtpTransceiverInit","RtcRtpTransceiverDirection","RtcTrackEvent",
+    "RtcRtpTransceiver","RtcRtpTransceiverInit","RtcRtpTransceiverDirection","RtcRtpSender","RtcTrackEvent",
     "MediaStream","MediaStreamTrack","MediaDevices","MediaStreamConstraints","DisplayMediaStreamConstraints",
     "Navigator","HtmlVideoElement","HtmlMediaElement",
 ] }

@@ -28,3 +28,5 @@ pub mod lesson_video_editor;
 pub use lesson_video_editor::LessonVideoEditor;
 pub mod lesson_files_editor;
 pub use lesson_files_editor::LessonFilesEditor;
+pub mod live_room_whep;
+pub mod live_room_whip;

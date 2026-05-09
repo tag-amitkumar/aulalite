@@ -2587,6 +2587,7 @@ name = "features-courses"
 version = "0.1.0"
 dependencies = [
  "api-client",
+ "base64",
  "chrono",
  "core-types",
  "design-system",
