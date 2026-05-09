@@ -36,3 +36,4 @@ pub mod live_room_view;
 pub use live_room_shell::{LiveRoomShell, CallerRole, SessionStatus};
 pub mod live_room_whep;
 pub mod live_room_whip;
+pub mod live_room_audio_publisher;
