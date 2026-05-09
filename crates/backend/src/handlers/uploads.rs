@@ -188,31 +188,23 @@ async fn begin_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    db::file_assets::insert_pending(
-        &mut tx,
-        tenant_id,
-        ctx.user_id,
-        bucket,
-        &object_key,
-        &b.content_type,
-        b.size_bytes,
-        Some(b.linked_entity_type.as_str()),
-        Some(b.linked_entity_id),
+    // Insert pending row using the pre-generated UUID for object_key consistency.
+    sqlx::query(
+        "INSERT INTO file_assets
+            (id, tenant_id, owner_user_id, bucket, object_key, content_type,
+             size_bytes, status, visibility, linked_entity_type, linked_entity_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 'private', $8, $9)",
     )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-
-    // We need the asset_id from insert_pending — but we generated it ourselves.
-    // The insert_pending function doesn't accept a caller-supplied id, so we
-    // read back by object_key to get the DB-assigned id, OR we just emit the
-    // audit event using our locally generated asset_id (which was used as the
-    // object key component — but the DB auto-generates its own UUID).
-    // To avoid a second query, emit audit after fetching the real id.
-    let real_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM file_assets WHERE object_key = $1",
-    )
+    .bind(asset_id)
+    .bind(tenant_id)
+    .bind(ctx.user_id)
+    .bind(bucket)
     .bind(&object_key)
-    .fetch_one(&mut *tx)
+    .bind(&b.content_type)
+    .bind(b.size_bytes)
+    .bind(&b.linked_entity_type)
+    .bind(b.linked_entity_id)
+    .execute(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -222,7 +214,7 @@ async fn begin_inner(
         ctx.user_id,
         "file_asset.begin",
         "file_asset",
-        real_id,
+        asset_id,
         None,
     )
     .await
@@ -239,7 +231,7 @@ async fn begin_inner(
     let expires_at = now + chrono::Duration::seconds(PUT_TTL.as_secs() as i64);
 
     Ok(Json(BeginUploadDto {
-        asset_id: real_id,
+        asset_id,
         presigned_put_url,
         expires_at,
     }))

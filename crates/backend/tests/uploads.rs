@@ -334,3 +334,41 @@ async fn complete_is_idempotent() {
     assert_eq!(s2, 200);
     assert_eq!(b2["status"], "available");
 }
+
+#[tokio::test]
+async fn begin_object_key_embeds_asset_id() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "teacher").await;
+    let course = course_owned_by(&pool, tenant, user).await;
+
+    let s3 = std::sync::Arc::new(backend::storage::mock::MockS3Client::new());
+    let app = build_test_app(
+        backend::handlers::uploads::router_for_tests(pool.clone(), s3, "aulalite".into()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: user, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (_, body) = fire(&app, "POST", "/v1/uploads/begin",
+        Some(serde_json::json!({
+            "filename": "x.png", "content_type": "image/png",
+            "size_bytes": 1000,
+            "linked_entity_type": "course", "linked_entity_id": course,
+            "purpose": "cover"
+        }))).await;
+    let asset_id = body["asset_id"].as_str().unwrap().to_string();
+    let object_key: String = sqlx::query_scalar(
+        "SELECT object_key FROM file_assets WHERE id = $1::uuid"
+    ).bind(&asset_id).fetch_one(&pool).await.unwrap();
+
+    // The simple (no-dash) form of asset_id MUST appear in object_key.
+    let simple = asset_id.replace('-', "");
+    assert!(
+        object_key.contains(&simple),
+        "asset_id {asset_id} (simple={simple}) not embedded in object_key={object_key}"
+    );
+}
