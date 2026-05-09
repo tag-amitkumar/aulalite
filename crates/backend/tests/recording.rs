@@ -99,3 +99,51 @@ async fn recording_route_returns_processing_state_when_pending() {
     assert_eq!(body["processing_status"], "pending");
     assert!(body["playback_url"].is_null());
 }
+
+#[tokio::test]
+async fn recording_chat_window_returns_messages_in_range() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let started = chrono::Utc::now() - chrono::Duration::minutes(10);
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds, processing_status)
+         VALUES ($1, $2, $3, $3 + interval '5 minutes', 300, 'available')"
+    ).bind(tenant).bind(session).bind(started).execute(&pool).await.unwrap();
+
+    for offset_secs in [30i64, 90, 240] {
+        sqlx::query(
+            "INSERT INTO live_room_messages (tenant_id, session_id, sender_user_id, body, created_at)
+             VALUES ($1, $2, $3, $4, $5)"
+        ).bind(tenant).bind(session).bind(teacher)
+            .bind(format!("msg @{offset_secs}s"))
+            .bind(started + chrono::Duration::seconds(offset_secs))
+            .execute(&pool).await.unwrap();
+    }
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    // Window 0..120 should match first two messages (at 30s and 90s).
+    let (s, body) = fire(&app, "GET",
+        &format!("/v1/sessions/{session}/recording/chat?from_seconds=0&to_seconds=120"),
+        None).await;
+    assert_eq!(s, 200, "{body}");
+    let arr = body["messages"].as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert!(arr[0]["video_offset_seconds"].as_f64().unwrap() < 60.0);
+    assert!(arr[1]["video_offset_seconds"].as_f64().unwrap() < 120.0);
+}

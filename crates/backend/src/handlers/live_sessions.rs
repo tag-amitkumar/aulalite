@@ -858,6 +858,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/socket", routing::get(socket))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
         .route("/v1/sessions/:id/recording", routing::get(recording))
+        .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat))
 }
 
 #[doc(hidden)]
@@ -881,6 +882,7 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/:id/socket", routing::get(socket_t))
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
+        .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
         })
@@ -906,6 +908,7 @@ pub fn live_room_router_for_tests_with_broker(
         .route("/v1/sessions/:id/socket", routing::get(socket_t))
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
+        .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
         })
@@ -1591,3 +1594,133 @@ async fn recording_t(
 ) -> Result<Json<RecordingDto>, ApiError> {
     recording_inner(&s.pool, s.s3_client.as_ref(), &ctx, session_id).await
 }
+
+// ============================================================================
+// Phase 1b-δ Task 12: GET /v1/sessions/:id/recording/chat — windowed chat replay
+// ============================================================================
+
+#[derive(serde::Deserialize, Default)]
+pub struct RecordingChatQuery {
+    pub from_seconds: Option<f64>,
+    pub to_seconds: Option<f64>,
+}
+
+#[derive(serde::Serialize)]
+pub struct RecordingChatMessageDto {
+    pub id: Uuid,
+    pub sender_user_id: Uuid,
+    pub sender_display_name: String,
+    pub body: String,
+    pub video_offset_seconds: f64,
+    pub deleted: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct RecordingChatWindowResponse {
+    pub messages: Vec<RecordingChatMessageDto>,
+}
+
+async fn recording_chat_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    session_id: Uuid,
+    q: RecordingChatQuery,
+) -> Result<Json<RecordingChatWindowResponse>, ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id.ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    let allowed = db::courses::caller_can_read_course(
+        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed { return Err(ApiError::Forbidden); }
+
+    let recording = db::recordings::fetch_by_session(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    let from_secs = q.from_seconds.unwrap_or(0.0).max(0.0);
+    let to_secs = q.to_seconds.unwrap_or(f64::MAX);
+    let from_ts = recording.started_at + chrono::Duration::milliseconds((from_secs * 1000.0) as i64);
+    let to_ts = if to_secs == f64::MAX {
+        chrono::DateTime::<chrono::Utc>::MAX_UTC
+    } else {
+        recording.started_at + chrono::Duration::milliseconds((to_secs * 1000.0) as i64)
+    };
+
+    let is_admin = is_org_admin(ctx);
+    let is_teacher = db::courses::caller_can_admin_course(
+        pool, session.course_id, ctx.user_id, is_admin,
+    ).await.unwrap_or(false);
+
+    let rows = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
+        "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
+                deleted_at, deleted_by_user_id
+           FROM live_room_messages
+          WHERE session_id = $1
+            AND created_at >= $2
+            AND created_at <= $3
+          ORDER BY created_at ASC",
+    )
+    .bind(session_id).bind(from_ts).bind(to_ts)
+    .fetch_all(pool).await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    use std::collections::HashMap;
+    let unique_ids: Vec<Uuid> = {
+        let mut s: Vec<Uuid> = rows.iter().map(|r| r.sender_user_id).collect();
+        s.sort_unstable(); s.dedup(); s
+    };
+    let names: HashMap<Uuid, String> = if unique_ids.is_empty() {
+        HashMap::new()
+    } else {
+        let pairs: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, COALESCE(SPLIT_PART(email, '@', 1), '') FROM users WHERE id = ANY($1)"
+        ).bind(&unique_ids).fetch_all(pool).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        pairs.into_iter().collect()
+    };
+
+    let messages: Vec<RecordingChatMessageDto> = rows.iter().map(|r| {
+        let display_name = names.get(&r.sender_user_id).cloned().unwrap_or_default();
+        let body = if r.deleted_at.is_some() && !is_teacher {
+            "[deleted]".into()
+        } else {
+            r.body.clone()
+        };
+        RecordingChatMessageDto {
+            id: r.id,
+            sender_user_id: r.sender_user_id,
+            sender_display_name: display_name,
+            body,
+            video_offset_seconds: crate::services::recording::video_offset_seconds(
+                r.created_at, recording.started_at,
+            ),
+            deleted: r.deleted_at.is_some(),
+        }
+    }).collect();
+
+    Ok(Json(RecordingChatWindowResponse { messages }))
+}
+
+async fn recording_chat(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<RecordingChatQuery>,
+) -> Result<Json<RecordingChatWindowResponse>, ApiError> {
+    recording_chat_inner(&s.pool, &ctx, session_id, q).await
+}
+
+async fn recording_chat_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<RecordingChatQuery>,
+) -> Result<Json<RecordingChatWindowResponse>, ApiError> {
+    recording_chat_inner(&s.pool, &ctx, session_id, q).await
+}
+
