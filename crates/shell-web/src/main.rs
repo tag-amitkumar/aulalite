@@ -8,6 +8,8 @@ use features_courses::course_create::CourseCreate;
 use features_courses::dashboard::Dashboard;
 use features_courses::redeem_code::RedeemCode;
 use features_courses::schedule_view::ScheduleView;
+use features_courses::api::ApiContext;
+use features_courses::{LiveRoomShell, CallerRole, SessionStatus};
 
 #[derive(Clone, PartialEq)]
 enum Route {
@@ -21,6 +23,8 @@ enum Route {
     CourseDetail { slug: String },
     Redeem,
     MySchedule,
+    // /courses/:slug/sessions/:session_id
+    LiveSession { slug: String, session_id: String },
 }
 
 fn main() {
@@ -182,9 +186,81 @@ fn App() -> Element {
                             }
                         }
                     },
+                    Route::LiveSession { slug, session_id } => rsx! {
+                        LiveSessionPage { slug: slug.clone(), session_id: session_id.clone() }
+                    },
                 }
             }
         }
+    }
+}
+
+// ── Live Session Page ────────────────────────────────────────────────────────
+
+#[derive(Props, Clone, PartialEq)]
+struct LiveSessionPageProps {
+    slug: String,
+    session_id: String,
+}
+
+#[derive(serde::Deserialize, Clone, Default, PartialEq)]
+struct JoinResp {
+    state: String,
+    transport_mode: String,
+    viewer_jwt: Option<String>,
+    main_url: Option<String>,
+    screen_url: Option<String>,
+    instructor_user_id: Option<String>,
+    course_title: String,
+    scheduled_starts_at: String,
+}
+
+#[component]
+fn LiveSessionPage(props: LiveSessionPageProps) -> Element {
+    use features_courses::api::fetch_json;
+
+    let cx = use_context::<ApiContext>();
+    let session_id = props.session_id.clone();
+
+    let join = use_resource(move || {
+        let cx = cx.clone();
+        let session_id = session_id.clone();
+        async move {
+            fetch_json::<JoinResp>(
+                &cx, "POST", &format!("/v1/sessions/{session_id}/join"),
+                None::<&()>,
+            ).await
+        }
+    });
+
+    match &*join.read_unchecked() {
+        Some(Ok(payload)) => {
+            let status = match payload.state.as_str() {
+                "lobby"     => SessionStatus::Scheduled,
+                "live"      => SessionStatus::Live,
+                "ended"     => SessionStatus::Ended,
+                "cancelled" => SessionStatus::Cancelled,
+                _           => SessionStatus::Scheduled,
+            };
+            let role = CallerRole::Student;
+            rsx! {
+                LiveRoomShell {
+                    session_id: props.session_id.clone(),
+                    course_slug: props.slug.clone(),
+                    caller_role: role,
+                    status: status,
+                    course_title: payload.course_title.clone(),
+                    instructor_name: None,
+                    scheduled_starts_at_iso: payload.scheduled_starts_at.clone(),
+                    transport_mode: payload.transport_mode.clone(),
+                    viewer_jwt: payload.viewer_jwt.clone(),
+                    main_url: payload.main_url.clone(),
+                    screen_url: payload.screen_url.clone(),
+                }
+            }
+        }
+        Some(Err(_)) => rsx! { div { class: "form-error", "Couldn't join session." } },
+        None => rsx! { div { "Loading session…" } },
     }
 }
 

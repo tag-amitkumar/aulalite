@@ -12,6 +12,7 @@ features-auth = { path = "../features-auth" }
 features-courses = { path = "../features-courses" }
 design-system = { path = "../design-system" }
 core-types = { path = "../core-types" }
+serde = { workspace = true }
 
 [dev-dependencies]
 dioxus = { workspace = true, features = ["web"] }
