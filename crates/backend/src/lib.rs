@@ -43,6 +43,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::enrollments::invitation_routes())
         .merge(handlers::live_sessions::routes())
         .merge(handlers::uploads::routes())
+        .merge(handlers::file_assets::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
