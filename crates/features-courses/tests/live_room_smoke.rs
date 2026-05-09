@@ -61,3 +61,117 @@ fn teacher_scheduled_renders_broadcast_with_go_live() {
     assert!(html.contains("Go Live"), "got: {html}");
     assert!(html.contains("Broadcast"), "got: {html}");
 }
+
+use features_courses::live_room_chat::{LiveRoomChat, ChatMessage};
+use features_courses::live_room_presence::{LiveRoomPresence, PresenceParticipant};
+use features_courses::live_room_hand_raise::{LiveRoomHandRaise, HandRaiseEntry};
+
+#[test]
+fn chat_renders_messages() {
+    fn app() -> Element {
+        rsx! {
+            LiveRoomChat {
+                messages: vec![
+                    ChatMessage { id: "1".into(), sender_display_name: "Alice".into(),
+                                  body: "Hello!".into(), created_at: "2026".into(), deleted: false },
+                ],
+                is_teacher: false,
+                on_send: |_: String| {},
+                on_delete: |_: String| {},
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("Alice"), "got: {html}");
+    assert!(html.contains("Hello!"), "got: {html}");
+}
+
+#[test]
+fn chat_renders_empty_state() {
+    fn app() -> Element {
+        rsx! {
+            LiveRoomChat {
+                messages: vec![],
+                is_teacher: false,
+                on_send: |_: String| {},
+                on_delete: |_: String| {},
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("No messages yet"), "got: {html}");
+}
+
+#[test]
+fn presence_renders_count_for_student() {
+    let mut vdom = VirtualDom::new_with_props(LiveRoomPresence,
+        features_courses::live_room_presence::LiveRoomPresenceProps {
+            count: 32, participants: None, is_teacher: false,
+        });
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("32 watching"), "got: {html}");
+    assert!(!html.contains("Participants"), "students should not see list: {html}");
+}
+
+#[test]
+fn presence_renders_list_for_teacher() {
+    let participants = vec![
+        PresenceParticipant { user_id: "u1".into(), display_name: "Alice".into(), role: "student".into() },
+    ];
+    let mut vdom = VirtualDom::new_with_props(LiveRoomPresence,
+        features_courses::live_room_presence::LiveRoomPresenceProps {
+            count: 1, participants: Some(participants), is_teacher: true,
+        });
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("Alice"), "got: {html}");
+    assert!(html.contains("Participants"), "teacher should see list heading: {html}");
+}
+
+#[test]
+fn hand_raise_renders_button_for_student() {
+    fn app() -> Element {
+        rsx! {
+            LiveRoomHandRaise {
+                is_teacher: false,
+                my_hand_raised: false,
+                queue: vec![],
+                on_raise: |_: bool| {},
+                on_accept: |_: String| {},
+                on_demote: |_: String| {},
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("Raise hand"), "got: {html}");
+}
+
+#[test]
+fn hand_raise_renders_queue_for_teacher() {
+    fn app() -> Element {
+        rsx! {
+            LiveRoomHandRaise {
+                is_teacher: true,
+                my_hand_raised: false,
+                queue: vec![
+                    HandRaiseEntry { user_id: "u1".into(), display_name: "Alice".into() },
+                ],
+                on_raise: |_: bool| {},
+                on_accept: |_: String| {},
+                on_demote: |_: String| {},
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("Alice"), "got: {html}");
+    assert!(html.contains("Accept"), "got: {html}");
+}
