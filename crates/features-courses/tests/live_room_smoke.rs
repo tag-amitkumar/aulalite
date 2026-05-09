@@ -8,6 +8,7 @@ use features_courses::live_room_shell::{
 };
 
 fn render_shell(role: CallerRole, status: SessionStatus) -> String {
+    let is_teacher = matches!(role, CallerRole::Teacher);
     let props = LiveRoomShellProps {
         session_id: "00000000-0000-0000-0000-000000000000".to_string(),
         course_slug: "test-course".to_string(),
@@ -20,6 +21,8 @@ fn render_shell(role: CallerRole, status: SessionStatus) -> String {
         viewer_jwt: Some("dummy.jwt.value".to_string()),
         main_url: Some("http://localhost:8889/aula/x/y/z/whep".to_string()),
         screen_url: None,
+        has_recording: false,
+        is_teacher,
     };
     let mut vdom = VirtualDom::new_with_props(LiveRoomShell, props);
     vdom.rebuild_in_place();
@@ -174,4 +177,35 @@ fn hand_raise_renders_queue_for_teacher() {
     let html = dioxus_ssr::render(&vdom);
     assert!(html.contains("Alice"), "got: {html}");
     assert!(html.contains("Accept"), "got: {html}");
+}
+
+use features_courses::live_room_replay::LiveRoomReplay;
+use features_courses::api::ApiContext;
+
+#[test]
+fn replay_renders_loading_initially() {
+    fn app() -> Element {
+        // Provide a stub ApiContext so use_context::<ApiContext>() does not panic.
+        // On non-wasm32, fetch_json always returns an error immediately, so
+        // use_resource starts in the None state and the component renders "Loading recording…".
+        provide_context(ApiContext {
+            base_url: String::new(),
+            id_token: String::new(),
+        });
+        rsx! {
+            LiveRoomReplay {
+                session_id: "00000000-0000-0000-0000-000000000000".to_string(),
+                course_title: "Algebra 1".to_string(),
+                instructor_name: Some("Ms. Smith".to_string()),
+                is_teacher: false,
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        html.contains("Loading recording") || html.contains("live-room-replay"),
+        "got: {html}"
+    );
 }
