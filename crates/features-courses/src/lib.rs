@@ -22,3 +22,5 @@ pub use file_asset_image::FileAssetImage;
 pub mod file_picker;
 pub mod lesson_outline_view;
 pub use lesson_outline_view::{LessonOutlineView, LessonView};
+pub mod course_cover_editor;
+pub use course_cover_editor::CourseCoverEditor;
