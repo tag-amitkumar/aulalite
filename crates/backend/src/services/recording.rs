@@ -384,6 +384,74 @@ fn enumerate_session_segments(
     Ok(segments)
 }
 
+/// Runs one pass of the retention janitor. For each recording older than
+/// `retention_days`: best-effort S3 delete → mark file_asset pruned → delete
+/// recording row. Returns count of recordings deleted.
+pub async fn run_retention_janitor(
+    pool: &sqlx::PgPool,
+    storage: &dyn S3Client,
+    retention_days: i64,
+    batch_limit: i64,
+) -> Result<u64, RecorderError> {
+    let pairs = db_rec::list_for_retention_prune(pool, retention_days, batch_limit)
+        .await
+        .map_err(|e| RecorderError::Io(format!("list_for_retention: {e}")))?;
+    let mut count = 0u64;
+    for (recording_id, file_asset_id) in pairs {
+        // Look up tenant for RLS context.
+        let tenant_row: Option<(uuid::Uuid,)> = sqlx::query_as(
+            "SELECT tenant_id FROM recordings WHERE id = $1"
+        ).bind(recording_id).fetch_optional(pool).await
+        .map_err(|e| RecorderError::Io(format!("fetch tenant_id: {e}")))?;
+        let tenant_id = match tenant_row {
+            Some((t,)) => t,
+            None => continue, // already gone
+        };
+
+        if let Some(fid) = file_asset_id {
+            // Fetch file_asset inside a tx with RLS context to get the object_key.
+            let asset_opt: Option<crate::db::file_assets::FileAssetRow> = {
+                let mut tx = pool.begin().await
+                    .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
+                let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+                    .bind(tenant_id.to_string())
+                    .execute(&mut *tx).await;
+                let result = sqlx::query_as::<_, crate::db::file_assets::FileAssetRow>(
+                    "SELECT id, tenant_id, owner_user_id, bucket, object_key, content_type, size_bytes,
+                            status, visibility, linked_entity_type, linked_entity_id, created_at
+                       FROM file_assets WHERE id = $1"
+                ).bind(fid).fetch_optional(&mut *tx).await.ok().flatten();
+                let _ = tx.commit().await;
+                result
+            };
+            if let Some(asset) = asset_opt {
+                let _ = storage.delete_object(&asset.object_key).await;
+            }
+
+            // Mark file_asset pruned (separate tx with tenant context).
+            if let Ok(mut tx) = pool.begin().await {
+                let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+                    .bind(tenant_id.to_string())
+                    .execute(&mut *tx).await;
+                let _ = sqlx::query("UPDATE file_assets SET status='pruned' WHERE id=$1")
+                    .bind(fid).execute(&mut *tx).await;
+                let _ = tx.commit().await;
+            }
+        }
+
+        // Delete the recordings row (separate tx with tenant context).
+        if let Ok(mut tx) = pool.begin().await {
+            let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+                .bind(tenant_id.to_string())
+                .execute(&mut *tx).await;
+            let _ = db_rec::delete_by_id(&mut tx, recording_id).await;
+            let _ = tx.commit().await;
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

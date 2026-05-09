@@ -316,3 +316,65 @@ async fn process_one_session_dedupes_via_unique_session_id() {
     ).await.unwrap();
     assert!(res.is_none());
 }
+
+#[tokio::test]
+async fn retention_janitor_deletes_recordings_older_than_n_days() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    // Two sessions: session_a is far in the past (older than retention),
+    // session_b is recent.
+    let (_, session_a) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now() - chrono::Duration::days(400)).await;
+    let (_, session_b) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    // Insert two file_assets owned by the teacher (NOT tenant_id; FK to users).
+    let asset_old: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO file_assets (tenant_id, owner_user_id, bucket, object_key,
+                                  content_type, size_bytes, status, visibility,
+                                  linked_entity_type, linked_entity_id)
+         VALUES ($1, $2, 'aulalite', 'old/key.mp4', 'video/mp4', 100, 'available', 'private',
+                 'session_recording', $3)
+         RETURNING id"
+    ).bind(tenant).bind(teacher).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
+    let asset_fresh: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO file_assets (tenant_id, owner_user_id, bucket, object_key,
+                                  content_type, size_bytes, status, visibility,
+                                  linked_entity_type, linked_entity_id)
+         VALUES ($1, $2, 'aulalite', 'fresh/key.mp4', 'video/mp4', 100, 'available', 'private',
+                 'session_recording', $3)
+         RETURNING id"
+    ).bind(tenant).bind(teacher).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
+
+    // Insert two recordings: one stale, one fresh.
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, file_asset_id, started_at, ended_at,
+                                 duration_seconds, processing_status, created_at)
+         VALUES ($1, $2, $3, now() - interval '400 days', now() - interval '400 days' + interval '1 hour',
+                 3600, 'available', now() - interval '400 days')"
+    ).bind(tenant).bind(session_a).bind(asset_old).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, file_asset_id, started_at, ended_at,
+                                 duration_seconds, processing_status)
+         VALUES ($1, $2, $3, now(), now() + interval '1 hour', 3600, 'available')"
+    ).bind(tenant).bind(session_b).bind(asset_fresh).execute(&pool).await.unwrap();
+
+    let storage = Arc::new(backend::storage::mock::MockS3Client::new());
+    let pruned = backend::services::recording::run_retention_janitor(
+        &pool, storage.as_ref(), 365, 100,
+    ).await.unwrap();
+    assert!(pruned >= 1);
+
+    // Old recording is gone.
+    let old_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM recordings WHERE session_id=$1")
+        .bind(session_a).fetch_one(&pool).await.unwrap();
+    assert_eq!(old_count.0, 0);
+    // Fresh recording survives.
+    let fresh_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM recordings WHERE session_id=$1")
+        .bind(session_b).fetch_one(&pool).await.unwrap();
+    assert_eq!(fresh_count.0, 1);
+    // Old file_asset is pruned.
+    let old_status: (String,) = sqlx::query_as("SELECT status FROM file_assets WHERE id=$1")
+        .bind(asset_old).fetch_one(&pool).await.unwrap();
+    assert_eq!(old_status.0, "pruned");
+}

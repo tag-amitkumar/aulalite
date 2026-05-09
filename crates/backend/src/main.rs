@@ -163,6 +163,26 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Recording retention janitor — every 24h.
+    let pool_for_retention = pool.clone();
+    let storage_for_retention = storage.clone();
+    let retention_days: i64 = std::env::var("LIVE_ROOM_RECORDING_RETENTION_DAYS")
+        .ok().and_then(|s| s.parse().ok()).unwrap_or(365);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            match backend::services::recording::run_retention_janitor(
+                &pool_for_retention, storage_for_retention.as_ref(), retention_days, 100,
+            ).await {
+                Ok(n) if n > 0 => tracing::info!(rows = n, days = retention_days, "recording retention prune"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(?e, "recording retention janitor failed"),
+            }
+        }
+    });
+
     let app = backend::router(AppState {
         pool,
         verifier,
