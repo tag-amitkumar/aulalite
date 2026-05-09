@@ -700,3 +700,68 @@ async fn mediamtx_auth_publish_accepts_student_nonce_for_per_student_path() {
     }))).await;
     assert_eq!(s2, 403);
 }
+
+#[tokio::test]
+async fn messages_route_returns_recent_first() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    for i in 0..3 {
+        sqlx::query(
+            "INSERT INTO live_room_messages (tenant_id, session_id, sender_user_id, body)
+             VALUES ($1, $2, $3, $4)"
+        ).bind(tenant).bind(session).bind(teacher).bind(format!("msg {i}"))
+        .execute(&pool).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (s, body) = fire(&app, "GET", &format!("/v1/sessions/{session}/messages?limit=10"), None).await;
+    assert_eq!(s, 200, "{body}");
+    let arr = body["messages"].as_array().unwrap();
+    assert_eq!(arr.len(), 3);
+    assert_eq!(arr[0]["body"], "msg 2");
+    assert_eq!(arr[2]["body"], "msg 0");
+}
+
+#[tokio::test]
+async fn messages_route_403_for_non_member() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (outsider, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, outsider, "student").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: outsider, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+    let (s, _) = fire(&app, "GET", &format!("/v1/sessions/{session}/messages"), None).await;
+    assert_eq!(s, 403);
+}

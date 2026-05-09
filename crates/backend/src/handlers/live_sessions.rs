@@ -852,6 +852,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
         .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token))
+        .route("/v1/sessions/:id/messages", routing::get(messages))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
 }
 
@@ -868,6 +869,7 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
         .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
+        .route("/v1/sessions/:id/messages", routing::get(messages_t))
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url,
@@ -1017,4 +1019,91 @@ async fn mediamtx_healthz(State(s): State<AppState>) -> Json<MediaMtxHealthDto> 
     Json(MediaMtxHealthDto {
         healthy: s.mediamtx.healthz().await.is_ok(),
     })
+}
+
+// ============================================================================
+// Phase 1b-γ: GET /v1/sessions/:id/messages — paginated chat history
+// ============================================================================
+
+#[derive(serde::Deserialize, Default)]
+pub struct MessagesQuery {
+    #[serde(default)]
+    pub before: Option<Uuid>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ChatMessageDto {
+    pub id: Uuid,
+    pub sender_user_id: Uuid,
+    pub body: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub deleted: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct MessagesResponse {
+    pub messages: Vec<ChatMessageDto>,
+    pub next_cursor: Option<Uuid>,
+}
+
+async fn messages_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    session_id: Uuid,
+    q: MessagesQuery,
+) -> Result<Json<MessagesResponse>, ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    let allowed = db::courses::caller_can_read_course(
+        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed { return Err(ApiError::Forbidden); }
+
+    let limit = q.limit.unwrap_or(50);
+    let rows = db::live_room::fetch_paginated(pool, session_id, q.before, limit)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let is_admin = is_org_admin(ctx);
+    let is_teacher = db::courses::caller_can_admin_course(
+        pool, session.course_id, ctx.user_id, is_admin,
+    ).await.unwrap_or(false);
+
+    let messages: Vec<ChatMessageDto> = rows.iter().map(|r| ChatMessageDto {
+        id: r.id,
+        sender_user_id: r.sender_user_id,
+        body: if r.deleted_at.is_some() && !is_teacher {
+            "[deleted]".into()
+        } else {
+            r.body.clone()
+        },
+        created_at: r.created_at,
+        deleted: r.deleted_at.is_some(),
+    }).collect();
+    let next_cursor = rows.last().map(|r| r.id);
+    Ok(Json(MessagesResponse { messages, next_cursor }))
+}
+
+async fn messages(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<MessagesQuery>,
+) -> Result<Json<MessagesResponse>, ApiError> {
+    messages_inner(&s.pool, &ctx, session_id, q).await
+}
+
+async fn messages_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<MessagesQuery>,
+) -> Result<Json<MessagesResponse>, ApiError> {
+    messages_inner(&s.pool, &ctx, session_id, q).await
 }
