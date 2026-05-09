@@ -681,6 +681,8 @@ pub struct JoinResponse {
     pub instructor_user_id: Option<Uuid>,
     pub course_title: String,
     pub scheduled_starts_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub has_recording: bool,
 }
 
 async fn join_inner(
@@ -756,6 +758,15 @@ async fn join_inner(
         (None, None, None)
     };
 
+    let has_recording: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM recordings
+             WHERE session_id = $1
+               AND processing_status IN ('pending','remuxing','uploading','available')
+        )"
+    ).bind(session_id).fetch_one(pool).await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
     Ok(Json(JoinResponse {
         state: state_str.to_string(),
         session_id,
@@ -766,6 +777,7 @@ async fn join_inner(
         instructor_user_id: session.primary_teacher_id,
         course_title: session.course_title,
         scheduled_starts_at: session.starts_at,
+        has_recording,
     }))
 }
 
