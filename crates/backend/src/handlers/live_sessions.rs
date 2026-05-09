@@ -652,10 +652,130 @@ async fn end_class_t(
     end_class_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
 }
 
+const VIEWER_JWT_TTL: StdDuration = StdDuration::from_secs(15 * 60);
+const JOIN_WINDOW_BEFORE: i64 = 5; // minutes
+const JOIN_WINDOW_AFTER_END: i64 = 15; // minutes
+
+#[derive(serde::Serialize)]
+pub struct JoinResponse {
+    pub state: String,
+    pub session_id: Uuid,
+    pub transport_mode: String,
+    pub viewer_jwt: Option<String>,
+    pub main_url: Option<String>,
+    pub screen_url: Option<String>,
+    pub instructor_user_id: Option<Uuid>,
+    pub course_title: String,
+    pub scheduled_starts_at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn join_inner(
+    pool: &PgPool,
+    signer: &JwtSigner,
+    public_webrtc_url: &str,
+    public_hls_url: &str,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<JoinResponse>, ApiError> {
+    use crate::services::mediamtx::{MediaMtxPermission, ViewerClaims};
+
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+
+    let allowed = db::courses::caller_can_read_course(
+        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed { return Err(ApiError::Forbidden); }
+
+    let now = chrono::Utc::now();
+    let join_open_from = session.starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
+    let join_open_until = session.actual_ended_at
+        .unwrap_or(session.starts_at + chrono::Duration::minutes(session.duration_minutes as i64))
+        + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END);
+    if now < join_open_from || now > join_open_until {
+        return Err(ApiError::SessionWindowClosed("outside join window".into()));
+    }
+
+    let state_str = match session.status.as_str() {
+        "scheduled" => "lobby",
+        "live"      => "live",
+        "ended"     => "ended",
+        "cancelled" => "cancelled",
+        other => other,
+    };
+
+    let (viewer_jwt, main_url, screen_url) = if state_str == "live" {
+        let main_path = session.main_path.clone()
+            .ok_or_else(|| ApiError::Internal("session live but main_path null".into()))?;
+        let screen_path = session.screen_path.clone();
+
+        let mut perms = vec![MediaMtxPermission { action: "read".into(), path: main_path.clone() }];
+        if let Some(sp) = &screen_path {
+            perms.push(MediaMtxPermission { action: "read".into(), path: sp.clone() });
+        }
+        let claims = ViewerClaims {
+            iss: "aulalite".into(),
+            sub: ctx.user_id.to_string(),
+            tnt: tenant_id.to_string(),
+            mediamtx_permissions: perms,
+            exp: 0,
+        };
+        let jwt = signer.mint_viewer_jwt(claims, VIEWER_JWT_TTL);
+
+        let main_url = match session.transport_mode.as_str() {
+            "webrtc" => format!("{public_webrtc_url}/{main_path}/whep"),
+            "hls"    => format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}"),
+            other => return Err(ApiError::Internal(format!("unknown transport_mode '{other}'"))),
+        };
+        let screen_url = screen_path.map(|sp| match session.transport_mode.as_str() {
+            "webrtc" => format!("{public_webrtc_url}/{sp}/whep"),
+            "hls"    => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
+            _        => format!("{public_webrtc_url}/{sp}/whep"),
+        });
+        (Some(jwt), Some(main_url), screen_url)
+    } else {
+        (None, None, None)
+    };
+
+    Ok(Json(JoinResponse {
+        state: state_str.to_string(),
+        session_id,
+        transport_mode: session.transport_mode,
+        viewer_jwt,
+        main_url,
+        screen_url,
+        instructor_user_id: session.primary_teacher_id,
+        course_title: session.course_title,
+        scheduled_starts_at: session.starts_at,
+    }))
+}
+
+async fn join(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<JoinResponse>, ApiError> {
+    join_inner(&s.pool, s.jwt_signer.as_ref(), &s.mediamtx_public_webrtc_url, &s.mediamtx_public_hls_url, &ctx, session_id).await
+}
+
+async fn join_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<JoinResponse>, ApiError> {
+    join_inner(&s.pool, s.signer.as_ref(), &s.public_webrtc_url, &s.public_hls_url, &ctx, session_id).await
+}
+
 pub fn live_room_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
+        .route("/v1/sessions/:id/join", routing::post(join))
 }
 
 #[doc(hidden)]
@@ -669,6 +789,7 @@ pub fn live_room_router_for_tests(
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/:id/join", routing::post(join_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url,
         })
