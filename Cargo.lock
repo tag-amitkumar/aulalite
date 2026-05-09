@@ -2590,6 +2590,7 @@ dependencies = [
  "design-system",
  "dioxus",
  "dioxus-ssr",
+ "futures-channel",
  "platform-bridge",
  "serde",
  "serde_json",

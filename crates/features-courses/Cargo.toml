@@ -19,7 +19,13 @@ uuid = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Window","Request","RequestInit","Response","Headers"] }
+futures-channel = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window","Request","RequestInit","Response","Headers",
+    "File","FileList","HtmlInputElement",
+    "XmlHttpRequest","XmlHttpRequestUpload",
+    "ProgressEvent","Event",
+] }
 
 [dev-dependencies]
 dioxus-ssr = "=0.7.4"
