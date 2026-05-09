@@ -134,6 +134,73 @@ impl RecorderTool for MockRecorderTool {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct RealFfmpegRecorder;
+
+impl RealFfmpegRecorder {
+    pub fn new() -> Self { Self }
+}
+
+#[async_trait]
+impl RecorderTool for RealFfmpegRecorder {
+    async fn remux_to_mp4(
+        &self,
+        segments: &[PathBuf],
+        output: &Path,
+    ) -> Result<(), RecorderError> {
+        let manifest_text = concat_list_for(segments);
+        let manifest_path = std::env::temp_dir()
+            .join(format!("aulalite-concat-{}.txt", uuid::Uuid::new_v4().simple()));
+        tokio::fs::write(&manifest_path, &manifest_text).await
+            .map_err(|e| RecorderError::Io(format!("write manifest: {e}")))?;
+
+        let status = tokio::process::Command::new("ffmpeg")
+            .arg("-y")
+            .arg("-f").arg("concat")
+            .arg("-safe").arg("0")
+            .arg("-i").arg(&manifest_path)
+            .arg("-c").arg("copy")
+            .arg(output)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| RecorderError::Io(format!("spawn ffmpeg: {e}")))?;
+
+        let _ = tokio::fs::remove_file(&manifest_path).await;
+
+        if !status.status.success() {
+            let stderr = String::from_utf8_lossy(&status.stderr);
+            let tail = if stderr.len() > 1000 {
+                let start = stderr.len() - 1000;
+                stderr[start..].to_string()
+            } else {
+                stderr.to_string()
+            };
+            return Err(RecorderError::FfmpegFailed(tail));
+        }
+        Ok(())
+    }
+
+    async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError> {
+        let output = tokio::process::Command::new("ffprobe")
+            .arg("-v").arg("error")
+            .arg("-show_entries").arg("format=duration")
+            .arg("-of").arg("default=nw=1:nk=1")
+            .arg(path)
+            .output()
+            .await
+            .map_err(|e| RecorderError::Io(format!("spawn ffprobe: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(RecorderError::FfprobeFailed(stderr.to_string()));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let secs: f64 = stdout.trim().parse()
+            .map_err(|e| RecorderError::FfprobeFailed(format!("parse duration: {e}")))?;
+        Ok(secs.max(0.0).round() as i32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
