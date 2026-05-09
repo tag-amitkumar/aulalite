@@ -891,24 +891,55 @@ pub struct MediaMtxAuthRequest {
 
 async fn mediamtx_auth_publish_inner(
     pool: &PgPool,
+    signer: &JwtSigner,
     body: MediaMtxAuthRequest,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    if body.action != "publish" {
-        return Err(ApiError::Forbidden);
-    }
     let parsed = crate::services::mediamtx::parse_path(&body.path)
         .map_err(|_| ApiError::Forbidden)?;
-    let candidate = body.password.unwrap_or_default();
-    if candidate.is_empty() {
-        return Err(ApiError::PublishNonceInvalid);
-    }
-    let candidate_hash = db::live_sessions::hash_nonce(&candidate);
-    let row = db::live_sessions::consume_publish_nonce(pool, parsed.session_id, &candidate_hash)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    match row {
-        Some(_) => Ok(axum::http::StatusCode::OK),
-        None => Err(ApiError::PublishNonceInvalid),
+
+    match body.action.as_str() {
+        "publish" => {
+            let candidate = body.password.clone().unwrap_or_default();
+            if candidate.is_empty() {
+                return Err(ApiError::PublishNonceInvalid);
+            }
+            let candidate_hash = db::live_sessions::hash_nonce(&candidate);
+            let row = db::live_sessions::consume_publish_nonce(pool, parsed.session_id, &candidate_hash)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            match row {
+                Some(_) => Ok(axum::http::StatusCode::OK),
+                None => Err(ApiError::PublishNonceInvalid),
+            }
+        }
+        "read" => {
+            // Try password first (Bearer token typically coalesced here),
+            // then query string (HLS uses ?jwt=...).
+            let candidate_jwt = body.password.clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    body.query.as_ref().and_then(|q| {
+                        for pair in q.split('&') {
+                            if let Some(rest) = pair.strip_prefix("jwt=") {
+                                return Some(rest.to_string());
+                            }
+                        }
+                        None
+                    })
+                });
+            let token = candidate_jwt.ok_or(ApiError::Forbidden)?;
+            let claims = signer.verify_viewer_jwt(&token)
+                .map_err(|_| ApiError::Forbidden)?;
+            let allowed = claims.mediamtx_permissions.iter().any(|p| {
+                p.action == "read" && p.path == body.path
+            });
+            if allowed {
+                Ok(axum::http::StatusCode::OK)
+            } else {
+                Err(ApiError::Forbidden)
+            }
+        }
+        _ => Err(ApiError::Forbidden),
     }
 }
 
@@ -916,14 +947,14 @@ pub async fn mediamtx_auth_publish_pub(
     State(s): State<AppState>,
     Json(body): Json<MediaMtxAuthRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    mediamtx_auth_publish_inner(&s.pool, body).await
+    mediamtx_auth_publish_inner(&s.pool, s.jwt_signer.as_ref(), body).await
 }
 
 async fn mediamtx_auth_publish_t(
     State(s): State<LiveRoomTestState>,
     Json(body): Json<MediaMtxAuthRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    mediamtx_auth_publish_inner(&s.pool, body).await
+    mediamtx_auth_publish_inner(&s.pool, s.signer.as_ref(), body).await
 }
 
 // ============================================================================

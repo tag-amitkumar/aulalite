@@ -494,3 +494,122 @@ async fn sweep_auto_end_leaves_in_window_sessions_alone() {
     let ended = backend::db::live_sessions::sweep_auto_end(&pool).await.unwrap();
     assert!(ended.iter().all(|(id, _)| *id != session));
 }
+
+#[tokio::test]
+async fn mediamtx_auth_read_accepts_valid_jwt_in_password() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let main_path = backend::services::mediamtx::path_for_session(tenant, course, session);
+
+    let signer = backend::services::mediamtx::JwtSigner::new_ephemeral();
+    let claims = backend::services::mediamtx::ViewerClaims {
+        iss: "aulalite".into(),
+        sub: uuid::Uuid::new_v4().to_string(),
+        tnt: tenant.to_string(),
+        mediamtx_permissions: vec![backend::services::mediamtx::MediaMtxPermission {
+            action: "read".into(),
+            path: main_path.clone(),
+        }],
+        exp: 0,
+    };
+    let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer_arc = Arc::new(signer);
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer_arc,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "read",
+        "path": main_path,
+        "password": token,
+    }))).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn mediamtx_auth_read_accepts_valid_jwt_in_query() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let main_path = backend::services::mediamtx::path_for_session(tenant, course, session);
+
+    let signer = backend::services::mediamtx::JwtSigner::new_ephemeral();
+    let claims = backend::services::mediamtx::ViewerClaims {
+        iss: "aulalite".into(),
+        sub: uuid::Uuid::new_v4().to_string(),
+        tnt: tenant.to_string(),
+        mediamtx_permissions: vec![backend::services::mediamtx::MediaMtxPermission {
+            action: "read".into(),
+            path: main_path.clone(),
+        }],
+        exp: 0,
+    };
+    let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer_arc = Arc::new(signer);
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer_arc,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "read",
+        "path": main_path,
+        "password": "",
+        "query": format!("jwt={token}"),
+    }))).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn mediamtx_auth_read_rejects_jwt_for_different_path() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let foreign_path = "aula/00000000000000000000000000000000/00000000000000000000000000000000/00000000000000000000000000000000".to_string();
+
+    let signer = backend::services::mediamtx::JwtSigner::new_ephemeral();
+    // JWT grants read on foreign_path; request is for the session's actual path.
+    let claims = backend::services::mediamtx::ViewerClaims {
+        iss: "aulalite".into(),
+        sub: uuid::Uuid::new_v4().to_string(),
+        tnt: tenant.to_string(),
+        mediamtx_permissions: vec![backend::services::mediamtx::MediaMtxPermission {
+            action: "read".into(),
+            path: foreign_path,
+        }],
+        exp: 0,
+    };
+    let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer_arc = Arc::new(signer);
+    let app = build_test_app_no_auth(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer_arc,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+    );
+    // Request is for the legitimate main_path of THIS session, but JWT only
+    // grants access to a different (foreign) path.
+    let main_path = backend::services::mediamtx::path_for_session(tenant, course, session);
+    let (s, _) = fire(&app, "POST", "/v1/mediamtx/auth/publish", Some(json!({
+        "action": "read",
+        "path": main_path,
+        "password": token,
+    }))).await;
+    assert_eq!(s, 403);
+}
