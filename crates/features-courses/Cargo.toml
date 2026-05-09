@@ -37,6 +37,8 @@ web-sys = { version = "0.3", features = [
     "Navigator","HtmlVideoElement","HtmlMediaElement",
     # Phase 1b-β (live_room_view — DOM + console):
     "Document","Element","console",
+    # Phase 1b-γ (live_room_socket — WebSocket):
+    "WebSocket","MessageEvent","CloseEvent","BinaryType",
 ] }
 
 [dev-dependencies]
