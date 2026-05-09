@@ -2594,6 +2594,7 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "futures-channel",
+ "js-sys",
  "platform-bridge",
  "pulldown-cmark",
  "serde",
