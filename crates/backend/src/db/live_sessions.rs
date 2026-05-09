@@ -4,6 +4,31 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct LiveSessionRow {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub course_id: Uuid,
+    pub series_id: Uuid,
+    pub occurrence_index: i32,
+    pub title: String,
+    pub status: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub actual_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub actual_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub primary_teacher_id: Uuid,
+    pub mode: String,
+    pub recording_enabled: bool,
+    pub main_path: Option<String>,
+    pub hls_fallback_enabled: bool,
+    pub diverged: bool,
+    pub screen_path: Option<String>,
+    pub transport_mode: String,
+    pub publish_nonce: Option<String>,
+    pub publish_nonce_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct SeriesRow {
     pub id: Uuid,
     pub tenant_id: Uuid,
@@ -171,6 +196,52 @@ pub async fn patch_occurrence(
     .bind(title)
     .bind(status)
     .bind(diverged)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+use sha2::{Digest, Sha256};
+
+/// Hash of a publish nonce, stored at-rest. Plaintext is never persisted.
+pub fn hash_nonce(plaintext: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(plaintext.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// Atomically transitions a session from `scheduled` → `live`, populates
+/// `actual_started_at`, paths, and the publish nonce hash. Returns `None` if
+/// the session is not in a valid state for the transition.
+pub async fn go_live(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    main_path: &str,
+    screen_path: Option<&str>,
+    publish_nonce_hash: &str,
+    publish_nonce_expires_at: chrono::DateTime<chrono::Utc>,
+) -> sqlx::Result<Option<LiveSessionRow>> {
+    sqlx::query_as::<_, LiveSessionRow>(
+        "UPDATE live_sessions
+            SET status = 'live',
+                actual_started_at = COALESCE(actual_started_at, now()),
+                main_path = $2,
+                screen_path = $3,
+                publish_nonce = $4,
+                publish_nonce_expires_at = $5
+          WHERE id = $1
+            AND status IN ('scheduled', 'live')
+        RETURNING id, tenant_id, course_id, series_id, occurrence_index, title,
+                  status, starts_at, duration_minutes, actual_started_at,
+                  actual_ended_at, primary_teacher_id, mode, recording_enabled,
+                  main_path, hls_fallback_enabled, diverged,
+                  screen_path, transport_mode,
+                  publish_nonce, publish_nonce_expires_at",
+    )
+    .bind(id)
+    .bind(main_path)
+    .bind(screen_path)
+    .bind(publish_nonce_hash)
+    .bind(publish_nonce_expires_at)
     .fetch_optional(&mut **tx)
     .await
 }
