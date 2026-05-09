@@ -840,6 +840,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
         .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token))
+        .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
 }
 
 #[doc(hidden)]
@@ -911,4 +912,30 @@ async fn mediamtx_auth_publish_t(
     Json(body): Json<MediaMtxAuthRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     mediamtx_auth_publish_inner(&s.pool, body).await
+}
+
+// ============================================================================
+// Phase 1b-beta: JWKS endpoint
+// ============================================================================
+
+pub async fn mediamtx_jwks(State(s): State<AppState>) -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        s.jwt_signer.public_jwks().to_string(),
+    )
+}
+
+// ============================================================================
+// Phase 1b-beta: MediaMTX healthz proxy
+// ============================================================================
+
+#[derive(serde::Serialize)]
+pub struct MediaMtxHealthDto {
+    pub healthy: bool,
+}
+
+async fn mediamtx_healthz(State(s): State<AppState>) -> Json<MediaMtxHealthDto> {
+    Json(MediaMtxHealthDto {
+        healthy: s.mediamtx.healthz().await.is_ok(),
+    })
 }

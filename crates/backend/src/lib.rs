@@ -57,6 +57,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/mediamtx/auth/publish",
             axum::routing::post(handlers::live_sessions::mediamtx_auth_publish_pub),
         )
+        .route("/v1/mediamtx/jwks", axum::routing::get(handlers::live_sessions::mediamtx_jwks))
         .with_state(state.clone());
 
     Router::new().merge(public).merge(authed).merge(mediamtx_callbacks)
