@@ -292,3 +292,45 @@ pub async fn sweep_auto_end(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
     .await?;
     Ok(rows)
 }
+
+/// Joins `live_sessions` with `courses` to provide everything the join
+/// handler needs: session row + course slug + course title.
+#[derive(Debug, sqlx::FromRow)]
+pub struct LiveSessionForJoin {
+    // session fields
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub course_id: Uuid,
+    pub status: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub actual_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub actual_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub main_path: Option<String>,
+    pub screen_path: Option<String>,
+    pub transport_mode: String,
+    pub primary_teacher_id: Option<Uuid>,
+    pub title: String,
+    // course fields (for the lobby UI)
+    pub course_slug: String,
+    pub course_title: String,
+}
+
+pub async fn load_for_join(
+    pool: &PgPool,
+    id: Uuid,
+) -> sqlx::Result<Option<LiveSessionForJoin>> {
+    sqlx::query_as::<_, LiveSessionForJoin>(
+        "SELECT s.id, s.tenant_id, s.course_id, s.status, s.starts_at,
+                s.duration_minutes, s.actual_started_at, s.actual_ended_at,
+                s.main_path, s.screen_path, s.transport_mode,
+                s.primary_teacher_id, s.title,
+                c.slug AS course_slug, c.title AS course_title
+           FROM live_sessions s
+           JOIN courses c ON c.id = s.course_id
+          WHERE s.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
