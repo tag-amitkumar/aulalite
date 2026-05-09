@@ -329,22 +329,26 @@ async fn retention_janitor_deletes_recordings_older_than_n_days() {
     let (_, session_b) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     // Insert two file_assets owned by the teacher (NOT tenant_id; FK to users).
+    // UUID-suffixed object_keys to avoid UNIQUE(bucket, object_key) collisions
+    // when this test re-runs against an already-seeded DB.
+    let old_key = format!("old/{}.mp4", uuid::Uuid::new_v4());
+    let fresh_key = format!("fresh/{}.mp4", uuid::Uuid::new_v4());
     let asset_old: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO file_assets (tenant_id, owner_user_id, bucket, object_key,
                                   content_type, size_bytes, status, visibility,
                                   linked_entity_type, linked_entity_id)
-         VALUES ($1, $2, 'aulalite', 'old/key.mp4', 'video/mp4', 100, 'available', 'private',
-                 'session_recording', $3)
+         VALUES ($1, $2, 'aulalite', $3, 'video/mp4', 100, 'available', 'private',
+                 'session_recording', $4)
          RETURNING id"
-    ).bind(tenant).bind(teacher).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
+    ).bind(tenant).bind(teacher).bind(&old_key).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
     let asset_fresh: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO file_assets (tenant_id, owner_user_id, bucket, object_key,
                                   content_type, size_bytes, status, visibility,
                                   linked_entity_type, linked_entity_id)
-         VALUES ($1, $2, 'aulalite', 'fresh/key.mp4', 'video/mp4', 100, 'available', 'private',
-                 'session_recording', $3)
+         VALUES ($1, $2, 'aulalite', $3, 'video/mp4', 100, 'available', 'private',
+                 'session_recording', $4)
          RETURNING id"
-    ).bind(tenant).bind(teacher).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
+    ).bind(tenant).bind(teacher).bind(&fresh_key).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
 
     // Insert two recordings: one stale, one fresh.
     sqlx::query(
