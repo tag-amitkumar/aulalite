@@ -44,5 +44,15 @@ hlsAddress: :8888
 hlsEncryption: no
 hlsVariant: lowLatency
 
+# --- Recording defaults (fmp4 segments to shared volume) ---
+# MediaMTX v1.18.1+: recording keys live under pathDefaults (top-level record* are deprecated).
+pathDefaults:
+  record: yes
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordPartDuration: 100ms
+  recordSegmentDuration: 30m
+  recordDeleteAfter: 24h
+
 paths:
   all_others:

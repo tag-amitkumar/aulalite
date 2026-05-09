@@ -75,6 +75,8 @@ services:
       RUST_LOG: ${RUST_LOG}
     ports:
       - "8080:8080"
+    volumes:
+      - mediamtx_recordings:/recordings:ro
 
   mediamtx:
     image: bluenviron/mediamtx:latest
