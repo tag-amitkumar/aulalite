@@ -13,6 +13,7 @@ pub enum S3Call {
     PresignGet { key: String, ttl_secs: u64 },
     Head { key: String },
     Delete { key: String },
+    PutObject { key: String, size: usize, content_type: String },
     EnsureBucket { name: String },
 }
 
@@ -92,6 +93,25 @@ impl S3Client for MockS3Client {
             key: key.to_string(),
         });
         self.objects.lock().unwrap().remove(key);
+        Ok(())
+    }
+
+    async fn put_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StorageError> {
+        self.record(S3Call::PutObject {
+            key: key.to_string(),
+            size: body.len(),
+            content_type: content_type.to_string(),
+        });
+        // Mock the object existing for subsequent head_object calls.
+        self.objects
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), (body.len() as i64, content_type.to_string()));
         Ok(())
     }
 

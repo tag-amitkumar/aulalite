@@ -54,6 +54,15 @@ pub trait S3Client: Send + Sync {
     /// Hard delete the object. The DB row is separately marked `pruned`.
     async fn delete_object(&self, key: &str) -> Result<(), StorageError>;
 
+    /// Server-side direct upload (bypasses presigned URLs). Used by the
+    /// recording sidecar to push remuxed MP4 bytes to the bucket. Phase 1b-δ.
+    async fn put_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StorageError>;
+
     /// Idempotent bucket creation. Called at backend startup.
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError>;
 }

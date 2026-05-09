@@ -131,6 +131,24 @@ impl S3Client for MinIoClient {
         Ok(())
     }
 
+    async fn put_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StorageError> {
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .body(ByteStream::from(body))
+            .content_type(content_type)
+            .send()
+            .await
+            .map_err(|e| map_err("put_object", e))?;
+        Ok(())
+    }
+
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError> {
         // HEAD bucket; if 404, create.
         let head = self
