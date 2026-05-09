@@ -1,7 +1,7 @@
 // crates/features-courses/src/live_room_view.rs
 //! Student watch UI. Picks WebRTC (WHEP) or HLS based on transport_mode.
 //! Task 24: Adds chat / presence / hand-raise sidebars driven by LiveRoomState.
-//! WebSocket state hydration is a TODO deferred to the 1b-γ exit-checklist.
+//! Task 4a: Persistent WebSocket connection + state hydration.
 
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
@@ -28,6 +28,7 @@ struct LiveRoomState {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomViewProps {
+    pub session_id: String,
     pub transport_mode: String,
     pub viewer_jwt: Option<String>,
     pub main_url: Option<String>,
@@ -39,24 +40,74 @@ pub struct LiveRoomViewProps {
 // ---------------------------------------------------------------------------
 
 pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
-    // TODO 1b-γ exit-checklist: persistent WebSocket connection + state hydration.
-    // For now, state is default-initialised and sidebars are rendered with no-op
-    // closures. The socket wiring lands once we have a stable persistent-conn API.
     let state = use_signal(LiveRoomState::default);
+
+    // wasm32: establish persistent WebSocket, hydrate state on events.
+    #[cfg(target_arch = "wasm32")]
+    let socket = use_persistent_socket(props.session_id.clone(), state);
+
+    // Build action closures — wasm32 sends through the socket, native is no-op.
+    let on_send = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |body: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "chat", "body": body}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = body;
+        }
+    };
+
+    let on_delete = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |id: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "delete_message", "message_id": id})
+                        .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = id;
+        }
+    };
+
+    let on_raise = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |raise: bool| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "hand_raise", "raise": raise}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = raise;
+        }
+    };
+
+    // Students don't accept/demote — these are teacher-only actions; no-op here.
+    let on_accept = move |_uid: String| {};
+    let on_demote = move |_uid: String| {};
 
     let video_body = match props.transport_mode.as_str() {
         "webrtc" => render_webrtc(&props),
         "hls" => render_hls(&props),
         other => rsx! { div { class: "form-error", "Unknown transport mode: {other}" } },
     };
-
-    // No-op closures — Task 25 / exit-checklist will replace these with real
-    // WebSocket sends once the persistent-socket abstraction is in place.
-    let send_no_op = EventHandler::new(|_body: String| {});
-    let delete_no_op = EventHandler::new(|_id: String| {});
-    let raise_no_op = EventHandler::new(|_raise: bool| {});
-    let accept_no_op = EventHandler::new(|_uid: String| {});
-    let demote_no_op = EventHandler::new(|_uid: String| {});
 
     rsx! {
         div { class: "live-room-view",
@@ -72,8 +123,8 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                 LiveRoomChat {
                     messages: state.read().messages.clone(),
                     is_teacher: state.read().is_teacher,
-                    on_send: send_no_op,
-                    on_delete: delete_no_op,
+                    on_send: on_send,
+                    on_delete: on_delete,
                 }
                 LiveRoomPresence {
                     count: state.read().presence_count,
@@ -84,11 +135,158 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                     is_teacher: state.read().is_teacher,
                     my_hand_raised: state.read().my_hand_raised,
                     queue: state.read().queue.clone(),
-                    on_raise: raise_no_op,
-                    on_accept: accept_no_op,
-                    on_demote: demote_no_op,
+                    on_raise: on_raise,
+                    on_accept: on_accept,
+                    on_demote: on_demote,
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent socket — wasm32 only
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+fn use_persistent_socket(
+    session_id: String,
+    state: Signal<LiveRoomState>,
+) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>>
+{
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // Allocate the Rc once per component mount — Dioxus 0.7 hooks are
+    // executed in the same order every render, so this is stable.
+    let socket: Rc<RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> =
+        Rc::new(RefCell::new(None));
+
+    let socket_for_effect = socket.clone();
+    use_effect(move || {
+        // Guard: skip if we already connected this mount.
+        if socket_for_effect.borrow().is_some() {
+            return;
+        }
+        if let Some(win) = web_sys::window() {
+            let origin = win
+                .location()
+                .origin()
+                .unwrap_or_else(|_| "http://localhost:8080".into());
+            let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
+            let mut state_cb = state;
+            let socket_cb = socket_for_effect.clone();
+            if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
+                &url,
+                move |evt| {
+                    let mut current = state_cb.write();
+                    apply_event_to_state(&mut current, evt, &socket_cb);
+                },
+            ) {
+                *socket_for_effect.borrow_mut() = Some(s);
+            }
+        }
+    });
+
+    socket
+}
+
+// ---------------------------------------------------------------------------
+// Event → state mutation — wasm32 only (depends on wasm types in Promoted arm)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+fn apply_event_to_state(
+    state: &mut LiveRoomState,
+    evt: crate::live_room_socket::ServerEvent,
+    _socket: &std::rc::Rc<
+        std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>,
+    >,
+) {
+    use crate::live_room_socket::ServerEvent;
+    match evt {
+        ServerEvent::Chat {
+            id,
+            sender_display_name,
+            body,
+            created_at,
+            ..
+        } => {
+            state.messages.push(ChatMessage {
+                id,
+                sender_display_name,
+                body,
+                created_at,
+                deleted: false,
+            });
+        }
+        ServerEvent::ChatDeleted { id } => {
+            for m in state.messages.iter_mut() {
+                if m.id == id {
+                    m.deleted = true;
+                    m.body = "[deleted]".into();
+                }
+            }
+        }
+        ServerEvent::PresenceCount { count } => {
+            state.presence_count = count;
+        }
+        ServerEvent::PresenceList { participants } => {
+            state.participants = Some(
+                participants
+                    .into_iter()
+                    .map(|p| PresenceParticipant {
+                        user_id: p.user_id,
+                        display_name: p.display_name,
+                        role: p.role,
+                    })
+                    .collect(),
+            );
+        }
+        ServerEvent::HandRaiseChanged {
+            user_id,
+            raised,
+            queue_position,
+        } => {
+            if raised && queue_position.is_some() {
+                if !state.queue.iter().any(|e| e.user_id == user_id) {
+                    let short: String = user_id.chars().take(8).collect();
+                    state.queue.push(HandRaiseEntry {
+                        user_id: user_id.clone(),
+                        display_name: format!("user-{short}"),
+                    });
+                }
+            } else {
+                state.queue.retain(|e| e.user_id != user_id);
+            }
+        }
+        ServerEvent::Promoted {
+            publish_url,
+            publish_password,
+            ..
+        } => {
+            // Kick off audio publish for the promoted student.
+            // TODO: store the returned WhipPublisher so Demoted can close() it.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ =
+                    crate::live_room_audio_publisher::publish_audio(
+                        &publish_url,
+                        &publish_password,
+                    )
+                    .await;
+            });
+        }
+        ServerEvent::Demoted { .. } => {
+            // TODO: close stored WhipPublisher.
+        }
+        ServerEvent::Kicked { .. } | ServerEvent::SessionEnded => {
+            // Server closes the socket; nothing more to do client-side.
+        }
+        ServerEvent::StudentPublishing { .. } => {
+            // 1b-γ.1: spawn WHEP viewer + attach to video element.
+        }
+        ServerEvent::RateLimited { .. } | ServerEvent::Error { .. } => {
+            // TODO: surface as toast notification.
         }
     }
 }

@@ -1,7 +1,7 @@
 // crates/features-courses/src/live_room_broadcast.rs
 //! Teacher publish UI. Web-only (wasm32). Native build renders a fallback.
 //! Task 25: Adds chat / presence / hand-raise sidebars (is_teacher = true).
-//! WebSocket wiring uses no-op closures for 1b-γ minimum.
+//! Task 4a: Persistent WebSocket connection + state hydration.
 
 use design_system::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -57,21 +57,104 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
     });
 
-    // TODO 1b-γ exit-checklist: persistent WebSocket connection + state hydration.
-    // Sidebar state starts empty; real hydration requires a persistent socket per
-    // session. The one-shot send pattern was considered but omitted to keep the
-    // build clean — the persistent-socket refactor is the exit-checklist follow-up.
     let sidebar_state = use_signal(BroadcastSidebarState::default);
 
-    // No-op sidebar action closures — teacher view, so is_teacher = true throughout.
-    // These will be replaced by real WebSocket sends in the exit-checklist polish.
-    let send_no_op = EventHandler::new(|_body: String| {});
-    let delete_no_op = EventHandler::new(|_id: String| {});
-    // Hand-raise: teachers don't raise their own hand; on_raise is unreachable
-    // from the teacher branch of LiveRoomHandRaise but the prop is required.
-    let raise_no_op = EventHandler::new(|_raise: bool| {});
-    let accept_no_op = EventHandler::new(|_uid: String| {});
-    let demote_no_op = EventHandler::new(|_uid: String| {});
+    // wasm32: establish persistent WebSocket, hydrate sidebar state on events.
+    #[cfg(target_arch = "wasm32")]
+    let socket = use_persistent_socket_broadcast(props.session_id.clone(), sidebar_state);
+
+    // Build sidebar action closures — teacher view, so is_teacher = true.
+    let on_send = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |body: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "chat", "body": body}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = body;
+        }
+    };
+
+    let on_delete = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |id: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "delete_message", "message_id": id})
+                        .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = id;
+        }
+    };
+
+    // Teachers don't raise their own hand; on_raise is required by the prop but
+    // the teacher branch of LiveRoomHandRaise never invokes it.
+    let on_raise = move |_raise: bool| {};
+
+    let on_accept = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |uid: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "accept_hand", "user_id": uid}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = uid;
+        }
+    };
+
+    let on_demote = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |uid: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "demote_hand", "user_id": uid}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = uid;
+        }
+    };
+
+    // on_kick closure — no broadcast UI button yet; closure exists for future use.
+    #[allow(unused_variables)]
+    let on_kick = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |uid: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "kick", "user_id": uid}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = uid;
+        }
+    };
 
     let session_id = props.session_id.clone();
     let on_go_live = {
@@ -164,8 +247,8 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 LiveRoomChat {
                     messages: sidebar_state.read().messages.clone(),
                     is_teacher: true,
-                    on_send: send_no_op,
-                    on_delete: delete_no_op,
+                    on_send: on_send,
+                    on_delete: on_delete,
                 }
                 LiveRoomPresence {
                     count: sidebar_state.read().presence_count,
@@ -176,11 +259,138 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     is_teacher: true,
                     my_hand_raised: false,
                     queue: sidebar_state.read().queue.clone(),
-                    on_raise: raise_no_op,
-                    on_accept: accept_no_op,
-                    on_demote: demote_no_op,
+                    on_raise: on_raise,
+                    on_accept: on_accept,
+                    on_demote: on_demote,
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent socket — wasm32 only
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+fn use_persistent_socket_broadcast(
+    session_id: String,
+    sidebar_state: Signal<BroadcastSidebarState>,
+) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>>
+{
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let socket: Rc<RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> =
+        Rc::new(RefCell::new(None));
+
+    let socket_for_effect = socket.clone();
+    use_effect(move || {
+        if socket_for_effect.borrow().is_some() {
+            return;
+        }
+        if let Some(win) = web_sys::window() {
+            let origin = win
+                .location()
+                .origin()
+                .unwrap_or_else(|_| "http://localhost:8080".into());
+            let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
+            let mut state_cb = sidebar_state;
+            let socket_cb = socket_for_effect.clone();
+            if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
+                &url,
+                move |evt| {
+                    let mut current = state_cb.write();
+                    apply_event_to_broadcast_state(&mut current, evt, &socket_cb);
+                },
+            ) {
+                *socket_for_effect.borrow_mut() = Some(s);
+            }
+        }
+    });
+
+    socket
+}
+
+// ---------------------------------------------------------------------------
+// Event → broadcast sidebar state mutation — wasm32 only
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+fn apply_event_to_broadcast_state(
+    state: &mut BroadcastSidebarState,
+    evt: crate::live_room_socket::ServerEvent,
+    _socket: &std::rc::Rc<
+        std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>,
+    >,
+) {
+    use crate::live_room_socket::ServerEvent;
+    match evt {
+        ServerEvent::Chat {
+            id,
+            sender_display_name,
+            body,
+            created_at,
+            ..
+        } => {
+            state.messages.push(ChatMessage {
+                id,
+                sender_display_name,
+                body,
+                created_at,
+                deleted: false,
+            });
+        }
+        ServerEvent::ChatDeleted { id } => {
+            for m in state.messages.iter_mut() {
+                if m.id == id {
+                    m.deleted = true;
+                    m.body = "[deleted]".into();
+                }
+            }
+        }
+        ServerEvent::PresenceCount { count } => {
+            state.presence_count = count;
+        }
+        ServerEvent::PresenceList { participants } => {
+            state.participants = Some(
+                participants
+                    .into_iter()
+                    .map(|p| PresenceParticipant {
+                        user_id: p.user_id,
+                        display_name: p.display_name,
+                        role: p.role,
+                    })
+                    .collect(),
+            );
+        }
+        ServerEvent::HandRaiseChanged {
+            user_id,
+            raised,
+            queue_position,
+        } => {
+            // Teacher sees the queue; add/remove entries as students raise/lower.
+            if raised && queue_position.is_some() {
+                if !state.queue.iter().any(|e| e.user_id == user_id) {
+                    let short: String = user_id.chars().take(8).collect();
+                    state.queue.push(HandRaiseEntry {
+                        user_id: user_id.clone(),
+                        display_name: format!("user-{short}"),
+                    });
+                }
+            } else {
+                state.queue.retain(|e| e.user_id != user_id);
+            }
+        }
+        // Teacher doesn't get promoted/demoted — these events are student-facing.
+        ServerEvent::Promoted { .. }
+        | ServerEvent::Demoted { .. }
+        | ServerEvent::StudentPublishing { .. }
+        | ServerEvent::Kicked { .. }
+        | ServerEvent::SessionEnded
+        | ServerEvent::RateLimited { .. }
+        | ServerEvent::Error { .. } => {
+            // No-op for teacher sidebar state; handle in a future toast layer.
         }
     }
 }

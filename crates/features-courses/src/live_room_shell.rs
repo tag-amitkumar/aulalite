@@ -76,6 +76,7 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
         Branch::View => rsx! {
             div { class: "live-room-shell",
                 crate::live_room_view::LiveRoomView {
+                    session_id: props.session_id.clone(),
                     transport_mode: props.transport_mode.clone(),
                     viewer_jwt: props.viewer_jwt.clone(),
                     main_url: props.main_url.clone(),
