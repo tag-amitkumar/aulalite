@@ -1394,8 +1394,17 @@ async fn handle_client_envelope(
             let _ = tx.commit().await;
             let _ = broker.publish(session_id, BrokerEvent::Demoted { user_id: target_user_id }).await;
         }
-        // Other variants (Kick) land in Task 15. Ignore silently.
-        _ => {}
+        ClientEnvelope::Kick { user_id: target_user_id } => {
+            if !is_teacher { return; }
+            if target_user_id == user_id { return; }
+            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
+            if db::live_room::insert_kick(&mut tx, tenant_id, session_id, target_user_id, user_id).await.is_err() {
+                return;
+            }
+            if tx.commit().await.is_err() { return; }
+            let _ = broker.kick_set(session_id, target_user_id, std::time::Duration::from_secs(86400)).await;
+            let _ = broker.publish(session_id, BrokerEvent::Kicked { user_id: target_user_id }).await;
+        }
     }
 }
 

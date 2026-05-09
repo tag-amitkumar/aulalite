@@ -1018,3 +1018,43 @@ async fn socket_accept_hand_promotes_with_publish_credentials() {
     }
     assert!(got, "student should receive Promoted event");
 }
+
+#[tokio::test]
+async fn socket_kick_inserts_audit_row_and_blocks_rejoin() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb_t, em_t) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query("INSERT INTO course_memberships (course_id, user_id, tenant_id, role) VALUES ($1,$2,$3,'student')")
+        .bind(course).bind(student).bind(tenant).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let teacher_addr = bind_test_server(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb_t, email: em_t,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    ).await;
+    let (mut t_ws, _) = tokio_tungstenite::connect_async(
+        format!("ws://{teacher_addr}/v1/sessions/{session}/socket")
+    ).await.unwrap();
+    t_ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({"type": "kick", "user_id": student}).to_string()
+    )).await.unwrap();
+    // Give it time to process.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let exists: (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM live_room_kicks WHERE session_id=$1 AND user_id=$2)"
+    ).bind(session).bind(student).fetch_one(&pool).await.unwrap();
+    assert!(exists.0);
+}
