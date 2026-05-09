@@ -592,9 +592,70 @@ async fn go_live(
     go_live_inner(&s.pool, s.mediamtx.as_ref(), &s.mediamtx_public_webrtc_url, &ctx, session_id).await
 }
 
+#[derive(serde::Serialize)]
+pub struct EndClassResponse {
+    pub session_id: Uuid,
+    pub status: String,
+}
+
+async fn end_class_inner(
+    pool: &PgPool,
+    mediamtx_client: &dyn MediaMtxClient,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<EndClassResponse>, ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    require_admin_for_session_course(pool, ctx, session.course_id).await?;
+
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::live_sessions::end_class(&mut tx, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::SessionStateInvalid("session not live or ended".into()))?;
+    db::audit::emit_audit_event(
+        &mut tx, tenant_id, ctx.user_id,
+        "live_session.end_class", "live_session", session_id, None,
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    if let Some(p) = &row.main_path {
+        if let Err(e) = mediamtx_client.publish_ended(p).await {
+            tracing::warn!(?e, path = %p, "publish_ended best-effort failed");
+        }
+    }
+
+    Ok(Json(EndClassResponse {
+        session_id,
+        status: row.status,
+    }))
+}
+
+async fn end_class(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<EndClassResponse>, ApiError> {
+    end_class_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
+}
+
+async fn end_class_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<EndClassResponse>, ApiError> {
+    end_class_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
+}
+
 pub fn live_room_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
+        .route("/v1/sessions/:id/end-class", routing::post(end_class))
 }
 
 #[doc(hidden)]
@@ -607,6 +668,7 @@ pub fn live_room_router_for_tests(
 ) -> Router {
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
+        .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url,
         })
