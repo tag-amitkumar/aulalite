@@ -859,6 +859,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
         .route("/v1/sessions/:id/recording", routing::get(recording))
         .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat))
+        .route("/v1/sessions/:id/recording/retry", routing::post(recording_retry))
 }
 
 #[doc(hidden)]
@@ -883,6 +884,7 @@ pub fn live_room_router_for_tests(
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
         .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat_t))
+        .route("/v1/sessions/:id/recording/retry", routing::post(recording_retry_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
         })
@@ -909,6 +911,7 @@ pub fn live_room_router_for_tests_with_broker(
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
         .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat_t))
+        .route("/v1/sessions/:id/recording/retry", routing::post(recording_retry_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
         })
@@ -1722,5 +1725,65 @@ async fn recording_chat_t(
     axum::extract::Query(q): axum::extract::Query<RecordingChatQuery>,
 ) -> Result<Json<RecordingChatWindowResponse>, ApiError> {
     recording_chat_inner(&s.pool, &ctx, session_id, q).await
+}
+
+// ============================================================================
+// Phase 1b-δ Task 13: POST /v1/sessions/:id/recording/retry — teacher resets failed
+// ============================================================================
+
+async fn recording_retry_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<RecordingDto>, ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id.ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    require_admin_for_session_course(pool, ctx, session.course_id).await?;
+
+    let row = db::recordings::fetch_by_session(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    let updated = if row.processing_status == "failed" {
+        let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        let r = db::recordings::set_status(&mut tx, row.id, "pending", None).await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        r.unwrap_or(row)
+    } else {
+        row
+    };
+
+    Ok(Json(RecordingDto {
+        session_id,
+        processing_status: updated.processing_status,
+        processing_error: updated.processing_error,
+        duration_seconds: None,
+        started_at: None,
+        playback_url: None,
+        course_title: session.course_title,
+        instructor_user_id: session.primary_teacher_id,
+    }))
+}
+
+async fn recording_retry(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<RecordingDto>, ApiError> {
+    recording_retry_inner(&s.pool, &ctx, session_id).await
+}
+
+async fn recording_retry_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<RecordingDto>, ApiError> {
+    recording_retry_inner(&s.pool, &ctx, session_id).await
 }
 

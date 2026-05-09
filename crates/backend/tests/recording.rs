@@ -147,3 +147,78 @@ async fn recording_chat_window_returns_messages_in_range() {
     assert!(arr[0]["video_offset_seconds"].as_f64().unwrap() < 60.0);
     assert!(arr[1]["video_offset_seconds"].as_f64().unwrap() < 120.0);
 }
+
+#[tokio::test]
+async fn recording_retry_resets_failed_to_pending() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds,
+                                 processing_status, processing_error)
+         VALUES ($1, $2, now() - interval '10 minutes', now() - interval '5 minutes', 300,
+                 'failed', 'ffmpeg crash')"
+    ).bind(tenant).bind(session).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (s, body) = fire(&app, "POST", &format!("/v1/sessions/{session}/recording/retry"),
+        Some(json!({}))).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["processing_status"], "pending");
+
+    let row: (String, Option<String>) = sqlx::query_as(
+        "SELECT processing_status, processing_error FROM recordings WHERE session_id = $1"
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "pending");
+    assert!(row.1.is_none());
+}
+
+#[tokio::test]
+async fn recording_retry_by_non_admin_returns_403() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (student, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds,
+                                 processing_status, processing_error)
+         VALUES ($1, $2, now() - interval '10 minutes', now() - interval '5 minutes', 300,
+                 'failed', 'ffmpeg crash')"
+    ).bind(tenant).bind(session).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: student, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+    let (s, _) = fire(&app, "POST", &format!("/v1/sessions/{session}/recording/retry"),
+        Some(json!({}))).await;
+    assert_eq!(s, 403);
+}
