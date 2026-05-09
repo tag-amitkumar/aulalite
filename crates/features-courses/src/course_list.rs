@@ -10,6 +10,7 @@ pub struct CourseListItem {
     pub status: String,
     pub description: Option<String>,
     pub owner_user_id: String,
+    pub cover_asset_id: Option<String>,
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -71,6 +72,15 @@ pub fn CourseList(props: CourseListProps) -> Element {
                 div { class: "course-cards",
                     for course in &visible {
                         Card {
+                            if let Some(asset_id) = &course.cover_asset_id {
+                                crate::file_asset_image::FileAssetImage {
+                                    asset_id: asset_id.clone(),
+                                    alt: course.title.clone(),
+                                    class: Some("course-card-cover".to_string()),
+                                }
+                            } else {
+                                div { class: "course-card-cover-placeholder" }
+                            }
                             h3 { a { href: "/courses/{course.slug}", "{course.title}" } }
                             div { class: "card-row",
                                 Badge {
