@@ -1,4 +1,5 @@
 // crates/features-courses/src/course_detail.rs
+use crate::file_asset_image::FileAssetImage;
 use design_system::{Badge, BadgeTone, Tab, Tabs};
 use dioxus::prelude::*;
 
@@ -6,6 +7,7 @@ use dioxus::prelude::*;
 pub struct CourseDetailProps {
     pub course_title: String,
     pub course_status: String,
+    pub course_cover_asset_id: Option<String>,
     pub can_admin: bool,
     pub active_tab: String,
     pub on_tab_change: EventHandler<String>,
@@ -26,6 +28,15 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
 
     rsx! {
         div { class: "course-detail",
+            if let Some(asset_id) = &props.course_cover_asset_id {
+                div { class: "course-detail-banner",
+                    FileAssetImage {
+                        asset_id: asset_id.clone(),
+                        alt: props.course_title.clone(),
+                        class: Some("course-banner-img".to_string()),
+                    }
+                }
+            }
             header { class: "course-detail-header",
                 h1 { "{props.course_title}" }
                 Badge {

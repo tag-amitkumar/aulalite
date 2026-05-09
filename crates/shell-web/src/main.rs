@@ -151,6 +151,7 @@ fn App() -> Element {
                                 CourseDetail {
                                     course_title: title,
                                     course_status: "draft".to_string(),
+                                    course_cover_asset_id: None,
                                     can_admin: false,
                                     active_tab: "outline".to_string(),
                                     on_tab_change: move |_| {},
