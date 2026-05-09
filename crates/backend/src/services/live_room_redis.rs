@@ -1,0 +1,339 @@
+// crates/backend/src/services/live_room_redis.rs
+//! Production LiveRoomBroker using `fred` against the self-hosted Redis.
+//!
+//! API adaptation notes (fred 10.1.0):
+//! - Client type is `fred::clients::Client` (not `RedisClient`)
+//! - Config type is `fred::types::config::Config` (not `RedisConfig`)
+//! - Builder is in `fred::types::Builder` (re-exported in prelude)
+//! - `client.publish(channel, payload)` returns `FredResult<i64>` — annotated
+//! - `SubscriberClient::message_rx()` returns `tokio::sync::broadcast::Receiver<Message>`
+//! - `zadd` takes `(key, options, ordering, changed, incr, values)` where values
+//!   implements `TryInto<MultipleZaddValues>` — we pass `(score_f64, member_string)` tuple
+//! - `client.set(key, value, expiration, options, get)` with `Expiration::EX(secs)`
+//! - `client.exists(keys)` returns `FredResult<i64>` (count of existing keys)
+
+use super::live_room::{
+    BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker, PresenceEntry,
+};
+use async_trait::async_trait;
+use fred::clients::SubscriberClient;
+use fred::interfaces::EventInterface;
+use fred::prelude::{
+    Builder, Client, ClientLike, Expiration, KeysInterface, ListInterface, PubsubInterface,
+    SortedSetsInterface,
+};
+use fred::types::config::Config;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+// ── key helpers ────────────────────────────────────────────────────────────────
+
+fn simple(id: Uuid) -> String {
+    id.simple().to_string()
+}
+
+fn events_chan(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:events", simple(session_id))
+}
+
+fn presence_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:presence", simple(session_id))
+}
+
+fn queue_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:hand_queue", simple(session_id))
+}
+
+fn kicks_key(session_id: Uuid, user_id: Uuid) -> String {
+    format!(
+        "aulalite:room:{}:kicks:{}",
+        simple(session_id),
+        simple(user_id)
+    )
+}
+
+// ── broker struct ──────────────────────────────────────────────────────────────
+
+/// Production broker backed by a self-hosted Redis instance.
+///
+/// Clone is cheap — the inner `fred::clients::Client` is an `Arc`-wrapped handle.
+#[derive(Clone)]
+pub struct RedisLiveRoomBroker {
+    client: Arc<Client>,
+    url: Arc<String>,
+}
+
+impl RedisLiveRoomBroker {
+    /// Connect to Redis at `url` (e.g. `"redis://127.0.0.1:6379"`).
+    pub async fn connect(url: impl Into<String>) -> Result<Self, BrokerError> {
+        let url = url.into();
+        let config = Config::from_url(&url)
+            .map_err(|e| BrokerError::Transport(format!("redis url parse: {e}")))?;
+        let client = Builder::from_config(config)
+            .build()
+            .map_err(|e| BrokerError::Transport(format!("redis build: {e}")))?;
+        client
+            .init()
+            .await
+            .map_err(|e| BrokerError::Transport(format!("redis connect: {e}")))?;
+        Ok(Self {
+            client: Arc::new(client),
+            url: Arc::new(url),
+        })
+    }
+
+    /// Build a fresh `SubscriberClient` from the stored URL (needed per-subscription
+    /// because a `SubscriberClient` blocks its connection for pubsub).
+    fn new_subscriber(&self) -> Result<SubscriberClient, BrokerError> {
+        let config = Config::from_url(&self.url)
+            .map_err(|e| BrokerError::Transport(format!("redis url parse: {e}")))?;
+        Builder::from_config(config)
+            .build_subscriber_client()
+            .map_err(|e| BrokerError::Transport(format!("subscriber build: {e}")))
+    }
+}
+
+// ── trait impl ─────────────────────────────────────────────────────────────────
+
+#[async_trait]
+impl LiveRoomBroker for RedisLiveRoomBroker {
+    // ── publish / subscribe ──────────────────────────────────────────────────
+
+    async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError> {
+        let payload =
+            serde_json::to_string(&event).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        let chan = events_chan(session_id);
+        // publish returns i64 (number of subscribers that received it); we discard
+        let _: i64 = self
+            .client
+            .publish(chan, payload)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError> {
+        let sub = self.new_subscriber()?;
+        let _: tokio::task::JoinHandle<_> = sub
+            .init()
+            .await
+            .map_err(|e| BrokerError::Transport(format!("subscriber init: {e}")))?;
+        let chan = events_chan(session_id);
+        let _: () = sub
+            .subscribe(chan.clone())
+            .await
+            .map_err(|e| BrokerError::Transport(format!("subscribe: {e}")))?;
+
+        // `message_rx()` returns `tokio::sync::broadcast::Receiver<fred::protocol::types::Message>`
+        let mut msg_rx = sub.message_rx();
+        let (tx, rx) = mpsc::channel::<BrokerEvent>(64);
+
+        tokio::spawn(async move {
+            // Keep the subscriber alive as long as the pump task runs
+            let _sub = sub;
+            loop {
+                match msg_rx.recv().await {
+                    Ok(msg) => {
+                        let s: String = match msg.value.into_string() {
+                            Some(s) => s,
+                            None => continue,
+                        };
+                        match serde_json::from_str::<BrokerEvent>(&s) {
+                            Ok(evt) => {
+                                if tx.send(evt).await.is_err() {
+                                    break; // receiver dropped
+                                }
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                    Err(_) => break, // broadcast lag or sender closed
+                }
+            }
+        });
+
+        Ok(BrokerSubscription { rx })
+    }
+
+    // ── presence ─────────────────────────────────────────────────────────────
+
+    async fn presence_join(&self, session_id: Uuid, entry: PresenceEntry) -> Result<(), BrokerError> {
+        let key = presence_key(session_id);
+        let score = entry.last_seen_ms as f64;
+        let member =
+            serde_json::to_string(&entry).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        // zadd(key, options, ordering, changed, incr, values)
+        let _: i64 = self
+            .client
+            .zadd(key, None, None, false, false, (score, member))
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn presence_heartbeat(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), BrokerError> {
+        // Re-fetch the list, find the matching entry, re-ZADD with fresh timestamp
+        let entries = self.presence_list(session_id).await?;
+        if let Some(mut entry) = entries.into_iter().find(|e| e.user_id == user_id) {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            entry.last_seen_ms = now_ms;
+            self.presence_join(session_id, entry).await?;
+        }
+        Ok(())
+    }
+
+    async fn presence_leave(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
+        let entries = self.presence_list(session_id).await?;
+        let key = presence_key(session_id);
+        for entry in entries.into_iter().filter(|e| e.user_id == user_id) {
+            let member =
+                serde_json::to_string(&entry).map_err(|e| BrokerError::Payload(e.to_string()))?;
+            let _: i64 = self
+                .client
+                .zrem(key.clone(), member)
+                .await
+                .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn presence_count(&self, session_id: Uuid) -> Result<u32, BrokerError> {
+        let key = presence_key(session_id);
+        let count: i64 = self
+            .client
+            .zcard(key)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(count as u32)
+    }
+
+    async fn presence_list(&self, session_id: Uuid) -> Result<Vec<PresenceEntry>, BrokerError> {
+        let key = presence_key(session_id);
+        // zrange returns Vec<Value> for the range
+        let raw: Vec<fred::prelude::Value> = self
+            .client
+            .zrange(key, 0_i64, -1_i64, None, false, None, false)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let mut entries = Vec::with_capacity(raw.len());
+        for v in raw {
+            let s = v
+                .into_string()
+                .ok_or_else(|| BrokerError::Payload("non-string zrange member".into()))?;
+            let entry: PresenceEntry = serde_json::from_str(&s)
+                .map_err(|e| BrokerError::Payload(format!("presence decode: {e}")))?;
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+
+    async fn presence_evict_stale(
+        &self,
+        session_id: Uuid,
+        older_than_ms: i64,
+    ) -> Result<u32, BrokerError> {
+        let key = presence_key(session_id);
+        // ZREMRANGEBYSCORE -inf older_than_ms  (exclusive upper bound via "(older_than_ms+1")
+        // Fred's zremrangebyscore min/max accept anything TryInto<ZRange>; we use string form
+        let count: i64 = self
+            .client
+            .zremrangebyscore(key, "-inf", older_than_ms)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(count as u32)
+    }
+
+    // ── hand queue ────────────────────────────────────────────────────────────
+
+    async fn hand_raise(&self, session_id: Uuid, user_id: Uuid) -> Result<u32, BrokerError> {
+        // Idempotent: only push if not already queued
+        let existing = self.hand_queue(session_id).await?;
+        if existing.iter().any(|e| e.user_id == user_id) {
+            return Ok(existing.len() as u32);
+        }
+        let entry = HandRaiseEntry {
+            user_id,
+            display_name: String::new(),
+            raised_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        let payload =
+            serde_json::to_string(&entry).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        let key = queue_key(session_id);
+        let new_len: i64 = self
+            .client
+            .rpush(key, payload)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(new_len as u32)
+    }
+
+    async fn hand_lower(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
+        let entries = self.hand_queue(session_id).await?;
+        let key = queue_key(session_id);
+        for entry in entries.into_iter().filter(|e| e.user_id == user_id) {
+            let payload =
+                serde_json::to_string(&entry).map_err(|e| BrokerError::Payload(e.to_string()))?;
+            // lrem(key, count=1, element) — removes first occurrence
+            let _: i64 = self
+                .client
+                .lrem(key.clone(), 1, payload)
+                .await
+                .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn hand_queue(&self, session_id: Uuid) -> Result<Vec<HandRaiseEntry>, BrokerError> {
+        let key = queue_key(session_id);
+        let raw: Vec<fred::prelude::Value> = self
+            .client
+            .lrange(key, 0, -1)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let mut entries = Vec::with_capacity(raw.len());
+        for v in raw {
+            let s = v
+                .into_string()
+                .ok_or_else(|| BrokerError::Payload("non-string lrange element".into()))?;
+            let entry: HandRaiseEntry = serde_json::from_str(&s)
+                .map_err(|e| BrokerError::Payload(format!("hand_queue decode: {e}")))?;
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+
+    // ── kick ──────────────────────────────────────────────────────────────────
+
+    async fn kick_set(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+        ttl: Duration,
+    ) -> Result<(), BrokerError> {
+        let key = kicks_key(session_id, user_id);
+        let secs = ttl.as_secs().max(1) as i64;
+        // set(key, value, expiration, options, get)
+        let _: fred::prelude::Value = self
+            .client
+            .set(key, "1", Some(Expiration::EX(secs)), None, false)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn is_kicked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, BrokerError> {
+        let key = kicks_key(session_id, user_id);
+        let count: i64 = self
+            .client
+            .exists(key)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(count > 0)
+    }
+}

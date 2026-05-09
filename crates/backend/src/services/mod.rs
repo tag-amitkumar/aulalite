@@ -2,6 +2,7 @@
 pub mod file_assets;
 pub mod invitations;
 pub mod live_room;
+pub mod live_room_redis;
 pub mod mediamtx;
 pub mod recurrence;
 pub mod slugger;
