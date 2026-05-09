@@ -24,3 +24,5 @@ pub mod lesson_outline_view;
 pub use lesson_outline_view::{LessonOutlineView, LessonView};
 pub mod course_cover_editor;
 pub use course_cover_editor::CourseCoverEditor;
+pub mod lesson_video_editor;
+pub use lesson_video_editor::LessonVideoEditor;
