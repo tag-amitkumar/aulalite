@@ -255,6 +255,67 @@ impl MediaMtxClient for MockMediaMtxClient {
     }
 }
 
+#[derive(Clone)]
+pub struct HttpMediaMtxClient {
+    pub base_url: String,
+    pub http: reqwest::Client,
+}
+
+impl HttpMediaMtxClient {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            http: reqwest::Client::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl MediaMtxClient for HttpMediaMtxClient {
+    async fn publish_started(&self, _path: &str) -> Result<(), MediaMtxError> {
+        // MediaMTX auto-registers paths on first publish; nothing to do here.
+        // Reserved for future explicit registration if MediaMTX config requires it.
+        Ok(())
+    }
+
+    async fn publish_ended(&self, path: &str) -> Result<(), MediaMtxError> {
+        // Best-effort: kick the path so any lingering reader drops cleanly.
+        let url = format!("{}/v3/paths/kick/{}", self.base_url, path);
+        let resp = self.http.post(&url).send().await
+            .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
+        if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
+            return Err(MediaMtxError::Api(format!("kick {}: {}", path, resp.status())));
+        }
+        Ok(())
+    }
+
+    async fn path_status(&self, path: &str) -> Result<PathStatus, MediaMtxError> {
+        let url = format!("{}/v3/paths/get/{}", self.base_url, path);
+        let resp = self.http.get(&url).send().await
+            .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(PathStatus::Inactive);
+        }
+        if !resp.status().is_success() {
+            return Err(MediaMtxError::Api(format!("path get {}: {}", path, resp.status())));
+        }
+        let body: serde_json::Value = resp.json().await
+            .map_err(|e| MediaMtxError::Api(e.to_string()))?;
+        let active = body.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+        Ok(if active { PathStatus::Active } else { PathStatus::Inactive })
+    }
+
+    async fn healthz(&self) -> Result<(), MediaMtxError> {
+        let url = format!("{}/v3/config/global/get", self.base_url);
+        let resp = self.http.get(&url).send().await
+            .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(MediaMtxError::Api(format!("healthz {}", resp.status())));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
