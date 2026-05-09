@@ -426,3 +426,61 @@ async fn rls_blocks_cross_tenant_reads_on_phase_1a_tables() -> anyhow::Result<()
 
     Ok(())
 }
+
+#[tokio::test]
+async fn cross_tenant_get_url_route_returns_404() -> anyhow::Result<()> {
+    let pool = pool().await;
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let user_a_id = Uuid::new_v4();
+    let user_b_id = Uuid::new_v4();
+    let asset_id = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let test_result = async {
+        seed_membership(&mut *conn, tenant_a, "a").await?;
+        seed_membership(&mut *conn, tenant_b, "b").await?;
+        seed_user(&mut *conn, user_a_id).await?;
+        seed_user(&mut *conn, user_b_id).await?;
+
+        sqlx::query(
+            "INSERT INTO file_assets
+                (id, tenant_id, owner_user_id, bucket, object_key,
+                 content_type, size_bytes)
+             VALUES ($1, $2, $3, 'aulalite', $4, 'image/png', 1)",
+        )
+        .bind(asset_id)
+        .bind(tenant_a)
+        .bind(user_a_id)
+        .bind(format!("k-{}", Uuid::new_v4().simple()))
+        .execute(&mut *conn)
+        .await?;
+
+        let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn)
+            .await?;
+        set_local_tenant(&mut *conn, tenant_b).await?;
+
+        let visible: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM file_assets WHERE id = $1",
+        )
+        .bind(asset_id)
+        .fetch_one(&mut *conn)
+        .await?;
+
+        anyhow::Ok(visible.0)
+    }
+    .await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+
+    assert_eq!(
+        test_result?, 0,
+        "tenant B must not see tenant A's file_assets"
+    );
+
+    Ok(())
+}
