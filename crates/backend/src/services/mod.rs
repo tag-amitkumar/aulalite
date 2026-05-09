@@ -4,5 +4,6 @@ pub mod invitations;
 pub mod live_room;
 pub mod live_room_redis;
 pub mod mediamtx;
+pub mod recording;
 pub mod recurrence;
 pub mod slugger;
