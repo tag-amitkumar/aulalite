@@ -168,6 +168,93 @@ fn build_jwks_json(pub_key: &rsa::RsaPublicKey, kid: &str) -> String {
     }).to_string()
 }
 
+use async_trait::async_trait;
+use std::collections::HashSet;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MediaMtxError {
+    #[error("mediamtx api error: {0}")]
+    Api(String),
+    #[error("transport: {0}")]
+    Transport(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathStatus {
+    Active,
+    Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaMtxCall {
+    PublishStarted { path: String },
+    PublishEnded { path: String },
+    PathStatus { path: String },
+    Healthz,
+}
+
+#[async_trait]
+pub trait MediaMtxClient: Send + Sync {
+    /// Idempotent: register/refresh path (typically issued on go-live).
+    async fn publish_started(&self, path: &str) -> Result<(), MediaMtxError>;
+    /// Idempotent: remove path after publish ends.
+    async fn publish_ended(&self, path: &str) -> Result<(), MediaMtxError>;
+    /// Returns current liveness of a path.
+    async fn path_status(&self, path: &str) -> Result<PathStatus, MediaMtxError>;
+    /// Health probe; returns Ok if MediaMTX HTTP API is reachable.
+    async fn healthz(&self) -> Result<(), MediaMtxError>;
+}
+
+#[derive(Clone, Default)]
+pub struct MockMediaMtxClient {
+    pub calls: Arc<Mutex<Vec<MediaMtxCall>>>,
+    pub active: Arc<Mutex<HashSet<String>>>,
+}
+
+use std::sync::Mutex;
+
+impl MockMediaMtxClient {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn calls(&self) -> Vec<MediaMtxCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn simulate_active(&self, path: impl Into<String>) {
+        self.active.lock().unwrap().insert(path.into());
+    }
+
+    fn record(&self, call: MediaMtxCall) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+#[async_trait]
+impl MediaMtxClient for MockMediaMtxClient {
+    async fn publish_started(&self, path: &str) -> Result<(), MediaMtxError> {
+        self.record(MediaMtxCall::PublishStarted { path: path.into() });
+        self.active.lock().unwrap().insert(path.into());
+        Ok(())
+    }
+    async fn publish_ended(&self, path: &str) -> Result<(), MediaMtxError> {
+        self.record(MediaMtxCall::PublishEnded { path: path.into() });
+        self.active.lock().unwrap().remove(path);
+        Ok(())
+    }
+    async fn path_status(&self, path: &str) -> Result<PathStatus, MediaMtxError> {
+        self.record(MediaMtxCall::PathStatus { path: path.into() });
+        Ok(if self.active.lock().unwrap().contains(path) {
+            PathStatus::Active
+        } else {
+            PathStatus::Inactive
+        })
+    }
+    async fn healthz(&self) -> Result<(), MediaMtxError> {
+        self.record(MediaMtxCall::Healthz);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +354,37 @@ mod tests {
         let jwks = signer.public_jwks();
         assert!(jwks.contains("\"kty\":\"RSA\""), "got: {jwks}");
         assert!(jwks.contains("\"n\":"), "got: {jwks}");
+    }
+
+    #[tokio::test]
+    async fn mock_records_publish_started_and_ended() {
+        let client = MockMediaMtxClient::new();
+        client.publish_started("aula/x/y/z").await.unwrap();
+        client.publish_ended("aula/x/y/z").await.unwrap();
+        let calls = client.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(calls[0], MediaMtxCall::PublishStarted { .. }));
+        assert!(matches!(calls[1], MediaMtxCall::PublishEnded { .. }));
+    }
+
+    #[tokio::test]
+    async fn mock_path_status_defaults_to_inactive() {
+        let client = MockMediaMtxClient::new();
+        let status = client.path_status("aula/x/y/z").await.unwrap();
+        assert_eq!(status, PathStatus::Inactive);
+    }
+
+    #[tokio::test]
+    async fn mock_simulate_active_returns_active() {
+        let client = MockMediaMtxClient::new();
+        client.simulate_active("aula/x/y/z");
+        let status = client.path_status("aula/x/y/z").await.unwrap();
+        assert_eq!(status, PathStatus::Active);
+    }
+
+    #[tokio::test]
+    async fn mock_healthz_ok() {
+        let client = MockMediaMtxClient::new();
+        client.healthz().await.unwrap();
     }
 }
