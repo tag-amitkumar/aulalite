@@ -36,6 +36,18 @@ pub enum ApiError {
     UploadValidationFailed(String),
     #[error("upload object missing or size mismatch")]
     UploadObjectMissing,
+
+    // Phase 1b-beta variants
+    #[error("session not in valid state for this transition: {0}")]
+    SessionStateInvalid(String),
+    #[error("session window not open: {0}")]
+    SessionWindowClosed(String),
+    #[error("publish nonce invalid or expired")]
+    PublishNonceInvalid,
+    #[error("media server unreachable")]
+    MediaServerUnreachable,
+    #[error("rate limited")]
+    RateLimited,
 }
 
 impl IntoResponse for ApiError {
@@ -77,6 +89,26 @@ impl IntoResponse for ApiError {
             ApiError::UploadObjectMissing => (
                 StatusCode::BAD_REQUEST,
                 "upload object missing or size mismatch".into(),
+            ),
+            ApiError::SessionStateInvalid(reason) => (
+                StatusCode::CONFLICT,
+                format!("session state: {reason}"),
+            ),
+            ApiError::SessionWindowClosed(reason) => (
+                StatusCode::BAD_REQUEST,
+                format!("session window closed: {reason}"),
+            ),
+            ApiError::PublishNonceInvalid => (
+                StatusCode::FORBIDDEN,
+                "publish nonce invalid or expired".into(),
+            ),
+            ApiError::MediaServerUnreachable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "media server unreachable".into(),
+            ),
+            ApiError::RateLimited => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate limited".into(),
             ),
         };
 
