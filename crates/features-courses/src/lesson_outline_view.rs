@@ -1,0 +1,177 @@
+// crates/features-courses/src/lesson_outline_view.rs
+//! Student-side display: type-switches a single lesson into rich_text /
+//! video / live_session / file_bundle render branches.
+
+use crate::api::{fetch_json, ApiContext};
+use crate::file_asset_image::FileAssetImage;
+use design_system::{Card, FileCard};
+use dioxus::prelude::*;
+
+#[derive(Clone, PartialEq)]
+pub struct LessonView {
+    pub id: String,
+    pub r#type: String, // 'rich_text' | 'video' | 'live_session' | 'file_bundle'
+    pub title: String,
+    pub body_md: Option<String>,
+    pub video_asset_id: Option<String>,
+    pub live_session_id: Option<String>,
+}
+
+#[derive(serde::Deserialize, Clone)]
+struct LessonFile {
+    asset_id: String,
+    filename: String,
+    content_type: String,
+    size_bytes: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct UrlResponse {
+    url: String,
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct LessonOutlineViewProps {
+    pub lesson: LessonView,
+}
+
+#[component]
+pub fn LessonOutlineView(props: LessonOutlineViewProps) -> Element {
+    let lesson = props.lesson.clone();
+    let cx = use_context::<ApiContext>();
+
+    rsx! {
+        Card {
+            h3 { "{lesson.title}" }
+            match lesson.r#type.as_str() {
+                "rich_text" => rsx! {
+                    {render_markdown(lesson.body_md.as_deref().unwrap_or(""))}
+                },
+                "video" => rsx! {
+                    {render_video(&lesson, &cx)}
+                },
+                "live_session" => rsx! {
+                    p { class: "live-session-pointer",
+                        if let Some(sid) = &lesson.live_session_id {
+                            "Live session: " a { href: "/sessions/{sid}", "open" }
+                        } else {
+                            "Live session not yet scheduled."
+                        }
+                    }
+                },
+                "file_bundle" => rsx! {
+                    {render_file_bundle(&lesson, &cx)}
+                },
+                _ => rsx! { p { "Unknown lesson type." } },
+            }
+        }
+    }
+}
+
+fn render_markdown(body: &str) -> Element {
+    use pulldown_cmark::{html, Parser};
+    let parser = Parser::new(body);
+    let mut out = String::new();
+    html::push_html(&mut out, parser);
+    rsx! {
+        div { class: "lesson-md", dangerous_inner_html: "{out}" }
+    }
+}
+
+fn render_video(lesson: &LessonView, _cx: &ApiContext) -> Element {
+    if let Some(asset_id) = &lesson.video_asset_id {
+        let asset_id = asset_id.clone();
+        let cx_inner = use_context::<ApiContext>();
+        let url_resource = use_resource(move || {
+            let cx = cx_inner.clone();
+            let asset_id = asset_id.clone();
+            async move {
+                let path = format!("/v1/file-assets/{asset_id}/url");
+                fetch_json::<UrlResponse>(&cx, "GET", &path, None::<&()>)
+                    .await
+                    .map(|r| r.url)
+            }
+        });
+        match &*url_resource.read_unchecked() {
+            Some(Ok(url)) => rsx! {
+                video { controls: true, src: "{url}", class: "lesson-video" }
+            },
+            Some(Err(_)) => rsx! { p { class: "form-error", "Video unavailable." } },
+            None => rsx! { p { "Loading video…" } },
+        }
+    } else {
+        rsx! { p { class: "muted", "No video uploaded yet." } }
+    }
+}
+
+fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
+    let lesson_id = lesson.id.clone();
+    let cx_inner = use_context::<ApiContext>();
+    let files = use_resource(move || {
+        let cx = cx_inner.clone();
+        let lesson_id = lesson_id.clone();
+        async move {
+            let path = format!("/v1/lessons/{lesson_id}/files");
+            fetch_json::<Vec<LessonFile>>(&cx, "GET", &path, None::<&()>).await
+        }
+    });
+
+    match &*files.read_unchecked() {
+        Some(Ok(list)) if list.is_empty() => rsx! {
+            p { class: "muted", "No files attached." }
+        },
+        Some(Ok(list)) => {
+            let list_clone = list.clone();
+            rsx! {
+                ul { class: "lesson-file-list",
+                    for f in list_clone {
+                        {
+                            let asset_id = f.asset_id.clone();
+                            let filename = f.filename.clone();
+                            let content_type = f.content_type.clone();
+                            let size = f.size_bytes;
+                            let cx_open = use_context::<ApiContext>();
+                            rsx! {
+                                li { key: "{asset_id}",
+                                    FileCard {
+                                        filename: filename,
+                                        size_bytes: size,
+                                        content_type: content_type,
+                                        on_open: move |_| {
+                                            #[cfg(target_arch = "wasm32")]
+                                            {
+                                                let cx = cx_open.clone();
+                                                let asset_id = asset_id.clone();
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    let path = format!("/v1/file-assets/{asset_id}/url");
+                                                    if let Ok(r) = fetch_json::<UrlResponse>(
+                                                        &cx, "GET", &path, None::<&()>
+                                                    ).await {
+                                                        let win = web_sys::window().unwrap();
+                                                        let _ = win.location().set_href(&r.url);
+                                                    }
+                                                });
+                                            }
+                                            #[cfg(not(target_arch = "wasm32"))]
+                                            {
+                                                let _ = (cx_open.clone(), asset_id.clone());
+                                            }
+                                        },
+                                        on_delete: None,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Err(_)) => rsx! { p { class: "form-error", "Couldn't load files." } },
+        None => rsx! { p { "Loading files…" } },
+    }
+}
+
+#[allow(dead_code)]
+fn _force_link() -> Element {
+    rsx! { FileAssetImage { asset_id: "x".to_string(), alt: "x".to_string() } }
+}

@@ -20,3 +20,5 @@ pub mod error_messages;
 pub mod file_asset_image;
 pub use file_asset_image::FileAssetImage;
 pub mod file_picker;
+pub mod lesson_outline_view;
+pub use lesson_outline_view::{LessonOutlineView, LessonView};

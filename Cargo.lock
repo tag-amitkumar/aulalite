@@ -2592,6 +2592,7 @@ dependencies = [
  "dioxus-ssr",
  "futures-channel",
  "platform-bridge",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "uuid",

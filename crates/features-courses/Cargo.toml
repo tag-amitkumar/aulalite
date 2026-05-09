@@ -15,13 +15,14 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+pulldown-cmark = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 futures-channel = "0.3"
 web-sys = { version = "0.3", features = [
-    "Window","Request","RequestInit","Response","Headers",
+    "Window","Location","Request","RequestInit","Response","Headers",
     "File","FileList","HtmlInputElement",
     "XmlHttpRequest","XmlHttpRequestUpload",
     "ProgressEvent","Event",
