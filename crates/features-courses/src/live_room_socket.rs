@@ -133,7 +133,7 @@ pub mod conn {
     impl LiveRoomSocket {
         pub fn connect(
             url: &str,
-            on_event: impl Fn(ServerEvent) + 'static,
+            mut on_event: impl FnMut(ServerEvent) + 'static,
         ) -> Result<Self, String> {
             let ws = WebSocket::new(url).map_err(|e| format!("ws new: {e:?}"))?;
             let cb = Closure::<dyn FnMut(MessageEvent)>::new(move |evt: MessageEvent| {
