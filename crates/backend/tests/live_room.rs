@@ -740,6 +740,41 @@ async fn messages_route_returns_recent_first() {
 }
 
 #[tokio::test]
+async fn socket_upgrade_rejected_for_kicked_user() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query("INSERT INTO course_memberships (course_id, user_id, tenant_id, role) VALUES ($1,$2,$3,'student')")
+        .bind(course).bind(student).bind(tenant).execute(&pool).await.unwrap();
+
+    // Pre-kick the student via DB (simulating a previous kick).
+    let mut tx = pool.begin().await.unwrap();
+    backend::db::live_room::insert_kick(&mut tx, tenant, session, student, teacher).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: student, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+    // GET without WebSocket upgrade headers — backend should still reject because of kick.
+    let (s, _) = fire(&app, "GET", &format!("/v1/sessions/{session}/socket"), None).await;
+    assert_eq!(s, 403);
+}
+
+#[tokio::test]
 async fn messages_route_403_for_non_member() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;

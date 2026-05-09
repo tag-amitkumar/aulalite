@@ -586,6 +586,7 @@ pub struct LiveRoomTestState {
     pub signer: Arc<JwtSigner>,
     pub public_webrtc_url: String,
     pub public_hls_url: String,
+    pub broker: Arc<dyn crate::services::live_room::LiveRoomBroker>,
 }
 
 async fn go_live_t(
@@ -853,6 +854,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/join", routing::post(join))
         .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token))
         .route("/v1/sessions/:id/messages", routing::get(messages))
+        .route("/v1/sessions/:id/socket", routing::get(socket))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
 }
 
@@ -864,15 +866,40 @@ pub fn live_room_router_for_tests(
     public_webrtc_url: String,
     public_hls_url: String,
 ) -> Router {
+    let broker: Arc<dyn crate::services::live_room::LiveRoomBroker> =
+        Arc::new(crate::services::live_room::MockLiveRoomBroker::new());
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
         .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
         .route("/v1/sessions/:id/messages", routing::get(messages_t))
+        .route("/v1/sessions/:id/socket", routing::get(socket_t))
         .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
         .with_state(LiveRoomTestState {
-            pool, mediamtx, signer, public_webrtc_url, public_hls_url,
+            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker,
+        })
+}
+
+#[doc(hidden)]
+pub fn live_room_router_for_tests_with_broker(
+    pool: PgPool,
+    mediamtx: Arc<dyn MediaMtxClient>,
+    signer: Arc<JwtSigner>,
+    public_webrtc_url: String,
+    public_hls_url: String,
+    broker: Arc<dyn crate::services::live_room::LiveRoomBroker>,
+) -> Router {
+    Router::new()
+        .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
+        .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/:id/join", routing::post(join_t))
+        .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
+        .route("/v1/sessions/:id/messages", routing::get(messages_t))
+        .route("/v1/sessions/:id/socket", routing::get(socket_t))
+        .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
+        .with_state(LiveRoomTestState {
+            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker,
         })
 }
 
@@ -1106,4 +1133,95 @@ async fn messages_t(
     axum::extract::Query(q): axum::extract::Query<MessagesQuery>,
 ) -> Result<Json<MessagesResponse>, ApiError> {
     messages_inner(&s.pool, &ctx, session_id, q).await
+}
+
+// ============================================================================
+// Phase 1b-γ: GET /v1/sessions/:id/socket — WebSocket upgrade + auth + kick gate
+// ============================================================================
+
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
+use axum::response::IntoResponse;
+
+/// Run all auth and kick gate checks. Returns Ok(()) if the caller is allowed
+/// to open the socket, or the appropriate ApiError otherwise.
+/// This must complete *before* WebSocketUpgrade extraction so that kick/auth
+/// errors are returned as HTTP errors even on plain GET requests.
+async fn socket_gate(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<(), ApiError> {
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+
+    // Course membership gate.
+    let allowed = db::courses::caller_can_read_course(
+        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed { return Err(ApiError::Forbidden); }
+
+    // Kick gate (DB is durable source of truth).
+    if db::live_room::kick_exists(pool, session_id, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::Forbidden);
+    }
+
+    // Session must be scheduled or live.
+    if !matches!(session.status.as_str(), "scheduled" | "live") {
+        return Err(ApiError::SessionStateInvalid(format!(
+            "session is {}; cannot open socket", session.status
+        )));
+    }
+
+    Ok(())
+}
+
+async fn socket(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    ws: WebSocketUpgrade,
+) -> Result<axum::response::Response, ApiError> {
+    socket_gate(&s.pool, &ctx, session_id).await?;
+    let user_id = ctx.user_id;
+    // For now: just close the socket cleanly so the upgrade itself works.
+    // The actual message dispatch loop lands in Task 11.
+    let upgrade = ws.on_upgrade(move |socket: WebSocket| async move {
+        let _ = (socket, user_id, session_id);
+    });
+    Ok(upgrade.into_response())
+}
+
+async fn socket_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    req: axum::extract::Request,
+) -> Result<axum::response::Response, ApiError> {
+    socket_gate(&s.pool, &ctx, session_id).await?;
+    // Gate passed — now attempt WS upgrade. Extract WebSocketUpgrade from the
+    // raw request parts. If missing upgrade headers the extractor returns a
+    // rejection response (400), which we propagate as-is.
+    use axum::extract::FromRequestParts;
+    let (mut parts, _body) = req.into_parts();
+    match WebSocketUpgrade::from_request_parts(&mut parts, &s).await {
+        Ok(ws) => {
+            let user_id = ctx.user_id;
+            let upgrade = ws.on_upgrade(move |socket: WebSocket| async move {
+                let _ = (socket, user_id, session_id);
+            });
+            Ok(upgrade.into_response())
+        }
+        Err(e) => {
+            // Not a WS upgrade request — return 400 as axum normally would.
+            Ok(e.into_response())
+        }
+    }
 }
