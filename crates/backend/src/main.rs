@@ -130,6 +130,39 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Recording sweep: every 60s, find ended sessions needing recording,
+    // process up to 1 per tick (avoids long-running ffmpeg blocking the next tick).
+    let pool_for_recording = pool.clone();
+    let storage_for_recording = storage.clone();
+    let bucket_for_recording = bucket_name.clone();
+    let recorder_for_recording = recorder.clone();
+    let recordings_dir_for_recording = recordings_dir.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            match backend::db::recordings::list_ended_sessions_needing_recording(&pool_for_recording, 1).await {
+                Ok(rows) => {
+                    for (session_id, tenant_id, started, ended) in rows {
+                        let recordings_dir_buf = std::path::PathBuf::from(&recordings_dir_for_recording);
+                        match backend::services::recording::process_one_session(
+                            &pool_for_recording, storage_for_recording.as_ref(),
+                            &bucket_for_recording,
+                            recorder_for_recording.as_ref(), &recordings_dir_buf,
+                            tenant_id, session_id, started, ended,
+                        ).await {
+                            Ok(Some(rec_id)) => tracing::info!(?rec_id, ?session_id, "recording processed"),
+                            Ok(None) => {}
+                            Err(e) => tracing::warn!(?e, ?session_id, "recording processing failed"),
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!(?e, "list_ended_sessions_needing_recording failed"),
+            }
+        }
+    });
+
     let app = backend::router(AppState {
         pool,
         verifier,

@@ -222,3 +222,97 @@ async fn recording_retry_by_non_admin_returns_403() {
         Some(json!({}))).await;
     assert_eq!(s, 403);
 }
+
+#[tokio::test]
+async fn process_one_session_skips_under_5s() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let storage = Arc::new(backend::storage::mock::MockS3Client::new());
+    let recorder = backend::services::recording::MockRecorderTool::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now();
+    let res = backend::services::recording::process_one_session(
+        &pool, storage.as_ref(), "aulalite",
+        &recorder, tmp.path(),
+        tenant, session,
+        now, now, // duration 0
+    ).await;
+    assert!(matches!(res, Ok(None)));
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM recordings WHERE session_id=$1")
+        .bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(count.0, 0);
+}
+
+#[tokio::test]
+async fn process_one_session_succeeds_with_mock_segments() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let started = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let (course, session) = course_with_session_recording_enabled(&pool, tenant, teacher, started).await;
+    let ended = started + chrono::Duration::minutes(2);
+
+    // Build a fake segment tree matching the on-disk layout:
+    //   <tmp>/aula/<tenant_simple>/<course_simple>/<session_simple>/seg.*
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path()
+        .join("aula")
+        .join(tenant.simple().to_string())
+        .join(course.simple().to_string())
+        .join(session.simple().to_string());
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(session_dir.join("seg1.mp4"), b"\x00\x00\x00\x18ftypmp42").unwrap();
+
+    let storage = Arc::new(backend::storage::mock::MockS3Client::new());
+    let recorder = backend::services::recording::MockRecorderTool::new();
+    recorder.set_duration_seconds(120);
+
+    let res = backend::services::recording::process_one_session(
+        &pool, storage.as_ref(), "aulalite",
+        &recorder, tmp.path(),
+        tenant, session,
+        started, ended,
+    ).await.unwrap();
+    assert!(res.is_some());
+
+    let row: (String, Option<uuid::Uuid>, i32) = sqlx::query_as(
+        "SELECT processing_status, file_asset_id, duration_seconds FROM recordings WHERE session_id = $1"
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "available");
+    assert!(row.1.is_some());
+    assert_eq!(row.2, 120);
+}
+
+#[tokio::test]
+async fn process_one_session_dedupes_via_unique_session_id() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let started = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let (_course, session) = course_with_session_recording_enabled(&pool, tenant, teacher, started).await;
+    let ended = started + chrono::Duration::minutes(2);
+
+    // Pre-insert a pending row (simulating first sweep already won the race).
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds)
+         VALUES ($1, $2, $3, $4, 120)"
+    ).bind(tenant).bind(session).bind(started).bind(ended).execute(&pool).await.unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = Arc::new(backend::storage::mock::MockS3Client::new());
+    let recorder = backend::services::recording::MockRecorderTool::new();
+
+    // Second sweep tick: should return None due to ON CONFLICT.
+    let res = backend::services::recording::process_one_session(
+        &pool, storage.as_ref(), "aulalite",
+        &recorder, tmp.path(),
+        tenant, session,
+        started, ended,
+    ).await.unwrap();
+    assert!(res.is_none());
+}

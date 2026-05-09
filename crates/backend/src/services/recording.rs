@@ -62,6 +62,8 @@ pub fn video_offset_seconds(
 use async_trait::async_trait;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use crate::storage::S3Client;
+use crate::db::recordings as db_rec;
 
 #[async_trait]
 pub trait RecorderTool: Send + Sync {
@@ -199,6 +201,187 @@ impl RecorderTool for RealFfmpegRecorder {
             .map_err(|e| RecorderError::FfprobeFailed(format!("parse duration: {e}")))?;
         Ok(secs.max(0.0).round() as i32)
     }
+}
+
+/// Processes one ended session: insert pending → remux → upload → mark available.
+/// Returns Ok(Some(recording_id)) on success, Ok(None) if session is too short
+/// or another sweep already won the race, Err on processing failure.
+#[allow(clippy::too_many_arguments)]
+pub async fn process_one_session(
+    pool: &sqlx::PgPool,
+    storage: &dyn S3Client,
+    bucket: &str,
+    recorder: &dyn RecorderTool,
+    recordings_dir: &std::path::Path,
+    tenant_id: uuid::Uuid,
+    session_id: uuid::Uuid,
+    started_at: chrono::DateTime<chrono::Utc>,
+    ended_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<uuid::Uuid>, RecorderError> {
+    let duration_initial = (ended_at - started_at).num_seconds() as i32;
+    if duration_initial < 5 {
+        return Ok(None);
+    }
+
+    let tenant_id_str = tenant_id.to_string();
+
+    // Step 1: insert pending (ON CONFLICT DO NOTHING).
+    let mut tx = pool.begin().await
+        .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(&tenant_id_str).execute(&mut *tx).await
+        .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
+    let row = db_rec::insert_pending(&mut tx, tenant_id, session_id, started_at, ended_at, duration_initial)
+        .await
+        .map_err(|e| RecorderError::Io(format!("insert_pending: {e}")))?;
+    tx.commit().await.map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
+    let row = match row {
+        Some(r) => r,
+        None => return Ok(None),
+    };
+
+    // Step 2: status → remuxing.
+    if let Ok(mut tx) = pool.begin().await {
+        let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(&tenant_id_str).execute(&mut *tx).await;
+        let _ = db_rec::set_status(&mut tx, row.id, "remuxing", None).await;
+        let _ = tx.commit().await;
+    }
+
+    // Step 3: enumerate segments.
+    let segments = match enumerate_session_segments(recordings_dir, tenant_id, session_id) {
+        Ok(s) if !s.is_empty() => s,
+        Ok(_) => {
+            mark_failed(pool, row.id, tenant_id, "no segments found on disk").await;
+            return Err(RecorderError::Io("no segments".into()));
+        }
+        Err(e) => {
+            mark_failed(pool, row.id, tenant_id, &format!("enumerate: {e}")).await;
+            return Err(RecorderError::Io(e.to_string()));
+        }
+    };
+
+    // Step 4: remux to tmp MP4.
+    let tmp_mp4 = std::env::temp_dir()
+        .join(format!("aulalite-recording-{}.mp4", session_id.simple()));
+    if let Err(e) = recorder.remux_to_mp4(&segments, &tmp_mp4).await {
+        mark_failed(pool, row.id, tenant_id, &format!("ffmpeg: {e}")).await;
+        return Err(e);
+    }
+
+    // Step 5: probe duration.
+    let duration = match recorder.probe_duration_seconds(&tmp_mp4).await {
+        Ok(d) => d.max(1),
+        Err(e) => {
+            mark_failed(pool, row.id, tenant_id, &format!("ffprobe: {e}")).await;
+            return Err(e);
+        }
+    };
+
+    // Step 6: status → uploading.
+    if let Ok(mut tx) = pool.begin().await {
+        let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(&tenant_id_str).execute(&mut *tx).await;
+        let _ = db_rec::set_status(&mut tx, row.id, "uploading", None).await;
+        let _ = tx.commit().await;
+    }
+
+    // Step 7: read MP4 + upload.
+    let mp4_bytes = match tokio::fs::read(&tmp_mp4).await {
+        Ok(b) => b,
+        Err(e) => {
+            mark_failed(pool, row.id, tenant_id, &format!("read mp4: {e}")).await;
+            return Err(RecorderError::Io(e.to_string()));
+        }
+    };
+
+    let asset_id = uuid::Uuid::new_v4();
+    let key = recording_object_key(tenant_id, asset_id, chrono::Utc::now());
+    let mp4_size = mp4_bytes.len() as i64;
+
+    if let Err(e) = storage.put_object(&key, mp4_bytes, "video/mp4").await {
+        mark_failed(pool, row.id, tenant_id, &format!("s3 put: {e}")).await;
+        return Err(RecorderError::Io(e.to_string()));
+    }
+
+    // Fetch the session's primary_teacher_id to use as the file_asset owner.
+    let owner_user_id: uuid::Uuid = sqlx::query_scalar(
+        "SELECT primary_teacher_id FROM live_sessions WHERE id = $1"
+    ).bind(session_id)
+        .fetch_one(pool).await
+        .map_err(|e| RecorderError::Io(format!("fetch session owner: {e}")))?;
+
+    // Step 8: insert file_assets row + Step 9: mark available — atomic.
+    let mut tx = pool.begin().await
+        .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(&tenant_id_str).execute(&mut *tx).await
+        .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
+    sqlx::query(
+        "INSERT INTO file_assets (id, tenant_id, owner_user_id, bucket, object_key,
+                                  content_type, size_bytes, status, visibility,
+                                  linked_entity_type, linked_entity_id)
+         VALUES ($1, $2, $3, $4, $5, 'video/mp4', $6, 'available', 'private',
+                 'session_recording', $7)"
+    ).bind(asset_id).bind(tenant_id).bind(owner_user_id).bind(bucket).bind(&key)
+        .bind(mp4_size).bind(row.id)
+        .execute(&mut *tx).await
+        .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
+    let _ = db_rec::mark_available(&mut tx, row.id, asset_id, duration).await;
+    tx.commit().await.map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
+
+    // Step 10: best-effort cleanup of the temp MP4.
+    let _ = tokio::fs::remove_file(&tmp_mp4).await;
+
+    Ok(Some(row.id))
+}
+
+async fn mark_failed(pool: &sqlx::PgPool, id: uuid::Uuid, tenant_id: uuid::Uuid, reason: &str) {
+    let truncated = if reason.len() > 1000 {
+        let start = reason.len() - 1000;
+        &reason[start..]
+    } else {
+        reason
+    };
+    if let Ok(mut tx) = pool.begin().await {
+        let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tenant_id.to_string()).execute(&mut *tx).await;
+        let _ = db_rec::set_status(&mut tx, id, "failed", Some(truncated)).await;
+        let _ = tx.commit().await;
+    }
+}
+
+/// Enumerates segment files under `<recordings_dir>/aula/<tenant_simple>/*/<session_simple>/`.
+/// Walks the course directory dimension because the sweep doesn't know the course_id.
+/// Returns segments sorted by mtime ASC.
+fn enumerate_session_segments(
+    recordings_dir: &std::path::Path,
+    tenant_id: uuid::Uuid,
+    session_id: uuid::Uuid,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let session_simple = session_id.simple().to_string();
+    let tenant_simple = tenant_id.simple().to_string();
+    let mut segments = Vec::new();
+    let tenant_dir = recordings_dir.join("aula").join(&tenant_simple);
+    if !tenant_dir.exists() {
+        return Ok(segments);
+    }
+    for course_entry in std::fs::read_dir(&tenant_dir)? {
+        let course_dir = course_entry?.path();
+        if !course_dir.is_dir() { continue; }
+        let session_dir = course_dir.join(&session_simple);
+        if !session_dir.is_dir() { continue; }
+        for seg_entry in std::fs::read_dir(&session_dir)? {
+            let p = seg_entry?.path();
+            if p.is_file() {
+                segments.push(p);
+            }
+        }
+    }
+    segments.sort_by_key(|p| std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH));
+    Ok(segments)
 }
 
 #[cfg(test)]
