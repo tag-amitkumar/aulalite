@@ -771,11 +771,75 @@ async fn join_t(
     join_inner(&s.pool, s.signer.as_ref(), &s.public_webrtc_url, &s.public_hls_url, &ctx, session_id).await
 }
 
+#[derive(serde::Serialize)]
+pub struct RefreshTokenResponse {
+    pub viewer_jwt: String,
+}
+
+async fn refresh_token_inner(
+    pool: &PgPool,
+    signer: &JwtSigner,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<RefreshTokenResponse>, ApiError> {
+    use crate::services::mediamtx::{MediaMtxPermission, ViewerClaims};
+
+    let session = db::live_sessions::load_for_join(pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    if session.status != "live" {
+        return Err(ApiError::SessionStateInvalid("session not live".into()));
+    }
+
+    let allowed = db::courses::caller_can_read_course(
+        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed { return Err(ApiError::Forbidden); }
+
+    let main_path = session.main_path.clone()
+        .ok_or_else(|| ApiError::Internal("live session has no main_path".into()))?;
+    let mut perms = vec![MediaMtxPermission { action: "read".into(), path: main_path }];
+    if let Some(sp) = &session.screen_path {
+        perms.push(MediaMtxPermission { action: "read".into(), path: sp.clone() });
+    }
+    let claims = ViewerClaims {
+        iss: "aulalite".into(),
+        sub: ctx.user_id.to_string(),
+        tnt: tenant_id.to_string(),
+        mediamtx_permissions: perms,
+        exp: 0,
+    };
+    Ok(Json(RefreshTokenResponse {
+        viewer_jwt: signer.mint_viewer_jwt(claims, VIEWER_JWT_TTL),
+    }))
+}
+
+async fn refresh_token(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<RefreshTokenResponse>, ApiError> {
+    refresh_token_inner(&s.pool, s.jwt_signer.as_ref(), &ctx, session_id).await
+}
+
+async fn refresh_token_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<RefreshTokenResponse>, ApiError> {
+    refresh_token_inner(&s.pool, s.signer.as_ref(), &ctx, session_id).await
+}
+
 pub fn live_room_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
+        .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token))
 }
 
 #[doc(hidden)]
@@ -790,6 +854,7 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
+        .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
         .with_state(LiveRoomTestState {
             pool, mediamtx, signer, public_webrtc_url, public_hls_url,
         })

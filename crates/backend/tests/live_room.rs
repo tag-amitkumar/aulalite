@@ -315,3 +315,34 @@ async fn join_by_non_member_returns_403() {
     let (s, _) = fire(&app, "POST", &format!("/v1/sessions/{session}/join"), Some(json!({}))).await;
     assert_eq!(s, 403);
 }
+
+#[tokio::test]
+async fn refresh_token_returns_new_jwt_for_live_session() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query("INSERT INTO course_memberships (course_id, user_id, tenant_id, role) VALUES ($1,$2,$3,'student')")
+        .bind(course).bind(student).bind(tenant).execute(&pool).await.unwrap();
+    force_session_live(&pool, session).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: student, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+    let (s, body) = fire(&app, "POST", &format!("/v1/sessions/{session}/refresh-token"), Some(json!({}))).await;
+    assert_eq!(s, 200, "{body}");
+    assert!(body["viewer_jwt"].as_str().unwrap().contains('.'));
+}
