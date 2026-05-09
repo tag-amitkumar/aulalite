@@ -1,0 +1,163 @@
+// crates/backend/src/db/recordings.rs
+use serde::Serialize;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+#[derive(Debug, Serialize, sqlx::FromRow, Clone)]
+pub struct RecordingRow {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub session_id: Uuid,
+    pub file_asset_id: Option<Uuid>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub ended_at: chrono::DateTime<chrono::Utc>,
+    pub duration_seconds: i32,
+    pub processing_status: String,
+    pub processing_error: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Inserts a `recordings` row with `processing_status='pending'`.
+/// Idempotent: `ON CONFLICT (session_id) DO NOTHING` prevents duplicates.
+pub async fn insert_pending(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    started_at: chrono::DateTime<chrono::Utc>,
+    ended_at: chrono::DateTime<chrono::Utc>,
+    duration_seconds: i32,
+) -> sqlx::Result<Option<RecordingRow>> {
+    sqlx::query_as::<_, RecordingRow>(
+        "INSERT INTO recordings
+            (tenant_id, session_id, started_at, ended_at, duration_seconds)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (session_id) DO NOTHING
+         RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
+                   duration_seconds, processing_status, processing_error, created_at",
+    )
+    .bind(tenant_id)
+    .bind(session_id)
+    .bind(started_at)
+    .bind(ended_at)
+    .bind(duration_seconds)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+pub async fn set_status(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    status: &str,
+    error: Option<&str>,
+) -> sqlx::Result<Option<RecordingRow>> {
+    sqlx::query_as::<_, RecordingRow>(
+        "UPDATE recordings
+            SET processing_status = $2,
+                processing_error = $3
+          WHERE id = $1
+        RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
+                  duration_seconds, processing_status, processing_error, created_at",
+    )
+    .bind(id).bind(status).bind(error)
+    .fetch_optional(&mut **tx).await
+}
+
+pub async fn mark_available(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    file_asset_id: Uuid,
+    duration_seconds: i32,
+) -> sqlx::Result<Option<RecordingRow>> {
+    sqlx::query_as::<_, RecordingRow>(
+        "UPDATE recordings
+            SET processing_status = 'available',
+                file_asset_id = $2,
+                duration_seconds = $3,
+                processing_error = NULL
+          WHERE id = $1
+        RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
+                  duration_seconds, processing_status, processing_error, created_at",
+    )
+    .bind(id).bind(file_asset_id).bind(duration_seconds)
+    .fetch_optional(&mut **tx).await
+}
+
+pub async fn fetch_by_session(
+    pool: &PgPool,
+    session_id: Uuid,
+) -> sqlx::Result<Option<RecordingRow>> {
+    sqlx::query_as::<_, RecordingRow>(
+        "SELECT id, tenant_id, session_id, file_asset_id, started_at, ended_at,
+                duration_seconds, processing_status, processing_error, created_at
+           FROM recordings
+          WHERE session_id = $1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool).await
+}
+
+pub async fn list_ended_sessions_needing_recording(
+    pool: &PgPool,
+    limit: i64,
+) -> sqlx::Result<Vec<(Uuid, Uuid, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>> {
+    sqlx::query_as::<_, (Uuid, Uuid, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(
+        "SELECT s.id, s.tenant_id, s.actual_started_at, s.actual_ended_at
+           FROM live_sessions s
+          WHERE s.status = 'ended'
+            AND s.recording_enabled = true
+            AND s.actual_started_at IS NOT NULL
+            AND s.actual_ended_at IS NOT NULL
+            AND s.actual_ended_at - s.actual_started_at >= interval '5 seconds'
+            AND NOT EXISTS (SELECT 1 FROM recordings r WHERE r.session_id = s.id)
+          ORDER BY s.actual_ended_at ASC
+          LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool).await
+}
+
+pub async fn list_orphaned_in_progress(
+    pool: &PgPool,
+    stuck_after: chrono::Duration,
+    limit: i64,
+) -> sqlx::Result<Vec<RecordingRow>> {
+    sqlx::query_as::<_, RecordingRow>(
+        "SELECT id, tenant_id, session_id, file_asset_id, started_at, ended_at,
+                duration_seconds, processing_status, processing_error, created_at
+           FROM recordings
+          WHERE processing_status IN ('remuxing','uploading')
+            AND created_at < now() - $1::interval
+          ORDER BY created_at ASC
+          LIMIT $2",
+    )
+    .bind(format!("{} seconds", stuck_after.num_seconds()))
+    .bind(limit)
+    .fetch_all(pool).await
+}
+
+pub async fn list_for_retention_prune(
+    pool: &PgPool,
+    retention_days: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)>> {
+    sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
+        "SELECT id, file_asset_id
+           FROM recordings
+          WHERE created_at < now() - ($1::int || ' days')::interval
+          ORDER BY created_at ASC
+          LIMIT $2",
+    )
+    .bind(retention_days as i32)
+    .bind(limit)
+    .fetch_all(pool).await
+}
+
+pub async fn delete_by_id(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> sqlx::Result<u64> {
+    let r = sqlx::query("DELETE FROM recordings WHERE id = $1")
+        .bind(id)
+        .execute(&mut **tx).await?;
+    Ok(r.rows_affected())
+}

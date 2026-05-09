@@ -7,6 +7,7 @@ pub mod lessons;
 pub mod live_room;
 pub mod live_sessions;
 pub mod modules;
+pub mod recordings;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
