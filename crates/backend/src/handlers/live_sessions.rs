@@ -1183,6 +1183,170 @@ async fn socket_gate(
     Ok(())
 }
 
+// ============================================================================
+// Phase 1b-γ: Client envelope + WebSocket message dispatch loop
+// ============================================================================
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ClientEnvelope {
+    Heartbeat,
+    Chat { body: String },
+    HandRaise { raise: bool },
+    DeleteMessage { message_id: Uuid },
+    Kick { user_id: Uuid },
+    AcceptHand { user_id: Uuid },
+    DemoteHand { user_id: Uuid },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_socket(
+    socket: WebSocket,
+    pool: PgPool,
+    broker: Arc<dyn crate::services::live_room::LiveRoomBroker>,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    course_id: Uuid,
+    is_teacher: bool,
+    display_name: String,
+    public_webrtc_url: String,
+) {
+    use crate::services::live_room::{BrokerEvent, PresenceEntry, TokenBucket};
+    use futures_util::{SinkExt, StreamExt};
+    use std::time::Duration;
+
+    let (mut sender, mut receiver) = socket.split();
+
+    let mut sub = match broker.subscribe(session_id).await {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+
+    // Register presence.
+    let _ = broker.presence_join(session_id, PresenceEntry {
+        user_id,
+        display_name: display_name.clone(),
+        role: if is_teacher { "teacher".into() } else { "student".into() },
+        last_seen_ms: chrono::Utc::now().timestamp_millis(),
+    }).await;
+    let count = broker.presence_count(session_id).await.unwrap_or(0);
+    let _ = broker.publish(session_id, BrokerEvent::PresenceCount { count }).await;
+
+    let mut chat_bucket = TokenBucket::new(1, Duration::from_secs(2));
+    let mut hand_bucket = TokenBucket::new(5, Duration::from_secs(60));
+
+    loop {
+        tokio::select! {
+            msg = receiver.next() => {
+                match msg {
+                    Some(Ok(axum::extract::ws::Message::Text(t))) => {
+                        if let Ok(env) = serde_json::from_str::<ClientEnvelope>(&t) {
+                            handle_client_envelope(
+                                &pool, broker.as_ref(),
+                                user_id, tenant_id, session_id, course_id,
+                                is_teacher, &display_name, &public_webrtc_url,
+                                &mut chat_bucket, &mut hand_bucket,
+                                env, &mut sender,
+                            ).await;
+                        }
+                    }
+                    Some(Ok(axum::extract::ws::Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+            evt = sub.recv() => {
+                match evt {
+                    Some(BrokerEvent::SessionEnded) => {
+                        let _ = sender.send(axum::extract::ws::Message::Text(
+                            serde_json::to_string(&BrokerEvent::SessionEnded).unwrap()
+                        )).await;
+                        break;
+                    }
+                    Some(BrokerEvent::PresenceList { .. }) if !is_teacher => continue,
+                    Some(BrokerEvent::Promoted { user_id: target, .. }) if target != user_id => continue,
+                    Some(BrokerEvent::Kicked { user_id: target }) if target == user_id => {
+                        let _ = sender.send(axum::extract::ws::Message::Text(
+                            serde_json::to_string(&BrokerEvent::Kicked { user_id: target }).unwrap()
+                        )).await;
+                        break;
+                    }
+                    Some(evt) => {
+                        let _ = sender.send(axum::extract::ws::Message::Text(
+                            serde_json::to_string(&evt).unwrap()
+                        )).await;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    let _ = broker.presence_leave(session_id, user_id).await;
+    let count = broker.presence_count(session_id).await.unwrap_or(0);
+    let _ = broker.publish(session_id, BrokerEvent::PresenceCount { count }).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_client_envelope(
+    pool: &PgPool,
+    broker: &dyn crate::services::live_room::LiveRoomBroker,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    _course_id: Uuid,
+    is_teacher: bool,
+    display_name: &str,
+    _public_webrtc_url: &str,
+    chat_bucket: &mut crate::services::live_room::TokenBucket,
+    _hand_bucket: &mut crate::services::live_room::TokenBucket,
+    env: ClientEnvelope,
+    sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
+) {
+    use crate::services::live_room::BrokerEvent;
+    use futures_util::SinkExt;
+
+    match env {
+        ClientEnvelope::Heartbeat => {
+            let _ = broker.presence_heartbeat(session_id, user_id).await;
+        }
+        ClientEnvelope::Chat { body } => {
+            if chat_bucket.try_consume().is_err() {
+                let _ = sender.send(axum::extract::ws::Message::Text(
+                    serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 2000 }).unwrap()
+                )).await;
+                return;
+            }
+            if body.is_empty() || body.len() > 2000 {
+                return;
+            }
+            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
+            let row = match db::live_room::insert_message(&mut tx, tenant_id, session_id, user_id, &body).await {
+                Ok(r) => r,
+                Err(_) => return,
+            };
+            if tx.commit().await.is_err() { return; }
+            let _ = broker.publish(session_id, BrokerEvent::Chat {
+                id: row.id,
+                sender_user_id: user_id,
+                sender_display_name: display_name.to_string(),
+                body: row.body,
+                created_at: row.created_at,
+            }).await;
+        }
+        // Other variants (HandRaise, DeleteMessage, Kick, AcceptHand, DemoteHand)
+        // land in Tasks 12-15. For now, ignore them silently.
+        _ => {
+            let _ = (is_teacher, _course_id, _hand_bucket); // suppress unused warnings
+        }
+    }
+}
+
+/// Derive display name from email (part before '@').
+fn display_name_from_email(email: &str) -> String {
+    email.split('@').next().unwrap_or(email).to_string()
+}
+
 async fn socket(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1190,11 +1354,30 @@ async fn socket(
     ws: WebSocketUpgrade,
 ) -> Result<axum::response::Response, ApiError> {
     socket_gate(&s.pool, &ctx, session_id).await?;
+
+    let session = db::live_sessions::load_for_join(&s.pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let is_teacher = db::courses::caller_can_admin_course(
+        &s.pool, session.course_id, ctx.user_id, is_org_admin(&ctx),
+    ).await.unwrap_or(false);
+    let display_name = display_name_from_email(&ctx.email);
+
+    let pool = s.pool.clone();
+    let broker = Arc::clone(&s.live_room);
     let user_id = ctx.user_id;
-    // For now: just close the socket cleanly so the upgrade itself works.
-    // The actual message dispatch loop lands in Task 11.
+    let course_id = session.course_id;
+    let public_webrtc_url = s.mediamtx_public_webrtc_url.clone();
+
     let upgrade = ws.on_upgrade(move |socket: WebSocket| async move {
-        let _ = (socket, user_id, session_id);
+        run_socket(
+            socket, pool, broker,
+            user_id, tenant_id, session_id, course_id,
+            is_teacher, display_name, public_webrtc_url,
+        ).await;
     });
     Ok(upgrade.into_response())
 }
@@ -1206,6 +1389,24 @@ async fn socket_t(
     req: axum::extract::Request,
 ) -> Result<axum::response::Response, ApiError> {
     socket_gate(&s.pool, &ctx, session_id).await?;
+
+    let session = db::live_sessions::load_for_join(&s.pool, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let is_teacher = db::courses::caller_can_admin_course(
+        &s.pool, session.course_id, ctx.user_id, is_org_admin(&ctx),
+    ).await.unwrap_or(false);
+    let display_name = display_name_from_email(&ctx.email);
+
+    let pool = s.pool.clone();
+    let broker = Arc::clone(&s.broker);
+    let user_id = ctx.user_id;
+    let course_id = session.course_id;
+    let public_webrtc_url = s.public_webrtc_url.clone();
+
     // Gate passed — now attempt WS upgrade. Extract WebSocketUpgrade from the
     // raw request parts. If missing upgrade headers the extractor returns a
     // rejection response (400), which we propagate as-is.
@@ -1213,9 +1414,12 @@ async fn socket_t(
     let (mut parts, _body) = req.into_parts();
     match WebSocketUpgrade::from_request_parts(&mut parts, &s).await {
         Ok(ws) => {
-            let user_id = ctx.user_id;
             let upgrade = ws.on_upgrade(move |socket: WebSocket| async move {
-                let _ = (socket, user_id, session_id);
+                run_socket(
+                    socket, pool, broker,
+                    user_id, tenant_id, session_id, course_id,
+                    is_teacher, display_name, public_webrtc_url,
+                ).await;
             });
             Ok(upgrade.into_response())
         }

@@ -41,8 +41,11 @@ aws-config = { workspace = true }
 aws-sdk-s3 = { workspace = true }
 aws-credential-types = { workspace = true }
 serde_with = { workspace = true }
+futures-util = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }
 http-body-util = "0.1"
 tower = { workspace = true }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"

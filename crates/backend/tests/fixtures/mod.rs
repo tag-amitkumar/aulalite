@@ -133,6 +133,21 @@ pub fn build_test_app_no_auth(router: Router) -> Router {
     router
 }
 
+/// Binds the given app to a free local port and returns the address. Useful
+/// for tests that need a real HTTP/WebSocket server.
+pub async fn bind_test_server(
+    router: Router,
+    auth: StubAuth,
+) -> std::net::SocketAddr {
+    let app = build_test_app(router, auth);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    addr
+}
+
 /// Fire an HTTP request against the test app, return (status, json body).
 pub async fn fire(
     app: &Router,

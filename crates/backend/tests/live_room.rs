@@ -2,6 +2,7 @@
 mod fixtures;
 
 use fixtures::*;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -799,4 +800,52 @@ async fn messages_route_403_for_non_member() {
     );
     let (s, _) = fire(&app, "GET", &format!("/v1/sessions/{session}/messages"), None).await;
     assert_eq!(s, 403);
+}
+
+#[tokio::test]
+async fn socket_chat_message_persists_and_broadcasts() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let addr = bind_test_server(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(), mediamtx, signer,
+            "http://localhost:8889".into(), "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    ).await;
+
+    let ws_url = format!("ws://{addr}/v1/sessions/{session}/socket");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let send = serde_json::json!({"type": "chat", "body": "hello world"}).to_string();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(send)).await.unwrap();
+
+    let mut got_chat = false;
+    for _ in 0..5 {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "chat" && v["body"] == "hello world" {
+                    got_chat = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert!(got_chat, "expected own chat message to broadcast back");
+
+    let row: (String,) = sqlx::query_as(
+        "SELECT body FROM live_room_messages WHERE session_id = $1"
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "hello world");
 }
