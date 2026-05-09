@@ -17,4 +17,6 @@ pub mod accept_invite;
 pub mod series_scheduler;
 pub mod schedule_view;
 pub mod error_messages;
+pub mod file_asset_image;
+pub use file_asset_image::FileAssetImage;
 pub mod file_picker;
