@@ -450,3 +450,47 @@ async fn mediamtx_auth_publish_rejects_wrong_password() {
     }))).await;
     assert_eq!(s, 403);
 }
+
+#[tokio::test]
+async fn sweep_auto_end_ends_overdue_sessions() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    // Force the session overdue: started 4 hours ago, 60-min duration, well past 30-min grace.
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status='live',
+                actual_started_at = now() - interval '4 hours',
+                main_path = 'aula/x/y/z'
+          WHERE id=$1",
+    ).bind(session).execute(&pool).await.unwrap();
+
+    let ended = backend::db::live_sessions::sweep_auto_end(&pool).await.unwrap();
+    assert!(ended.iter().any(|(id, _)| *id == session));
+
+    let row: (String,) = sqlx::query_as("SELECT status FROM live_sessions WHERE id=$1")
+        .bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "ended");
+}
+
+#[tokio::test]
+async fn sweep_auto_end_leaves_in_window_sessions_alone() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status='live',
+                actual_started_at = now() - interval '5 minutes',
+                main_path = 'aula/x/y/z'
+          WHERE id=$1",
+    ).bind(session).execute(&pool).await.unwrap();
+
+    let ended = backend::db::live_sessions::sweep_auto_end(&pool).await.unwrap();
+    assert!(ended.iter().all(|(id, _)| *id != session));
+}

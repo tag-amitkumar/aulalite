@@ -69,6 +69,23 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // Auto-end overdue live sessions every 60s.
+    let pool_for_sweep = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            match backend::db::live_sessions::sweep_auto_end(&pool_for_sweep).await {
+                Ok(ended) if !ended.is_empty() => {
+                    tracing::info!(count = ended.len(), "auto-ended overdue sessions");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(?e, "sweep_auto_end failed"),
+            }
+        }
+    });
+
     let app = backend::router(AppState {
         pool,
         verifier,
