@@ -17,3 +17,4 @@ pub mod accept_invite;
 pub mod series_scheduler;
 pub mod schedule_view;
 pub mod error_messages;
+pub mod file_picker;
