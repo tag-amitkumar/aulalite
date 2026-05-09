@@ -1,7 +1,30 @@
 // crates/features-courses/src/live_room_view.rs
 //! Student watch UI. Picks WebRTC (WHEP) or HLS based on transport_mode.
+//! Task 24: Adds chat / presence / hand-raise sidebars driven by LiveRoomState.
+//! WebSocket state hydration is a TODO deferred to the 1b-γ exit-checklist.
 
+use crate::live_room_chat::{ChatMessage, LiveRoomChat};
+use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
+use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
 use dioxus::prelude::*;
+
+// ---------------------------------------------------------------------------
+// State shared across sidebars
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default, PartialEq)]
+struct LiveRoomState {
+    messages: Vec<ChatMessage>,
+    presence_count: u32,
+    participants: Option<Vec<PresenceParticipant>>,
+    queue: Vec<HandRaiseEntry>,
+    my_hand_raised: bool,
+    is_teacher: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Props
+// ---------------------------------------------------------------------------
 
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomViewProps {
@@ -11,19 +34,68 @@ pub struct LiveRoomViewProps {
     pub screen_url: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Root component
+// ---------------------------------------------------------------------------
+
 pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
-    let body = match props.transport_mode.as_str() {
+    // TODO 1b-γ exit-checklist: persistent WebSocket connection + state hydration.
+    // For now, state is default-initialised and sidebars are rendered with no-op
+    // closures. The socket wiring lands once we have a stable persistent-conn API.
+    let state = use_signal(LiveRoomState::default);
+
+    let video_body = match props.transport_mode.as_str() {
         "webrtc" => render_webrtc(&props),
         "hls" => render_hls(&props),
         other => rsx! { div { class: "form-error", "Unknown transport mode: {other}" } },
     };
+
+    // No-op closures — Task 25 / exit-checklist will replace these with real
+    // WebSocket sends once the persistent-socket abstraction is in place.
+    let send_no_op = EventHandler::new(|_body: String| {});
+    let delete_no_op = EventHandler::new(|_id: String| {});
+    let raise_no_op = EventHandler::new(|_raise: bool| {});
+    let accept_no_op = EventHandler::new(|_uid: String| {});
+    let demote_no_op = EventHandler::new(|_uid: String| {});
+
     rsx! {
         div { class: "live-room-view",
             h2 { class: "live-pill", "● LIVE" }
-            {body}
+
+            // Main video area
+            div { class: "live-room-video-area",
+                {video_body}
+            }
+
+            // Sidebars
+            div { class: "live-room-sidebars",
+                LiveRoomChat {
+                    messages: state.read().messages.clone(),
+                    is_teacher: state.read().is_teacher,
+                    on_send: send_no_op,
+                    on_delete: delete_no_op,
+                }
+                LiveRoomPresence {
+                    count: state.read().presence_count,
+                    participants: state.read().participants.clone(),
+                    is_teacher: state.read().is_teacher,
+                }
+                LiveRoomHandRaise {
+                    is_teacher: state.read().is_teacher,
+                    my_hand_raised: state.read().my_hand_raised,
+                    queue: state.read().queue.clone(),
+                    on_raise: raise_no_op,
+                    on_accept: accept_no_op,
+                    on_demote: demote_no_op,
+                }
+            }
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Private video-branch helpers (unchanged from Task 23 baseline)
+// ---------------------------------------------------------------------------
 
 fn render_webrtc(props: &LiveRoomViewProps) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
