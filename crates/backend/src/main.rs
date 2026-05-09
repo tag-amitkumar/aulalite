@@ -93,6 +93,20 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Live-room presence eviction every 30s. Production RedisLiveRoomBroker
+    // evicts lazily on each presence_count call; this task is a no-op
+    // placeholder for future explicit sweep needs.
+    let live_room_for_sweep = live_room.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            tracing::trace!("live_room presence sweep tick");
+            let _ = live_room_for_sweep.as_ref();
+        }
+    });
+
     let app = backend::router(AppState {
         pool,
         verifier,

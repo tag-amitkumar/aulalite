@@ -1058,3 +1058,22 @@ async fn socket_kick_inserts_audit_row_and_blocks_rejoin() {
     ).bind(session).bind(student).fetch_one(&pool).await.unwrap();
     assert!(exists.0);
 }
+
+#[tokio::test]
+async fn presence_evict_stale_helper_decrements_count() {
+    let broker = backend::services::live_room::MockLiveRoomBroker::new();
+    let session_id = uuid::Uuid::new_v4();
+    backend::services::live_room::LiveRoomBroker::presence_join(&broker, session_id,
+        backend::services::live_room::PresenceEntry {
+            user_id: uuid::Uuid::new_v4(),
+            display_name: "stale".into(),
+            role: "student".into(),
+            last_seen_ms: 100,
+        }
+    ).await.unwrap();
+    let evicted = backend::services::live_room::LiveRoomBroker::presence_evict_stale(
+        &broker, session_id, 1_000_000_000_000,
+    ).await.unwrap();
+    assert_eq!(evicted, 1);
+}
+
