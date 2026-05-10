@@ -14,6 +14,9 @@ pub mod forgot;
 pub use signup::Signup;
 pub use forgot::Forgot;
 
+pub mod dashboard;
+pub use dashboard::Dashboard;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -30,11 +33,6 @@ pub fn use_api() -> ApiContext {
 
 mod stubs {
     use dioxus::prelude::*;
-
-    #[component]
-    pub fn Dashboard() -> Element {
-        rsx! { p { "Dashboard not yet wired (Phase 1.5 Task 8)" } }
-    }
 
     #[component]
     pub fn AcceptInvite(token: String) -> Element {

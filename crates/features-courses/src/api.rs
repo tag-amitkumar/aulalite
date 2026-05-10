@@ -317,3 +317,34 @@ pub struct UserDto {
 pub async fn get_me(ctx: &ApiContext) -> Result<UserDto, ApiError> {
     fetch_json(ctx, "GET", "/v1/me", None::<&()>).await
 }
+
+// --- Phase 1.5: /v1/me/courses + /v1/me/schedule ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct MyCourseDto {
+    pub course_id: String,
+    pub slug: String,
+    pub title: String,
+    pub status: String,
+    pub role: String,
+    pub next_session_at: Option<String>,
+}
+
+pub async fn list_my_courses(ctx: &ApiContext) -> Result<Vec<MyCourseDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/courses", None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ScheduleEntryDto {
+    pub session_id: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub title: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub status: String,
+}
+
+pub async fn list_my_schedule(ctx: &ApiContext) -> Result<Vec<ScheduleEntryDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/schedule", None::<&()>).await
+}
