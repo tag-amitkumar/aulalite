@@ -17,6 +17,11 @@ pub use forgot::Forgot;
 pub mod dashboard;
 pub use dashboard::Dashboard;
 
+pub mod course_list;
+pub mod course_new;
+pub use course_list::CourseList;
+pub use course_new::CourseNew;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -38,16 +43,6 @@ mod stubs {
     pub fn AcceptInvite(token: String) -> Element {
         let _ = token;
         rsx! { p { "AcceptInvite not yet wired (Phase 1.5 Task 11)" } }
-    }
-
-    #[component]
-    pub fn CourseList() -> Element {
-        rsx! { p { "CourseList not yet wired (Phase 1.5 Task 9)" } }
-    }
-
-    #[component]
-    pub fn CourseNew() -> Element {
-        rsx! { p { "CourseNew not yet wired (Phase 1.5 Task 9)" } }
     }
 
     #[component]
