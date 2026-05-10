@@ -103,9 +103,48 @@ pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
                                 oninput: move |e| text_answer.set(e.value()),
                             }
                         }
-                        if accepts_files {
-                            p { class: "files-placeholder",
-                                "(File upload reuses /v1/uploads/begin → MinIO PUT → /v1/uploads/complete then PATCH submission with new asset_id; mirror file_picker.rs.)" }
+                        if accepts_files && edit {
+                            crate::file_picker::FilePicker {
+                                purpose: "attachment".to_string(),
+                                linked_entity_type: "submission_attachment".to_string(),
+                                linked_entity_id: s.id.clone(),
+                                allowed_types: vec![
+                                    "application/pdf".into(),
+                                    "image/png".into(),
+                                    "image/jpeg".into(),
+                                    "text/plain".into(),
+                                ],
+                                max_size_bytes: 50 * 1024 * 1024,
+                                button_label: "Attach a file".to_string(),
+                                on_uploaded: {
+                                    let api = api.clone();
+                                    let sid = s.id.clone();
+                                    let existing = s.attachment_asset_ids.clone();
+                                    move |asset_id: String| {
+                                        let api = api.clone();
+                                        let sid = sid.clone();
+                                        let mut existing = existing.clone();
+                                        existing.push(asset_id);
+                                        spawn(async move {
+                                            let ids: Vec<&str> =
+                                                existing.iter().map(|s| s.as_str()).collect();
+                                            let body = api::PatchSubmissionBody {
+                                                text_answer: None,
+                                                attachment_asset_ids: Some(ids),
+                                            };
+                                            match api::patch_submission(&api, &sid, &body).await {
+                                                Ok(s) => submission.set(Some(s)),
+                                                Err(e) => error.set(Some(format!("{e}"))),
+                                            }
+                                        });
+                                    }
+                                },
+                            }
+                            ul { class: "submission-form__attachments",
+                                for id in s.attachment_asset_ids.iter() {
+                                    li { key: "{id}", "{id}" }
+                                }
+                            }
                         }
                         if edit {
                             button { onclick: on_save_draft, "Save draft" }

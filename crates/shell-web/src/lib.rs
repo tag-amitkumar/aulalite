@@ -84,6 +84,10 @@ pub fn App() -> Element {
     // Provide the live signals to the rest of the tree.
     use_context_provider::<Signal<ApiContext>>(|| api_ctx_signal);
     use_context_provider::<UserContextSignal>(|| user_ctx_signal);
+    // Bare ApiContext for components that use_context::<ApiContext>() directly
+    // (e.g. file_picker::FilePicker). Captured at mount; the 401-retry
+    // interceptor handles token refresh internally.
+    use_context_provider(|| api_ctx_signal.read().clone());
 
     rsx! {
         Router::<route_enum::Route> {}
