@@ -385,6 +385,59 @@ pub struct CourseDto {
     pub created_at: String,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct LessonSummaryDto {
+    pub id: String,
+    pub course_id: String,
+    pub module_id: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    pub title: String,
+    pub body_md: Option<String>,
+    pub video_asset_id: Option<String>,
+    pub live_session_id: Option<String>,
+    pub sort_order: i32,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ModuleWithLessonsDto {
+    pub id: String,
+    pub course_id: String,
+    pub title: String,
+    pub sort_order: i32,
+    pub lessons: Vec<LessonSummaryDto>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ModuleDto {
+    pub id: String,
+    pub course_id: String,
+    pub title: String,
+    pub sort_order: i32,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CourseMemberDto {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CourseSessionDto {
+    pub session_id: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub course_slug: String,
+    pub title: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub status: String,
+    pub diverged: bool,
+}
+
 pub async fn list_courses(ctx: &ApiContext) -> Result<Vec<CourseDto>, ApiError> {
     fetch_json(ctx, "GET", "/v1/courses", None::<&()>).await
 }
@@ -395,6 +448,55 @@ pub struct CreateCourseBody<'a> {
     pub description: Option<&'a str>,
 }
 
+#[derive(serde::Serialize)]
+pub struct PatchCourseBody<'a> {
+    pub title: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub cover_asset_id: Option<Option<&'a str>>,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateModuleBody<'a> {
+    pub title: &'a str,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReorderModulesBody {
+    pub module_ids: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateLessonBody<'a> {
+    #[serde(rename = "type")]
+    pub r#type: &'a str,
+    pub title: &'a str,
+    pub body_md: Option<&'a str>,
+    pub live_session_id: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReorderLessonsBody {
+    pub lesson_ids: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct PatchAssignmentBody {
+    pub attachment_asset_ids: Option<Vec<String>>,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateInvitationBody<'a> {
+    pub email: &'a str,
+    pub role: &'a str,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateCodeBody {
+    pub max_uses: Option<i32>,
+    pub expires_at: Option<String>,
+}
+
 pub async fn create_course(
     ctx: &ApiContext,
     body: &CreateCourseBody<'_>,
@@ -402,12 +504,183 @@ pub async fn create_course(
     fetch_json(ctx, "POST", "/v1/courses", Some(body)).await
 }
 
+pub async fn patch_course(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &PatchCourseBody<'_>,
+) -> Result<CourseDto, ApiError> {
+    fetch_json(ctx, "PATCH", &format!("/v1/courses/{course_id}"), Some(body)).await
+}
+
+pub async fn get_course_outline(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<ModuleWithLessonsDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/modules-with-lessons"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn list_course_members(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<CourseMemberDto>, ApiError> {
+    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/members"), None::<&()>).await
+}
+
+pub async fn list_course_sessions(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<CourseSessionDto>, ApiError> {
+    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/sessions"), None::<&()>).await
+}
+
+pub async fn create_module(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &CreateModuleBody<'_>,
+) -> Result<ModuleDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/courses/{course_id}/modules"), Some(body)).await
+}
+
+pub async fn reorder_modules(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &ReorderModulesBody,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/modules/reorder"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn create_lesson(
+    ctx: &ApiContext,
+    course_id: &str,
+    module_id: &str,
+    body: &CreateLessonBody<'_>,
+) -> Result<LessonSummaryDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/modules/{module_id}/lessons"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn reorder_lessons(
+    ctx: &ApiContext,
+    course_id: &str,
+    module_id: &str,
+    body: &ReorderLessonsBody,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/modules/{module_id}/lessons/reorder"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn patch_assignment(
+    ctx: &ApiContext,
+    assignment_id: &str,
+    body: &PatchAssignmentBody,
+) -> Result<AssignmentDto, ApiError> {
+    fetch_json(ctx, "PATCH", &format!("/v1/assignments/{assignment_id}"), Some(body)).await
+}
+
 // --- Phase 1.5: invitations + redeem ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CourseInvitationDto {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub expires_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CodeSummaryDto {
+    pub id: String,
+    pub last4: String,
+    pub max_uses: Option<i32>,
+    pub uses: i32,
+    pub expires_at: Option<String>,
+}
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct RedeemedDto {
     pub course_id: String,
     pub course_title: String,
+}
+
+pub async fn list_course_invitations(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<CourseInvitationDto>, ApiError> {
+    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/invitations"), None::<&()>).await
+}
+
+pub async fn create_course_invitation(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &CreateInvitationBody<'_>,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/courses/{course_id}/invitations"), Some(body)).await
+}
+
+pub async fn revoke_course_invitation(
+    ctx: &ApiContext,
+    course_id: &str,
+    invitation_id: &str,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/invitations/{invitation_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn list_enrollment_codes(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<CodeSummaryDto>, ApiError> {
+    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/codes"), None::<&()>).await
+}
+
+pub async fn create_enrollment_code(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &CreateCodeBody,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/courses/{course_id}/codes"), Some(body)).await
+}
+
+pub async fn revoke_enrollment_code(
+    ctx: &ApiContext,
+    course_id: &str,
+    code_id: &str,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/codes/{code_id}"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn accept_invitation(
