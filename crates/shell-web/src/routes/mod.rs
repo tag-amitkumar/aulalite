@@ -35,6 +35,17 @@ pub use my_schedule::MySchedule;
 pub mod live_session;
 pub use live_session::LiveSession;
 
+pub mod assignments_list;
+pub mod assignments_new;
+pub mod assignments_edit;
+pub mod assignments_detail;
+pub mod assignments_grade;
+pub use assignments_list::AssignmentList;
+pub use assignments_new::AssignmentNew;
+pub use assignments_edit::AssignmentEdit;
+pub use assignments_detail::AssignmentDetail;
+pub use assignments_grade::AssignmentGrade;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -45,42 +56,4 @@ pub fn use_api() -> ApiContext {
     use_context::<Signal<ApiContext>>().read().clone()
 }
 
-// Stubs for routes whose real implementations land in Tasks 7-17.
-// As each task lands, the corresponding stub is removed and a real
-// `pub mod foo; pub use foo::Foo;` declaration is added above.
-
-mod stubs {
-    use dioxus::prelude::*;
-
-    #[component]
-    pub fn AssignmentList(slug: String) -> Element {
-        let _ = slug;
-        rsx! { p { "AssignmentList not yet wired (Phase 1.5 Task 14)" } }
-    }
-
-    #[component]
-    pub fn AssignmentNew(slug: String) -> Element {
-        let _ = slug;
-        rsx! { p { "AssignmentNew not yet wired (Phase 1.5 Task 15)" } }
-    }
-
-    #[component]
-    pub fn AssignmentDetail(slug: String, id: String) -> Element {
-        let _ = (slug, id);
-        rsx! { p { "AssignmentDetail not yet wired (Phase 1.5 Task 16)" } }
-    }
-
-    #[component]
-    pub fn AssignmentEdit(slug: String, id: String) -> Element {
-        let _ = (slug, id);
-        rsx! { p { "AssignmentEdit not yet wired (Phase 1.5 Task 15)" } }
-    }
-
-    #[component]
-    pub fn AssignmentGrade(slug: String, id: String) -> Element {
-        let _ = (slug, id);
-        rsx! { p { "AssignmentGrade not yet wired (Phase 1.5 Task 17)" } }
-    }
-}
-
-pub use stubs::*;
+// All Phase 1.5 routes (Tasks 7-17) are now wired above.
