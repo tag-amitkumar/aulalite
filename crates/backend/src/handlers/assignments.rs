@@ -1,0 +1,427 @@
+// crates/backend/src/handlers/assignments.rs
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::{routing, Json, Router};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::context::RequestContext;
+use crate::db;
+use crate::error::ApiError;
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct CreateAssignment {
+    pub title: String,
+    #[serde(default)]
+    pub instructions_md: String,
+    pub grading_mode: String,
+    pub max_points: Option<i32>,
+    pub lesson_id: Option<Uuid>,
+    #[serde(default = "default_true")]
+    pub allow_late: bool,
+    #[serde(default)]
+    pub lock_on_submit: bool,
+    #[serde(default = "default_true")]
+    pub accepts_text: bool,
+    #[serde(default = "default_true")]
+    pub accepts_files: bool,
+    #[serde(default = "default_release_mode")]
+    pub release_mode: String,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+fn default_true() -> bool { true }
+fn default_release_mode() -> String { "instant".into() }
+
+#[derive(Deserialize, Default)]
+pub struct PatchAssignment {
+    pub title: Option<String>,
+    pub instructions_md: Option<String>,
+    pub grading_mode: Option<String>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub max_points: Option<Option<i32>>,
+    pub allow_late: Option<bool>,
+    pub lock_on_submit: Option<bool>,
+    pub accepts_text: Option<bool>,
+    pub accepts_files: Option<bool>,
+    pub release_mode: Option<String>,
+    pub attachment_asset_ids: Option<Vec<Uuid>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub due_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub lesson_id: Option<Option<Uuid>>,
+}
+
+#[derive(Serialize)]
+pub struct AssignmentDto {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub lesson_id: Option<Uuid>,
+    pub title: String,
+    pub instructions_md: String,
+    pub grading_mode: String,
+    pub max_points: Option<i32>,
+    pub allow_late: bool,
+    pub lock_on_submit: bool,
+    pub accepts_text: bool,
+    pub accepts_files: bool,
+    pub release_mode: String,
+    pub attachment_asset_ids: Vec<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub published_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<db::assignments::AssignmentRow> for AssignmentDto {
+    fn from(r: db::assignments::AssignmentRow) -> Self {
+        Self {
+            id: r.id, course_id: r.course_id, lesson_id: r.lesson_id,
+            title: r.title, instructions_md: r.instructions_md,
+            grading_mode: r.grading_mode, max_points: r.max_points,
+            allow_late: r.allow_late, lock_on_submit: r.lock_on_submit,
+            accepts_text: r.accepts_text, accepts_files: r.accepts_files,
+            release_mode: r.release_mode,
+            attachment_asset_ids: r.attachment_asset_ids,
+            due_at: r.due_at, status: r.status, published_at: r.published_at,
+            created_at: r.created_at, updated_at: r.updated_at,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ListQuery {
+    #[serde(default)]
+    pub include_drafts: bool,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/courses/:cid/assignments",
+               routing::post(create).get(list_for_course))
+        .route("/v1/lessons/:lid/assignments", routing::get(list_for_lesson))
+        .route("/v1/assignments/:id",
+               routing::get(get_one).patch(patch).delete(delete_one))
+        .route("/v1/assignments/:id/publish", routing::post(publish))
+        .route("/v1/assignments/:id/unpublish", routing::post(unpublish))
+}
+
+#[doc(hidden)]
+pub fn router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/courses/:cid/assignments",
+               routing::post(create_t).get(list_for_course_t))
+        .route("/v1/lessons/:lid/assignments", routing::get(list_for_lesson_t))
+        .route("/v1/assignments/:id",
+               routing::get(get_one_t).patch(patch_t).delete(delete_one_t))
+        .route("/v1/assignments/:id/publish", routing::post(publish_t))
+        .route("/v1/assignments/:id/unpublish", routing::post(unpublish_t))
+        .with_state(TestState { pool })
+}
+
+#[derive(Clone)]
+struct TestState { pool: PgPool }
+
+fn require_teacher(ctx: &RequestContext) -> Result<(), ApiError> {
+    if is_teacher(ctx) { Ok(()) } else { Err(ApiError::Forbidden) }
+}
+
+fn is_teacher(ctx: &RequestContext) -> bool {
+    matches!(
+        ctx.tenant_role,
+        Some(core_types::TenantRole::Teacher)
+            | Some(core_types::TenantRole::OrgAdmin)
+            | Some(core_types::TenantRole::Ta)
+    ) || ctx.is_platform_admin
+}
+
+async fn set_tenant(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, tenant: Uuid)
+    -> sqlx::Result<()>
+{
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut **tx).await?;
+    Ok(())
+}
+
+// --- shared inner functions ---
+
+async fn create_inner(
+    pool: &PgPool, ctx: &RequestContext, cid: Uuid, body: CreateAssignment,
+) -> Result<(StatusCode, Json<AssignmentDto>), ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    require_teacher(ctx)?;
+    if body.grading_mode == "numeric" && body.max_points.is_none() {
+        return Err(ApiError::Validation("numeric mode requires max_points".into()));
+    }
+    if body.grading_mode == "pass_fail" && body.max_points.is_some() {
+        return Err(ApiError::Validation("pass_fail mode forbids max_points".into()));
+    }
+    if !body.accepts_text && !body.accepts_files {
+        return Err(ApiError::Validation("at least one accepted submission type required".into()));
+    }
+    let mut tx = pool.begin().await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::assignments::insert(
+        &mut tx,
+        db::assignments::InsertAssignment {
+            tenant_id: tenant,
+            course_id: cid,
+            lesson_id: body.lesson_id,
+            title: &body.title,
+            instructions_md: &body.instructions_md,
+            grading_mode: &body.grading_mode,
+            max_points: body.max_points,
+            allow_late: body.allow_late,
+            lock_on_submit: body.lock_on_submit,
+            accepts_text: body.accepts_text,
+            accepts_files: body.accepts_files,
+            release_mode: &body.release_mode,
+            due_at: body.due_at,
+            created_by: ctx.user_id,
+        },
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok((StatusCode::CREATED, Json(AssignmentDto::from(row))))
+}
+
+async fn get_one_inner(
+    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::assignments::fetch_by_id(&mut tx, id).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if row.status == "draft" && !is_teacher(ctx) {
+        return Err(ApiError::NotFound);
+    }
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(AssignmentDto::from(row)))
+}
+
+async fn list_course_inner(
+    pool: &PgPool, ctx: &RequestContext, cid: Uuid, q: ListQuery,
+) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let include_drafts = q.include_drafts && is_teacher(ctx);
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::assignments::list_by_course(&mut tx, cid, include_drafts).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(AssignmentDto::from).collect()))
+}
+
+async fn list_lesson_inner(
+    pool: &PgPool, ctx: &RequestContext, lid: Uuid, q: ListQuery,
+) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let include_drafts = q.include_drafts && is_teacher(ctx);
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::assignments::list_by_lesson(&mut tx, lid, include_drafts).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(AssignmentDto::from).collect()))
+}
+
+async fn patch_inner(
+    pool: &PgPool, ctx: &RequestContext, id: Uuid, body: PatchAssignment,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    require_teacher(ctx)?;
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let existing = db::assignments::fetch_by_id(&mut tx, id).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if existing.status != "draft" {
+        return Err(ApiError::Conflict("assignment_published".into()));
+    }
+    let row = db::assignments::patch(
+        &mut tx, id,
+        db::assignments::PatchAssignment {
+            title: body.title.as_deref(),
+            instructions_md: body.instructions_md.as_deref(),
+            grading_mode: body.grading_mode.as_deref(),
+            max_points: body.max_points,
+            allow_late: body.allow_late,
+            lock_on_submit: body.lock_on_submit,
+            accepts_text: body.accepts_text,
+            accepts_files: body.accepts_files,
+            release_mode: body.release_mode.as_deref(),
+            attachment_asset_ids: body.attachment_asset_ids.as_deref(),
+            due_at: body.due_at,
+            lesson_id: body.lesson_id,
+        },
+    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(AssignmentDto::from(row)))
+}
+
+async fn publish_inner(
+    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    require_teacher(ctx)?;
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::assignments::publish(&mut tx, id).await
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => ApiError::Conflict("not_in_draft".into()),
+            other => ApiError::Internal(other.to_string()),
+        })?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(AssignmentDto::from(row)))
+}
+
+async fn unpublish_inner(
+    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    require_teacher(ctx)?;
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let count = db::assignments::count_submissions(&mut tx, id).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if count > 0 {
+        return Err(ApiError::Conflict("assignment_has_submissions".into()));
+    }
+    let row = db::assignments::unpublish(&mut tx, id).await
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => ApiError::Conflict("not_published".into()),
+            other => ApiError::Internal(other.to_string()),
+        })?;
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(AssignmentDto::from(row)))
+}
+
+async fn delete_inner(
+    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+) -> Result<StatusCode, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    require_teacher(ctx)?;
+    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let count = db::assignments::count_submissions(&mut tx, id).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if count > 0 {
+        return Err(ApiError::Conflict("assignment_has_submissions".into()));
+    }
+    let n = db::assignments::delete(&mut tx, id).await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if n == 0 {
+        return Err(ApiError::Conflict("not_in_draft_or_not_found".into()));
+    }
+    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// --- production handlers ---
+async fn create(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>, Json(body): Json<CreateAssignment>,
+) -> Result<impl IntoResponse, ApiError> {
+    create_inner(&s.pool, &ctx, cid, body).await
+}
+async fn get_one(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    get_one_inner(&s.pool, &ctx, id).await
+}
+async fn list_for_course(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>, Query(q): Query<ListQuery>,
+) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
+    list_course_inner(&s.pool, &ctx, cid, q).await
+}
+async fn list_for_lesson(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(lid): Path<Uuid>, Query(q): Query<ListQuery>,
+) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
+    list_lesson_inner(&s.pool, &ctx, lid, q).await
+}
+async fn patch(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>, Json(body): Json<PatchAssignment>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    patch_inner(&s.pool, &ctx, id, body).await
+}
+async fn publish(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    publish_inner(&s.pool, &ctx, id).await
+}
+async fn unpublish(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    unpublish_inner(&s.pool, &ctx, id).await
+}
+async fn delete_one(
+    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    delete_inner(&s.pool, &ctx, id).await
+}
+
+// --- test wrappers ---
+async fn create_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>, Json(body): Json<CreateAssignment>,
+) -> Result<impl IntoResponse, ApiError> {
+    create_inner(&ts.pool, &ctx, cid, body).await
+}
+async fn get_one_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    get_one_inner(&ts.pool, &ctx, id).await
+}
+async fn list_for_course_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>, Query(q): Query<ListQuery>,
+) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
+    list_course_inner(&ts.pool, &ctx, cid, q).await
+}
+async fn list_for_lesson_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(lid): Path<Uuid>, Query(q): Query<ListQuery>,
+) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
+    list_lesson_inner(&ts.pool, &ctx, lid, q).await
+}
+async fn patch_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>, Json(body): Json<PatchAssignment>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    patch_inner(&ts.pool, &ctx, id, body).await
+}
+async fn publish_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    publish_inner(&ts.pool, &ctx, id).await
+}
+async fn unpublish_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AssignmentDto>, ApiError> {
+    unpublish_inner(&ts.pool, &ctx, id).await
+}
+async fn delete_one_t(
+    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    delete_inner(&ts.pool, &ctx, id).await
+}

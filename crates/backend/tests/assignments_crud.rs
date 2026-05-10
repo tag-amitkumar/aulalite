@@ -1,0 +1,68 @@
+//! Phase 1c: assignments CRUD smoke tests.
+
+mod fixtures;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+async fn course(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'C', $3, 'published') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(format!("c-{}", Uuid::new_v4()))
+    .bind(teacher)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn teacher_creates_draft_assignment() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    let cid = course(&pool, tenant, teacher).await;
+
+    let stub = fixtures::StubAuth {
+        pool: pool.clone(),
+        user_id: teacher,
+        firebase_uid: "fb".into(),
+        email: "t@x".into(),
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::assignments::router_for_tests(pool.clone()),
+        stub,
+    );
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/courses/{cid}/assignments"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "title": "Essay 1",
+                "instructions_md": "Write 500 words.",
+                "grading_mode": "numeric",
+                "max_points": 100,
+                "accepts_text": true,
+                "accepts_files": false
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["status"], "draft");
+    assert_eq!(body["grading_mode"], "numeric");
+    assert_eq!(body["max_points"], 100);
+}

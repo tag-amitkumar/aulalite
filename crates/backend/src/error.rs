@@ -48,6 +48,12 @@ pub enum ApiError {
     MediaServerUnreachable,
     #[error("rate limited")]
     RateLimited,
+
+    // Phase 1c variants
+    #[error("validation: {0}")]
+    Validation(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
 }
 
 impl IntoResponse for ApiError {
@@ -109,6 +115,14 @@ impl IntoResponse for ApiError {
             ApiError::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate limited".into(),
+            ),
+            ApiError::Validation(reason) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("validation: {reason}"),
+            ),
+            ApiError::Conflict(reason) => (
+                StatusCode::CONFLICT,
+                format!("conflict: {reason}"),
             ),
         };
 

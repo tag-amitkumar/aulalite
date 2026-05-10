@@ -27,6 +27,14 @@ pub struct AssignmentRow {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Column list with custom-enum columns coerced to TEXT so sqlx can
+/// decode them into Rust `String`. Use anywhere we'd otherwise write `*`.
+const ASSIGNMENT_COLS: &str = "id, tenant_id, course_id, lesson_id, title, instructions_md, \
+     grading_mode::text AS grading_mode, max_points, allow_late, lock_on_submit, \
+     accepts_text, accepts_files, release_mode::text AS release_mode, \
+     attachment_asset_ids, due_at, status::text AS status, published_at, \
+     created_by, created_at, updated_at";
+
 pub struct InsertAssignment<'a> {
     pub tenant_id: Uuid,
     pub course_id: Uuid,
@@ -48,38 +56,43 @@ pub async fn insert(
     tx: &mut Transaction<'_, Postgres>,
     a: InsertAssignment<'_>,
 ) -> sqlx::Result<AssignmentRow> {
-    sqlx::query_as::<_, AssignmentRow>(
-        "INSERT INTO assignments
-            (tenant_id, course_id, lesson_id, title, instructions_md,
-             grading_mode, max_points, allow_late, lock_on_submit,
-             accepts_text, accepts_files, release_mode, due_at, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6::assignment_grading_mode,$7,$8,$9,$10,$11,
-                 $12::assignment_release_mode,$13,$14)
-         RETURNING *",
-    )
-    .bind(a.tenant_id)
-    .bind(a.course_id)
-    .bind(a.lesson_id)
-    .bind(a.title)
-    .bind(a.instructions_md)
-    .bind(a.grading_mode)
-    .bind(a.max_points)
-    .bind(a.allow_late)
-    .bind(a.lock_on_submit)
-    .bind(a.accepts_text)
-    .bind(a.accepts_files)
-    .bind(a.release_mode)
-    .bind(a.due_at)
-    .bind(a.created_by)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH ins AS (
+             INSERT INTO assignments
+                (tenant_id, course_id, lesson_id, title, instructions_md,
+                 grading_mode, max_points, allow_late, lock_on_submit,
+                 accepts_text, accepts_files, release_mode, due_at, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6::assignment_grading_mode,$7,$8,$9,$10,$11,
+                     $12::assignment_release_mode,$13,$14)
+             RETURNING *
+         )
+         SELECT {ASSIGNMENT_COLS} FROM ins"
+    );
+    sqlx::query_as::<_, AssignmentRow>(&sql)
+        .bind(a.tenant_id)
+        .bind(a.course_id)
+        .bind(a.lesson_id)
+        .bind(a.title)
+        .bind(a.instructions_md)
+        .bind(a.grading_mode)
+        .bind(a.max_points)
+        .bind(a.allow_late)
+        .bind(a.lock_on_submit)
+        .bind(a.accepts_text)
+        .bind(a.accepts_files)
+        .bind(a.release_mode)
+        .bind(a.due_at)
+        .bind(a.created_by)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn fetch_by_id(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> sqlx::Result<Option<AssignmentRow>> {
-    sqlx::query_as::<_, AssignmentRow>("SELECT * FROM assignments WHERE id = $1")
+    let sql = format!("SELECT {ASSIGNMENT_COLS} FROM assignments WHERE id = $1");
+    sqlx::query_as::<_, AssignmentRow>(&sql)
         .bind(id)
         .fetch_optional(&mut **tx)
         .await
@@ -91,13 +104,17 @@ pub async fn list_by_course(
     include_drafts: bool,
 ) -> sqlx::Result<Vec<AssignmentRow>> {
     let sql = if include_drafts {
-        "SELECT * FROM assignments WHERE course_id = $1
-         ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        format!(
+            "SELECT {ASSIGNMENT_COLS} FROM assignments WHERE course_id = $1
+             ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        )
     } else {
-        "SELECT * FROM assignments WHERE course_id = $1 AND status = 'published'
-         ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        format!(
+            "SELECT {ASSIGNMENT_COLS} FROM assignments WHERE course_id = $1 AND status = 'published'
+             ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        )
     };
-    sqlx::query_as::<_, AssignmentRow>(sql)
+    sqlx::query_as::<_, AssignmentRow>(&sql)
         .bind(course_id)
         .fetch_all(&mut **tx)
         .await
@@ -109,13 +126,17 @@ pub async fn list_by_lesson(
     include_drafts: bool,
 ) -> sqlx::Result<Vec<AssignmentRow>> {
     let sql = if include_drafts {
-        "SELECT * FROM assignments WHERE lesson_id = $1
-         ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        format!(
+            "SELECT {ASSIGNMENT_COLS} FROM assignments WHERE lesson_id = $1
+             ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        )
     } else {
-        "SELECT * FROM assignments WHERE lesson_id = $1 AND status = 'published'
-         ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        format!(
+            "SELECT {ASSIGNMENT_COLS} FROM assignments WHERE lesson_id = $1 AND status = 'published'
+             ORDER BY COALESCE(due_at, 'infinity'), created_at"
+        )
     };
-    sqlx::query_as::<_, AssignmentRow>(sql)
+    sqlx::query_as::<_, AssignmentRow>(&sql)
         .bind(lesson_id)
         .fetch_all(&mut **tx)
         .await
@@ -141,68 +162,80 @@ pub async fn patch(
     id: Uuid,
     p: PatchAssignment<'_>,
 ) -> sqlx::Result<AssignmentRow> {
-    sqlx::query_as::<_, AssignmentRow>(
-        "UPDATE assignments SET
-            title = COALESCE($2, title),
-            instructions_md = COALESCE($3, instructions_md),
-            grading_mode = COALESCE($4::assignment_grading_mode, grading_mode),
-            max_points = CASE WHEN $5::bool THEN $6 ELSE max_points END,
-            allow_late = COALESCE($7, allow_late),
-            lock_on_submit = COALESCE($8, lock_on_submit),
-            accepts_text = COALESCE($9, accepts_text),
-            accepts_files = COALESCE($10, accepts_files),
-            release_mode = COALESCE($11::assignment_release_mode, release_mode),
-            attachment_asset_ids = COALESCE($12, attachment_asset_ids),
-            due_at = CASE WHEN $13::bool THEN $14 ELSE due_at END,
-            lesson_id = CASE WHEN $15::bool THEN $16 ELSE lesson_id END,
-            updated_at = now()
-         WHERE id = $1
-         RETURNING *",
-    )
-    .bind(id)
-    .bind(p.title)
-    .bind(p.instructions_md)
-    .bind(p.grading_mode)
-    .bind(p.max_points.is_some())
-    .bind(p.max_points.flatten())
-    .bind(p.allow_late)
-    .bind(p.lock_on_submit)
-    .bind(p.accepts_text)
-    .bind(p.accepts_files)
-    .bind(p.release_mode)
-    .bind(p.attachment_asset_ids)
-    .bind(p.due_at.is_some())
-    .bind(p.due_at.flatten())
-    .bind(p.lesson_id.is_some())
-    .bind(p.lesson_id.flatten())
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE assignments SET
+                title = COALESCE($2, title),
+                instructions_md = COALESCE($3, instructions_md),
+                grading_mode = COALESCE($4::assignment_grading_mode, grading_mode),
+                max_points = CASE WHEN $5::bool THEN $6 ELSE max_points END,
+                allow_late = COALESCE($7, allow_late),
+                lock_on_submit = COALESCE($8, lock_on_submit),
+                accepts_text = COALESCE($9, accepts_text),
+                accepts_files = COALESCE($10, accepts_files),
+                release_mode = COALESCE($11::assignment_release_mode, release_mode),
+                attachment_asset_ids = COALESCE($12, attachment_asset_ids),
+                due_at = CASE WHEN $13::bool THEN $14 ELSE due_at END,
+                lesson_id = CASE WHEN $15::bool THEN $16 ELSE lesson_id END,
+                updated_at = now()
+             WHERE id = $1
+             RETURNING *
+         )
+         SELECT {ASSIGNMENT_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, AssignmentRow>(&sql)
+        .bind(id)
+        .bind(p.title)
+        .bind(p.instructions_md)
+        .bind(p.grading_mode)
+        .bind(p.max_points.is_some())
+        .bind(p.max_points.flatten())
+        .bind(p.allow_late)
+        .bind(p.lock_on_submit)
+        .bind(p.accepts_text)
+        .bind(p.accepts_files)
+        .bind(p.release_mode)
+        .bind(p.attachment_asset_ids)
+        .bind(p.due_at.is_some())
+        .bind(p.due_at.flatten())
+        .bind(p.lesson_id.is_some())
+        .bind(p.lesson_id.flatten())
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn publish(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> sqlx::Result<AssignmentRow> {
-    sqlx::query_as::<_, AssignmentRow>(
-        "UPDATE assignments SET status='published', published_at=now(), updated_at=now()
-         WHERE id=$1 AND status='draft' RETURNING *",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE assignments SET status='published', published_at=now(), updated_at=now()
+             WHERE id=$1 AND status='draft' RETURNING *
+         )
+         SELECT {ASSIGNMENT_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, AssignmentRow>(&sql)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn unpublish(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> sqlx::Result<AssignmentRow> {
-    sqlx::query_as::<_, AssignmentRow>(
-        "UPDATE assignments SET status='draft', published_at=NULL, updated_at=now()
-         WHERE id=$1 AND status='published' RETURNING *",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE assignments SET status='draft', published_at=NULL, updated_at=now()
+             WHERE id=$1 AND status='published' RETURNING *
+         )
+         SELECT {ASSIGNMENT_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, AssignmentRow>(&sql)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn delete(
