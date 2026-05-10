@@ -46,6 +46,8 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::courses::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())
+        .merge(handlers::assignments::routes())
+        .merge(handlers::submissions::routes())
         .merge(handlers::enrollments::routes())
         .merge(handlers::enrollments::invitation_routes())
         .merge(handlers::live_sessions::routes())
