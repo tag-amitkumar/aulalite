@@ -158,13 +158,13 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/courses", routing::post(create).get(list))
         .route(
-            "/v1/courses/:id/modules-with-lessons",
+            "/v1/courses/:cid/modules-with-lessons",
             routing::get(modules_with_lessons),
         )
-        .route("/v1/courses/:id/sessions", routing::get(sessions))
-        .route("/v1/courses/:id/members", routing::get(members))
+        .route("/v1/courses/:cid/sessions", routing::get(sessions))
+        .route("/v1/courses/:cid/members", routing::get(members))
         .route(
-            "/v1/courses/:id",
+            "/v1/courses/:cid",
             routing::get(get_one).patch(patch).delete(delete_one),
         )
 }
@@ -174,13 +174,13 @@ pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/courses", routing::post(create_t).get(list_t))
         .route(
-            "/v1/courses/:id/modules-with-lessons",
+            "/v1/courses/:cid/modules-with-lessons",
             routing::get(modules_with_lessons_t),
         )
-        .route("/v1/courses/:id/sessions", routing::get(sessions_t))
-        .route("/v1/courses/:id/members", routing::get(members_t))
+        .route("/v1/courses/:cid/sessions", routing::get(sessions_t))
+        .route("/v1/courses/:cid/members", routing::get(members_t))
         .route(
-            "/v1/courses/:id",
+            "/v1/courses/:cid",
             routing::get(get_one_t).patch(patch_t).delete(delete_one_t),
         )
         .with_state(TestState { pool })
@@ -334,6 +334,46 @@ async fn require_can_read_course(
     Ok(())
 }
 
+async fn require_course_in_active_tenant(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<db::courses::CourseRow, ApiError> {
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::CourseNotFound)?;
+    let row = db::courses::fetch_course(pool, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::CourseNotFound)?;
+    if row.tenant_id != tenant_id {
+        return Err(ApiError::CourseNotFound);
+    }
+    Ok(row)
+}
+
+async fn require_can_read_course_detail(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    require_course_in_active_tenant(pool, ctx, id).await?;
+    require_can_read_course(pool, ctx, id).await
+}
+
+async fn require_can_admin_course_detail(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    require_course_in_active_tenant(pool, ctx, id).await?;
+    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
 async fn create_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -421,7 +461,7 @@ async fn modules_with_lessons_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<Json<Vec<ModuleWithLessonsDto>>, ApiError> {
-    require_can_read_course(pool, ctx, id).await?;
+    require_can_read_course_detail(pool, ctx, id).await?;
     let rows = db::course_detail::outline(pool, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -433,7 +473,7 @@ async fn sessions_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<Json<Vec<CourseSessionDto>>, ApiError> {
-    require_can_read_course(pool, ctx, id).await?;
+    require_can_read_course_detail(pool, ctx, id).await?;
     let rows = db::course_detail::sessions(pool, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -445,12 +485,7 @@ async fn members_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<Json<Vec<CourseMemberDto>>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed {
-        return Err(ApiError::Forbidden);
-    }
+    require_can_admin_course_detail(pool, ctx, id).await?;
     let rows = db::course_detail::members(pool, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;

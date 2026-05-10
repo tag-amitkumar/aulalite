@@ -114,6 +114,13 @@ fn app_for(
     )
 }
 
+#[test]
+fn production_course_and_live_session_routes_can_merge() {
+    let _ = axum::Router::<backend::AppState>::new()
+        .merge(backend::handlers::courses::routes())
+        .merge(backend::handlers::live_sessions::routes());
+}
+
 async fn add_removed_course_member(
     pool: &sqlx::PgPool,
     tenant: Uuid,
@@ -177,21 +184,15 @@ async fn course_members_returns_active_people_for_teacher() {
     assert!(members.iter().all(|m| m["status"] == "active"));
     assert!(members.iter().any(|m| m["role"] == "teacher"));
     assert!(members.iter().any(|m| m["role"] == "student"));
-    assert!(
-        !members
-            .iter()
-            .any(|m| m["id"].as_str() == Some(&removed_user.to_string()))
-    );
-    assert!(
-        !members
-            .iter()
-            .any(|m| m["user_id"].as_str() == Some(&removed_user.to_string()))
-    );
-    assert!(
-        !members
-            .iter()
-            .any(|m| m["email"].as_str() == Some(removed_email.as_str()))
-    );
+    assert!(!members
+        .iter()
+        .any(|m| m["id"].as_str() == Some(&removed_user.to_string())));
+    assert!(!members
+        .iter()
+        .any(|m| m["user_id"].as_str() == Some(&removed_user.to_string())));
+    assert!(!members
+        .iter()
+        .any(|m| m["email"].as_str() == Some(removed_email.as_str())));
 }
 
 #[tokio::test]
@@ -223,6 +224,44 @@ async fn org_admin_can_read_all_course_detail_tabs_without_course_membership() {
     ] {
         let (status, body) = fire(&app, "GET", &path, None).await;
         assert_eq!(status, 200, "{path} returned {body}");
+    }
+}
+
+#[tokio::test]
+async fn org_admin_cannot_read_course_detail_tabs_from_another_tenant() {
+    let pool = pool().await;
+    let (_foreign_tenant, _teacher, _student, foreign_course) = seed_course(&pool).await;
+    let admin_tenant = create_tenant(&pool).await;
+    let (admin, _, _) = create_user(&pool).await;
+    attach_membership(&pool, admin_tenant, admin, "org_admin").await;
+    let app = app_for(pool, admin_tenant, admin, core_types::TenantRole::OrgAdmin);
+
+    for path in [
+        format!("/v1/courses/{foreign_course}/modules-with-lessons"),
+        format!("/v1/courses/{foreign_course}/sessions"),
+        format!("/v1/courses/{foreign_course}/members"),
+    ] {
+        let (status, _) = fire(&app, "GET", &path, None).await;
+        assert_eq!(status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn org_admin_cannot_read_missing_course_detail_tabs() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    let missing_course = Uuid::new_v4();
+    let app = app_for(pool, tenant, admin, core_types::TenantRole::OrgAdmin);
+
+    for path in [
+        format!("/v1/courses/{missing_course}/modules-with-lessons"),
+        format!("/v1/courses/{missing_course}/sessions"),
+        format!("/v1/courses/{missing_course}/members"),
+    ] {
+        let (status, _) = fire(&app, "GET", &path, None).await;
+        assert_eq!(status, 404, "{path}");
     }
 }
 
