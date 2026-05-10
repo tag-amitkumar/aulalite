@@ -32,6 +32,9 @@ pub use accept_invite::AcceptInvite;
 pub use redeem::Redeem;
 pub use my_schedule::MySchedule;
 
+pub mod live_session;
+pub use live_session::LiveSession;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -48,12 +51,6 @@ pub fn use_api() -> ApiContext {
 
 mod stubs {
     use dioxus::prelude::*;
-
-    #[component]
-    pub fn LiveSession(slug: String, session_id: String) -> Element {
-        let _ = (slug, session_id);
-        rsx! { p { "LiveSession not yet wired (Phase 1.5 Task 13)" } }
-    }
 
     #[component]
     pub fn AssignmentList(slug: String) -> Element {
