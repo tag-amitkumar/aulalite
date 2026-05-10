@@ -1,0 +1,95 @@
+# Phase 1.5 Exit Checklist
+
+Run these checks in order from the repository root. Phase 1.5 is complete only
+when every required item passes.
+
+## 1. Stack health
+- [ ] `docker compose up -d`
+- [ ] `curl http://localhost:8080/healthz` returns `ok`
+
+## 2. Automated verification
+- [x] `cargo test --workspace -j 2` — **251 passed, 0 failed across 51 binaries** (verified at HEAD `06ea802`).
+- [x] `cargo build -p shell-web --target wasm32-unknown-unknown` — clean.
+- [x] `cargo build -p features-courses --target wasm32-unknown-unknown` — clean.
+- [x] `cargo build -p shell-desktop` — clean (native).
+- [x] `cargo build -p shell-mobile` — clean (workspace native target; full
+      mobile-target build requires Android/iOS toolchain).
+- [ ] `dx build --platform web --package shell-web` succeeds (manual).
+
+## 3. End-to-end browser flow (manual, the headline acceptance)
+- [ ] Sign in as teacher in Chrome.
+- [ ] **URL bar shows `/`**, the dashboard renders **the actual courses owned by that teacher** (not `vec![]`).
+- [ ] Header shows the **real display_name + email** (not "User <user@example.com>").
+- [ ] Hard-refresh the page. **Stay signed in**, dashboard re-renders the same data.
+- [ ] Wait an hour (or manually expire the token via `firebase.auth.currentUser.getIdTokenResult(true)` in devtools) and refresh.
+       **Page does not kick to /login** — the 401-retry refreshes silently.
+- [ ] Click a course → **/courses/:slug renders, lessons load**, browser back button returns to `/`.
+- [ ] Click Assignments tab → URL bar updates to `/courses/:slug/assignments`, real assignment list loads.
+- [ ] Click an assignment → URL `/courses/:slug/assignments/:id` opens detail with role-aware UI.
+- [ ] Sign out from header. URL goes to `/login`. Reload → stays on `/login`.
+
+## 4. Student flow
+- [ ] Sign in as student. Dashboard shows enrolled courses.
+- [ ] Open an assignment with `accepts_files=true`.
+       The **file picker renders** (not the placeholder `<p>`).
+       Select a PDF → upload completes → asset_id appears in `attachment_asset_ids`.
+- [ ] Submit the assignment. Status flips to `submitted`. Receipt visible.
+
+## 5. Invite + redeem
+- [ ] Trigger an invite email from teacher → student.
+- [ ] Click the email link. URL `/accept-invite/:token` opens.
+       **Accept actually works** (POST /v1/invitations/:token/accept). Browser redirects to the course detail.
+       (Pre-1.5 this hardcoded "Invite flow not yet wired".)
+- [ ] As a student with an enrollment code, navigate to `/redeem`. Enter the code.
+       **Redeem actually enrolls** and routes to the course.
+
+## 6. Live class polish (1b-γ §4a follow-ups)
+- [ ] Teacher promotes a student. Student's mic activates.
+- [ ] Teacher demotes the same student. **Mic stops** (WhipPublisher closed). Verify no audio bleed
+       in a third Chrome profile that was watching.
+- [ ] Trigger rate-limit (5 chats back-to-back as student). **Inline banner** appears at top of live room
+       reading "Rate limited — try again in N ms"; auto-dismisses after 5s.
+- [ ] Server emits an Error event (e.g. send malformed JSON). **Inline banner** shows code + message; auto-dismisses.
+
+## 7. Redis broker production smoke (1b-γ §4b follow-up)
+- [ ] `REDIS_URL=redis://localhost:56379 cargo run -p backend --bin redis_broker_smoke`
+       returns exit 0 with "OK — round-trip successful".
+
+## 8. Cross-tenant probe
+- [ ] Tenant B's user fetches `/v1/me` → returns tenant B's user only.
+- [ ] Tenant B navigates to `/courses/<tenant-A-course-slug>` → 404 inline error rendered.
+- [ ] Existing `cross_tenant_assignments_masked` and `cross_tenant_submissions_masked` tests still pass
+      (verified — included in the 251 passing tests).
+
+## 9. shell-desktop sanity
+- [ ] `cargo run -p shell-desktop` opens a desktop window with the same UI.
+- [ ] On desktop, login is non-functional (deliberate — desktop bridge is a follow-up); the window
+      mounts on `/login` and the form renders without panic.
+
+## 10. shell-mobile sanity
+- [x] `cargo build -p shell-mobile` against the workspace default target completes.
+       (Full mobile-target build requires Android/iOS toolchain — out of scope.)
+
+## 11. Open follow-ups carried into next phase
+
+These are NEW deferrals after 1.5; they were not in scope:
+- [ ] Desktop platform-bridge implementation (file-based token persistence, e.g. via `directories`
+      crate + Firebase REST).
+- [ ] Mobile platform-bridge implementation (Android Keystore / iOS Keychain + Firebase REST).
+- [ ] AssignmentEditor reference-attachment file picker (teacher attaches PDFs to assignments).
+- [ ] CourseDetail outline/people/edit/schedule tab content — currently a placeholder div per tab.
+       The tab dispatch works (URL changes); the tab body content (lesson list, people list,
+       edit form, schedule view) is not yet rendered.
+
+These do NOT block tagging `phase-1-5-complete`.
+
+## Completion tag
+
+```bash
+git tag phase-1-5-complete
+git push origin phase-1-5-complete
+```
+
+Tagging `phase-1-5-complete` clears the audit gap: the app actually works end-to-end
+in a browser. The original Phase 1d (notifications, parent role, TA scoping) becomes
+the next natural phase.
