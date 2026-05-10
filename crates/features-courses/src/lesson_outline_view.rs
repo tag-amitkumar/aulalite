@@ -175,3 +175,54 @@ fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
 fn _force_link() -> Element {
     rsx! { FileAssetImage { asset_id: "x".to_string(), alt: "x".to_string() } }
 }
+
+// ─── Phase 1c: lesson-attached assignments inline card ───────────────────────
+
+use crate::api::{self as api_mod, AssignmentDto};
+
+#[derive(Clone, Props, PartialEq)]
+pub struct LessonAssignmentsCardProps {
+    pub api: ApiContext,
+    pub course_slug: String,
+    pub lesson_id: String,
+}
+
+pub fn LessonAssignmentsCard(props: LessonAssignmentsCardProps) -> Element {
+    let api = props.api.clone();
+    let lid = props.lesson_id.clone();
+    let assignments = use_resource(move || {
+        let api = api.clone();
+        let lid = lid.clone();
+        async move { api_mod::list_lesson_assignments(&api, &lid).await }
+    });
+    let course_slug = props.course_slug.clone();
+
+    rsx! {
+        section { class: "lesson-assignments",
+            h3 { "Assignments for this lesson" }
+            match &*assignments.read_unchecked() {
+                Some(Ok(items)) if items.is_empty() => rsx! { p { "None yet." } },
+                Some(Ok(items)) => rsx! {
+                    ul {
+                        for a in items.iter() {
+                            { render_lesson_card_row(&course_slug, a) }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+                None => rsx! { p { "Loading..." } },
+            }
+        }
+    }
+}
+
+fn render_lesson_card_row(course_slug: &str, a: &AssignmentDto) -> Element {
+    let id = a.id.clone();
+    let title = a.title.clone();
+    rsx! {
+        li { key: "{id}",
+            a { href: format!("/courses/{course_slug}/assignments/{id}"), "{title}" }
+            if let Some(d) = a.due_at.as_ref() { span { class: "due", " · due {d}" } }
+        }
+    }
+}
