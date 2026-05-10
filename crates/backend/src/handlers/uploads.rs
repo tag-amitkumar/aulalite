@@ -164,6 +164,31 @@ async fn begin_inner(
             }
             require_admin_for_course(pool, ctx, course_id).await?;
         }
+        ("assignment_attachment", "attachment") => {
+            let course_id: Option<Uuid> = sqlx::query_scalar(
+                "SELECT course_id FROM assignments WHERE id = $1",
+            )
+            .bind(b.linked_entity_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id = course_id.ok_or(ApiError::NotFound)?;
+            require_admin_for_course(pool, ctx, course_id).await?;
+        }
+        ("submission_attachment", "attachment") => {
+            let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT student_user_id, course_id FROM submissions WHERE id = $1",
+            )
+            .bind(b.linked_entity_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let (student_user_id, course_id) = row.ok_or(ApiError::NotFound)?;
+            // Owner can upload to their submission OR a teacher/admin can upload (e.g., teacher annotations).
+            if ctx.user_id != student_user_id {
+                require_admin_for_course(pool, ctx, course_id).await?;
+            }
+        }
         _ => {
             return Err(ApiError::BadRequest(format!(
                 "unsupported (entity_type, purpose) pair: ({}, {})",

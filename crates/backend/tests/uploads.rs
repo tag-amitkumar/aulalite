@@ -336,6 +336,127 @@ async fn complete_is_idempotent() {
 }
 
 #[tokio::test]
+async fn begin_accepts_assignment_attachment_type() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let course = course_owned_by(&pool, tenant, teacher).await;
+
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&pool).await.unwrap();
+    let aid: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO assignments
+            (tenant_id, course_id, title, grading_mode, max_points,
+             status, published_at, created_by)
+         VALUES ($1,$2,'A','numeric',100,'published',now(),$3) RETURNING id"
+    ).bind(tenant).bind(course).bind(teacher)
+     .fetch_one(&pool).await.unwrap();
+
+    let s3 = Arc::new(backend::storage::mock::MockS3Client::new());
+    let app = build_test_app(
+        backend::handlers::uploads::router_for_tests(pool.clone(), s3, "aulalite".into()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/uploads/begin",
+        Some(json!({
+            "filename": "rubric.pdf",
+            "content_type": "application/pdf",
+            "size_bytes": 50_000,
+            "linked_entity_type": "assignment_attachment",
+            "linked_entity_id": aid,
+            "purpose": "attachment"
+        })),
+    )
+    .await;
+
+    assert_eq!(status, 200, "{body}");
+    assert!(body["presigned_put_url"].as_str().unwrap().starts_with("https://mock.s3/put/"));
+    let asset_id = body["asset_id"].as_str().unwrap();
+    let row: (String, String) = sqlx::query_as(
+        "SELECT status, linked_entity_type FROM file_assets WHERE id = $1::uuid"
+    ).bind(asset_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "pending");
+    assert_eq!(row.1, "assignment_attachment");
+}
+
+#[tokio::test]
+async fn begin_accepts_submission_attachment_for_owner_student() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb_s, em_s) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let course = course_owned_by(&pool, tenant, teacher).await;
+
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&pool).await.unwrap();
+    let aid: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO assignments
+            (tenant_id, course_id, title, grading_mode, max_points,
+             status, published_at, created_by)
+         VALUES ($1,$2,'A','numeric',100,'published',now(),$3) RETURNING id"
+    ).bind(tenant).bind(course).bind(teacher)
+     .fetch_one(&pool).await.unwrap();
+    let sid: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO submissions
+            (tenant_id, assignment_id, course_id, student_user_id, status)
+         VALUES ($1,$2,$3,$4,'draft') RETURNING id"
+    ).bind(tenant).bind(aid).bind(course).bind(student)
+     .fetch_one(&pool).await.unwrap();
+
+    let s3 = Arc::new(backend::storage::mock::MockS3Client::new());
+    let app = build_test_app(
+        backend::handlers::uploads::router_for_tests(pool.clone(), s3, "aulalite".into()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: fb_s,
+            email: em_s,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/uploads/begin",
+        Some(json!({
+            "filename": "answer.pdf",
+            "content_type": "application/pdf",
+            "size_bytes": 25_000,
+            "linked_entity_type": "submission_attachment",
+            "linked_entity_id": sid,
+            "purpose": "attachment"
+        })),
+    )
+    .await;
+
+    assert_eq!(status, 200, "{body}");
+    let asset_id = body["asset_id"].as_str().unwrap();
+    let row: (String, String) = sqlx::query_as(
+        "SELECT status, linked_entity_type FROM file_assets WHERE id = $1::uuid"
+    ).bind(asset_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "pending");
+    assert_eq!(row.1, "submission_attachment");
+}
+
+#[tokio::test]
 async fn begin_object_key_embeds_asset_id() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
