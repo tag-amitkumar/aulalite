@@ -1,17 +1,32 @@
 // crates/shell-web/src/routes/login.rs
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
+use features_courses::api::{self, ApiContext};
 
+use crate::contexts::{UserContext, UserContextSignal};
 use crate::route_enum::Route;
 
 #[component]
 pub fn Login() -> Element {
     let nav = use_navigator();
+    let mut api_signal = use_context::<Signal<ApiContext>>();
+    let mut user_signal = use_context::<UserContextSignal>();
+
+    let on_success = move |token: String| {
+        api_signal.set(ApiContext {
+            base_url: String::new(),
+            id_token: token,
+        });
+        let api_ctx = api_signal.read().clone();
+        spawn(async move {
+            if let Ok(dto) = api::get_me(&api_ctx).await {
+                user_signal.set(Some(UserContext::from_dto(dto)));
+            }
+            nav.push(Route::Dashboard {});
+        });
+    };
+
     rsx! {
-        features_auth::Login {
-            on_success: move |_token: String| {
-                nav.push(Route::Dashboard {});
-            },
-        }
+        features_auth::Login { on_success: on_success }
     }
 }
