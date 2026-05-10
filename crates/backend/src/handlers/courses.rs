@@ -44,6 +44,107 @@ impl From<db::courses::CourseRow> for CourseDto {
     }
 }
 
+#[derive(Serialize)]
+pub struct LessonDetailDto {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub module_id: Uuid,
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub title: String,
+    pub body_md: Option<String>,
+    pub video_asset_id: Option<Uuid>,
+    pub live_session_id: Option<Uuid>,
+    pub sort_order: i32,
+}
+
+impl From<db::course_detail::LessonRow> for LessonDetailDto {
+    fn from(r: db::course_detail::LessonRow) -> Self {
+        Self {
+            id: r.id,
+            course_id: r.course_id,
+            module_id: r.module_id,
+            type_: r.r#type,
+            title: r.title,
+            body_md: r.body_md,
+            video_asset_id: r.video_asset_id,
+            live_session_id: r.live_session_id,
+            sort_order: r.sort_order,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ModuleWithLessonsDto {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub title: String,
+    pub sort_order: i32,
+    pub lessons: Vec<LessonDetailDto>,
+}
+
+impl From<db::course_detail::ModuleWithLessonsRow> for ModuleWithLessonsDto {
+    fn from(r: db::course_detail::ModuleWithLessonsRow) -> Self {
+        Self {
+            id: r.id,
+            course_id: r.course_id,
+            title: r.title,
+            sort_order: r.sort_order,
+            lessons: r.lessons.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct CourseMemberDto {
+    pub user_id: Uuid,
+    pub display_name: Option<String>,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+}
+
+impl From<db::course_detail::MemberRow> for CourseMemberDto {
+    fn from(r: db::course_detail::MemberRow) -> Self {
+        Self {
+            user_id: r.user_id,
+            display_name: r.display_name,
+            email: r.email,
+            role: r.role,
+            status: r.status,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct CourseSessionDto {
+    pub session_id: Uuid,
+    pub course_id: Uuid,
+    pub course_title: String,
+    pub course_slug: String,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub status: String,
+    pub diverged: bool,
+}
+
+impl From<db::course_detail::SessionRow> for CourseSessionDto {
+    fn from(r: db::course_detail::SessionRow) -> Self {
+        Self {
+            session_id: r.session_id,
+            course_id: r.course_id,
+            course_title: r.course_title,
+            course_slug: r.course_slug,
+            title: r.title,
+            starts_at: r.starts_at,
+            duration_minutes: r.duration_minutes,
+            status: r.status,
+            diverged: r.diverged,
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct PatchCourse {
     pub title: Option<String>,
@@ -57,6 +158,12 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/courses", routing::post(create).get(list))
         .route(
+            "/v1/courses/:id/modules-with-lessons",
+            routing::get(modules_with_lessons),
+        )
+        .route("/v1/courses/:id/sessions", routing::get(sessions))
+        .route("/v1/courses/:id/members", routing::get(members))
+        .route(
             "/v1/courses/:id",
             routing::get(get_one).patch(patch).delete(delete_one),
         )
@@ -66,6 +173,12 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/courses", routing::post(create_t).get(list_t))
+        .route(
+            "/v1/courses/:id/modules-with-lessons",
+            routing::get(modules_with_lessons_t),
+        )
+        .route("/v1/courses/:id/sessions", routing::get(sessions_t))
+        .route("/v1/courses/:id/members", routing::get(members_t))
         .route(
             "/v1/courses/:id",
             routing::get(get_one_t).patch(patch_t).delete(delete_one_t),
@@ -98,6 +211,27 @@ async fn get_one(
     Path(id): Path<Uuid>,
 ) -> Result<Json<CourseDto>, ApiError> {
     get_one_inner(&state.pool, &ctx, id).await
+}
+async fn modules_with_lessons(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<ModuleWithLessonsDto>>, ApiError> {
+    modules_with_lessons_inner(&state.pool, &ctx, id).await
+}
+async fn sessions(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<CourseSessionDto>>, ApiError> {
+    sessions_inner(&state.pool, &ctx, id).await
+}
+async fn members(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<CourseMemberDto>>, ApiError> {
+    members_inner(&state.pool, &ctx, id).await
 }
 async fn patch(
     State(state): State<AppState>,
@@ -136,6 +270,27 @@ async fn get_one_t(
 ) -> Result<Json<CourseDto>, ApiError> {
     get_one_inner(&state.pool, &ctx, id).await
 }
+async fn modules_with_lessons_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<ModuleWithLessonsDto>>, ApiError> {
+    modules_with_lessons_inner(&state.pool, &ctx, id).await
+}
+async fn sessions_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<CourseSessionDto>>, ApiError> {
+    sessions_inner(&state.pool, &ctx, id).await
+}
+async fn members_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<CourseMemberDto>>, ApiError> {
+    members_inner(&state.pool, &ctx, id).await
+}
 async fn patch_t(
     State(state): State<TestState>,
     Extension(ctx): Extension<RequestContext>,
@@ -165,6 +320,20 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
 }
 
+async fn require_can_read_course(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let allowed = db::courses::caller_can_read_course(pool, id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::CourseNotFound);
+    }
+    Ok(())
+}
+
 async fn create_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -179,14 +348,13 @@ async fn create_inner(
     if base.is_empty() {
         return Err(ApiError::BadRequest("title produces empty slug".into()));
     }
-    let existing: Vec<String> = sqlx::query_scalar(
-        "SELECT slug FROM courses WHERE tenant_id = $1 AND slug LIKE $2",
-    )
-    .bind(tenant_id)
-    .bind(format!("{base}%"))
-    .fetch_all(pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let existing: Vec<String> =
+        sqlx::query_scalar("SELECT slug FROM courses WHERE tenant_id = $1 AND slug LIKE $2")
+            .bind(tenant_id)
+            .bind(format!("{base}%"))
+            .fetch_all(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     let slug = slugger::dedup(&base, &existing);
 
     let mut tx = pool
@@ -228,10 +396,7 @@ async fn create_inner(
     Ok(Json(row.into()))
 }
 
-async fn list_inner(
-    pool: &PgPool,
-    ctx: &RequestContext,
-) -> Result<Json<Vec<CourseDto>>, ApiError> {
+async fn list_inner(pool: &PgPool, ctx: &RequestContext) -> Result<Json<Vec<CourseDto>>, ApiError> {
     let rows = db::courses::list_for_caller(pool, ctx.user_id, is_org_admin(ctx))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -247,13 +412,49 @@ async fn get_one_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::CourseNotFound)?;
-    let allowed = db::courses::caller_can_read_course(pool, id, ctx.user_id, is_org_admin(ctx))
+    require_can_read_course(pool, ctx, id).await?;
+    Ok(Json(row.into()))
+}
+
+async fn modules_with_lessons_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<Vec<ModuleWithLessonsDto>>, ApiError> {
+    require_can_read_course(pool, ctx, id).await?;
+    let rows = db::course_detail::outline(pool, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+async fn sessions_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<Vec<CourseSessionDto>>, ApiError> {
+    require_can_read_course(pool, ctx, id).await?;
+    let rows = db::course_detail::sessions(pool, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+async fn members_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<Vec<CourseMemberDto>>, ApiError> {
+    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
-        return Err(ApiError::CourseNotFound); // mask existence to non-members
+        return Err(ApiError::Forbidden);
     }
-    Ok(Json(row.into()))
+    let rows = db::course_detail::members(pool, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
 async fn patch_inner(
