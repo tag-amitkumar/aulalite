@@ -300,3 +300,20 @@ pub async fn return_submission(
 ) -> Result<SubmissionDto, ApiError> {
     fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/return"), None::<&()>).await
 }
+
+// --- Phase 1.5: /v1/me ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct UserDto {
+    pub user_id: String,
+    pub firebase_uid: String,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub tenant_id: Option<String>,
+    pub tenant_role: Option<String>,
+    pub is_platform_admin: bool,
+}
+
+pub async fn get_me(ctx: &ApiContext) -> Result<UserDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me", None::<&()>).await
+}
