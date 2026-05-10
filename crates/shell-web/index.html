@@ -8,10 +8,11 @@
         <link rel="stylesheet" href="/assets/tokens.css">
         <link rel="stylesheet" href="/assets/components.css">
         <script>
-            // Local Phase 0 placeholders. Real values are injected by deployment.
-            window.__AULALITE_FIREBASE_API_KEY__ = "REPLACE_WITH_DEV_API_KEY";
-            window.__AULALITE_FIREBASE_AUTH_DOMAIN__ = "aulalite-dev.firebaseapp.com";
-            window.__AULALITE_FIREBASE_PROJECT_ID__ = "aulalite-dev";
+            // Firebase browser config is publishable client configuration.
+            // Server-side secrets remain in .env / Docker Compose.
+            window.__AULALITE_FIREBASE_API_KEY__ = "AIzaSyCGA-RCeTZMbPcd3-OSdhVz3ejGa1jfLHQ";
+            window.__AULALITE_FIREBASE_AUTH_DOMAIN__ = "elementors-206db.firebaseapp.com";
+            window.__AULALITE_FIREBASE_PROJECT_ID__ = "elementors-206db";
         </script>
         <script type="module" src="/assets/firebase-bridge.js"></script>
         <script defer src="/vendor/hls.js"></script>

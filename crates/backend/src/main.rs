@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use backend::auth::jwks::JwksCache;
+use backend::auth::local_login::LocalLoginConfig;
 use backend::auth::verify::Verifier;
 use backend::AppState;
 
@@ -81,6 +82,13 @@ async fn main() -> anyhow::Result<()> {
     );
     let recordings_dir = std::env::var("RECORDINGS_DIR")
         .unwrap_or_else(|_| "/recordings".into());
+    let local_login = LocalLoginConfig::from_env();
+    if local_login.is_enabled() {
+        tracing::warn!(
+            email = %local_login.email,
+            "local login bypass enabled; do not enable this in production"
+        );
+    }
 
     // Auto-end overdue live sessions every 60s.
     let pool_for_sweep = pool.clone();
@@ -197,6 +205,7 @@ async fn main() -> anyhow::Result<()> {
         live_room,
         recorder,
         recordings_dir,
+        local_login,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

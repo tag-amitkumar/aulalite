@@ -11,6 +11,13 @@ pub fn Login() -> Element {
     let nav = use_navigator();
     let mut api_signal = use_context::<Signal<ApiContext>>();
     let mut user_signal = use_context::<UserContextSignal>();
+    let dev_login_config = use_resource(move || async move {
+        api::get_dev_login_config(&ApiContext {
+            base_url: String::new(),
+            id_token: String::new(),
+        })
+        .await
+    });
 
     let on_success = move |token: String| {
         api_signal.set(ApiContext {
@@ -25,8 +32,40 @@ pub fn Login() -> Element {
             nav.push(Route::Dashboard {});
         });
     };
+    let dev_on_success = on_success.clone();
+    let dev_login = move |_| {
+        let mut dev_on_success = dev_on_success.clone();
+        spawn(async move {
+            let api_ctx = ApiContext {
+                base_url: String::new(),
+                id_token: String::new(),
+            };
+            if let Ok(response) = api::dev_login(&api_ctx).await {
+                dev_on_success(response.id_token);
+            }
+        });
+    };
 
     rsx! {
-        features_auth::Login { on_success: on_success }
+        div {
+            if let Some(Ok(config)) = dev_login_config.read().as_ref() {
+                if config.enabled {
+                    div { class: "auth-screen",
+                        div { class: "card",
+                            h2 { "Local testing" }
+                            p {
+                                "Bypass Firebase sign-in for checklist verification."
+                            }
+                            button {
+                                class: "btn-primary",
+                                onclick: dev_login,
+                                "Continue as local test user"
+                            }
+                        }
+                    }
+                }
+            }
+            features_auth::Login { on_success: on_success }
+        }
     }
 }

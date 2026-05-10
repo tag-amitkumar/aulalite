@@ -6,6 +6,16 @@ when every required item passes.
 ## 1. Stack health
 - [ ] `docker compose up -d`
 - [ ] `curl http://localhost:8080/healthz` returns `ok`
+- [x] Local bypass HTTP smoke on alternate port:
+      temporary database + `.env` local overrides + `BIND_ADDR=127.0.0.1:18080`;
+      `/healthz`, `/v1/dev/login/config`, `POST /v1/dev/login`, and authenticated
+      `/v1/me` all passed. This does not replace the required Docker/Dokploy
+      stack check above.
+
+Local note from 2026-05-10: `docker` daemon calls timed out on this machine, and
+port `8080` is currently owned by Apache `httpd`, returning an HTML 404 for
+`/healthz`. Leave the two Docker stack-health items unchecked until Docker is
+responsive and the backend owns `8080`.
 
 ## 2. Automated verification
 - [x] `cargo test --workspace -j 2` — **251 passed, 0 failed across 51 binaries** (verified at HEAD `06ea802`).
@@ -14,7 +24,10 @@ when every required item passes.
 - [x] `cargo build -p shell-desktop` — clean (native).
 - [x] `cargo build -p shell-mobile` — clean (workspace native target; full
       mobile-target build requires Android/iOS toolchain).
-- [ ] `dx build --platform web --package shell-web` succeeds (manual).
+- [x] `dx build --platform web --package shell-web` succeeds — clean build with existing warnings.
+- [x] `cargo test -p backend --test local_login_bypass -- --nocapture` — 3 passed,
+      0 failed. Verifies production guard, dev login token response, and `/v1/me`
+      authentication through real middleware.
 
 ## 3. End-to-end browser flow (manual, the headline acceptance)
 - [ ] Sign in as teacher in Chrome.

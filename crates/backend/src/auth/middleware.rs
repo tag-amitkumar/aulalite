@@ -6,7 +6,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use sqlx::PgPool;
 
-use crate::auth::{jit_provision::ensure_user, verify::Verifier};
+use crate::auth::{jit_provision::ensure_user, local_login::LocalLoginConfig, verify::Verifier};
 use crate::context::RequestContext;
 use crate::error::ApiError;
 
@@ -14,6 +14,7 @@ use crate::error::ApiError;
 pub struct AuthState {
     pub pool: PgPool,
     pub verifier: Arc<Verifier>,
+    pub local_login: LocalLoginConfig,
 }
 
 pub async fn require_auth(
@@ -29,11 +30,15 @@ pub async fn require_auth(
         .ok_or_else(|| ApiError::Unauthorized("missing bearer token".into()))?
         .to_string();
 
-    let claims = state
-        .verifier
-        .verify(&token)
-        .await
-        .map_err(|err| ApiError::Unauthorized(format!("token verification failed: {err}")))?;
+    let claims = if state.local_login.is_token(&token) {
+        state.local_login.claims()
+    } else {
+        state
+            .verifier
+            .verify(&token)
+            .await
+            .map_err(|err| ApiError::Unauthorized(format!("token verification failed: {err}")))?
+    };
 
     let user = ensure_user(&state.pool, &claims)
         .await

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use axum::{middleware, routing::get, Router};
 use sqlx::PgPool;
 
+use crate::auth::local_login::LocalLoginConfig;
 use crate::auth::middleware::{require_auth, AuthState};
 use crate::auth::verify::Verifier;
 
@@ -30,15 +31,22 @@ pub struct AppState {
     pub live_room: Arc<dyn crate::services::live_room::LiveRoomBroker>,
     pub recorder: Arc<dyn crate::services::recording::RecorderTool>,
     pub recordings_dir: String,
+    pub local_login: LocalLoginConfig,
 }
 
 pub fn router(state: AppState) -> Router {
     let auth_state = AuthState {
         pool: state.pool.clone(),
         verifier: state.verifier.clone(),
+        local_login: state.local_login.clone(),
     };
 
-    let public = Router::new().route("/healthz", get(handlers::health::healthz));
+    let public = Router::new()
+        .route("/healthz", get(handlers::health::healthz))
+        .merge(handlers::dev_login::routes(handlers::dev_login::DevLoginState {
+            pool: state.pool.clone(),
+            config: state.local_login.clone(),
+        }));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
         .route("/v1/me/courses", axum::routing::get(handlers::me::my_courses))

@@ -1,4 +1,5 @@
 pub mod jit_provision;
 pub mod jwks;
+pub mod local_login;
 pub mod middleware;
 pub mod verify;

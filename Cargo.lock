@@ -6416,19 +6416,21 @@ dependencies = [
 name = "shell-desktop"
 version = "0.1.0"
 dependencies = [
- "design-system",
  "dioxus",
- "features-auth",
+ "shell-web",
 ]
 
 [[package]]
 name = "shell-mobile"
 version = "0.1.0"
 dependencies = [
- "design-system",
+ "core-types",
  "dioxus",
+ "dioxus-router",
  "dioxus-ssr",
  "features-auth",
+ "features-courses",
+ "shell-web",
 ]
 
 [[package]]
