@@ -41,6 +41,7 @@ pub mod live_room_chat;
 pub mod live_room_presence;
 pub mod live_room_hand_raise;
 pub mod live_room_replay;
+pub mod assignment_editor;
 pub mod assignment_list;
 pub mod submission_grade_modal;
 pub mod submission_view;
