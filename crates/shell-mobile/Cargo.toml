@@ -11,8 +11,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 dioxus = { workspace = true, features = ["mobile"] }
+dioxus-router = { workspace = true }
+shell-web = { path = "../shell-web" }
+features-courses = { path = "../features-courses" }
 features-auth = { path = "../features-auth" }
-design-system = { path = "../design-system" }
+core-types = { path = "../core-types" }
 
 [dev-dependencies]
 dioxus-ssr = "=0.7.4"
