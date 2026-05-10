@@ -1,0 +1,55 @@
+// crates/shell-web/src/route_enum.rs
+use dioxus::prelude::*;
+use dioxus_router::Routable;
+
+// Bring every routed component into scope under its variant name.
+// The `Routable` derive emits `rsx! { Login {} }` etc., so each variant ident
+// must resolve to a component in this module.
+use crate::routes::{
+    AcceptInvite, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList,
+    AssignmentNew, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople, CourseSchedule,
+    Dashboard, Forgot, LiveSession, Login, MySchedule, Redeem, Signup,
+};
+
+#[rustfmt::skip]
+#[derive(Routable, Clone, PartialEq, Eq)]
+pub enum Route {
+    #[route("/login")]
+    Login {},
+    #[route("/signup")]
+    Signup {},
+    #[route("/forgot")]
+    Forgot {},
+    #[route("/")]
+    Dashboard {},
+    #[route("/accept-invite/:token")]
+    AcceptInvite { token: String },
+    #[route("/courses")]
+    CourseList {},
+    #[route("/courses/new")]
+    CourseNew {},
+    #[route("/courses/:slug")]
+    CourseDetail { slug: String },
+    #[route("/courses/:slug/people")]
+    CoursePeople { slug: String },
+    #[route("/courses/:slug/edit")]
+    CourseEdit { slug: String },
+    #[route("/courses/:slug/schedule")]
+    CourseSchedule { slug: String },
+    #[route("/courses/:slug/sessions/:session_id")]
+    LiveSession { slug: String, session_id: String },
+    #[route("/courses/:slug/assignments")]
+    AssignmentList { slug: String },
+    #[route("/courses/:slug/assignments/new")]
+    AssignmentNew { slug: String },
+    #[route("/courses/:slug/assignments/:id")]
+    AssignmentDetail { slug: String, id: String },
+    #[route("/courses/:slug/assignments/:id/edit")]
+    AssignmentEdit { slug: String, id: String },
+    #[route("/courses/:slug/assignments/:id/grade")]
+    AssignmentGrade { slug: String, id: String },
+    #[route("/redeem")]
+    Redeem {},
+    #[route("/schedule")]
+    MySchedule {},
+}
