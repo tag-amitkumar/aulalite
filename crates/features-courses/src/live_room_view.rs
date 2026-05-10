@@ -48,9 +48,19 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let publisher: Signal<Option<crate::live_room_whip::WhipPublisher>> =
         use_signal(|| None);
 
+    // Inline banner for transient WebSocket-side notifications
+    // (RateLimited / Error). Auto-clears after a few seconds.
+    #[cfg(target_arch = "wasm32")]
+    let banner: Signal<Option<String>> = use_signal(|| None);
+
     // wasm32: establish persistent WebSocket, hydrate state on events.
     #[cfg(target_arch = "wasm32")]
-    let socket = use_persistent_socket(props.session_id.clone(), state, publisher);
+    let socket = use_persistent_socket(
+        props.session_id.clone(),
+        state,
+        publisher,
+        banner,
+    );
 
     // Build action closures — wasm32 sends through the socket, native is no-op.
     let on_send = {
@@ -115,9 +125,31 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         other => rsx! { div { class: "form-error", "Unknown transport mode: {other}" } },
     };
 
+    // Transient WebSocket-side notifications (Error / RateLimited).
+    let banner_body: Element = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            match banner.read().as_ref() {
+                Some(msg) => {
+                    let msg = msg.clone();
+                    rsx! {
+                        div { class: "live-room-banner live-room-banner--warn", "{msg}" }
+                    }
+                }
+                None => rsx! {},
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rsx! {}
+        }
+    };
+
     rsx! {
         div { class: "live-room-view",
             h2 { class: "live-pill", "● LIVE" }
+
+            {banner_body}
 
             // Main video area
             div { class: "live-room-video-area",
@@ -159,6 +191,7 @@ fn use_persistent_socket(
     session_id: String,
     state: Signal<LiveRoomState>,
     publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
+    banner: Signal<Option<String>>,
 ) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>>
 {
     use std::cell::RefCell;
@@ -183,12 +216,19 @@ fn use_persistent_socket(
             let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
             let mut state_cb = state;
             let publisher_cb = publisher;
+            let banner_cb = banner;
             let socket_cb = socket_for_effect.clone();
             if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
                 &url,
                 move |evt| {
                     let mut current = state_cb.write();
-                    apply_event_to_state(&mut current, evt, &socket_cb, publisher_cb);
+                    apply_event_to_state(
+                        &mut current,
+                        evt,
+                        &socket_cb,
+                        publisher_cb,
+                        banner_cb,
+                    );
                 },
             ) {
                 *socket_for_effect.borrow_mut() = Some(s);
@@ -211,6 +251,7 @@ fn apply_event_to_state(
         std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>,
     >,
     mut publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
+    mut banner: Signal<Option<String>>,
 ) {
     use crate::live_room_socket::ServerEvent;
     match evt {
@@ -310,8 +351,24 @@ fn apply_event_to_state(
         ServerEvent::StudentPublishing { .. } => {
             // 1b-γ.1: spawn WHEP viewer + attach to video element.
         }
-        ServerEvent::RateLimited { .. } | ServerEvent::Error { .. } => {
-            // TODO: surface as toast notification.
+        ServerEvent::RateLimited { retry_after_ms } => {
+            banner.set(Some(format!(
+                "Rate limited — try again in {} ms",
+                retry_after_ms
+            )));
+            let mut banner = banner;
+            wasm_bindgen_futures::spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(5_000).await;
+                banner.set(None);
+            });
+        }
+        ServerEvent::Error { code, message } => {
+            banner.set(Some(format!("[{code}] {message}")));
+            let mut banner = banner;
+            wasm_bindgen_futures::spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(5_000).await;
+                banner.set(None);
+            });
         }
     }
 }
