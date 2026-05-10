@@ -154,3 +154,180 @@ async fn teacher_lists_and_student_cannot_see_others_submission() {
     let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body.as_array().unwrap().len(), 1);
 }
+
+async fn assignment_with_release_mode(
+    pool: &sqlx::PgPool, tenant: Uuid, course_id: Uuid, teacher: Uuid,
+    release_mode: &str,
+) -> Uuid {
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string()).execute(pool).await.unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO assignments (tenant_id, course_id, title, grading_mode, max_points,
+                                  status, published_at, release_mode, created_by)
+         VALUES ($1,$2,'Q','numeric',100,'published',now(),$3::assignment_release_mode,$4)
+         RETURNING id",
+    ).bind(tenant).bind(course_id).bind(release_mode).bind(teacher)
+     .fetch_one(pool).await.unwrap()
+}
+
+async fn make_submission(
+    pool: &sqlx::PgPool, tenant: Uuid, aid: Uuid, course_id: Uuid, student: Uuid,
+) -> Uuid {
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string()).execute(pool).await.unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO submissions (tenant_id, assignment_id, course_id, student_user_id,
+                                  status, submitted_at)
+         VALUES ($1,$2,$3,$4,'submitted',now()) RETURNING id",
+    ).bind(tenant).bind(aid).bind(course_id).bind(student)
+     .fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn instant_release_grade_visible_to_student_immediately() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (student, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, student, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = assignment_with_release_mode(&pool, tenant, cid, teacher, "instant").await;
+    let sid = make_submission(&pool, tenant, aid, cid, student).await;
+
+    let teacher_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: teacher, firebase_uid: "ft".into(),
+        email: "t".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        teacher_stub,
+    );
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/submissions/{sid}/grade"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({
+            "numeric_grade": 85.5,
+            "student_visible_feedback": "good"
+        }).to_string())).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let student_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: student, firebase_uid: "fs".into(),
+        email: "s".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        student_stub,
+    );
+    let req = Request::builder().method("GET")
+        .uri(format!("/v1/submissions/{sid}"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["status"], "graded");
+    assert_eq!(body["numeric_grade"].as_f64().unwrap(), 85.5);
+    assert_eq!(body["student_visible_feedback"], "good");
+}
+
+#[tokio::test]
+async fn manual_release_grade_hidden_from_student_until_release() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (student, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, student, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = assignment_with_release_mode(&pool, tenant, cid, teacher, "manual").await;
+    let sid = make_submission(&pool, tenant, aid, cid, student).await;
+
+    let teacher_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: teacher, firebase_uid: "ft".into(),
+        email: "t".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        teacher_stub.clone(),
+    );
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/submissions/{sid}/grade"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"numeric_grade": 70}).to_string())).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Student sees graded status but no grade fields (released_at NULL).
+    let student_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: student, firebase_uid: "fs".into(),
+        email: "s".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        student_stub.clone(),
+    );
+    let req = Request::builder().method("GET")
+        .uri(format!("/v1/submissions/{sid}"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(body["numeric_grade"].is_null());
+    assert!(body["student_visible_feedback"].is_null());
+
+    // Teacher releases.
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        teacher_stub,
+    );
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/submissions/{sid}/release"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Student now sees grade.
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        student_stub,
+    );
+    let req = Request::builder().method("GET")
+        .uri(format!("/v1/submissions/{sid}"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["numeric_grade"].as_f64().unwrap(), 70.0);
+}
+
+#[tokio::test]
+async fn grade_rejects_out_of_range_numeric() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (student, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, student, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = assignment_with_release_mode(&pool, tenant, cid, teacher, "instant").await;
+    let sid = make_submission(&pool, tenant, aid, cid, student).await;
+
+    let stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: teacher, firebase_uid: "ft".into(),
+        email: "t".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        stub,
+    );
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/submissions/{sid}/grade"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"numeric_grade": 150}).to_string())).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
