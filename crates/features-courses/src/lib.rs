@@ -43,6 +43,7 @@ pub mod live_room_hand_raise;
 pub mod live_room_replay;
 pub mod assignment_editor;
 pub mod assignment_list;
+pub mod submission_form;
 pub mod submission_grade_modal;
 pub mod submission_view;
 pub mod submissions_grading_table;
