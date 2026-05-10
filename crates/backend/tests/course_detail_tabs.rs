@@ -217,7 +217,7 @@ async fn org_admin_can_read_all_course_detail_tabs_without_course_membership() {
     let app = app_for(pool, tenant, admin, core_types::TenantRole::OrgAdmin);
 
     for path in [
-        format!("/v1/courses/{course}/outline"),
+        format!("/v1/courses/{course}/modules-with-lessons"),
         format!("/v1/courses/{course}/sessions"),
         format!("/v1/courses/{course}/members"),
     ] {
