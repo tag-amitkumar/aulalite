@@ -9,6 +9,10 @@ use features_courses::dashboard::Dashboard;
 use features_courses::redeem_code::RedeemCode;
 use features_courses::schedule_view::ScheduleView;
 use features_courses::api::ApiContext;
+use features_courses::assignment_list::AssignmentList;
+use features_courses::assignment_editor::AssignmentEditor;
+use features_courses::assignment_detail::AssignmentDetail;
+use features_courses::submissions_grading_table::SubmissionsGradingTable;
 use features_courses::{LiveRoomShell, CallerRole, SessionStatus};
 
 #[derive(Clone, PartialEq)]
@@ -25,6 +29,12 @@ enum Route {
     MySchedule,
     // /courses/:slug/sessions/:session_id
     LiveSession { slug: String, session_id: String },
+    // Phase 1c
+    AssignmentList { slug: String },
+    AssignmentNew { slug: String },
+    AssignmentDetail { slug: String, id: String },
+    AssignmentEdit { slug: String, id: String },
+    AssignmentGrade { slug: String, id: String },
 }
 
 fn main() {
@@ -188,6 +198,84 @@ fn App() -> Element {
                     },
                     Route::LiveSession { slug, session_id } => rsx! {
                         LiveSessionPage { slug: slug.clone(), session_id: session_id.clone() }
+                    },
+                    Route::AssignmentList { slug } => {
+                        let api = use_context::<ApiContext>();
+                        rsx! {
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                AssignmentList {
+                                    api: api,
+                                    course_slug: slug.clone(),
+                                    course_id: String::new(),
+                                    is_teacher: false,
+                                }
+                            }
+                        }
+                    },
+                    Route::AssignmentNew { slug } => {
+                        let api = use_context::<ApiContext>();
+                        rsx! {
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                AssignmentEditor {
+                                    api: api,
+                                    course_slug: slug.clone(),
+                                    course_id: String::new(),
+                                    initial: None,
+                                }
+                            }
+                        }
+                    },
+                    Route::AssignmentDetail { slug, id } => {
+                        let api = use_context::<ApiContext>();
+                        rsx! {
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                AssignmentDetail {
+                                    api: api,
+                                    assignment_id: id.clone(),
+                                    course_slug: slug.clone(),
+                                    current_user_id: String::new(),
+                                    is_teacher: false,
+                                }
+                            }
+                        }
+                    },
+                    Route::AssignmentEdit { slug, id: _id } => {
+                        let api = use_context::<ApiContext>();
+                        rsx! {
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                AssignmentEditor {
+                                    api: api,
+                                    course_slug: slug.clone(),
+                                    course_id: String::new(),
+                                    initial: None,
+                                }
+                            }
+                        }
+                    },
+                    Route::AssignmentGrade { slug: _slug, id } => {
+                        let _api = use_context::<ApiContext>();
+                        // SubmissionsGradingTable needs an AssignmentDto, which requires
+                        // fetching the assignment first. This is a wiring placeholder —
+                        // proper implementation should wrap with use_resource(get_assignment)
+                        // and pass the result into the component. For now, render a
+                        // not-yet-wired message since constructing a fake AssignmentDto
+                        // would be misleading.
+                        let aid = id.clone();
+                        rsx! {
+                            AppShell {
+                                user: placeholder_user(),
+                                on_signout: move |_| route.set(Route::Login),
+                                p { "Grading view for assignment {aid} — wiring placeholder." }
+                            }
+                        }
                     },
                 }
             }
