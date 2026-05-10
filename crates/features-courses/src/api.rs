@@ -28,24 +28,43 @@ impl std::fmt::Display for ApiError {
     }
 }
 
+/// Callback the shell registers at boot. On 401, fetch_json calls this to
+/// get a fresh token. If this returns Err the wrapper signs the user out.
+pub type RefreshFn = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<String, String>>>,
+    >,
+>;
+
+thread_local! {
+    static REFRESH: std::cell::RefCell<Option<RefreshFn>> = std::cell::RefCell::new(None);
+}
+
+pub fn set_refresh_fn(f: RefreshFn) {
+    REFRESH.with(|r| *r.borrow_mut() = Some(f));
+}
+
+fn try_refresh() -> Option<RefreshFn> {
+    REFRESH.with(|r| r.borrow().clone())
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web_impl {
     use super::*;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    pub async fn fetch_json<T: DeserializeOwned>(
+    async fn do_fetch<T: DeserializeOwned>(
         cx: &ApiContext,
         method: &str,
         path: &str,
-        body: Option<&(impl Serialize + ?Sized)>,
+        body_str: Option<String>,
     ) -> Result<T, ApiError> {
         let window = web_sys::window().ok_or_else(|| ApiError::Network("no window".into()))?;
         let opts = web_sys::RequestInit::new();
         opts.set_method(method);
-        if let Some(b) = body {
-            let json = serde_json::to_string(b).map_err(|e| ApiError::Decode(e.to_string()))?;
-            opts.set_body(&json.into());
+        if let Some(b) = body_str {
+            opts.set_body(&b.into());
         }
         let url = format!("{}{}", cx.base_url, path);
         let req = web_sys::Request::new_with_str_and_init(&url, &opts)
@@ -78,6 +97,35 @@ mod web_impl {
             serde_json::from_str("null").map_err(|e| ApiError::Decode(e.to_string()))
         } else {
             serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))
+        }
+    }
+
+    pub async fn fetch_json<T: DeserializeOwned>(
+        cx: &ApiContext,
+        method: &str,
+        path: &str,
+        body: Option<&(impl Serialize + ?Sized)>,
+    ) -> Result<T, ApiError> {
+        let body_str = match body {
+            Some(b) => Some(serde_json::to_string(b).map_err(|e| ApiError::Decode(e.to_string()))?),
+            None => None,
+        };
+
+        // First attempt with whatever token ApiContext currently holds.
+        match do_fetch::<T>(cx, method, path, body_str.clone()).await {
+            Err(ApiError::Status(401, _)) => {
+                // Try once to refresh the token and retry. If no refresher is
+                // registered, surface the 401 as-is.
+                let refresher = match super::try_refresh() {
+                    Some(f) => f,
+                    None => return Err(ApiError::Status(401, "unauthorized".into())),
+                };
+                let new_token = refresher().await
+                    .map_err(|e| ApiError::Status(401, e))?;
+                let retried_cx = ApiContext { base_url: cx.base_url.clone(), id_token: new_token };
+                do_fetch::<T>(&retried_cx, method, path, body_str).await
+            }
+            other => other,
         }
     }
 }
