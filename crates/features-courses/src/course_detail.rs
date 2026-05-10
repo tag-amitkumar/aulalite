@@ -18,6 +18,7 @@ pub struct CourseDetailProps {
 pub fn CourseDetail(props: CourseDetailProps) -> Element {
     let mut tabs: Vec<Tab> = vec![
         Tab { key: "outline".to_string(), label: "Outline".to_string() },
+        Tab { key: "assignments".to_string(), label: "Assignments".to_string() },
         Tab { key: "schedule".to_string(), label: "Schedule".to_string() },
     ];
     if props.can_admin {
