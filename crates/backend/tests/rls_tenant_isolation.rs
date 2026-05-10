@@ -210,6 +210,8 @@ const PHASE_1B_GAMMA_TABLES: &[&str] = &[
     "live_room_messages",
     "live_room_kicks",
     "recordings",
+    "assignments",
+    "submissions",
 ];
 
 async fn create_rls_test_role_phase_1a(
@@ -748,5 +750,96 @@ async fn cross_tenant_recordings_masked() -> anyhow::Result<()> {
 
     let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
     assert_eq!(result?, 0, "tenant B must not see tenant A's recordings");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_tenant_assignments_masked() -> anyhow::Result<()> {
+    let pool = pool().await;
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let teacher_a = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let result = async {
+        seed_membership(&mut *conn, tenant_a, "a").await?;
+        seed_membership(&mut *conn, tenant_b, "b").await?;
+        seed_user(&mut *conn, teacher_a).await?;
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tenant_a.to_string()).execute(&mut *conn).await?;
+        let course_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+             VALUES ($1,$2,'A',$3,'published') RETURNING id",
+        ).bind(tenant_a).bind(format!("a-{}", tenant_a.simple())).bind(teacher_a)
+         .fetch_one(&mut *conn).await?;
+        let assn_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO assignments (tenant_id, course_id, title, grading_mode, max_points,
+                                      status, created_by)
+             VALUES ($1,$2,'X','numeric',100,'published',$3) RETURNING id",
+        ).bind(tenant_a).bind(course_a).bind(teacher_a).fetch_one(&mut *conn).await?;
+
+        let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn).await?;
+        set_local_tenant(&mut *conn, tenant_b).await?;
+        let visible: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM assignments WHERE id = $1"
+        ).bind(assn_a).fetch_one(&mut *conn).await?;
+        anyhow::Ok(visible.0)
+    }.await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+    assert_eq!(result?, 0, "tenant B should not see tenant A assignments");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_tenant_submissions_masked() -> anyhow::Result<()> {
+    let pool = pool().await;
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+    let teacher_a = Uuid::new_v4();
+    let student_a = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let result = async {
+        seed_membership(&mut *conn, tenant_a, "a").await?;
+        seed_membership(&mut *conn, tenant_b, "b").await?;
+        seed_user(&mut *conn, teacher_a).await?;
+        seed_user(&mut *conn, student_a).await?;
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tenant_a.to_string()).execute(&mut *conn).await?;
+        let course_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+             VALUES ($1,$2,'A',$3,'published') RETURNING id",
+        ).bind(tenant_a).bind(format!("a-{}", tenant_a.simple())).bind(teacher_a)
+         .fetch_one(&mut *conn).await?;
+        let assn_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO assignments (tenant_id, course_id, title, grading_mode, max_points,
+                                      status, created_by)
+             VALUES ($1,$2,'X','numeric',100,'published',$3) RETURNING id",
+        ).bind(tenant_a).bind(course_a).bind(teacher_a).fetch_one(&mut *conn).await?;
+        let sub_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO submissions (tenant_id, assignment_id, course_id, student_user_id, status)
+             VALUES ($1,$2,$3,$4,'draft') RETURNING id",
+        ).bind(tenant_a).bind(assn_a).bind(course_a).bind(student_a)
+         .fetch_one(&mut *conn).await?;
+
+        let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn).await?;
+        set_local_tenant(&mut *conn, tenant_b).await?;
+        let visible: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM submissions WHERE id = $1"
+        ).bind(sub_a).fetch_one(&mut *conn).await?;
+        anyhow::Ok(visible.0)
+    }.await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+    assert_eq!(result?, 0, "tenant B should not see tenant A submissions");
     Ok(())
 }
