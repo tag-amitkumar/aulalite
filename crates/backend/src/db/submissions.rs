@@ -29,6 +29,13 @@ pub struct SubmissionRow {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Column list with the `status` enum coerced to TEXT so sqlx can
+/// decode it into Rust `String`. Use anywhere we'd otherwise write `*`.
+const SUBMISSION_COLS: &str = "id, tenant_id, assignment_id, course_id, student_user_id, \
+     status::text AS status, text_answer, attachment_asset_ids, submitted_at, is_late, \
+     numeric_grade, letter_grade, passed, student_visible_feedback, teacher_only_notes, \
+     graded_by_user_id, graded_at, released_at, created_at, updated_at";
+
 pub async fn upsert_for_student(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -36,27 +43,32 @@ pub async fn upsert_for_student(
     course_id: Uuid,
     student_user_id: Uuid,
 ) -> sqlx::Result<SubmissionRow> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "INSERT INTO submissions
-            (tenant_id, assignment_id, course_id, student_user_id)
-         VALUES ($1,$2,$3,$4)
-         ON CONFLICT (assignment_id, student_user_id)
-            DO UPDATE SET updated_at = submissions.updated_at
-         RETURNING *",
-    )
-    .bind(tenant_id)
-    .bind(assignment_id)
-    .bind(course_id)
-    .bind(student_user_id)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH ins AS (
+             INSERT INTO submissions
+                (tenant_id, assignment_id, course_id, student_user_id)
+             VALUES ($1,$2,$3,$4)
+             ON CONFLICT (assignment_id, student_user_id)
+                DO UPDATE SET updated_at = submissions.updated_at
+             RETURNING *
+         )
+         SELECT {SUBMISSION_COLS} FROM ins"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(tenant_id)
+        .bind(assignment_id)
+        .bind(course_id)
+        .bind(student_user_id)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn fetch_by_id(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> sqlx::Result<Option<SubmissionRow>> {
-    sqlx::query_as::<_, SubmissionRow>("SELECT * FROM submissions WHERE id=$1")
+    let sql = format!("SELECT {SUBMISSION_COLS} FROM submissions WHERE id=$1");
+    sqlx::query_as::<_, SubmissionRow>(&sql)
         .bind(id)
         .fetch_optional(&mut **tx)
         .await
@@ -66,13 +78,14 @@ pub async fn list_for_assignment(
     tx: &mut Transaction<'_, Postgres>,
     assignment_id: Uuid,
 ) -> sqlx::Result<Vec<SubmissionRow>> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "SELECT * FROM submissions WHERE assignment_id=$1
-         ORDER BY submitted_at NULLS LAST, created_at",
-    )
-    .bind(assignment_id)
-    .fetch_all(&mut **tx)
-    .await
+    let sql = format!(
+        "SELECT {SUBMISSION_COLS} FROM submissions WHERE assignment_id=$1
+         ORDER BY submitted_at NULLS LAST, created_at"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(assignment_id)
+        .fetch_all(&mut **tx)
+        .await
 }
 
 pub async fn patch_draft_fields(
@@ -81,20 +94,24 @@ pub async fn patch_draft_fields(
     text_answer: Option<Option<&str>>,
     attachment_asset_ids: Option<&[Uuid]>,
 ) -> sqlx::Result<SubmissionRow> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "UPDATE submissions SET
-            text_answer = CASE WHEN $2::bool THEN $3 ELSE text_answer END,
-            attachment_asset_ids = COALESCE($4, attachment_asset_ids),
-            updated_at = now()
-         WHERE id = $1
-         RETURNING *",
-    )
-    .bind(id)
-    .bind(text_answer.is_some())
-    .bind(text_answer.flatten())
-    .bind(attachment_asset_ids)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE submissions SET
+                text_answer = CASE WHEN $2::bool THEN $3 ELSE text_answer END,
+                attachment_asset_ids = COALESCE($4, attachment_asset_ids),
+                updated_at = now()
+             WHERE id = $1
+             RETURNING *
+         )
+         SELECT {SUBMISSION_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(id)
+        .bind(text_answer.is_some())
+        .bind(text_answer.flatten())
+        .bind(attachment_asset_ids)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn mark_submitted(
@@ -102,16 +119,20 @@ pub async fn mark_submitted(
     id: Uuid,
     is_late: bool,
 ) -> sqlx::Result<SubmissionRow> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "UPDATE submissions SET status='submitted', submitted_at=now(),
-              is_late=$2, updated_at=now()
-         WHERE id=$1 AND status IN ('draft','returned')
-         RETURNING *",
-    )
-    .bind(id)
-    .bind(is_late)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE submissions SET status='submitted', submitted_at=now(),
+                  is_late=$2, updated_at=now()
+             WHERE id=$1 AND status IN ('draft','returned')
+             RETURNING *
+         )
+         SELECT {SUBMISSION_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(id)
+        .bind(is_late)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub struct GradeFields<'a> {
@@ -129,60 +150,72 @@ pub async fn save_grade(
     id: Uuid,
     g: GradeFields<'_>,
 ) -> sqlx::Result<SubmissionRow> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "UPDATE submissions SET
-            status = 'graded',
-            numeric_grade = $2,
-            letter_grade = $3,
-            passed = $4,
-            student_visible_feedback = $5,
-            teacher_only_notes = $6,
-            graded_by_user_id = $7,
-            graded_at = now(),
-            released_at = CASE WHEN $8::bool THEN now() ELSE NULL END,
-            updated_at = now()
-         WHERE id = $1
-         RETURNING *",
-    )
-    .bind(id)
-    .bind(g.numeric_grade)
-    .bind(g.letter_grade)
-    .bind(g.passed)
-    .bind(g.student_visible_feedback)
-    .bind(g.teacher_only_notes)
-    .bind(g.grader_id)
-    .bind(g.release_now)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE submissions SET
+                status = 'graded',
+                numeric_grade = $2,
+                letter_grade = $3,
+                passed = $4,
+                student_visible_feedback = $5,
+                teacher_only_notes = $6,
+                graded_by_user_id = $7,
+                graded_at = now(),
+                released_at = CASE WHEN $8::bool THEN now() ELSE NULL END,
+                updated_at = now()
+             WHERE id = $1
+             RETURNING *
+         )
+         SELECT {SUBMISSION_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(id)
+        .bind(g.numeric_grade)
+        .bind(g.letter_grade)
+        .bind(g.passed)
+        .bind(g.student_visible_feedback)
+        .bind(g.teacher_only_notes)
+        .bind(g.grader_id)
+        .bind(g.release_now)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn mark_released(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> sqlx::Result<SubmissionRow> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "UPDATE submissions SET released_at=now(), updated_at=now()
-         WHERE id=$1 AND status='graded' AND released_at IS NULL
-         RETURNING *",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE submissions SET released_at=now(), updated_at=now()
+             WHERE id=$1 AND status='graded' AND released_at IS NULL
+             RETURNING *
+         )
+         SELECT {SUBMISSION_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 pub async fn return_for_resubmit(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> sqlx::Result<SubmissionRow> {
-    sqlx::query_as::<_, SubmissionRow>(
-        "UPDATE submissions SET
-            status='returned',
-            released_at=NULL,
-            updated_at=now()
-         WHERE id=$1 AND status IN ('submitted','graded')
-         RETURNING *",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
+    let sql = format!(
+        "WITH upd AS (
+             UPDATE submissions SET
+                status='returned',
+                released_at=NULL,
+                updated_at=now()
+             WHERE id=$1 AND status IN ('submitted','graded')
+             RETURNING *
+         )
+         SELECT {SUBMISSION_COLS} FROM upd"
+    );
+    sqlx::query_as::<_, SubmissionRow>(&sql)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
 }

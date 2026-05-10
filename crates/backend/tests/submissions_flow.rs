@@ -1,0 +1,92 @@
+//! Phase 1c: submission state machine + late detection + lock_on_submit.
+
+mod fixtures;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+async fn course(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1,$2,'C',$3,'published') RETURNING id",
+    ).bind(tenant).bind(format!("c-{}", Uuid::new_v4())).bind(teacher)
+     .fetch_one(pool).await.unwrap()
+}
+
+async fn published_assignment(
+    pool: &sqlx::PgPool, tenant: Uuid, course_id: Uuid, teacher: Uuid,
+    due_at: Option<chrono::DateTime<chrono::Utc>>, allow_late: bool,
+) -> Uuid {
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string()).execute(pool).await.unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO assignments
+            (tenant_id, course_id, title, grading_mode, max_points,
+             status, published_at, due_at, allow_late, created_by)
+         VALUES ($1,$2,'Essay','numeric',100,'published',now(),$3,$4,$5)
+         RETURNING id",
+    ).bind(tenant).bind(course_id).bind(due_at).bind(allow_late).bind(teacher)
+     .fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn student_creates_then_submits() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (student, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, student, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = published_assignment(&pool, tenant, cid, teacher, None, true).await;
+
+    let stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: student, firebase_uid: "fb".into(),
+        email: "s".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        stub.clone(),
+    );
+
+    // Create-or-get.
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/assignments/{aid}/submissions"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sid = body["id"].as_str().unwrap().to_string();
+    assert_eq!(body["status"], "draft");
+
+    // PATCH text_answer.
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        stub.clone(),
+    );
+    let req = Request::builder().method("PATCH")
+        .uri(format!("/v1/submissions/{sid}"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"text_answer": "hello"}).to_string())).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Submit.
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        stub,
+    );
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/submissions/{sid}/submit"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["status"], "submitted");
+    assert_eq!(body["is_late"], false);
+}
