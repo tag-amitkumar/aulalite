@@ -90,3 +90,67 @@ async fn student_creates_then_submits() {
     assert_eq!(body["status"], "submitted");
     assert_eq!(body["is_late"], false);
 }
+
+#[tokio::test]
+async fn teacher_lists_and_student_cannot_see_others_submission() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (alice, _, _) = fixtures::create_user(&pool).await;
+    let (bob, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, alice, "student").await;
+    fixtures::attach_membership(&pool, tenant, bob, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = published_assignment(&pool, tenant, cid, teacher, None, true).await;
+
+    // Alice creates her submission.
+    let alice_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: alice, firebase_uid: "fa".into(),
+        email: "a".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        alice_stub,
+    );
+    let req = Request::builder().method("POST")
+        .uri(format!("/v1/assignments/{aid}/submissions"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let alice_sid = body["id"].as_str().unwrap().to_string();
+
+    // Bob tries to GET Alice's submission — 404.
+    let bob_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: bob, firebase_uid: "fb".into(),
+        email: "b".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        bob_stub,
+    );
+    let req = Request::builder().method("GET")
+        .uri(format!("/v1/submissions/{alice_sid}"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Teacher lists — sees Alice's row.
+    let teacher_stub = fixtures::StubAuth {
+        pool: pool.clone(), user_id: teacher, firebase_uid: "ft".into(),
+        email: "t".into(), tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        teacher_stub,
+    );
+    let req = Request::builder().method("GET")
+        .uri(format!("/v1/assignments/{aid}/submissions"))
+        .body(Body::empty()).unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body.as_array().unwrap().len(), 1);
+}
