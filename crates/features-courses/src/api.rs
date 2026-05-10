@@ -379,3 +379,28 @@ pub async fn create_course(
 ) -> Result<CourseDto, ApiError> {
     fetch_json(ctx, "POST", "/v1/courses", Some(body)).await
 }
+
+// --- Phase 1.5: invitations + redeem ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct RedeemedDto {
+    pub course_id: String,
+    pub course_title: String,
+}
+
+pub async fn accept_invitation(
+    ctx: &ApiContext,
+    token: &str,
+) -> Result<RedeemedDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/invitations/{token}/accept"),
+               Some(&serde_json::json!({}))).await
+}
+
+pub async fn redeem_enrollment_code(
+    ctx: &ApiContext,
+    code: &str,
+) -> Result<RedeemedDto, ApiError> {
+    #[derive(serde::Serialize)]
+    struct Body<'a> { code: &'a str }
+    fetch_json(ctx, "POST", "/v1/enrollments/redeem", Some(&Body { code })).await
+}

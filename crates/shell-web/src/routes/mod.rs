@@ -25,6 +25,13 @@ pub use course_new::CourseNew;
 pub mod course_detail;
 pub use course_detail::{CourseDetail, CoursePeople, CourseEdit, CourseSchedule};
 
+pub mod accept_invite;
+pub mod redeem;
+pub mod my_schedule;
+pub use accept_invite::AcceptInvite;
+pub use redeem::Redeem;
+pub use my_schedule::MySchedule;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -41,12 +48,6 @@ pub fn use_api() -> ApiContext {
 
 mod stubs {
     use dioxus::prelude::*;
-
-    #[component]
-    pub fn AcceptInvite(token: String) -> Element {
-        let _ = token;
-        rsx! { p { "AcceptInvite not yet wired (Phase 1.5 Task 11)" } }
-    }
 
     #[component]
     pub fn LiveSession(slug: String, session_id: String) -> Element {
@@ -82,16 +83,6 @@ mod stubs {
     pub fn AssignmentGrade(slug: String, id: String) -> Element {
         let _ = (slug, id);
         rsx! { p { "AssignmentGrade not yet wired (Phase 1.5 Task 17)" } }
-    }
-
-    #[component]
-    pub fn Redeem() -> Element {
-        rsx! { p { "Redeem not yet wired (Phase 1.5 Task 12)" } }
-    }
-
-    #[component]
-    pub fn MySchedule() -> Element {
-        rsx! { p { "MySchedule not yet wired (Phase 1.5 Task 12)" } }
     }
 }
 
