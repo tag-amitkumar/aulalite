@@ -42,9 +42,15 @@ pub struct LiveRoomViewProps {
 pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let state = use_signal(LiveRoomState::default);
 
+    // Holds the WhipPublisher for the current promotion, so Demoted can close()
+    // it (releases the mic capture + tears down the WHIP PeerConnection).
+    #[cfg(target_arch = "wasm32")]
+    let publisher: Signal<Option<crate::live_room_whip::WhipPublisher>> =
+        use_signal(|| None);
+
     // wasm32: establish persistent WebSocket, hydrate state on events.
     #[cfg(target_arch = "wasm32")]
-    let socket = use_persistent_socket(props.session_id.clone(), state);
+    let socket = use_persistent_socket(props.session_id.clone(), state, publisher);
 
     // Build action closures — wasm32 sends through the socket, native is no-op.
     let on_send = {
@@ -152,6 +158,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 fn use_persistent_socket(
     session_id: String,
     state: Signal<LiveRoomState>,
+    publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
 ) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>>
 {
     use std::cell::RefCell;
@@ -175,12 +182,13 @@ fn use_persistent_socket(
                 .unwrap_or_else(|_| "http://localhost:8080".into());
             let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
             let mut state_cb = state;
+            let publisher_cb = publisher;
             let socket_cb = socket_for_effect.clone();
             if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
                 &url,
                 move |evt| {
                     let mut current = state_cb.write();
-                    apply_event_to_state(&mut current, evt, &socket_cb);
+                    apply_event_to_state(&mut current, evt, &socket_cb, publisher_cb);
                 },
             ) {
                 *socket_for_effect.borrow_mut() = Some(s);
@@ -202,6 +210,7 @@ fn apply_event_to_state(
     _socket: &std::rc::Rc<
         std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>,
     >,
+    mut publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
 ) {
     use crate::live_room_socket::ServerEvent;
     match evt {
@@ -265,19 +274,35 @@ fn apply_event_to_state(
             publish_password,
             ..
         } => {
-            // Kick off audio publish for the promoted student.
-            // TODO: store the returned WhipPublisher so Demoted can close() it.
+            // Kick off audio publish for the promoted student and store the
+            // returned WhipPublisher so Demoted can close() it.
+            let mut publisher = publisher;
             wasm_bindgen_futures::spawn_local(async move {
-                let _ =
-                    crate::live_room_audio_publisher::publish_audio(
-                        &publish_url,
-                        &publish_password,
-                    )
-                    .await;
+                match crate::live_room_audio_publisher::publish_audio(
+                    &publish_url,
+                    &publish_password,
+                )
+                .await
+                {
+                    Ok(p) => publisher.set(Some(p)),
+                    Err(e) => {
+                        web_sys::console::warn_1(
+                            &format!("publish_audio failed: {e}").into(),
+                        );
+                    }
+                }
             });
         }
         ServerEvent::Demoted { .. } => {
-            // TODO: close stored WhipPublisher.
+            // Take the publisher out and close it. close(self) is async, so
+            // we move it into a spawn_local task: it stops the local mic
+            // capture and tears down the WHIP PeerConnection (DELETE
+            // resource_url).
+            if let Some(p) = publisher.write().take() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    p.close().await;
+                });
+            }
         }
         ServerEvent::Kicked { .. } | ServerEvent::SessionEnded => {
             // Server closes the socket; nothing more to do client-side.
