@@ -22,6 +22,9 @@ pub mod course_new;
 pub use course_list::CourseList;
 pub use course_new::CourseNew;
 
+pub mod course_detail;
+pub use course_detail::{CourseDetail, CoursePeople, CourseEdit, CourseSchedule};
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -43,30 +46,6 @@ mod stubs {
     pub fn AcceptInvite(token: String) -> Element {
         let _ = token;
         rsx! { p { "AcceptInvite not yet wired (Phase 1.5 Task 11)" } }
-    }
-
-    #[component]
-    pub fn CourseDetail(slug: String) -> Element {
-        let _ = slug;
-        rsx! { p { "CourseDetail not yet wired (Phase 1.5 Task 10)" } }
-    }
-
-    #[component]
-    pub fn CoursePeople(slug: String) -> Element {
-        let _ = slug;
-        rsx! { p { "CoursePeople not yet wired (Phase 1.5 Task 10)" } }
-    }
-
-    #[component]
-    pub fn CourseEdit(slug: String) -> Element {
-        let _ = slug;
-        rsx! { p { "CourseEdit not yet wired (Phase 1.5 Task 10)" } }
-    }
-
-    #[component]
-    pub fn CourseSchedule(slug: String) -> Element {
-        let _ = slug;
-        rsx! { p { "CourseSchedule not yet wired (Phase 1.5 Task 10)" } }
     }
 
     #[component]
