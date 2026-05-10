@@ -1,7 +1,6 @@
 mod fixtures;
 
 use fixtures::*;
-use serde_json::json;
 use uuid::Uuid;
 
 async fn seed_course(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
@@ -115,6 +114,35 @@ fn app_for(
     )
 }
 
+async fn add_removed_course_member(
+    pool: &sqlx::PgPool,
+    tenant: Uuid,
+    course: Uuid,
+) -> (Uuid, String) {
+    let (removed_user, _, removed_email) = create_user(pool).await;
+    attach_membership(pool, tenant, removed_user, "student").await;
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
+         VALUES ($1, $2, $3, 'student', 'removed')",
+    )
+    .bind(course)
+    .bind(removed_user)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    (removed_user, removed_email)
+}
+
 #[tokio::test]
 async fn course_outline_returns_modules_with_lessons_for_member() {
     let pool = pool().await;
@@ -139,20 +167,31 @@ async fn course_outline_returns_modules_with_lessons_for_member() {
 async fn course_members_returns_active_people_for_teacher() {
     let pool = pool().await;
     let (tenant, teacher, _student, course) = seed_course(&pool).await;
+    let (removed_user, removed_email) = add_removed_course_member(&pool, tenant, course).await;
     let app = app_for(pool, tenant, teacher, core_types::TenantRole::Teacher);
 
-    let (status, body) = fire(
-        &app,
-        "GET",
-        &format!("/v1/courses/{course}/members"),
-        None,
-    )
-    .await;
+    let (status, body) = fire(&app, "GET", &format!("/v1/courses/{course}/members"), None).await;
 
     assert_eq!(status, 200, "{body}");
     let members = body.as_array().unwrap();
+    assert!(members.iter().all(|m| m["status"] == "active"));
     assert!(members.iter().any(|m| m["role"] == "teacher"));
     assert!(members.iter().any(|m| m["role"] == "student"));
+    assert!(
+        !members
+            .iter()
+            .any(|m| m["id"].as_str() == Some(&removed_user.to_string()))
+    );
+    assert!(
+        !members
+            .iter()
+            .any(|m| m["user_id"].as_str() == Some(&removed_user.to_string()))
+    );
+    assert!(
+        !members
+            .iter()
+            .any(|m| m["email"].as_str() == Some(removed_email.as_str()))
+    );
 }
 
 #[tokio::test]
@@ -161,18 +200,30 @@ async fn course_sessions_returns_schedule_for_member() {
     let (tenant, _teacher, student, course) = seed_course(&pool).await;
     let app = app_for(pool, tenant, student, core_types::TenantRole::Student);
 
-    let (status, body) = fire(
-        &app,
-        "GET",
-        &format!("/v1/courses/{course}/sessions"),
-        None,
-    )
-    .await;
+    let (status, body) = fire(&app, "GET", &format!("/v1/courses/{course}/sessions"), None).await;
 
     assert_eq!(status, 200, "{body}");
     assert_eq!(body[0]["title"], "Weekly Class");
     assert_eq!(body[0]["status"], "scheduled");
     assert_eq!(body[0]["duration_minutes"], 60);
+}
+
+#[tokio::test]
+async fn org_admin_can_read_all_course_detail_tabs_without_course_membership() {
+    let pool = pool().await;
+    let (tenant, _teacher, _student, course) = seed_course(&pool).await;
+    let (admin, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    let app = app_for(pool, tenant, admin, core_types::TenantRole::OrgAdmin);
+
+    for path in [
+        format!("/v1/courses/{course}/outline"),
+        format!("/v1/courses/{course}/sessions"),
+        format!("/v1/courses/{course}/members"),
+    ] {
+        let (status, body) = fire(&app, "GET", &path, None).await;
+        assert_eq!(status, 200, "{path} returned {body}");
+    }
 }
 
 #[tokio::test]
@@ -195,18 +246,38 @@ async fn non_member_cannot_read_course_outline() {
 }
 
 #[tokio::test]
+async fn tenant_student_non_member_cannot_read_course_sessions() {
+    let pool = pool().await;
+    let (tenant, _teacher, _student, course) = seed_course(&pool).await;
+    let (outsider, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, outsider, "student").await;
+    let app = app_for(pool, tenant, outsider, core_types::TenantRole::Student);
+
+    let (status, _) = fire(&app, "GET", &format!("/v1/courses/{course}/sessions"), None).await;
+
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn tenant_student_non_member_cannot_read_course_members() {
+    let pool = pool().await;
+    let (tenant, _teacher, _student, course) = seed_course(&pool).await;
+    let (outsider, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, outsider, "student").await;
+    let app = app_for(pool, tenant, outsider, core_types::TenantRole::Student);
+
+    let (status, _) = fire(&app, "GET", &format!("/v1/courses/{course}/members"), None).await;
+
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
 async fn student_cannot_read_people_tab_admin_data() {
     let pool = pool().await;
     let (tenant, _teacher, student, course) = seed_course(&pool).await;
     let app = app_for(pool, tenant, student, core_types::TenantRole::Student);
 
-    let (status, _) = fire(
-        &app,
-        "GET",
-        &format!("/v1/courses/{course}/members"),
-        None,
-    )
-    .await;
+    let (status, _) = fire(&app, "GET", &format!("/v1/courses/{course}/members"), None).await;
 
     assert_eq!(status, 403);
 }
