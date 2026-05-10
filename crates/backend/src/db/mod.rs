@@ -1,4 +1,5 @@
 // crates/backend/src/db/mod.rs
+pub mod assignments;
 pub mod audit;
 pub mod courses;
 pub mod enrollments;
@@ -8,6 +9,7 @@ pub mod live_room;
 pub mod live_sessions;
 pub mod modules;
 pub mod recordings;
+pub mod submissions;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
