@@ -99,3 +99,156 @@ mod native_impl {
 pub use web_impl::fetch_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_impl::fetch_json;
+
+// --- Phase 1c: assignments + submissions ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AssignmentDto {
+    pub id: String,
+    pub course_id: String,
+    pub lesson_id: Option<String>,
+    pub title: String,
+    pub instructions_md: String,
+    pub grading_mode: String,
+    pub max_points: Option<i32>,
+    pub allow_late: bool,
+    pub lock_on_submit: bool,
+    pub accepts_text: bool,
+    pub accepts_files: bool,
+    pub release_mode: String,
+    pub attachment_asset_ids: Vec<String>,
+    pub due_at: Option<String>,
+    pub status: String,
+    pub published_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct SubmissionDto {
+    pub id: String,
+    pub assignment_id: String,
+    pub course_id: String,
+    pub student_user_id: String,
+    pub status: String,
+    pub text_answer: Option<String>,
+    pub attachment_asset_ids: Vec<String>,
+    pub submitted_at: Option<String>,
+    pub is_late: bool,
+    pub numeric_grade: Option<f64>,
+    pub letter_grade: Option<String>,
+    pub passed: Option<bool>,
+    pub student_visible_feedback: Option<String>,
+    pub graded_at: Option<String>,
+    pub released_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub async fn list_course_assignments(
+    ctx: &ApiContext, course_id: &str, include_drafts: bool,
+) -> Result<Vec<AssignmentDto>, ApiError> {
+    let path = format!("/v1/courses/{course_id}/assignments?include_drafts={include_drafts}");
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+pub async fn list_lesson_assignments(
+    ctx: &ApiContext, lesson_id: &str,
+) -> Result<Vec<AssignmentDto>, ApiError> {
+    let path = format!("/v1/lessons/{lesson_id}/assignments");
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+pub async fn get_assignment(
+    ctx: &ApiContext, id: &str,
+) -> Result<AssignmentDto, ApiError> {
+    fetch_json(ctx, "GET", &format!("/v1/assignments/{id}"), None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateAssignmentBody<'a> {
+    pub title: &'a str,
+    pub instructions_md: &'a str,
+    pub grading_mode: &'a str,
+    pub max_points: Option<i32>,
+    pub lesson_id: Option<&'a str>,
+    pub allow_late: bool,
+    pub lock_on_submit: bool,
+    pub accepts_text: bool,
+    pub accepts_files: bool,
+    pub release_mode: &'a str,
+    pub due_at: Option<&'a str>,
+}
+
+pub async fn create_assignment(
+    ctx: &ApiContext, course_id: &str, body: &CreateAssignmentBody<'_>,
+) -> Result<AssignmentDto, ApiError> {
+    let path = format!("/v1/courses/{course_id}/assignments");
+    fetch_json(ctx, "POST", &path, Some(body)).await
+}
+
+pub async fn publish_assignment(
+    ctx: &ApiContext, id: &str,
+) -> Result<AssignmentDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/assignments/{id}/publish"), None::<&()>).await
+}
+
+pub async fn create_or_get_submission(
+    ctx: &ApiContext, assignment_id: &str,
+) -> Result<SubmissionDto, ApiError> {
+    fetch_json(ctx, "POST",
+               &format!("/v1/assignments/{assignment_id}/submissions"),
+               None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+pub struct PatchSubmissionBody<'a> {
+    pub text_answer: Option<&'a str>,
+    pub attachment_asset_ids: Option<Vec<&'a str>>,
+}
+
+pub async fn patch_submission(
+    ctx: &ApiContext, id: &str, body: &PatchSubmissionBody<'_>,
+) -> Result<SubmissionDto, ApiError> {
+    fetch_json(ctx, "PATCH", &format!("/v1/submissions/{id}"), Some(body)).await
+}
+
+pub async fn submit_submission(
+    ctx: &ApiContext, id: &str,
+) -> Result<SubmissionDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/submit"), None::<&()>).await
+}
+
+pub async fn list_assignment_submissions(
+    ctx: &ApiContext, assignment_id: &str,
+) -> Result<Vec<SubmissionDto>, ApiError> {
+    fetch_json(ctx, "GET", &format!("/v1/assignments/{assignment_id}/submissions"),
+               None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+pub struct GradeBody<'a> {
+    pub numeric_grade: Option<f64>,
+    pub letter_grade: Option<&'a str>,
+    pub passed: Option<bool>,
+    pub student_visible_feedback: Option<&'a str>,
+    pub teacher_only_notes: Option<&'a str>,
+}
+
+pub async fn grade_submission(
+    ctx: &ApiContext, id: &str, body: &GradeBody<'_>,
+) -> Result<SubmissionDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/grade"), Some(body)).await
+}
+
+pub async fn release_submission(
+    ctx: &ApiContext, id: &str,
+) -> Result<SubmissionDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/release"), None::<&()>).await
+}
+
+pub async fn return_submission(
+    ctx: &ApiContext, id: &str,
+) -> Result<SubmissionDto, ApiError> {
+    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/return"), None::<&()>).await
+}
