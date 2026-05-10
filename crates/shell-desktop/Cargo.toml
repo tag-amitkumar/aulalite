@@ -8,5 +8,4 @@ publish.workspace = true
 
 [dependencies]
 dioxus = { workspace = true, features = ["desktop"] }
-features-auth = { path = "../features-auth" }
-design-system = { path = "../design-system" }
+shell-web = { path = "../shell-web" }

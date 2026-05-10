@@ -16,6 +16,8 @@ core-types = { path = "../core-types" }
 platform-bridge = { path = "../platform-bridge" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 gloo-timers = { version = "0.3", features = ["futures"] }
