@@ -9,6 +9,11 @@ use crate::contexts::UserContextSignal;
 pub mod login;
 pub use login::Login;
 
+pub mod signup;
+pub mod forgot;
+pub use signup::Signup;
+pub use forgot::Forgot;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
@@ -25,16 +30,6 @@ pub fn use_api() -> ApiContext {
 
 mod stubs {
     use dioxus::prelude::*;
-
-    #[component]
-    pub fn Signup() -> Element {
-        rsx! { p { "Signup not yet wired (Phase 1.5 Task 7)" } }
-    }
-
-    #[component]
-    pub fn Forgot() -> Element {
-        rsx! { p { "Forgot not yet wired (Phase 1.5 Task 7)" } }
-    }
 
     #[component]
     pub fn Dashboard() -> Element {
