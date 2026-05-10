@@ -272,6 +272,30 @@ async fn tenant_student_non_member_cannot_read_course_members() {
 }
 
 #[tokio::test]
+async fn tenant_teacher_non_member_cannot_read_course_detail_tabs() {
+    let pool = pool().await;
+    let (tenant, _teacher, _student, course) = seed_course(&pool).await;
+    let (outsider, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, outsider, "teacher").await;
+    let app = app_for(pool, tenant, outsider, core_types::TenantRole::Teacher);
+
+    let (status, _) = fire(
+        &app,
+        "GET",
+        &format!("/v1/courses/{course}/modules-with-lessons"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    let (status, _) = fire(&app, "GET", &format!("/v1/courses/{course}/sessions"), None).await;
+    assert_eq!(status, 404);
+
+    let (status, _) = fire(&app, "GET", &format!("/v1/courses/{course}/members"), None).await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
 async fn student_cannot_read_people_tab_admin_data() {
     let pool = pool().await;
     let (tenant, _teacher, student, course) = seed_course(&pool).await;
