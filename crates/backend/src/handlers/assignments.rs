@@ -247,6 +247,25 @@ async fn patch_inner(
     if existing.status != "draft" {
         return Err(ApiError::Conflict("assignment_published".into()));
     }
+
+    // Re-run invariants on the post-patch state.
+    let new_grading_mode = body.grading_mode.as_deref().unwrap_or(&existing.grading_mode);
+    let new_max_points = match body.max_points {
+        Some(opt) => opt,
+        None => existing.max_points,
+    };
+    let new_accepts_text = body.accepts_text.unwrap_or(existing.accepts_text);
+    let new_accepts_files = body.accepts_files.unwrap_or(existing.accepts_files);
+    if new_grading_mode == "numeric" && new_max_points.is_none() {
+        return Err(ApiError::Validation("numeric mode requires max_points".into()));
+    }
+    if new_grading_mode == "pass_fail" && new_max_points.is_some() {
+        return Err(ApiError::Validation("pass_fail mode forbids max_points".into()));
+    }
+    if !new_accepts_text && !new_accepts_files {
+        return Err(ApiError::Validation("at least one accepted submission type required".into()));
+    }
+
     let row = db::assignments::patch(
         &mut tx, id,
         db::assignments::PatchAssignment {
