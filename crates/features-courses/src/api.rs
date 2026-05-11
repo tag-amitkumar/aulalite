@@ -450,9 +450,13 @@ pub struct CreateCourseBody<'a> {
 
 #[derive(serde::Serialize)]
 pub struct PatchCourseBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_asset_id: Option<Option<&'a str>>,
 }
 
@@ -698,4 +702,31 @@ pub async fn redeem_enrollment_code(
     #[derive(serde::Serialize)]
     struct Body<'a> { code: &'a str }
     fetch_json(ctx, "POST", "/v1/enrollments/redeem", Some(&Body { code })).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_course_body_preserves_cover_asset_double_option_semantics() {
+        let omitted = PatchCourseBody {
+            title: None,
+            description: None,
+            status: None,
+            cover_asset_id: None,
+        };
+        assert_eq!(serde_json::to_value(&omitted).unwrap(), serde_json::json!({}));
+
+        let cleared = PatchCourseBody {
+            title: None,
+            description: None,
+            status: None,
+            cover_asset_id: Some(None),
+        };
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap(),
+            serde_json::json!({ "cover_asset_id": null })
+        );
+    }
 }
