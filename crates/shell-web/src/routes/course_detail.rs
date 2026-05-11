@@ -155,7 +155,11 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                     }
                 },
                 "people" => rsx! { p { "You do not have access to course people." } },
-                "edit" if can_admin => rsx! { p { "Edit form is wired in Task 5." } },
+                "edit" if can_admin => rsx! {
+                    CourseEditTab {
+                        course: c.clone(),
+                    }
+                },
                 "edit" => rsx! { p { "You do not have access to course settings." } },
                 "schedule" => rsx! {
                     ScheduleTab {
@@ -204,6 +208,83 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                 nav.push(Route::Login {});
             },
             { course_block }
+        }
+    }
+}
+
+#[component]
+fn CourseEditTab(course: api::CourseDto) -> Element {
+    let api = use_api();
+    let mut title = use_signal(|| course.title.clone());
+    let mut description = use_signal(|| course.description.clone().unwrap_or_default());
+    let mut status = use_signal(|| course.status.clone());
+    let mut saving = use_signal(|| false);
+    let mut error: Signal<Option<String>> = use_signal(|| None);
+    let mut saved = use_signal(|| false);
+    let course_id = course.id.clone();
+
+    let on_submit = move |event: FormEvent| {
+        event.prevent_default();
+
+        let api = api.clone();
+        let course_id = course_id.clone();
+        spawn(async move {
+            saving.set(true);
+            error.set(None);
+            saved.set(false);
+
+            let title_value = title.read().clone();
+            let description_value = description.read().clone();
+            let status_value = status.read().clone();
+            let body = api::PatchCourseBody {
+                title: Some(title_value.as_str()),
+                description: Some(description_value.as_str()),
+                status: Some(status_value.as_str()),
+                cover_asset_id: None,
+            };
+
+            match api::patch_course(&api, &course_id, &body).await {
+                Ok(_) => saved.set(true),
+                Err(e) => error.set(Some(format!("{e}"))),
+            }
+
+            saving.set(false);
+        });
+    };
+
+    rsx! {
+        form { class: "course-edit-tab", onsubmit: on_submit,
+            h2 { "Course settings" }
+            label { "Title" }
+            input {
+                value: "{title}",
+                oninput: move |e| title.set(e.value()),
+            }
+
+            label { "Description" }
+            textarea {
+                rows: 5,
+                value: "{description}",
+                oninput: move |e| description.set(e.value()),
+            }
+
+            label { "Status" }
+            input {
+                value: "{status}",
+                oninput: move |e| status.set(e.value()),
+            }
+
+            if let Some(err) = error.read().as_ref() {
+                p { class: "error", "{err}" }
+            }
+            if *saved.read() {
+                p { class: "muted", "Course settings saved." }
+            }
+            button {
+                r#type: "submit",
+                disabled: *saving.read(),
+                if *saving.read() { "Saving..." } else { "Save course" }
+            }
         }
     }
 }
@@ -546,6 +627,21 @@ mod tests {
         }
     }
 
+    #[component]
+    fn CourseEditTabHarness(course: api::CourseDto) -> Element {
+        let api_signal = use_signal(|| api::ApiContext {
+            base_url: "http://localhost:8080".to_string(),
+            id_token: String::new(),
+        });
+        use_context_provider::<Signal<api::ApiContext>>(|| api_signal);
+
+        rsx! {
+            CourseEditTab {
+                course,
+            }
+        }
+    }
+
     #[test]
     fn tenant_teacher_without_ownership_is_not_course_admin() {
         let user = user("teacher-1", Some(TenantRole::Teacher), false);
@@ -571,6 +667,32 @@ mod tests {
     #[test]
     fn default_lesson_type_matches_backend_contract() {
         assert_eq!(DEFAULT_LESSON_TYPE, "rich_text");
+    }
+
+    #[test]
+    fn course_edit_tab_renders_existing_course_values() {
+        let mut dom = VirtualDom::new_with_props(
+            CourseEditTabHarness,
+            CourseEditTabHarnessProps {
+                course: api::CourseDto {
+                    description: Some("Introductory algebra".to_string()),
+                    ..course("owner-1")
+                },
+            },
+        );
+        let _ = dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(
+            html.contains("Course settings"),
+            "html missing heading: {html}"
+        );
+        assert!(html.contains("Math"), "html missing title: {html}");
+        assert!(
+            html.contains("Introductory algebra"),
+            "html missing description: {html}"
+        );
+        assert!(html.contains("active"), "html missing status: {html}");
     }
 
     #[test]

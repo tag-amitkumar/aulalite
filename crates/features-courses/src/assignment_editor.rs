@@ -1,7 +1,8 @@
 // crates/features-courses/src/assignment_editor.rs
 //! Create/edit form for assignments. Teacher only.
 
-use crate::api::{self, ApiContext, AssignmentDto, CreateAssignmentBody};
+use crate::api::{self, ApiContext, AssignmentDto, CreateAssignmentBody, PatchAssignmentBody};
+use crate::file_picker::{validation, FilePicker};
 use dioxus::prelude::*;
 
 #[derive(Clone, Props, PartialEq)]
@@ -14,24 +15,55 @@ pub struct AssignmentEditorProps {
 
 pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     let initial = props.initial.clone();
-    let mut title = use_signal(|| initial.as_ref().map(|a| a.title.clone()).unwrap_or_default());
-    let mut instructions = use_signal(|| initial.as_ref().map(|a| a.instructions_md.clone()).unwrap_or_default());
-    let mut grading_mode = use_signal(|| initial.as_ref().map(|a| a.grading_mode.clone()).unwrap_or_else(|| "numeric".into()));
+    use_context_provider(|| props.api.clone());
+    let mut title = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|a| a.title.clone())
+            .unwrap_or_default()
+    });
+    let mut instructions = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|a| a.instructions_md.clone())
+            .unwrap_or_default()
+    });
+    let mut grading_mode = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|a| a.grading_mode.clone())
+            .unwrap_or_else(|| "numeric".into())
+    });
     let mut max_points = use_signal(|| initial.as_ref().and_then(|a| a.max_points).unwrap_or(100));
     let mut allow_late = use_signal(|| initial.as_ref().map(|a| a.allow_late).unwrap_or(true));
-    let mut lock_on_submit = use_signal(|| initial.as_ref().map(|a| a.lock_on_submit).unwrap_or(false));
+    let mut lock_on_submit =
+        use_signal(|| initial.as_ref().map(|a| a.lock_on_submit).unwrap_or(false));
     let mut accepts_text = use_signal(|| initial.as_ref().map(|a| a.accepts_text).unwrap_or(true));
-    let mut accepts_files = use_signal(|| initial.as_ref().map(|a| a.accepts_files).unwrap_or(true));
-    let mut release_mode = use_signal(|| initial.as_ref().map(|a| a.release_mode.clone()).unwrap_or_else(|| "instant".into()));
+    let mut accepts_files =
+        use_signal(|| initial.as_ref().map(|a| a.accepts_files).unwrap_or(true));
+    let mut release_mode = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|a| a.release_mode.clone())
+            .unwrap_or_else(|| "instant".into())
+    });
+    let mut attachment_asset_ids = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|a| a.attachment_asset_ids.clone())
+            .unwrap_or_default()
+    });
     let mut error: Signal<Option<String>> = use_signal(|| None);
     let mut saving = use_signal(|| false);
 
     let api = props.api.clone();
     let course_id = props.course_id.clone();
     let course_slug = props.course_slug.clone();
+    let existing_assignment_id = initial.as_ref().map(|a| a.id.clone());
 
+    let save_api = api.clone();
     let on_save = move |_| {
-        let api = api.clone();
+        let api = save_api.clone();
         let course_id = course_id.clone();
         let course_slug = course_slug.clone();
         spawn(async move {
@@ -40,7 +72,11 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             let instructions_v = instructions.read().clone();
             let grading_mode_v = grading_mode.read().clone();
             let release_mode_v = release_mode.read().clone();
-            let max_points_v = if grading_mode_v == "numeric" { Some(*max_points.read()) } else { None };
+            let max_points_v = if grading_mode_v == "numeric" {
+                Some(*max_points.read())
+            } else {
+                None
+            };
             let body = CreateAssignmentBody {
                 title: &title_v,
                 instructions_md: &instructions_v,
@@ -58,12 +94,12 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                 Ok(a) => {
                     #[cfg(target_arch = "wasm32")]
                     if let Some(win) = web_sys::window() {
-                        let _ = win.location().set_href(
-                            &format!("/courses/{course_slug}/assignments/{}", a.id),
-                        );
+                        let _ = win
+                            .location()
+                            .set_href(&format!("/courses/{course_slug}/assignments/{}", a.id));
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    let _ = a;
+                    let _ = (a, course_slug);
                 }
                 Err(e) => error.set(Some(format!("{e}"))),
             }
@@ -161,9 +197,127 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                 }
             }
 
+            fieldset {
+                legend { "Reference attachments" }
+                if let Some(assignment_id) = existing_assignment_id.clone() {
+                    FilePicker {
+                        purpose: "attachment".to_string(),
+                        linked_entity_type: "assignment_attachment".to_string(),
+                        linked_entity_id: assignment_id.clone(),
+                        allowed_types: validation::ATTACHMENT_TYPES.iter().map(|s| s.to_string()).collect(),
+                        max_size_bytes: validation::ATTACHMENT_MAX,
+                        on_uploaded: {
+                            let api = api.clone();
+                            move |asset_id: String| {
+                                let api = api.clone();
+                                let assignment_id = assignment_id.clone();
+                                spawn(async move {
+                                    let mut ids = attachment_asset_ids.read().clone();
+                                    if !ids.iter().any(|id| id == &asset_id) {
+                                        ids.push(asset_id);
+                                    }
+                                    attachment_asset_ids.set(ids.clone());
+
+                                    let body = PatchAssignmentBody {
+                                        attachment_asset_ids: Some(ids),
+                                    };
+                                    if let Err(e) = api::patch_assignment(&api, &assignment_id, &body).await {
+                                        error.set(Some(format!("{e}")));
+                                    }
+                                });
+                            }
+                        },
+                        button_label: "Attach reference file".to_string(),
+                    }
+                } else {
+                    p { class: "muted", "Save the assignment draft before attaching reference files." }
+                }
+                if !attachment_asset_ids.read().is_empty() {
+                    ul {
+                        for asset_id in attachment_asset_ids.read().iter() {
+                            li { key: "{asset_id}", "{asset_id}" }
+                        }
+                    }
+                }
+            }
+
             if let Some(err) = error.read().as_ref() { p { class: "error", "{err}" } }
             button { disabled: *saving.read(), onclick: on_save,
                 if *saving.read() { "Saving..." } else { "Save draft" } }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_api() -> ApiContext {
+        ApiContext {
+            base_url: "http://localhost:8080".into(),
+            id_token: String::new(),
+        }
+    }
+
+    fn assignment() -> AssignmentDto {
+        AssignmentDto {
+            id: "assignment-1".into(),
+            course_id: "course-1".into(),
+            lesson_id: None,
+            title: "Essay".into(),
+            instructions_md: "Write two pages.".into(),
+            grading_mode: "numeric".into(),
+            max_points: Some(100),
+            allow_late: true,
+            lock_on_submit: false,
+            accepts_text: true,
+            accepts_files: true,
+            release_mode: "instant".into(),
+            attachment_asset_ids: vec!["asset-1".into()],
+            due_at: None,
+            status: "draft".into(),
+            published_at: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn saved_assignment_renders_reference_attachment_picker_and_ids() {
+        let mut dom = VirtualDom::new_with_props(
+            AssignmentEditor,
+            AssignmentEditorProps {
+                api: fake_api(),
+                course_slug: "math".into(),
+                course_id: "course-1".into(),
+                initial: Some(assignment()),
+            },
+        );
+        let _ = dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(html.contains("Reference attachments"), "got: {html}");
+        assert!(html.contains("ds-file-picker"), "got: {html}");
+        assert!(html.contains("asset-1"), "got: {html}");
+    }
+
+    #[test]
+    fn new_assignment_prompts_to_save_before_attaching_reference_files() {
+        let mut dom = VirtualDom::new_with_props(
+            AssignmentEditor,
+            AssignmentEditorProps {
+                api: fake_api(),
+                course_slug: "math".into(),
+                course_id: "course-1".into(),
+                initial: None,
+            },
+        );
+        let _ = dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(
+            html.contains("Save the assignment draft before attaching reference files."),
+            "got: {html}"
+        );
     }
 }
