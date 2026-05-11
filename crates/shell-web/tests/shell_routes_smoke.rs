@@ -14,7 +14,10 @@ use shell_web::contexts::{UserContext, UserContextSignal};
 use shell_web::route_enum::Route;
 
 fn fake_api() -> ApiContext {
-    ApiContext { base_url: "http://localhost:8080".into(), id_token: String::new() }
+    ApiContext {
+        base_url: "http://localhost:8080".into(),
+        id_token: String::new(),
+    }
 }
 
 fn fake_user() -> UserContext {
@@ -103,6 +106,30 @@ fn course_list_route_renders_for_teacher() {
     let html = render(&dom);
     // Teacher should see SOMETHING (empty list message + course-list-page wrapper).
     assert!(html.len() > 100, "html too short: {html}");
+}
+
+#[test]
+fn course_detail_outline_route_renders() {
+    let mut dom = dom_for_path("/courses/math", true);
+    let _ = dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(html.len() > 50, "html too short: {html}");
+}
+
+#[test]
+fn course_detail_people_route_renders() {
+    let mut dom = dom_for_path("/courses/math/people", true);
+    let _ = dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(html.len() > 50, "html too short: {html}");
+}
+
+#[test]
+fn course_detail_schedule_route_renders() {
+    let mut dom = dom_for_path("/courses/math/schedule", true);
+    let _ = dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(html.len() > 50, "html too short: {html}");
 }
 
 #[test]

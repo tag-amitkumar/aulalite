@@ -3,10 +3,90 @@ use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
 use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::course_builder::{CourseBuilder, LessonNode, ModuleNode};
 use features_courses::course_detail::CourseDetail as CourseDetailView;
+use features_courses::course_people::{
+    ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
+};
+use features_courses::schedule_view::{ScheduleEntry, ScheduleView};
+use features_courses::series_scheduler::{SeriesDraft, SeriesScheduler};
 
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
+
+fn map_modules(modules: Vec<api::ModuleWithLessonsDto>) -> Vec<ModuleNode> {
+    modules
+        .into_iter()
+        .map(|m| ModuleNode {
+            id: m.id,
+            title: m.title,
+            lessons: m
+                .lessons
+                .into_iter()
+                .map(|l| LessonNode {
+                    id: l.id,
+                    title: l.title,
+                    r#type: l.r#type,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn map_members(members: Vec<api::CourseMemberDto>) -> Vec<Member> {
+    members
+        .into_iter()
+        .map(|m| Member {
+            user_id: m.user_id,
+            display_name: m.display_name.unwrap_or_else(|| m.email.clone()),
+            email: m.email,
+            role: m.role,
+            status: m.status,
+        })
+        .collect()
+}
+
+fn map_sessions(sessions: Vec<api::CourseSessionDto>, can_edit: bool) -> Vec<ScheduleEntry> {
+    sessions
+        .into_iter()
+        .map(|s| ScheduleEntry {
+            session_id: s.session_id,
+            course_title: s.course_title,
+            course_slug: s.course_slug,
+            title: s.title,
+            starts_at_display: s.starts_at,
+            duration_minutes: s.duration_minutes,
+            status: s.status,
+            diverged: s.diverged,
+            can_edit,
+        })
+        .collect()
+}
+
+fn map_invites(invites: Vec<api::CourseInvitationDto>) -> Vec<PendingInvite> {
+    invites
+        .into_iter()
+        .filter(|i| i.status == "pending")
+        .map(|i| PendingInvite {
+            id: i.id,
+            email: i.email,
+            role: i.role,
+            expires_at: i.expires_at,
+        })
+        .collect()
+}
+
+fn map_codes(codes: Vec<api::CodeSummaryDto>) -> Vec<ActiveCode> {
+    codes
+        .into_iter()
+        .map(|c| ActiveCode {
+            id: c.id,
+            last4: c.last4,
+            uses: c.uses,
+            max_uses: c.max_uses,
+        })
+        .collect()
+}
 
 fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
     let nav = use_navigator();
@@ -15,7 +95,10 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
 
     let course_resource = use_resource({
@@ -26,7 +109,8 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             let slug = slug.clone();
             async move {
                 let all = api::list_courses(&api).await?;
-                all.into_iter().find(|c| c.slug == slug)
+                all.into_iter()
+                    .find(|c| c.slug == slug)
                     .ok_or(api::ApiError::Status(404, "course not found".into()))
             }
         }
@@ -46,7 +130,28 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             let status = c.status.clone();
             let cover = c.cover_asset_id.clone();
             let can_admin = user.is_teacher();
+            let course_id = c.id.clone();
             let slug_for_tab = slug.clone();
+            let tab_body = match active_tab {
+                "outline" => rsx! {
+                    OutlineTab {
+                        course_id: course_id.clone(),
+                    }
+                },
+                "people" => rsx! {
+                    PeopleTab {
+                        course_id: course_id.clone(),
+                    }
+                },
+                "edit" => rsx! { p { "Edit form is wired in Task 5." } },
+                "schedule" => rsx! {
+                    ScheduleTab {
+                        course_id: course_id.clone(),
+                        can_edit: can_admin,
+                    }
+                },
+                _ => rsx! { p { "Unknown course tab." } },
+            };
             rsx! {
                 CourseDetailView {
                     course_title: title,
@@ -65,7 +170,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             _ => {}
                         };
                     },
-                    div { "Tab content for {active_tab} — wired components land in subsequent route files." }
+                    { tab_body }
                 }
             }
         }
@@ -91,13 +196,264 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
 }
 
 #[component]
-pub fn CourseDetail(slug: String) -> Element { render_with_tab(slug, "outline") }
+fn OutlineTab(course_id: String) -> Element {
+    let api = use_api();
+    let outline = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::get_course_outline(&api, &course_id).await }
+        }
+    });
+
+    let snap = outline.read_unchecked();
+    let content = match snap.as_ref() {
+        Some(Ok(modules)) => {
+            let modules = map_modules(modules.clone());
+            rsx! {
+                CourseBuilder {
+                    modules,
+                    on_add_module: {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        move |_| {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            let mut outline = outline;
+                            spawn(async move {
+                                let body = api::CreateModuleBody { title: "Untitled module" };
+                                if api::create_module(&api, &course_id, &body).await.is_ok() {
+                                    outline.restart();
+                                }
+                            });
+                        }
+                    },
+                    on_add_lesson: {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        move |module_id: String| {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            let mut outline = outline;
+                            spawn(async move {
+                                let body = api::CreateLessonBody {
+                                    r#type: "text",
+                                    title: "Untitled lesson",
+                                    body_md: None,
+                                    live_session_id: None,
+                                };
+                                if api::create_lesson(&api, &course_id, &module_id, &body).await.is_ok() {
+                                    outline.restart();
+                                }
+                            });
+                        }
+                    },
+                    on_lesson_clicked: move |_| {},
+                    on_modules_reordered: {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        move |module_ids: Vec<String>| {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            let mut outline = outline;
+                            spawn(async move {
+                                let body = api::ReorderModulesBody { module_ids };
+                                if api::reorder_modules(&api, &course_id, &body).await.is_ok() {
+                                    outline.restart();
+                                }
+                            });
+                        }
+                    },
+                    on_lessons_reordered: {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        move |(module_id, lesson_ids): (String, Vec<String>)| {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            let mut outline = outline;
+                            spawn(async move {
+                                let body = api::ReorderLessonsBody { lesson_ids };
+                                if api::reorder_lessons(&api, &course_id, &module_id, &body).await.is_ok() {
+                                    outline.restart();
+                                }
+                            });
+                        }
+                    },
+                }
+            }
+        }
+        Some(Err(e)) => rsx! { p { class: "error", "Could not load course outline: {e}" } },
+        None => rsx! { p { "Loading outline…" } },
+    };
+    drop(snap);
+
+    content
+}
 
 #[component]
-pub fn CoursePeople(slug: String) -> Element { render_with_tab(slug, "people") }
+fn PeopleTab(course_id: String) -> Element {
+    let api = use_api();
+    let members = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::list_course_members(&api, &course_id).await }
+        }
+    });
+    let invites = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::list_course_invitations(&api, &course_id).await }
+        }
+    });
+    let codes = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::list_enrollment_codes(&api, &course_id).await }
+        }
+    });
+
+    let members_snap = members.read_unchecked();
+    let invites_snap = invites.read_unchecked();
+    let codes_snap = codes.read_unchecked();
+
+    let content = match (
+        members_snap.as_ref(),
+        invites_snap.as_ref(),
+        codes_snap.as_ref(),
+    ) {
+        (Some(Ok(members)), Some(Ok(invites_data)), Some(Ok(codes_data))) => rsx! {
+            CoursePeopleView {
+                members: map_members(members.clone()),
+                pending_invites: map_invites(invites_data.clone()),
+                active_codes: map_codes(codes_data.clone()),
+                on_invite_clicked: move |_| {},
+                on_code_clicked: move |_| {},
+                on_revoke_invite: {
+                    let api = api.clone();
+                    let course_id = course_id.clone();
+                    move |invitation_id: String| {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        let mut invites = invites;
+                        spawn(async move {
+                            if api::revoke_course_invitation(&api, &course_id, &invitation_id).await.is_ok() {
+                                invites.restart();
+                            }
+                        });
+                    }
+                },
+                on_revoke_code: {
+                    let api = api.clone();
+                    let course_id = course_id.clone();
+                    move |code_id: String| {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        let mut codes = codes;
+                        spawn(async move {
+                            if api::revoke_enrollment_code(&api, &course_id, &code_id).await.is_ok() {
+                                codes.restart();
+                            }
+                        });
+                    }
+                },
+            }
+        },
+        (Some(Err(e)), _, _) => rsx! { p { class: "error", "Could not load members: {e}" } },
+        (_, Some(Err(e)), _) => rsx! { p { class: "error", "Could not load invitations: {e}" } },
+        (_, _, Some(Err(e))) => {
+            rsx! { p { class: "error", "Could not load enrollment codes: {e}" } }
+        }
+        _ => rsx! { p { "Loading people…" } },
+    };
+
+    drop(codes_snap);
+    drop(invites_snap);
+    drop(members_snap);
+
+    content
+}
 
 #[component]
-pub fn CourseEdit(slug: String) -> Element { render_with_tab(slug, "edit") }
+fn ScheduleTab(course_id: String, can_edit: bool) -> Element {
+    let api = use_api();
+    let sessions = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::list_course_sessions(&api, &course_id).await }
+        }
+    });
+
+    let snap = sessions.read_unchecked();
+    let schedule = match snap.as_ref() {
+        Some(Ok(sessions)) => rsx! {
+            ScheduleView {
+                entries: map_sessions(sessions.clone(), can_edit),
+                on_cancel: move |_| {},
+                on_reschedule: move |_| {},
+            }
+        },
+        Some(Err(e)) => rsx! { p { class: "error", "Could not load schedule: {e}" } },
+        None => rsx! { p { "Loading schedule…" } },
+    };
+    drop(snap);
+
+    rsx! {
+        div { class: "course-schedule-tab",
+            if can_edit {
+                SeriesScheduler {
+                    initial: SeriesDraft {
+                        title: String::new(),
+                        starts_at_iso: String::new(),
+                        duration_minutes: 60,
+                        frequency: "none".to_string(),
+                        byweekday: Vec::new(),
+                        end_kind: "count".to_string(),
+                        occurrence_count: Some(1),
+                        end_until_iso: None,
+                        recording_enabled: Some(true),
+                    },
+                    preview: Vec::<String>::new(),
+                    on_change: move |_| {},
+                    on_submit: move |_| {},
+                    submitting: false,
+                    error: None,
+                }
+            }
+            { schedule }
+        }
+    }
+}
 
 #[component]
-pub fn CourseSchedule(slug: String) -> Element { render_with_tab(slug, "schedule") }
+pub fn CourseDetail(slug: String) -> Element {
+    render_with_tab(slug, "outline")
+}
+
+#[component]
+pub fn CoursePeople(slug: String) -> Element {
+    render_with_tab(slug, "people")
+}
+
+#[component]
+pub fn CourseEdit(slug: String) -> Element {
+    render_with_tab(slug, "edit")
+}
+
+#[component]
+pub fn CourseSchedule(slug: String) -> Element {
+    render_with_tab(slug, "schedule")
+}
