@@ -28,6 +28,12 @@ responsive and the backend owns `8080`.
 - [x] `cargo test -p backend --test local_login_bypass -- --nocapture` — 3 passed,
       0 failed. Verifies production guard, dev login token response, and `/v1/me`
       authentication through real middleware.
+- [x] Phase 1d-a focused verification:
+      `cargo test -p backend --test course_detail_tabs --test audit_seed --test local_login_bypass -- --nocapture`,
+      `cargo check -p backend --lib -j 1`,
+      `cargo test -p shell-web --test shell_routes_smoke`,
+      `dx build --platform web --package shell-web`, and
+      `docker compose config --quiet` passed on 2026-05-11.
 
 ## 3. End-to-end browser flow (manual, the headline acceptance)
 - [ ] Sign in as teacher in Chrome.
