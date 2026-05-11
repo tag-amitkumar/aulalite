@@ -41,6 +41,12 @@ stack health remains unchecked. Fallback audit backend health passed on
       `cargo test -p shell-web --test shell_routes_smoke`,
       `dx build --platform web --package shell-web`, and
       `docker compose config --quiet` passed on 2026-05-11.
+- [x] Final tenant-scope regression verification:
+      `cargo test -j 1 -p backend --test course_tenant_scope -- --nocapture`,
+      `cargo test -j 1 -p backend --test course_tenant_scope --test course_detail_tabs --test permissions_matrix -- --nocapture`,
+      and broader course/module/lesson/enrollment/upload/live backend integration
+      selection passed on 2026-05-11 after scoping course admin helpers to the
+      caller's active tenant.
 
 ## 3. End-to-end browser flow (manual, the headline acceptance)
 - [ ] Sign in as teacher in Chrome.
