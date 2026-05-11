@@ -77,13 +77,19 @@ pub async fn list_for_caller(
     user_id: Uuid,
     is_org_admin: bool,
 ) -> sqlx::Result<Vec<CourseRow>> {
+    let Some(tenant_id) = active_tenant_for_user(pool, user_id).await? else {
+        return Ok(Vec::new());
+    };
+
     if is_org_admin {
         sqlx::query_as::<_, CourseRow>(
             "SELECT id, tenant_id, slug, title, description, status, visibility,
                     cover_asset_id, owner_user_id, created_at, updated_at
                FROM courses
+              WHERE tenant_id = $1
               ORDER BY created_at DESC",
         )
+        .bind(tenant_id)
         .fetch_all(pool)
         .await
     } else {
@@ -92,13 +98,15 @@ pub async fn list_for_caller(
                     c.visibility, c.cover_asset_id, c.owner_user_id, c.created_at, c.updated_at
                FROM courses c
                LEFT JOIN course_memberships cm
-                 ON cm.course_id = c.id
+                ON cm.course_id = c.id
                 AND cm.user_id = $1
                 AND cm.status = 'active'
-              WHERE c.owner_user_id = $1 OR cm.user_id IS NOT NULL
+              WHERE c.tenant_id = $2
+                AND (c.owner_user_id = $1 OR cm.user_id IS NOT NULL)
               ORDER BY c.created_at DESC",
         )
         .bind(user_id)
+        .bind(tenant_id)
         .fetch_all(pool)
         .await
     }
@@ -158,10 +166,7 @@ pub async fn update_course(
     }
 }
 
-pub async fn delete_course(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<bool> {
+pub async fn delete_course(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
     let res = sqlx::query("DELETE FROM courses WHERE id = $1")
         .bind(id)
         .execute(&mut **tx)
@@ -175,15 +180,24 @@ pub async fn caller_can_admin_course(
     user_id: Uuid,
     is_org_admin: bool,
 ) -> sqlx::Result<bool> {
-    if is_org_admin {
-        return Ok(true);
-    }
-    let owner: Option<Uuid> =
-        sqlx::query_scalar("SELECT owner_user_id FROM courses WHERE id = $1")
+    let Some(active_tenant_id) = active_tenant_for_user(pool, user_id).await? else {
+        return Ok(false);
+    };
+    let course: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT tenant_id, owner_user_id FROM courses WHERE id = $1")
             .bind(course_id)
             .fetch_optional(pool)
             .await?;
-    Ok(owner == Some(user_id))
+    let Some((course_tenant_id, owner_user_id)) = course else {
+        return Ok(false);
+    };
+    if course_tenant_id != active_tenant_id {
+        return Ok(false);
+    }
+    if is_org_admin {
+        return Ok(true);
+    }
+    Ok(owner_user_id == user_id)
 }
 
 pub async fn caller_can_read_course(
@@ -195,15 +209,35 @@ pub async fn caller_can_read_course(
     if caller_can_admin_course(pool, course_id, user_id, is_org_admin).await? {
         return Ok(true);
     }
+    let Some(active_tenant_id) = active_tenant_for_user(pool, user_id).await? else {
+        return Ok(false);
+    };
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM course_memberships
-          WHERE course_id = $1 AND user_id = $2 AND status = 'active'",
+          WHERE course_id = $1
+            AND user_id = $2
+            AND tenant_id = $3
+            AND status = 'active'",
     )
     .bind(course_id)
     .bind(user_id)
+    .bind(active_tenant_id)
     .fetch_one(pool)
     .await?;
     Ok(count > 0)
+}
+
+async fn active_tenant_for_user(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT tenant_id
+           FROM tenant_memberships
+          WHERE user_id = $1 AND status = 'active'
+          ORDER BY joined_at ASC
+          LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Allowed status transitions: draft → published → archived. Never backward.
