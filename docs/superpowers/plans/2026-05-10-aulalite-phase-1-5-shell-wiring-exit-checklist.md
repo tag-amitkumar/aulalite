@@ -17,6 +17,13 @@ port `8080` is currently owned by Apache `httpd`, returning an HTML 404 for
 `/healthz`. Leave the two Docker stack-health items unchecked until Docker is
 responsive and the backend owns `8080`.
 
+Local note from 2026-05-11: `docker compose up -d` timed out after 304s.
+`docker version --format '{{json .Server.Version}}'` timed out, `com.docker.service`
+could not be started from this session, and Apache `httpd` still owns port `8080`.
+Stopping that `httpd` process failed with `Access is denied`. Docker/Dokploy
+stack health remains unchecked. Fallback audit backend health passed on
+`127.0.0.1:18080` against fresh database `aulalite_audit_20260511`.
+
 ## 2. Automated verification
 - [x] `cargo test --workspace -j 2` — **251 passed, 0 failed across 51 binaries** (verified at HEAD `06ea802`).
 - [x] `cargo build -p shell-web --target wasm32-unknown-unknown` — clean.
@@ -47,12 +54,26 @@ responsive and the backend owns `8080`.
 - [ ] Click an assignment → URL `/courses/:slug/assignments/:id` opens detail with role-aware UI.
 - [ ] Sign out from header. URL goes to `/login`. Reload → stays on `/login`.
 
+2026-05-11 fallback evidence, not a Chrome pass: local seed returned
+`local-audit` / `audit-course` / `AUDIT123`; local teacher and student login
+profiles worked over HTTP; teacher and student dashboards returned Audit Course;
+course outline returned Audit Module / Audit Live Lesson; people returned Local
+Student and Local Teacher; schedule returned Audit Live Class; teacher course
+description patch saved through the API; Audit Assignment loaded with
+`accepts_files=true`.
+
 ## 4. Student flow
 - [ ] Sign in as student. Dashboard shows enrolled courses.
 - [ ] Open an assignment with `accepts_files=true`.
        The **file picker renders** (not the placeholder `<p>`).
        Select a PDF → upload completes → asset_id appears in `attachment_asset_ids`.
 - [ ] Submit the assignment. Status flips to `submitted`. Receipt visible.
+
+2026-05-11 fallback evidence, not a Chrome pass: student created an Audit
+Assignment submission, uploaded `audit-submission.txt` through
+`/v1/uploads/begin` + presigned PUT + `/complete`, patched the submission with
+the returned `asset_id`, submitted it, and teacher submission listing returned
+the submitted row.
 
 ## 5. Invite + redeem
 - [ ] Trigger an invite email from teacher → student.
@@ -95,10 +116,12 @@ These are NEW deferrals after 1.5; they were not in scope:
 - [ ] Desktop platform-bridge implementation (file-based token persistence, e.g. via `directories`
       crate + Firebase REST).
 - [ ] Mobile platform-bridge implementation (Android Keystore / iOS Keychain + Firebase REST).
-- [ ] AssignmentEditor reference-attachment file picker (teacher attaches PDFs to assignments).
-- [ ] CourseDetail outline/people/edit/schedule tab content — currently a placeholder div per tab.
-       The tab dispatch works (URL changes); the tab body content (lesson list, people list,
-       edit form, schedule view) is not yet rendered.
+- [x] AssignmentEditor reference-attachment file picker (teacher attaches PDFs to assignments).
+      Completed in Phase 1d-a; focused tests and `dx build --platform web --package shell-web`
+      passed on 2026-05-11.
+- [x] CourseDetail outline/people/edit/schedule tab content.
+      Completed in Phase 1d-a; SSR smokes and HTTP fallback verified outline,
+      people, schedule, and edit data paths on 2026-05-11.
 
 These do NOT block tagging `phase-1-5-complete`.
 
