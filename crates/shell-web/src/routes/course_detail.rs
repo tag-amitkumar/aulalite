@@ -1,4 +1,5 @@
 // crates/shell-web/src/routes/course_detail.rs
+use core_types::TenantRole;
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -11,8 +12,17 @@ use features_courses::course_people::{
 use features_courses::schedule_view::{ScheduleEntry, ScheduleView};
 use features_courses::series_scheduler::{SeriesDraft, SeriesScheduler};
 
+use crate::contexts::UserContext;
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
+
+const DEFAULT_LESSON_TYPE: &str = "rich_text";
+
+fn can_admin_course(user: &UserContext, course: &api::CourseDto) -> bool {
+    user.is_platform_admin
+        || matches!(user.tenant_role, Some(TenantRole::OrgAdmin))
+        || course.owner_user_id == user.user_id
+}
 
 fn map_modules(modules: Vec<api::ModuleWithLessonsDto>) -> Vec<ModuleNode> {
     modules
@@ -129,21 +139,24 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             let title = c.title.clone();
             let status = c.status.clone();
             let cover = c.cover_asset_id.clone();
-            let can_admin = user.is_teacher();
+            let can_admin = can_admin_course(&user, c);
             let course_id = c.id.clone();
             let slug_for_tab = slug.clone();
             let tab_body = match active_tab {
                 "outline" => rsx! {
                     OutlineTab {
                         course_id: course_id.clone(),
+                        can_edit: can_admin,
                     }
                 },
-                "people" => rsx! {
+                "people" if can_admin => rsx! {
                     PeopleTab {
                         course_id: course_id.clone(),
                     }
                 },
-                "edit" => rsx! { p { "Edit form is wired in Task 5." } },
+                "people" => rsx! { p { "You do not have access to course people." } },
+                "edit" if can_admin => rsx! { p { "Edit form is wired in Task 5." } },
+                "edit" => rsx! { p { "You do not have access to course settings." } },
                 "schedule" => rsx! {
                     ScheduleTab {
                         course_id: course_id.clone(),
@@ -163,8 +176,8 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                         let slug = slug_for_tab.clone();
                         match tab.as_str() {
                             "outline" => { nav.push(Route::CourseDetail { slug }); }
-                            "people" => { nav.push(Route::CoursePeople { slug }); }
-                            "edit" => { nav.push(Route::CourseEdit { slug }); }
+                            "people" if can_admin => { nav.push(Route::CoursePeople { slug }); }
+                            "edit" if can_admin => { nav.push(Route::CourseEdit { slug }); }
                             "schedule" => { nav.push(Route::CourseSchedule { slug }); }
                             "assignments" => { nav.push(Route::AssignmentList { slug }); }
                             _ => {}
@@ -196,7 +209,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
 }
 
 #[component]
-fn OutlineTab(course_id: String) -> Element {
+fn OutlineTab(course_id: String, can_edit: bool) -> Element {
     let api = use_api();
     let outline = use_resource({
         let api = api.clone();
@@ -212,75 +225,83 @@ fn OutlineTab(course_id: String) -> Element {
     let content = match snap.as_ref() {
         Some(Ok(modules)) => {
             let modules = map_modules(modules.clone());
-            rsx! {
-                CourseBuilder {
-                    modules,
-                    on_add_module: {
-                        let api = api.clone();
-                        let course_id = course_id.clone();
-                        move |_| {
+            if can_edit {
+                rsx! {
+                    CourseBuilder {
+                        modules,
+                        on_add_module: {
                             let api = api.clone();
                             let course_id = course_id.clone();
-                            let mut outline = outline;
-                            spawn(async move {
-                                let body = api::CreateModuleBody { title: "Untitled module" };
-                                if api::create_module(&api, &course_id, &body).await.is_ok() {
-                                    outline.restart();
-                                }
-                            });
-                        }
-                    },
-                    on_add_lesson: {
-                        let api = api.clone();
-                        let course_id = course_id.clone();
-                        move |module_id: String| {
+                            move |_| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    let body = api::CreateModuleBody { title: "Untitled module" };
+                                    if api::create_module(&api, &course_id, &body).await.is_ok() {
+                                        outline.restart();
+                                    }
+                                });
+                            }
+                        },
+                        on_add_lesson: {
                             let api = api.clone();
                             let course_id = course_id.clone();
-                            let mut outline = outline;
-                            spawn(async move {
-                                let body = api::CreateLessonBody {
-                                    r#type: "text",
-                                    title: "Untitled lesson",
-                                    body_md: None,
-                                    live_session_id: None,
-                                };
-                                if api::create_lesson(&api, &course_id, &module_id, &body).await.is_ok() {
-                                    outline.restart();
-                                }
-                            });
-                        }
-                    },
-                    on_lesson_clicked: move |_| {},
-                    on_modules_reordered: {
-                        let api = api.clone();
-                        let course_id = course_id.clone();
-                        move |module_ids: Vec<String>| {
+                            move |module_id: String| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    let body = api::CreateLessonBody {
+                                        r#type: DEFAULT_LESSON_TYPE,
+                                        title: "Untitled lesson",
+                                        body_md: None,
+                                        live_session_id: None,
+                                    };
+                                    if api::create_lesson(&api, &course_id, &module_id, &body).await.is_ok() {
+                                        outline.restart();
+                                    }
+                                });
+                            }
+                        },
+                        on_lesson_clicked: move |_| {},
+                        on_modules_reordered: {
                             let api = api.clone();
                             let course_id = course_id.clone();
-                            let mut outline = outline;
-                            spawn(async move {
-                                let body = api::ReorderModulesBody { module_ids };
-                                if api::reorder_modules(&api, &course_id, &body).await.is_ok() {
-                                    outline.restart();
-                                }
-                            });
-                        }
-                    },
-                    on_lessons_reordered: {
-                        let api = api.clone();
-                        let course_id = course_id.clone();
-                        move |(module_id, lesson_ids): (String, Vec<String>)| {
+                            move |module_ids: Vec<String>| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    let body = api::ReorderModulesBody { module_ids };
+                                    if api::reorder_modules(&api, &course_id, &body).await.is_ok() {
+                                        outline.restart();
+                                    }
+                                });
+                            }
+                        },
+                        on_lessons_reordered: {
                             let api = api.clone();
                             let course_id = course_id.clone();
-                            let mut outline = outline;
-                            spawn(async move {
-                                let body = api::ReorderLessonsBody { lesson_ids };
-                                if api::reorder_lessons(&api, &course_id, &module_id, &body).await.is_ok() {
-                                    outline.restart();
-                                }
-                            });
-                        }
-                    },
+                            move |(module_id, lesson_ids): (String, Vec<String>)| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    let body = api::ReorderLessonsBody { lesson_ids };
+                                    if api::reorder_lessons(&api, &course_id, &module_id, &body).await.is_ok() {
+                                        outline.restart();
+                                    }
+                                });
+                            }
+                        },
+                    }
+                }
+            } else {
+                rsx! {
+                    ReadOnlyOutline {
+                        modules,
+                    }
                 }
             }
         }
@@ -290,6 +311,42 @@ fn OutlineTab(course_id: String) -> Element {
     drop(snap);
 
     content
+}
+
+#[component]
+fn ReadOnlyOutline(modules: Vec<ModuleNode>) -> Element {
+    if modules.is_empty() {
+        return rsx! {
+            div { class: "course-outline-readonly empty",
+                h2 { "No modules yet" }
+                p { "Course outline content will appear here when modules are published." }
+            }
+        };
+    }
+
+    rsx! {
+        div { class: "course-outline-readonly",
+            ol { class: "outline-modules",
+                for module in &modules {
+                    li { key: "{module.id}", class: "outline-module",
+                        h3 { "{module.title}" }
+                        if module.lessons.is_empty() {
+                            p { class: "muted", "No lessons yet." }
+                        } else {
+                            ol { class: "outline-lessons",
+                                for lesson in &module.lessons {
+                                    li { key: "{lesson.id}", class: "outline-lesson",
+                                        span { class: "type-pill", "{lesson.r#type}" }
+                                        span { class: "lesson-title", "{lesson.title}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -456,4 +513,87 @@ pub fn CourseEdit(slug: String) -> Element {
 #[component]
 pub fn CourseSchedule(slug: String) -> Element {
     render_with_tab(slug, "schedule")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn course(owner_user_id: &str) -> api::CourseDto {
+        api::CourseDto {
+            id: "course-1".to_string(),
+            slug: "math".to_string(),
+            title: "Math".to_string(),
+            description: None,
+            status: "active".to_string(),
+            cover_asset_id: None,
+            owner_user_id: owner_user_id.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn user(
+        user_id: &str,
+        tenant_role: Option<TenantRole>,
+        is_platform_admin: bool,
+    ) -> UserContext {
+        UserContext {
+            user_id: user_id.to_string(),
+            display_name: "Test User".to_string(),
+            email: "test@example.test".to_string(),
+            tenant_role,
+            is_platform_admin,
+        }
+    }
+
+    #[test]
+    fn tenant_teacher_without_ownership_is_not_course_admin() {
+        let user = user("teacher-1", Some(TenantRole::Teacher), false);
+        assert!(!can_admin_course(&user, &course("teacher-2")));
+    }
+
+    #[test]
+    fn owner_org_admin_and_platform_admin_are_course_admins() {
+        assert!(can_admin_course(
+            &user("owner-1", Some(TenantRole::Student), false),
+            &course("owner-1")
+        ));
+        assert!(can_admin_course(
+            &user("admin-1", Some(TenantRole::OrgAdmin), false),
+            &course("owner-1")
+        ));
+        assert!(can_admin_course(
+            &user("platform-1", Some(TenantRole::Student), true),
+            &course("owner-1")
+        ));
+    }
+
+    #[test]
+    fn default_lesson_type_matches_backend_contract() {
+        assert_eq!(DEFAULT_LESSON_TYPE, "rich_text");
+    }
+
+    #[test]
+    fn read_only_outline_omits_builder_edit_controls() {
+        let modules = vec![ModuleNode {
+            id: "module-1".to_string(),
+            title: "Week 1".to_string(),
+            lessons: vec![LessonNode {
+                id: "lesson-1".to_string(),
+                title: "Limits".to_string(),
+                r#type: "rich_text".to_string(),
+            }],
+        }];
+        let mut dom = VirtualDom::new_with_props(ReadOnlyOutline, ReadOnlyOutlineProps { modules });
+        let _ = dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        assert!(html.contains("Week 1"), "html missing module: {html}");
+        assert!(html.contains("Limits"), "html missing lesson: {html}");
+        assert!(
+            !html.contains("+ Add lesson"),
+            "html has edit control: {html}"
+        );
+        assert!(!html.contains("+ Module"), "html has edit control: {html}");
+    }
 }
