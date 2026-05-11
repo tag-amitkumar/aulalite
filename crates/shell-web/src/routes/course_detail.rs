@@ -269,9 +269,12 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
             }
 
             label { "Status" }
-            input {
+            select {
                 value: "{status}",
-                oninput: move |e| status.set(e.value()),
+                onchange: move |e| status.set(e.value()),
+                option { value: "draft", "Draft" }
+                option { value: "published", "Published" }
+                option { value: "archived", "Archived" }
             }
 
             if let Some(err) = error.read().as_ref() {
@@ -606,7 +609,7 @@ mod tests {
             slug: "math".to_string(),
             title: "Math".to_string(),
             description: None,
-            status: "active".to_string(),
+            status: "draft".to_string(),
             cover_asset_id: None,
             owner_user_id: owner_user_id.to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
@@ -676,6 +679,7 @@ mod tests {
             CourseEditTabHarnessProps {
                 course: api::CourseDto {
                     description: Some("Introductory algebra".to_string()),
+                    status: "published".to_string(),
                     ..course("owner-1")
                 },
             },
@@ -692,7 +696,22 @@ mod tests {
             html.contains("Introductory algebra"),
             "html missing description: {html}"
         );
-        assert!(html.contains("active"), "html missing status: {html}");
+        assert!(
+            html.contains("<select"),
+            "html missing status select: {html}"
+        );
+        assert!(
+            html.contains(r#"option value="draft""#),
+            "html missing draft status option: {html}"
+        );
+        assert!(
+            html.contains(r#"option value="published""#),
+            "html missing published status option: {html}"
+        );
+        assert!(
+            html.contains(r#"option value="archived""#),
+            "html missing archived status option: {html}"
+        );
     }
 
     #[test]

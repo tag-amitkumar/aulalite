@@ -212,17 +212,20 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                                 let api = api.clone();
                                 let assignment_id = assignment_id.clone();
                                 spawn(async move {
-                                    let mut ids = attachment_asset_ids.read().clone();
-                                    if !ids.iter().any(|id| id == &asset_id) {
-                                        ids.push(asset_id);
+                                    let mut candidate_ids = attachment_asset_ids.read().clone();
+                                    if !candidate_ids.iter().any(|id| id == &asset_id) {
+                                        candidate_ids.push(asset_id);
                                     }
-                                    attachment_asset_ids.set(ids.clone());
 
                                     let body = PatchAssignmentBody {
-                                        attachment_asset_ids: Some(ids),
+                                        attachment_asset_ids: Some(candidate_ids.clone()),
                                     };
-                                    if let Err(e) = api::patch_assignment(&api, &assignment_id, &body).await {
-                                        error.set(Some(format!("{e}")));
+                                    match api::patch_assignment(&api, &assignment_id, &body).await {
+                                        Ok(_) => {
+                                            attachment_asset_ids.set(candidate_ids);
+                                            error.set(None);
+                                        }
+                                        Err(e) => error.set(Some(format!("{e}"))),
                                     }
                                 });
                             }
