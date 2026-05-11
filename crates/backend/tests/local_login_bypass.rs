@@ -12,20 +12,32 @@ use tower::ServiceExt;
 mod fixtures;
 
 use backend::auth::jwks::JwksCache;
-use backend::auth::local_login::LocalLoginConfig;
+use backend::auth::local_login::{LocalLoginConfig, LocalLoginProfile};
 use backend::auth::middleware::{require_auth, AuthState};
 use backend::auth::verify::Verifier;
 use backend::handlers::dev_login::{routes as dev_login_routes, DevLoginState};
 
 fn local_config(app_env: &str, enabled: bool) -> LocalLoginConfig {
-    LocalLoginConfig {
-        app_env: app_env.to_string(),
+    LocalLoginConfig::from_profiles(
+        app_env,
         enabled,
-        token: "local-test-token".to_string(),
-        email: "local.teacher@example.test".to_string(),
-        display_name: "Local Teacher".to_string(),
-        firebase_uid: "local-login-local-teacher".to_string(),
-    }
+        vec![
+            LocalLoginProfile {
+                name: "teacher".to_string(),
+                token: "local-teacher-token".to_string(),
+                email: "local.teacher@example.test".to_string(),
+                display_name: "Local Teacher".to_string(),
+                firebase_uid: "local-login-local-teacher".to_string(),
+            },
+            LocalLoginProfile {
+                name: "student".to_string(),
+                token: "local-student-token".to_string(),
+                email: "local.student@example.test".to_string(),
+                display_name: "Local Student".to_string(),
+                firebase_uid: "local-login-local-student".to_string(),
+            },
+        ],
+    )
 }
 
 async fn json_response(response: axum::response::Response) -> serde_json::Value {
@@ -77,7 +89,32 @@ async fn local_dev_login_returns_token_when_enabled() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let json = json_response(response).await;
-    assert_eq!(json["id_token"], "local-test-token");
+    assert_eq!(json["id_token"], "local-teacher-token");
+}
+
+#[tokio::test]
+async fn local_dev_login_returns_selected_student_profile_token_when_enabled() {
+    let pool = fixtures::pool().await;
+    let app = dev_login_routes(DevLoginState {
+        pool,
+        config: local_config("local", true),
+    });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/dev/login")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"profile":"student"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = json_response(response).await;
+    assert_eq!(json["id_token"], "local-student-token");
 }
 
 #[tokio::test]
@@ -103,7 +140,7 @@ async fn local_token_authenticates_me_through_real_middleware() {
         .oneshot(
             Request::builder()
                 .uri("/v1/me")
-                .header("authorization", "Bearer local-test-token")
+                .header("authorization", "Bearer local-teacher-token")
                 .body(Body::empty())
                 .unwrap(),
         )

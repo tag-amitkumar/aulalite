@@ -32,34 +32,40 @@ pub fn Login() -> Element {
             nav.push(Route::Dashboard {});
         });
     };
-    let dev_on_success = on_success.clone();
-    let dev_login = move |_| {
-        let mut dev_on_success = dev_on_success.clone();
-        spawn(async move {
-            let api_ctx = ApiContext {
-                base_url: String::new(),
-                id_token: String::new(),
-            };
-            if let Ok(response) = api::dev_login(&api_ctx).await {
-                dev_on_success(response.id_token);
-            }
-        });
-    };
 
     rsx! {
         div {
             if let Some(Ok(config)) = dev_login_config.read().as_ref() {
-                if config.enabled {
+                if config.enabled && !config.profiles.is_empty() {
                     div { class: "auth-screen",
                         div { class: "card",
                             h2 { "Local testing" }
                             p {
                                 "Bypass Firebase sign-in for checklist verification."
                             }
-                            button {
-                                class: "btn-primary",
-                                onclick: dev_login,
-                                "Continue as local test user"
+                            for profile in &config.profiles {
+                                button {
+                                    key: "{profile.name}",
+                                    class: "btn-primary",
+                                    onclick: {
+                                        let profile_name = profile.name.clone();
+                                        let dev_on_success = on_success.clone();
+                                        move |_| {
+                                            let profile_name = profile_name.clone();
+                                            let mut dev_on_success = dev_on_success.clone();
+                                            spawn(async move {
+                                                let api_ctx = ApiContext {
+                                                    base_url: String::new(),
+                                                    id_token: String::new(),
+                                                };
+                                                if let Ok(response) = api::dev_login(&api_ctx, &profile_name).await {
+                                                    dev_on_success(response.id_token);
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Continue as {profile.display_name}"
+                                }
                             }
                         }
                     }

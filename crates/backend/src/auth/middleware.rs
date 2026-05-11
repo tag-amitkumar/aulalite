@@ -30,8 +30,8 @@ pub async fn require_auth(
         .ok_or_else(|| ApiError::Unauthorized("missing bearer token".into()))?
         .to_string();
 
-    let claims = if state.local_login.is_token(&token) {
-        state.local_login.claims()
+    let claims = if let Some(claims) = state.local_login.claims_for_token(&token) {
+        claims
     } else {
         state
             .verifier

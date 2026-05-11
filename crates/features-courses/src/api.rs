@@ -321,10 +321,16 @@ pub async fn get_me(ctx: &ApiContext) -> Result<UserDto, ApiError> {
 // --- Local-only login bypass for browser checklist testing ---
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DevLoginProfileDto {
+    pub name: String,
+    pub email: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct DevLoginConfigDto {
     pub enabled: bool,
-    pub email: Option<String>,
-    pub display_name: Option<String>,
+    pub profiles: Vec<DevLoginProfileDto>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
@@ -332,12 +338,17 @@ pub struct DevLoginResponseDto {
     pub id_token: String,
 }
 
+#[derive(serde::Serialize)]
+pub struct DevLoginRequest<'a> {
+    pub profile: &'a str,
+}
+
 pub async fn get_dev_login_config(ctx: &ApiContext) -> Result<DevLoginConfigDto, ApiError> {
     fetch_json(ctx, "GET", "/v1/dev/login/config", None::<&()>).await
 }
 
-pub async fn dev_login(ctx: &ApiContext) -> Result<DevLoginResponseDto, ApiError> {
-    fetch_json(ctx, "POST", "/v1/dev/login", None::<&()>).await
+pub async fn dev_login(ctx: &ApiContext, profile: &str) -> Result<DevLoginResponseDto, ApiError> {
+    fetch_json(ctx, "POST", "/v1/dev/login", Some(&DevLoginRequest { profile })).await
 }
 
 // --- Phase 1.5: /v1/me/courses + /v1/me/schedule ---
