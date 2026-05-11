@@ -46,6 +46,11 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::dev_login::routes(handlers::dev_login::DevLoginState {
             pool: state.pool.clone(),
             config: state.local_login.clone(),
+        }))
+        .merge(handlers::dev_seed::routes(handlers::dev_seed::DevSeedState {
+            pool: state.pool.clone(),
+            config: state.local_login.clone(),
+            enabled: env_bool("LOCAL_AUDIT_SEED_ENABLED"),
         }));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
@@ -78,4 +83,15 @@ pub fn router(state: AppState) -> Router {
 
 pub fn router_for_tests() -> Router {
     Router::new().route("/healthz", get(handlers::health::healthz))
+}
+
+fn env_bool(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }

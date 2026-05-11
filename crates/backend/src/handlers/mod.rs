@@ -2,6 +2,7 @@
 pub mod assignments;
 pub mod courses;
 pub mod dev_login;
+pub mod dev_seed;
 pub mod enrollments;
 pub mod file_assets;
 pub mod health;
