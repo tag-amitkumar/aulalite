@@ -197,6 +197,16 @@ async fn audit_seed_creates_course_for_teacher_and_student() {
         .await,
         1
     );
+    let accepts_files: bool = sqlx::query_scalar(
+        "SELECT accepts_files
+         FROM assignments
+         WHERE course_id = $1 AND title = 'Audit Assignment'",
+    )
+    .bind(course_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(accepts_files);
     assert_eq!(
         scalar_i64(
             &pool,

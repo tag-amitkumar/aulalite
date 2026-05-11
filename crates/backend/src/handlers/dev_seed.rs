@@ -362,6 +362,11 @@ async fn get_or_create_assignment(
     .await
     .map_err(db_error)?
     {
+        sqlx::query("UPDATE assignments SET accepts_files = true, updated_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
         return Ok(id);
     }
 
@@ -372,7 +377,7 @@ async fn get_or_create_assignment(
              status, published_at, created_by)
          VALUES ($1, $2, 'Audit Assignment',
                  'Submit a short response during the local audit.',
-                 'numeric'::assignment_grading_mode, 10, true, false, true, false,
+                 'numeric'::assignment_grading_mode, 10, true, false, true, true,
                  'instant'::assignment_release_mode, 'published'::assignment_status, now(), $3)
          RETURNING id",
     )
