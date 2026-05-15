@@ -79,7 +79,7 @@ pub fn CourseList(props: CourseListProps) -> Element {
                                     class: Some("course-card-cover".to_string()),
                                 }
                             } else {
-                                div { class: "course-card-cover-placeholder" }
+                                div { class: "course-card-cover-empty" }
                             }
                             h3 { a { href: "/courses/{course.slug}", "{course.title}" } }
                             div { class: "card-row",

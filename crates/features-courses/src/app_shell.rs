@@ -47,8 +47,11 @@ pub fn AppShell(props: AppShellProps) -> Element {
     rsx! {
         div { class: "app-shell-layout",
             aside { class: "app-side",
-                div { class: "app-brand", "AulaLite" }
-                nav { class: "app-nav",
+                div { class: "app-brand",
+                    span { class: "app-brand-mark", "A" }
+                    span { class: "app-brand-name", "AulaLite" }
+                }
+                nav { class: "app-nav", aria_label: "Primary navigation",
                     for (label, href) in &menu {
                         a { class: "nav-link", href: "{href}", "{label}" }
                     }
@@ -56,8 +59,14 @@ pub fn AppShell(props: AppShellProps) -> Element {
             }
             main { class: "app-main",
                 header { class: "app-topbar",
+                    div { class: "app-topbar-title",
+                        span { class: "topbar-kicker", "Workspace" }
+                    }
                     div { class: "user-menu",
-                        span { class: "user-name", "{props.user.display_name}" }
+                        div { class: "user-meta",
+                            span { class: "user-name", "{props.user.display_name}" }
+                            span { class: "user-email", "{props.user.email}" }
+                        }
                         button { class: "linkish", onclick: move |_| on_signout.call(()), "Sign out" }
                     }
                 }

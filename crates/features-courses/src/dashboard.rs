@@ -22,11 +22,27 @@ pub struct DashboardProps {
 #[component]
 pub fn Dashboard(props: DashboardProps) -> Element {
     rsx! {
-        div { class: "dashboard",
-            h1 { "Welcome back, {props.display_name}" }
+        div { class: "dashboard page-stack",
+            header { class: "page-header",
+                p { class: "page-kicker", "Dashboard" }
+                h1 { "Welcome back, {props.display_name}" }
+                p { class: "page-subtitle", "Courses, sessions, and classroom activity in one view." }
+            }
+            div { class: "dashboard-stats",
+                div { class: "dashboard-stat",
+                    span { class: "dashboard-stat-label", "Courses" }
+                    strong { "{props.courses.len()}" }
+                }
+                div { class: "dashboard-stat",
+                    span { class: "dashboard-stat-label", "Upcoming" }
+                    strong { "{props.upcoming_count}" }
+                }
+            }
             div { class: "dashboard-grid",
                 Card {
-                    h2 { "Your Courses" }
+                    div { class: "card-header",
+                        h2 { "Your Courses" }
+                    }
                     if props.courses.is_empty() {
                         EmptyState {
                             title: "No courses yet".to_string(),
@@ -42,7 +58,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                                     let role = course.role.clone();
                                     let next = course.next_session_at.clone();
                                     rsx! {
-                                        li {
+                                        li { class: "course-index-row",
                                             a { href: "/courses/{slug}", "{title}" }
                                             span { class: "role-badge", "{role}" }
                                             if let Some(n) = next {
@@ -56,9 +72,11 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                     }
                 }
                 Card {
-                    h2 { "Upcoming" }
-                    p { "{props.upcoming_count} session(s) in the next 30 days." }
-                    a { href: "/me/schedule", "View full schedule →" }
+                    div { class: "card-header",
+                        h2 { "Upcoming" }
+                    }
+                    p { class: "dashboard-copy", "{props.upcoming_count} session(s) in the next 30 days." }
+                    a { class: "primary-link", href: "/me/schedule", "View full schedule" }
                 }
             }
         }
