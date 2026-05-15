@@ -16,16 +16,20 @@ pub fn Login(props: LoginProps) -> Element {
     let button_success = props.on_success.clone();
 
     rsx! {
-        div { class: "auth-screen",
+        div { class: "auth-screen auth-login-card",
             Card {
-                h1 { "Sign in to AulaLite" }
+                div { class: "auth-heading-block",
+                    p { class: "auth-eyebrow", "AulaLite" }
+                    h1 { class: "auth-title", "Sign in to AulaLite" }
+                }
                 form {
+                    class: "auth-form",
                     onsubmit: move |event| {
                         event.prevent_default();
                         submit_login(email, password, error, submitting, form_success.clone());
                     },
                     div { class: "field",
-                        label { "Email" }
+                        label { class: "field-label", "Email" }
                         Input {
                             value: email.read().clone(),
                             placeholder: "you@example.com".to_string(),
@@ -35,7 +39,7 @@ pub fn Login(props: LoginProps) -> Element {
                         }
                     }
                     div { class: "field",
-                        label { "Password" }
+                        label { class: "field-label", "Password" }
                         Input {
                             value: password.read().clone(),
                             placeholder: "Your password".to_string(),

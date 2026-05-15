@@ -34,19 +34,17 @@ pub fn Login() -> Element {
     };
 
     rsx! {
-        div {
+        div { class: "auth-composite",
             if let Some(Ok(config)) = dev_login_config.read().as_ref() {
                 if config.enabled && !config.profiles.is_empty() {
-                    div { class: "auth-screen",
-                        div { class: "card",
-                            h2 { "Local testing" }
-                            p {
-                                "Bypass Firebase sign-in for checklist verification."
-                            }
+                    section { class: "auth-local-panel ds-card",
+                        p { class: "auth-eyebrow", "Local testing" }
+                        h2 { "Choose a test profile" }
+                        div { class: "auth-account-grid",
                             for profile in &config.profiles {
                                 button {
                                     key: "{profile.name}",
-                                    class: "btn-primary",
+                                    class: "ds-button ds-button--secondary auth-account-button",
                                     onclick: {
                                         let profile_name = profile.name.clone();
                                         let dev_on_success = on_success.clone();
@@ -64,7 +62,7 @@ pub fn Login() -> Element {
                                             });
                                         }
                                     },
-                                    "Continue as {profile.display_name}"
+                                    "{profile.display_name}"
                                 }
                             }
                         }
