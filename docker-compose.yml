@@ -106,6 +106,17 @@ services:
     volumes:
       - mediamtx_recordings:/recordings:ro
 
+  frontend:
+    build:
+      context: .
+      dockerfile: crates/shell-web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "3000:3000"
+
   mediamtx:
     image: bluenviron/mediamtx:latest
     restart: unless-stopped

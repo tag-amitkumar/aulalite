@@ -14,8 +14,11 @@
             window.__AULALITE_FIREBASE_AUTH_DOMAIN__ = "elementors-206db.firebaseapp.com";
             window.__AULALITE_FIREBASE_PROJECT_ID__ = "elementors-206db";
         </script>
-        <script type="module" src="/assets/firebase-bridge.js"></script>
-        <script defer src="/vendor/hls.js"></script>
+        <script src="/assets/firebase-bridge.js"></script>
+        <script type="module">
+            import Hls from "/vendor/hls.js";
+            window.Hls = Hls;
+        </script>
         <style>
             #dx-toast-template {
                 display: none;
