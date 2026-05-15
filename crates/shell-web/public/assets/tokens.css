@@ -1,36 +1,82 @@
 :root {
-  /* Colors */
-  --color-bg: #f7f8fa;
-  --color-surface: #ffffff;
-  --color-text: #1a1c1f;
-  --color-text-muted: #6b7280;
-  --color-primary: #2f6feb;
-  --color-primary-hover: #1f5ed4;
-  --color-success: #1f9d55;
-  --color-warning: #d68a1c;
-  --color-danger: #c23a3a;
-  --color-live: #e0235a;
+  --color-paper: #f4efe6;
+  --color-paper-warm: #fbf7ef;
+  --color-surface: #fffdf8;
+  --color-surface-subtle: #f8f2e8;
+  --color-ink: #171a17;
+  --color-text: #171a17;
+  --color-text-muted: #6f716c;
+  --color-rule: rgba(32, 42, 35, 0.14);
+  --color-rule-strong: rgba(32, 42, 35, 0.24);
+  --color-accent: #2f5d50;
+  --color-accent-strong: #183f36;
+  --color-accent-soft: #dce9e2;
+  --color-navy: #1d3144;
+  --color-primary: #2f5d50;
+  --color-primary-hover: #21483e;
+  --color-info: #2d5f88;
+  --color-success: #2f6b45;
+  --color-warning: #9b6a1e;
+  --color-danger: #a33a36;
+  --color-live: #b8324a;
+  --color-focus: rgba(47, 93, 80, 0.24);
 
-  /* Spacing */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+  --space-7: 40px;
+  --space-8: 56px;
 
-  /* Radius */
   --radius-sm: 4px;
   --radius-md: 8px;
-  --radius-lg: 16px;
+  --radius-lg: 8px;
 
-  /* Type */
-  --font-display: "Fraunces", Georgia, serif;
-  --font-body: "Atkinson Hyperlegible", "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", monospace;
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-body: "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", monospace;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.08);
-  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --shadow-sm: 0 1px 2px rgba(23, 26, 23, 0.06);
+  --shadow-md: 0 14px 30px rgba(23, 26, 23, 0.08);
+  --shadow-lg: 0 28px 60px rgba(23, 26, 23, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+  background: var(--color-paper);
+}
+
+body {
+  min-height: 100%;
+  margin: 0;
+  color: var(--color-text);
+  background:
+    linear-gradient(180deg, rgba(255, 253, 248, 0.88), rgba(244, 239, 230, 0.92)),
+    var(--color-paper);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+a {
+  color: var(--color-accent-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  color: var(--color-navy);
 }
