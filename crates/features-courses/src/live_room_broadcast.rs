@@ -224,7 +224,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             if main_active { span { class: "track-active", "camera+mic" } }
                             if screen_active { span { class: "track-active", "screen" } }
                         }
-                        p { "(Camera preview + screen-share toggle UI lands incrementally — for 1b-β minimum we render the live indicator and end-class control.)" }
+                        p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
                         Button {
                             label: "End Class".to_string(),
                             variant: ButtonVariant::Secondary,
