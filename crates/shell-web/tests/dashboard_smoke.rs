@@ -34,6 +34,18 @@ fn renders_role_aware_dashboard_for_teacher() {
         "expected dashboard greeting in SSR output: {html}"
     );
     assert!(
+        html.contains("app-shell-layout"),
+        "expected app shell wrapper in SSR output: {html}"
+    );
+    assert!(
+        html.contains("page-header"),
+        "expected editorial page header in SSR output: {html}"
+    );
+    assert!(
+        html.contains("dashboard-stat"),
+        "expected dashboard stat cards in SSR output: {html}"
+    );
+    assert!(
         !html.contains("All Tenant Courses"),
         "teacher should not see admin-only nav items: {html}"
     );

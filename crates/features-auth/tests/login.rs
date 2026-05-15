@@ -18,4 +18,8 @@ fn login_renders_email_password_and_submit_controls() {
     assert!(html.contains("placeholder=\"you@example.com\""));
     assert!(html.contains("type=\"password\""));
     assert!(html.contains("Sign in"));
+    assert!(html.contains("auth-login-card"));
+    assert!(html.contains("auth-title"));
+    assert!(html.contains("auth-form"));
+    assert!(html.contains("field-label"));
 }
