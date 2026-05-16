@@ -20,6 +20,23 @@ fn design_asset(name: &str) -> String {
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
 }
 
+fn shell_asset_bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("public")
+        .join("assets")
+        .join(name);
+    fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+}
+
+fn design_asset_bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("design-system")
+        .join("assets")
+        .join(name);
+    fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+}
+
 #[test]
 fn shell_and_design_system_assets_stay_in_sync() {
     assert_eq!(shell_asset("tokens.css"), design_asset("tokens.css"));
@@ -77,4 +94,29 @@ fn components_cover_editorial_web_surface() {
             "components.css missing expected selector `{selector}`"
         );
     }
+}
+
+#[test]
+fn brand_assets_exist_and_stay_in_sync() {
+    for asset in [
+        "brand/aulalite-mark.svg",
+        "brand/aulalite-wordmark.svg",
+        "brand/academy-hero.png",
+        "brand/course-cover-academy.png",
+    ] {
+        let shell = shell_asset_bytes(asset);
+        let design = design_asset_bytes(asset);
+        assert!(shell.len() > 100, "asset too small: {asset}");
+        assert_eq!(shell, design, "asset not mirrored: {asset}");
+    }
+}
+
+#[test]
+fn index_references_brand_metadata() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("index.html");
+    let html = fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+    assert!(html.contains("AulaLite"));
+    assert!(html.contains("/assets/brand/aulalite-mark.svg"));
+    assert!(html.contains("theme-color"));
 }

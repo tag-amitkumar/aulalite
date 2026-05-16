@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 96" role="img" aria-labelledby="title desc">
+  <title id="title">AulaLite wordmark</title>
+  <desc id="desc">AulaLite wordmark with academy mark.</desc>
+  <rect width="96" height="96" rx="20" fill="#10251f"/>
+  <path d="M24 74 45 22h6l21 52h-9l-5-13H38l-5 13h-9Z" fill="#f7efe0"/>
+  <path d="M41 53h14l-7-18-7 18Z" fill="#c9a45c"/>
+  <path d="M25 76c13-7 28-7 46 0" fill="none" stroke="#c9a45c" stroke-width="5" stroke-linecap="round"/>
+  <text x="120" y="58" fill="#10251f" font-family="Georgia, 'Times New Roman', serif" font-size="43" font-weight="700">AulaLite</text>
+  <text x="123" y="76" fill="#6d6558" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="3">LIVE LEARNING ACADEMY</text>
+</svg>
