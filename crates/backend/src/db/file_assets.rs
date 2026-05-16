@@ -79,10 +79,7 @@ pub async fn mark_available(
     .await
 }
 
-pub async fn mark_failed(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<()> {
+pub async fn mark_failed(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<()> {
     sqlx::query("UPDATE file_assets SET status = 'failed' WHERE id = $1")
         .bind(id)
         .execute(&mut **tx)
@@ -90,16 +87,17 @@ pub async fn mark_failed(
     Ok(())
 }
 
-pub async fn mark_pruned(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<bool> {
-    Ok(sqlx::query("UPDATE file_assets SET status = 'pruned' WHERE id = $1 AND status <> 'pruned'")
+pub async fn mark_pruned(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
+    Ok(
+        sqlx::query(
+            "UPDATE file_assets SET status = 'pruned' WHERE id = $1 AND status <> 'pruned'",
+        )
         .bind(id)
         .execute(&mut **tx)
         .await?
         .rows_affected()
-        > 0)
+            > 0,
+    )
 }
 
 pub async fn list_for_entity(

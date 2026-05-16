@@ -21,9 +21,7 @@ pub fn AssignmentList(props: AssignmentListProps) -> Element {
     let assignments = use_resource(move || {
         let api = api.clone();
         let course_id = course_id.clone();
-        async move {
-            api::list_course_assignments(&api, &course_id, is_teacher).await
-        }
+        async move { api::list_course_assignments(&api, &course_id, is_teacher).await }
     });
 
     rsx! {

@@ -4,7 +4,7 @@
 
 use dioxus::prelude::*;
 use features_courses::live_room_shell::{
-    LiveRoomShell, LiveRoomShellProps, CallerRole, SessionStatus,
+    CallerRole, LiveRoomShell, LiveRoomShellProps, SessionStatus,
 };
 
 fn render_shell(role: CallerRole, status: SessionStatus) -> String {
@@ -65,9 +65,9 @@ fn teacher_scheduled_renders_broadcast_with_go_live() {
     assert!(html.contains("Broadcast"), "got: {html}");
 }
 
-use features_courses::live_room_chat::{LiveRoomChat, ChatMessage};
+use features_courses::live_room_chat::{ChatMessage, LiveRoomChat};
+use features_courses::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use features_courses::live_room_presence::{LiveRoomPresence, PresenceParticipant};
-use features_courses::live_room_hand_raise::{LiveRoomHandRaise, HandRaiseEntry};
 
 #[test]
 fn chat_renders_messages() {
@@ -111,29 +111,45 @@ fn chat_renders_empty_state() {
 
 #[test]
 fn presence_renders_count_for_student() {
-    let mut vdom = VirtualDom::new_with_props(LiveRoomPresence,
+    let mut vdom = VirtualDom::new_with_props(
+        LiveRoomPresence,
         features_courses::live_room_presence::LiveRoomPresenceProps {
-            count: 32, participants: None, is_teacher: false,
-        });
+            count: 32,
+            participants: None,
+            is_teacher: false,
+        },
+    );
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
     assert!(html.contains("32 watching"), "got: {html}");
-    assert!(!html.contains("Participants"), "students should not see list: {html}");
+    assert!(
+        !html.contains("Participants"),
+        "students should not see list: {html}"
+    );
 }
 
 #[test]
 fn presence_renders_list_for_teacher() {
-    let participants = vec![
-        PresenceParticipant { user_id: "u1".into(), display_name: "Alice".into(), role: "student".into() },
-    ];
-    let mut vdom = VirtualDom::new_with_props(LiveRoomPresence,
+    let participants = vec![PresenceParticipant {
+        user_id: "u1".into(),
+        display_name: "Alice".into(),
+        role: "student".into(),
+    }];
+    let mut vdom = VirtualDom::new_with_props(
+        LiveRoomPresence,
         features_courses::live_room_presence::LiveRoomPresenceProps {
-            count: 1, participants: Some(participants), is_teacher: true,
-        });
+            count: 1,
+            participants: Some(participants),
+            is_teacher: true,
+        },
+    );
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
     assert!(html.contains("Alice"), "got: {html}");
-    assert!(html.contains("Participants"), "teacher should see list heading: {html}");
+    assert!(
+        html.contains("Participants"),
+        "teacher should see list heading: {html}"
+    );
 }
 
 #[test]
@@ -179,9 +195,9 @@ fn hand_raise_renders_queue_for_teacher() {
     assert!(html.contains("Accept"), "got: {html}");
 }
 
-use features_courses::live_room_replay::LiveRoomReplay;
 use features_courses::api::ApiContext;
-use features_courses::live_room_view::{LiveRoomState, LiveRoomSidebars};
+use features_courses::live_room_replay::LiveRoomReplay;
+use features_courses::live_room_view::{LiveRoomSidebars, LiveRoomState};
 
 #[test]
 fn renders_command_failed_toast() {

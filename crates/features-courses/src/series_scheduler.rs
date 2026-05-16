@@ -1,6 +1,8 @@
 // crates/features-courses/src/series_scheduler.rs
-use design_system::{Button, ButtonVariant, Card, DateTimePicker, FormError,
-    Input, Select, SelectOption, Spinner, Toggle};
+use design_system::{
+    Button, ButtonVariant, Card, DateTimePicker, FormError, Input, Select, SelectOption, Spinner,
+    Toggle,
+};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -32,8 +34,13 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
     let on_change = props.on_change.clone();
 
     let weekday_options = [
-        ("mon", "Mon"), ("tue", "Tue"), ("wed", "Wed"),
-        ("thu", "Thu"), ("fri", "Fri"), ("sat", "Sat"), ("sun", "Sun"),
+        ("mon", "Mon"),
+        ("tue", "Tue"),
+        ("wed", "Wed"),
+        ("thu", "Thu"),
+        ("fri", "Fri"),
+        ("sat", "Sat"),
+        ("sun", "Sun"),
     ];
 
     rsx! {

@@ -46,7 +46,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/courses/:cid/codes",
             routing::post(create_code).get(list_codes),
         )
-        .route("/v1/courses/:cid/codes/:codeid", routing::delete(revoke_code))
+        .route(
+            "/v1/courses/:cid/codes/:codeid",
+            routing::delete(revoke_code),
+        )
         .route("/v1/codes/redeem", routing::post(redeem))
 }
 
@@ -57,7 +60,10 @@ pub fn router_for_tests(pool: PgPool) -> Router {
             "/v1/courses/:cid/codes",
             routing::post(create_code_t).get(list_codes_t),
         )
-        .route("/v1/courses/:cid/codes/:codeid", routing::delete(revoke_code_t))
+        .route(
+            "/v1/courses/:cid/codes/:codeid",
+            routing::delete(revoke_code_t),
+        )
         .route("/v1/codes/redeem", routing::post(redeem_t))
         .with_state(TestState { pool })
 }
@@ -140,9 +146,10 @@ async fn create_code_inner(
     course_id: Uuid,
     b: CreateCode,
 ) -> Result<Json<CodeCreatedDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -169,10 +176,17 @@ async fn create_code_inner(
         .await
         {
             Ok(id) => {
-                db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
-                    "enrollment_code.create", "enrollment_code", id, None)
-                    .await
-                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                db::audit::emit_audit_event(
+                    &mut tx,
+                    tenant_id,
+                    ctx.user_id,
+                    "enrollment_code.create",
+                    "enrollment_code",
+                    id,
+                    None,
+                )
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
                 tx.commit()
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -201,9 +215,10 @@ async fn list_codes_inner(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<Json<Vec<CodeSummaryDto>>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -214,7 +229,14 @@ async fn list_codes_inner(
         .into_iter()
         .map(|(id, code, max_uses, uses, expires_at)| CodeSummaryDto {
             id,
-            last4: code.chars().rev().take(4).collect::<String>().chars().rev().collect(),
+            last4: code
+                .chars()
+                .rev()
+                .take(4)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect(),
             max_uses,
             uses,
             expires_at,
@@ -229,9 +251,10 @@ async fn revoke_code_inner(
     course_id: Uuid,
     code_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -302,9 +325,13 @@ async fn redeem_inner(
     db::enrollments::increment_uses(&mut tx, looked_up.code_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::enrollments::ensure_tenant_membership_student(&mut tx, looked_up.tenant_id, _ctx_unused_for_pre_lookup.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::enrollments::ensure_tenant_membership_student(
+        &mut tx,
+        looked_up.tenant_id,
+        _ctx_unused_for_pre_lookup.user_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::enrollments::ensure_course_membership_student(
         &mut tx,
         looked_up.course_id,
@@ -313,10 +340,17 @@ async fn redeem_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::audit::emit_audit_event(&mut tx, looked_up.tenant_id, _ctx_unused_for_pre_lookup.user_id,
-        "enrollment_code.redeem", "enrollment_code", looked_up.code_id, None)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        looked_up.tenant_id,
+        _ctx_unused_for_pre_lookup.user_id,
+        "enrollment_code.redeem",
+        "enrollment_code",
+        looked_up.code_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let course_title: String = sqlx::query_scalar("SELECT title FROM courses WHERE id = $1")
         .bind(looked_up.course_id)
@@ -367,7 +401,10 @@ pub fn invitation_routes() -> Router<AppState> {
             "/v1/courses/:cid/invitations/:iid",
             routing::delete(revoke_invitation_h),
         )
-        .route("/v1/invitations/:token/accept", routing::post(accept_invitation_h))
+        .route(
+            "/v1/invitations/:token/accept",
+            routing::post(accept_invitation_h),
+        )
 }
 
 #[doc(hidden)]
@@ -376,7 +413,11 @@ pub fn invitation_router_for_tests(
     sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
     app_origin: String,
 ) -> Router {
-    let state = TestInviteState { pool, sender, app_origin };
+    let state = TestInviteState {
+        pool,
+        sender,
+        app_origin,
+    };
     Router::new()
         .route(
             "/v1/courses/:cid/invitations",
@@ -386,7 +427,10 @@ pub fn invitation_router_for_tests(
             "/v1/courses/:cid/invitations/:iid",
             routing::delete(revoke_invitation_t),
         )
-        .route("/v1/invitations/:token/accept", routing::post(accept_invitation_t))
+        .route(
+            "/v1/invitations/:token/accept",
+            routing::post(accept_invitation_t),
+        )
         .with_state(state)
 }
 
@@ -403,7 +447,15 @@ async fn create_invitation_h(
     Path(cid): Path<Uuid>,
     Json(b): Json<CreateInvitation>,
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
-    create_invitation_inner(&s.pool, s.email_link_sender.as_ref(), &s.app_origin, &ctx, cid, b).await
+    create_invitation_inner(
+        &s.pool,
+        s.email_link_sender.as_ref(),
+        &s.app_origin,
+        &ctx,
+        cid,
+        b,
+    )
+    .await
 }
 async fn list_invitations_h(
     State(s): State<AppState>,
@@ -467,9 +519,10 @@ async fn create_invitation_inner(
     course_id: Uuid,
     b: CreateInvitation,
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -515,15 +568,26 @@ async fn create_invitation_inner(
         }
         ApiError::Internal(e.to_string())
     })?;
-    db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
-        "course_invitation.create", "course_invitation", invitation_id, None)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "course_invitation.create",
+        "course_invitation",
+        invitation_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let continue_url = format!("{}/accept-invite/{}", app_origin.trim_end_matches('/'), token);
+    let continue_url = format!(
+        "{}/accept-invite/{}",
+        app_origin.trim_end_matches('/'),
+        token
+    );
     sender
         .send_invite(&b.email, &continue_url)
         .await
@@ -541,9 +605,10 @@ async fn list_invitations_inner(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<Json<Vec<InvitationDto>>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -569,9 +634,10 @@ async fn revoke_invitation_inner(
     course_id: Uuid,
     invitation_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -643,10 +709,17 @@ async fn accept_invitation_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    db::audit::emit_audit_event(&mut tx, inv.tenant_id, ctx.user_id,
-        "course_invitation.accept", "course_invitation", inv.invitation_id, None)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        inv.tenant_id,
+        ctx.user_id,
+        "course_invitation.accept",
+        "course_invitation",
+        inv.invitation_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let title: String = sqlx::query_scalar("SELECT title FROM courses WHERE id = $1")
         .bind(inv.course_id)

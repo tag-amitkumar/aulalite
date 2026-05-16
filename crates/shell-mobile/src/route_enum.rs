@@ -5,7 +5,7 @@ use dioxus_router::Routable;
 // Reuse shell-web's route components for the routes mobile shares.
 #[allow(unused_imports)]
 use shell_web::routes::{
-    AssignmentDetail, AssignmentList, CourseDetail, Dashboard, Login, LiveSession, MySchedule,
+    AssignmentDetail, AssignmentList, CourseDetail, Dashboard, LiveSession, Login, MySchedule,
 };
 
 #[rustfmt::skip]

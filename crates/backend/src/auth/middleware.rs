@@ -24,17 +24,14 @@ pub async fn require_auth(
     mut req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let token = resolve_token(&req)
-        .ok_or_else(|| ApiError::Unauthorized("missing bearer token".into()))?;
+    let token =
+        resolve_token(&req).ok_or_else(|| ApiError::Unauthorized("missing bearer token".into()))?;
 
     let claims = match state.verifier.verify(&token).await {
         Ok(claims) => claims,
-        Err(verify_err) => state
-            .local_login
-            .claims_for_token(&token)
-            .ok_or_else(|| {
-                ApiError::Unauthorized(format!("token verification failed: {verify_err}"))
-            })?,
+        Err(verify_err) => state.local_login.claims_for_token(&token).ok_or_else(|| {
+            ApiError::Unauthorized(format!("token verification failed: {verify_err}"))
+        })?,
     };
 
     let user = ensure_user(&state.pool, &claims)

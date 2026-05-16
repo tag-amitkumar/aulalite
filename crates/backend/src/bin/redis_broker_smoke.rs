@@ -14,8 +14,7 @@ use backend::services::live_room_redis::RedisLiveRoomBroker;
 
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
-    let url = std::env::var("REDIS_URL")
-        .unwrap_or_else(|_| "redis://localhost:56379".to_string());
+    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:56379".to_string());
     eprintln!("connecting to {url}…");
 
     let broker = RedisLiveRoomBroker::connect(&url).await?;

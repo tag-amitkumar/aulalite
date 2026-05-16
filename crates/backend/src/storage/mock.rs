@@ -9,12 +9,30 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum S3Call {
-    PresignPut { key: String, content_type: String, content_length: i64, ttl_secs: u64 },
-    PresignGet { key: String, ttl_secs: u64 },
-    Head { key: String },
-    Delete { key: String },
-    PutObject { key: String, size: usize, content_type: String },
-    EnsureBucket { name: String },
+    PresignPut {
+        key: String,
+        content_type: String,
+        content_length: i64,
+        ttl_secs: u64,
+    },
+    PresignGet {
+        key: String,
+        ttl_secs: u64,
+    },
+    Head {
+        key: String,
+    },
+    Delete {
+        key: String,
+    },
+    PutObject {
+        key: String,
+        size: usize,
+        content_type: String,
+    },
+    EnsureBucket {
+        name: String,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -32,7 +50,12 @@ impl MockS3Client {
 
     /// Test helper: declare that an object exists with the given size + type.
     /// Used to make `head_object` return success.
-    pub fn simulate_object(&self, key: impl Into<String>, size: i64, content_type: impl Into<String>) {
+    pub fn simulate_object(
+        &self,
+        key: impl Into<String>,
+        size: i64,
+        content_type: impl Into<String>,
+    ) {
         self.objects
             .lock()
             .unwrap()
@@ -108,10 +131,10 @@ impl S3Client for MockS3Client {
             content_type: content_type.to_string(),
         });
         // Mock the object existing for subsequent head_object calls.
-        self.objects
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), (body.len() as i64, content_type.to_string()));
+        self.objects.lock().unwrap().insert(
+            key.to_string(),
+            (body.len() as i64, content_type.to_string()),
+        );
         Ok(())
     }
 
@@ -131,8 +154,14 @@ mod tests {
     async fn mock_records_all_call_types() {
         let s3 = MockS3Client::new();
         s3.simulate_object("k", 100, "image/png");
-        let _ = s3.presigned_put_url("k", "image/png", 100, Duration::from_secs(900)).await.unwrap();
-        let _ = s3.presigned_get_url("k", Duration::from_secs(900)).await.unwrap();
+        let _ = s3
+            .presigned_put_url("k", "image/png", 100, Duration::from_secs(900))
+            .await
+            .unwrap();
+        let _ = s3
+            .presigned_get_url("k", Duration::from_secs(900))
+            .await
+            .unwrap();
         let head = s3.head_object("k").await.unwrap();
         s3.delete_object("k").await.unwrap();
         s3.ensure_bucket("aulalite").await.unwrap();

@@ -17,12 +17,11 @@ pub async fn next_sort_order(
     tx: &mut Transaction<'_, Postgres>,
     course_id: Uuid,
 ) -> sqlx::Result<i32> {
-    let max: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(sort_order) FROM modules WHERE course_id = $1",
-    )
-    .bind(course_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let max: Option<i32> =
+        sqlx::query_scalar("SELECT MAX(sort_order) FROM modules WHERE course_id = $1")
+            .bind(course_id)
+            .fetch_one(&mut **tx)
+            .await?;
     Ok(max.unwrap_or(0) + 10)
 }
 
@@ -82,10 +81,7 @@ pub async fn update_title(
     .await
 }
 
-pub async fn delete_module(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<bool> {
+pub async fn delete_module(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
     Ok(sqlx::query("DELETE FROM modules WHERE id = $1")
         .bind(id)
         .execute(&mut **tx)

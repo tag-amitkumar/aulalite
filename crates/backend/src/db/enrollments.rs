@@ -46,28 +46,45 @@ pub struct LookedUpCode {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-pub async fn lookup_code_bypass_rls(pool: &PgPool, code: &str) -> sqlx::Result<Option<LookedUpCode>> {
-    let row: Option<(Uuid, Uuid, Uuid, Option<i32>, i32, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as(
-            "SELECT * FROM lookup_enrollment_code($1)",
-        )
+pub async fn lookup_code_bypass_rls(
+    pool: &PgPool,
+    code: &str,
+) -> sqlx::Result<Option<LookedUpCode>> {
+    let row: Option<(
+        Uuid,
+        Uuid,
+        Uuid,
+        Option<i32>,
+        i32,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as("SELECT * FROM lookup_enrollment_code($1)")
         .bind(code)
         .fetch_optional(pool)
         .await?;
-    Ok(row.map(|(code_id, tenant_id, course_id, max_uses, uses, expires_at)| LookedUpCode {
-        code_id,
-        tenant_id,
-        course_id,
-        max_uses,
-        uses,
-        expires_at,
-    }))
+    Ok(row.map(
+        |(code_id, tenant_id, course_id, max_uses, uses, expires_at)| LookedUpCode {
+            code_id,
+            tenant_id,
+            course_id,
+            max_uses,
+            uses,
+            expires_at,
+        },
+    ))
 }
 
 pub async fn list_codes_for_course(
     pool: &PgPool,
     course_id: Uuid,
-) -> sqlx::Result<Vec<(Uuid, String, Option<i32>, i32, Option<chrono::DateTime<chrono::Utc>>)>> {
+) -> sqlx::Result<
+    Vec<(
+        Uuid,
+        String,
+        Option<i32>,
+        i32,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )>,
+> {
     sqlx::query_as(
         "SELECT id, code, max_uses, uses, expires_at
            FROM enrollment_codes
@@ -79,16 +96,15 @@ pub async fn list_codes_for_course(
     .await
 }
 
-pub async fn revoke_code(
-    tx: &mut Transaction<'_, Postgres>,
-    code_id: Uuid,
-) -> sqlx::Result<bool> {
-    Ok(sqlx::query("UPDATE enrollment_codes SET expires_at = now() WHERE id = $1")
-        .bind(code_id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected()
-        > 0)
+pub async fn revoke_code(tx: &mut Transaction<'_, Postgres>, code_id: Uuid) -> sqlx::Result<bool> {
+    Ok(
+        sqlx::query("UPDATE enrollment_codes SET expires_at = now() WHERE id = $1")
+            .bind(code_id)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected()
+            > 0,
+    )
 }
 
 pub async fn lock_code_for_redeem(
@@ -104,10 +120,7 @@ pub async fn lock_code_for_redeem(
     .await
 }
 
-pub async fn increment_uses(
-    tx: &mut Transaction<'_, Postgres>,
-    code_id: Uuid,
-) -> sqlx::Result<()> {
+pub async fn increment_uses(tx: &mut Transaction<'_, Postgres>, code_id: Uuid) -> sqlx::Result<()> {
     sqlx::query("UPDATE enrollment_codes SET uses = uses + 1 WHERE id = $1")
         .bind(code_id)
         .execute(&mut **tx)
@@ -252,25 +265,34 @@ pub async fn lookup_invitation_bypass_rls(
     pool: &PgPool,
     token: &str,
 ) -> sqlx::Result<Option<LookedUpInvitation>> {
-    let row: Option<(Uuid, Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>)> =
-        sqlx::query_as(
-            "SELECT invitation_id, tenant_id, course_id, email::text, role, status, expires_at
+    let row: Option<(
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT invitation_id, tenant_id, course_id, email::text, role, status, expires_at
                FROM lookup_invitation_by_token($1)",
-        )
-        .bind(token)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row.map(|(invitation_id, tenant_id, course_id, email, role, status, expires_at)| {
-        LookedUpInvitation {
-            invitation_id,
-            tenant_id,
-            course_id,
-            email,
-            role,
-            status,
-            expires_at,
-        }
-    }))
+    )
+    .bind(token)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(invitation_id, tenant_id, course_id, email, role, status, expires_at)| {
+            LookedUpInvitation {
+                invitation_id,
+                tenant_id,
+                course_id,
+                email,
+                role,
+                status,
+                expires_at,
+            }
+        },
+    ))
 }
 
 pub async fn mark_invitation_accepted(

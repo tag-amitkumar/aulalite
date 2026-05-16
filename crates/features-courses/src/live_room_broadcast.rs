@@ -3,12 +3,12 @@
 //! Task 25: Adds chat / presence / hand-raise sidebars (is_teacher = true).
 //! Task 4a: Persistent WebSocket connection + state hydration.
 
-use design_system::{Button, ButtonVariant};
-use dioxus::prelude::*;
-use crate::live_room_shell::SessionStatus;
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
+use crate::live_room_shell::SessionStatus;
+use design_system::{Button, ButtonVariant};
+use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
 // Broadcast publish state (unchanged)
@@ -18,7 +18,10 @@ use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
 enum PublishState {
     Idle,
     GoingLive,
-    Live { main_active: bool, screen_active: bool },
+    Live {
+        main_active: bool,
+        screen_active: bool,
+    },
     Error(String),
 }
 
@@ -54,7 +57,10 @@ pub struct LiveRoomBroadcastProps {
 pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     let mut state = use_signal(|| {
         if props.status == SessionStatus::Live {
-            PublishState::Live { main_active: true, screen_active: false }
+            PublishState::Live {
+                main_active: true,
+                screen_active: false,
+            }
         } else {
             PublishState::Idle
         }
@@ -79,8 +85,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         move |body: String| {
             #[cfg(target_arch = "wasm32")]
             {
-                let payload =
-                    serde_json::json!({"type": "chat", "body": body}).to_string();
+                let payload = serde_json::json!({"type": "chat", "body": body}).to_string();
                 if let Some(s) = socket.borrow().as_ref() {
                     let _ = s.send_text(&payload);
                 }
@@ -97,8 +102,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             #[cfg(target_arch = "wasm32")]
             {
                 let payload =
-                    serde_json::json!({"type": "delete_message", "message_id": id})
-                        .to_string();
+                    serde_json::json!({"type": "delete_message", "message_id": id}).to_string();
                 if let Some(s) = socket.borrow().as_ref() {
                     let _ = s.send_text(&payload);
                 }
@@ -154,8 +158,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         move |uid: String| {
             #[cfg(target_arch = "wasm32")]
             {
-                let payload =
-                    serde_json::json!({"type": "kick", "user_id": uid}).to_string();
+                let payload = serde_json::json!({"type": "kick", "user_id": uid}).to_string();
                 if let Some(s) = socket.borrow().as_ref() {
                     let _ = s.send_text(&payload);
                 }
@@ -180,7 +183,8 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     let result = go_live_flow(&session_id, session).await;
                     match result {
                         Ok(_) => state_for_async.set(PublishState::Live {
-                            main_active: true, screen_active: false,
+                            main_active: true,
+                            screen_active: false,
                         }),
                         Err(e) => state_for_async.set(PublishState::Error(e)),
                     }
@@ -189,7 +193,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let _ = (session_id.clone(), session);
-                state.set(PublishState::Error("publishing only available on web".into()));
+                state.set(PublishState::Error(
+                    "publishing only available on web".into(),
+                ));
             }
         }
     };
@@ -303,8 +309,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 fn use_persistent_socket_broadcast(
     session_id: String,
     sidebar_state: Signal<BroadcastSidebarState>,
-) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>>
-{
+) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -324,13 +329,12 @@ fn use_persistent_socket_broadcast(
             let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
             let mut state_cb = sidebar_state;
             let socket_cb = socket_for_effect.clone();
-            if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
-                &url,
-                move |evt| {
+            if let Ok(s) =
+                crate::live_room_socket::conn::LiveRoomSocket::connect(&url, move |evt| {
                     let mut current = state_cb.write();
                     apply_event_to_broadcast_state(&mut current, evt, &socket_cb);
-                },
-            ) {
+                })
+            {
                 *socket_for_effect.borrow_mut() = Some(s);
             }
         }
@@ -450,7 +454,7 @@ async fn go_live_flow(
     // the session aggregate. Otherwise fall back to the bare context.
     let cx: ApiContext = match session.as_ref() {
         Some(s) => s.read().api().clone(),
-        None => use_context::<ApiContext>(),
+        None => crate::api::use_api(),
     };
 
     #[derive(serde::Deserialize)]
@@ -459,26 +463,35 @@ async fn go_live_flow(
         publish_password: String,
     }
     let resp: GoLiveResp = fetch_json(
-        &cx, "POST", &format!("/v1/sessions/{session_id}/go-live"),
+        &cx,
+        "POST",
+        &format!("/v1/sessions/{session_id}/go-live"),
         Some(&serde_json::json!({})),
-    ).await.map_err(|e: ApiError| e.to_string())?;
+    )
+    .await
+    .map_err(|e: ApiError| e.to_string())?;
 
     let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
     let nav = win.navigator();
-    let media = nav.media_devices().map_err(|e| format!("media_devices: {e:?}"))?;
+    let media = nav
+        .media_devices()
+        .map_err(|e| format!("media_devices: {e:?}"))?;
     let mut constraints = web_sys::MediaStreamConstraints::new();
     constraints.video(&wasm_bindgen::JsValue::TRUE);
     constraints.audio(&wasm_bindgen::JsValue::TRUE);
-    let stream_promise = media.get_user_media_with_constraints(&constraints)
+    let stream_promise = media
+        .get_user_media_with_constraints(&constraints)
         .map_err(|e| format!("getUserMedia: {e:?}"))?;
-    let stream_value = JsFuture::from(stream_promise).await
+    let stream_value = JsFuture::from(stream_promise)
+        .await
         .map_err(|e| format!("getUserMedia await: {e:?}"))?;
-    let stream: web_sys::MediaStream = stream_value.dyn_into()
+    let stream: web_sys::MediaStream = stream_value
+        .dyn_into()
         .map_err(|_| "stream cast".to_string())?;
 
-    let publisher = crate::live_room_whip::publish(
-        &resp.main_publish_url, &resp.publish_password, &stream,
-    ).await?;
+    let publisher =
+        crate::live_room_whip::publish(&resp.main_publish_url, &resp.publish_password, &stream)
+            .await?;
 
     // Hand the publisher to the session aggregate so route exit (via
     // `use_drop`) and `end_class()` can close it. If the session is absent
@@ -506,10 +519,14 @@ async fn end_class_flow(
         return s.write().end_class().await;
     }
 
-    let cx = use_context::<ApiContext>();
+    let cx = crate::api::use_api();
     let _: serde_json::Value = fetch_json(
-        &cx, "POST", &format!("/v1/sessions/{session_id}/end-class"),
+        &cx,
+        "POST",
+        &format!("/v1/sessions/{session_id}/end-class"),
         Some(&serde_json::json!({})),
-    ).await.map_err(|e: ApiError| e.to_string())?;
+    )
+    .await
+    .map_err(|e: ApiError| e.to_string())?;
     Ok(())
 }

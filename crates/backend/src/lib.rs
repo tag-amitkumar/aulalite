@@ -44,19 +44,29 @@ pub fn router(state: AppState) -> Router {
 
     let public = Router::new()
         .route("/healthz", get(handlers::health::healthz))
-        .merge(handlers::dev_login::routes(handlers::dev_login::DevLoginState {
-            pool: state.pool.clone(),
-            config: state.local_login.clone(),
-        }))
-        .merge(handlers::dev_seed::routes(handlers::dev_seed::DevSeedState {
-            pool: state.pool.clone(),
-            config: state.local_login.clone(),
-            enabled: env_bool("LOCAL_AUDIT_SEED_ENABLED"),
-        }));
+        .merge(handlers::dev_login::routes(
+            handlers::dev_login::DevLoginState {
+                pool: state.pool.clone(),
+                config: state.local_login.clone(),
+            },
+        ))
+        .merge(handlers::dev_seed::routes(
+            handlers::dev_seed::DevSeedState {
+                pool: state.pool.clone(),
+                config: state.local_login.clone(),
+                enabled: env_bool("LOCAL_AUDIT_SEED_ENABLED"),
+            },
+        ));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
-        .route("/v1/me/courses", axum::routing::get(handlers::me::my_courses))
-        .route("/v1/me/schedule", axum::routing::get(handlers::me::my_schedule))
+        .route(
+            "/v1/me/courses",
+            axum::routing::get(handlers::me::my_courses),
+        )
+        .route(
+            "/v1/me/schedule",
+            axum::routing::get(handlers::me::my_schedule),
+        )
         .merge(handlers::courses::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())
@@ -76,10 +86,16 @@ pub fn router(state: AppState) -> Router {
             "/v1/mediamtx/auth/publish",
             axum::routing::post(handlers::live_sessions::mediamtx_auth_publish_pub),
         )
-        .route("/v1/mediamtx/jwks", axum::routing::get(handlers::live_sessions::mediamtx_jwks))
+        .route(
+            "/v1/mediamtx/jwks",
+            axum::routing::get(handlers::live_sessions::mediamtx_jwks),
+        )
         .with_state(state.clone());
 
-    Router::new().merge(public).merge(authed).merge(mediamtx_callbacks)
+    Router::new()
+        .merge(public)
+        .merge(authed)
+        .merge(mediamtx_callbacks)
 }
 
 pub fn router_for_tests() -> Router {

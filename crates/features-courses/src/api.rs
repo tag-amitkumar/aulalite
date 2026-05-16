@@ -31,9 +31,7 @@ impl std::fmt::Display for ApiError {
 /// Callback the shell registers at boot. On 401, fetch_json calls this to
 /// get a fresh token. If this returns Err the wrapper signs the user out.
 pub type RefreshFn = std::sync::Arc<
-    dyn Fn() -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<String, String>>>,
-    >,
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>>>>,
 >;
 
 thread_local! {
@@ -120,9 +118,11 @@ mod web_impl {
                     Some(f) => f,
                     None => return Err(ApiError::Status(401, "unauthorized".into())),
                 };
-                let new_token = refresher().await
-                    .map_err(|e| ApiError::Status(401, e))?;
-                let retried_cx = ApiContext { base_url: cx.base_url.clone(), id_token: new_token };
+                let new_token = refresher().await.map_err(|e| ApiError::Status(401, e))?;
+                let retried_cx = ApiContext {
+                    base_url: cx.base_url.clone(),
+                    id_token: new_token,
+                };
                 do_fetch::<T>(&retried_cx, method, path, body_str).await
             }
             other => other,
@@ -139,14 +139,16 @@ mod native_impl {
         _path: &str,
         _body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<T, ApiError> {
-        Err(ApiError::Network("api::fetch_json only available on wasm32".into()))
+        Err(ApiError::Network(
+            "api::fetch_json only available on wasm32".into(),
+        ))
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub use web_impl::fetch_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_impl::fetch_json;
+#[cfg(target_arch = "wasm32")]
+pub use web_impl::fetch_json;
 
 // --- Phase 1c: assignments + submissions ---
 
@@ -194,22 +196,23 @@ pub struct SubmissionDto {
 }
 
 pub async fn list_course_assignments(
-    ctx: &ApiContext, course_id: &str, include_drafts: bool,
+    ctx: &ApiContext,
+    course_id: &str,
+    include_drafts: bool,
 ) -> Result<Vec<AssignmentDto>, ApiError> {
     let path = format!("/v1/courses/{course_id}/assignments?include_drafts={include_drafts}");
     fetch_json(ctx, "GET", &path, None::<&()>).await
 }
 
 pub async fn list_lesson_assignments(
-    ctx: &ApiContext, lesson_id: &str,
+    ctx: &ApiContext,
+    lesson_id: &str,
 ) -> Result<Vec<AssignmentDto>, ApiError> {
     let path = format!("/v1/lessons/{lesson_id}/assignments");
     fetch_json(ctx, "GET", &path, None::<&()>).await
 }
 
-pub async fn get_assignment(
-    ctx: &ApiContext, id: &str,
-) -> Result<AssignmentDto, ApiError> {
+pub async fn get_assignment(ctx: &ApiContext, id: &str) -> Result<AssignmentDto, ApiError> {
     fetch_json(ctx, "GET", &format!("/v1/assignments/{id}"), None::<&()>).await
 }
 
@@ -229,24 +232,35 @@ pub struct CreateAssignmentBody<'a> {
 }
 
 pub async fn create_assignment(
-    ctx: &ApiContext, course_id: &str, body: &CreateAssignmentBody<'_>,
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &CreateAssignmentBody<'_>,
 ) -> Result<AssignmentDto, ApiError> {
     let path = format!("/v1/courses/{course_id}/assignments");
     fetch_json(ctx, "POST", &path, Some(body)).await
 }
 
-pub async fn publish_assignment(
-    ctx: &ApiContext, id: &str,
-) -> Result<AssignmentDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/assignments/{id}/publish"), None::<&()>).await
+pub async fn publish_assignment(ctx: &ApiContext, id: &str) -> Result<AssignmentDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/assignments/{id}/publish"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn create_or_get_submission(
-    ctx: &ApiContext, assignment_id: &str,
+    ctx: &ApiContext,
+    assignment_id: &str,
 ) -> Result<SubmissionDto, ApiError> {
-    fetch_json(ctx, "POST",
-               &format!("/v1/assignments/{assignment_id}/submissions"),
-               None::<&()>).await
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/assignments/{assignment_id}/submissions"),
+        None::<&()>,
+    )
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -256,22 +270,34 @@ pub struct PatchSubmissionBody<'a> {
 }
 
 pub async fn patch_submission(
-    ctx: &ApiContext, id: &str, body: &PatchSubmissionBody<'_>,
+    ctx: &ApiContext,
+    id: &str,
+    body: &PatchSubmissionBody<'_>,
 ) -> Result<SubmissionDto, ApiError> {
     fetch_json(ctx, "PATCH", &format!("/v1/submissions/{id}"), Some(body)).await
 }
 
-pub async fn submit_submission(
-    ctx: &ApiContext, id: &str,
-) -> Result<SubmissionDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/submit"), None::<&()>).await
+pub async fn submit_submission(ctx: &ApiContext, id: &str) -> Result<SubmissionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/submissions/{id}/submit"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn list_assignment_submissions(
-    ctx: &ApiContext, assignment_id: &str,
+    ctx: &ApiContext,
+    assignment_id: &str,
 ) -> Result<Vec<SubmissionDto>, ApiError> {
-    fetch_json(ctx, "GET", &format!("/v1/assignments/{assignment_id}/submissions"),
-               None::<&()>).await
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/assignments/{assignment_id}/submissions"),
+        None::<&()>,
+    )
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -284,21 +310,37 @@ pub struct GradeBody<'a> {
 }
 
 pub async fn grade_submission(
-    ctx: &ApiContext, id: &str, body: &GradeBody<'_>,
+    ctx: &ApiContext,
+    id: &str,
+    body: &GradeBody<'_>,
 ) -> Result<SubmissionDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/grade"), Some(body)).await
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/submissions/{id}/grade"),
+        Some(body),
+    )
+    .await
 }
 
-pub async fn release_submission(
-    ctx: &ApiContext, id: &str,
-) -> Result<SubmissionDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/release"), None::<&()>).await
+pub async fn release_submission(ctx: &ApiContext, id: &str) -> Result<SubmissionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/submissions/{id}/release"),
+        None::<&()>,
+    )
+    .await
 }
 
-pub async fn return_submission(
-    ctx: &ApiContext, id: &str,
-) -> Result<SubmissionDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/submissions/{id}/return"), None::<&()>).await
+pub async fn return_submission(ctx: &ApiContext, id: &str) -> Result<SubmissionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/submissions/{id}/return"),
+        None::<&()>,
+    )
+    .await
 }
 
 // --- Phase 1.5: /v1/me ---
@@ -348,7 +390,13 @@ pub async fn get_dev_login_config(ctx: &ApiContext) -> Result<DevLoginConfigDto,
 }
 
 pub async fn dev_login(ctx: &ApiContext, profile: &str) -> Result<DevLoginResponseDto, ApiError> {
-    fetch_json(ctx, "POST", "/v1/dev/login", Some(&DevLoginRequest { profile })).await
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/dev/login",
+        Some(&DevLoginRequest { profile }),
+    )
+    .await
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
@@ -558,7 +606,13 @@ pub async fn patch_course(
     course_id: &str,
     body: &PatchCourseBody<'_>,
 ) -> Result<CourseDto, ApiError> {
-    fetch_json(ctx, "PATCH", &format!("/v1/courses/{course_id}"), Some(body)).await
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}"),
+        Some(body),
+    )
+    .await
 }
 
 pub async fn get_course_outline(
@@ -578,14 +632,26 @@ pub async fn list_course_members(
     ctx: &ApiContext,
     course_id: &str,
 ) -> Result<Vec<CourseMemberDto>, ApiError> {
-    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/members"), None::<&()>).await
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/members"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn list_course_sessions(
     ctx: &ApiContext,
     course_id: &str,
 ) -> Result<Vec<CourseSessionDto>, ApiError> {
-    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/sessions"), None::<&()>).await
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/sessions"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn create_module(
@@ -593,7 +659,13 @@ pub async fn create_module(
     course_id: &str,
     body: &CreateModuleBody<'_>,
 ) -> Result<ModuleDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/courses/{course_id}/modules"), Some(body)).await
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/modules"),
+        Some(body),
+    )
+    .await
 }
 
 pub async fn reorder_modules(
@@ -645,7 +717,13 @@ pub async fn patch_assignment(
     assignment_id: &str,
     body: &PatchAssignmentBody,
 ) -> Result<AssignmentDto, ApiError> {
-    fetch_json(ctx, "PATCH", &format!("/v1/assignments/{assignment_id}"), Some(body)).await
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/assignments/{assignment_id}"),
+        Some(body),
+    )
+    .await
 }
 
 // --- Phase 1.5: invitations + redeem ---
@@ -678,7 +756,13 @@ pub async fn list_course_invitations(
     ctx: &ApiContext,
     course_id: &str,
 ) -> Result<Vec<CourseInvitationDto>, ApiError> {
-    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/invitations"), None::<&()>).await
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/invitations"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn create_course_invitation(
@@ -686,7 +770,13 @@ pub async fn create_course_invitation(
     course_id: &str,
     body: &CreateInvitationBody<'_>,
 ) -> Result<serde_json::Value, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/courses/{course_id}/invitations"), Some(body)).await
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/invitations"),
+        Some(body),
+    )
+    .await
 }
 
 pub async fn revoke_course_invitation(
@@ -707,7 +797,13 @@ pub async fn list_enrollment_codes(
     ctx: &ApiContext,
     course_id: &str,
 ) -> Result<Vec<CodeSummaryDto>, ApiError> {
-    fetch_json(ctx, "GET", &format!("/v1/courses/{course_id}/codes"), None::<&()>).await
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/codes"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn create_enrollment_code(
@@ -715,7 +811,13 @@ pub async fn create_enrollment_code(
     course_id: &str,
     body: &CreateCodeBody,
 ) -> Result<serde_json::Value, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/courses/{course_id}/codes"), Some(body)).await
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/codes"),
+        Some(body),
+    )
+    .await
 }
 
 pub async fn revoke_enrollment_code(
@@ -732,20 +834,21 @@ pub async fn revoke_enrollment_code(
     .await
 }
 
-pub async fn accept_invitation(
-    ctx: &ApiContext,
-    token: &str,
-) -> Result<RedeemedDto, ApiError> {
-    fetch_json(ctx, "POST", &format!("/v1/invitations/{token}/accept"),
-               Some(&serde_json::json!({}))).await
+pub async fn accept_invitation(ctx: &ApiContext, token: &str) -> Result<RedeemedDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/invitations/{token}/accept"),
+        Some(&serde_json::json!({})),
+    )
+    .await
 }
 
-pub async fn redeem_enrollment_code(
-    ctx: &ApiContext,
-    code: &str,
-) -> Result<RedeemedDto, ApiError> {
+pub async fn redeem_enrollment_code(ctx: &ApiContext, code: &str) -> Result<RedeemedDto, ApiError> {
     #[derive(serde::Serialize)]
-    struct Body<'a> { code: &'a str }
+    struct Body<'a> {
+        code: &'a str,
+    }
     fetch_json(ctx, "POST", "/v1/enrollments/redeem", Some(&Body { code })).await
 }
 
@@ -761,7 +864,10 @@ mod tests {
             status: None,
             cover_asset_id: None,
         };
-        assert_eq!(serde_json::to_value(&omitted).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            serde_json::to_value(&omitted).unwrap(),
+            serde_json::json!({})
+        );
 
         let cleared = PatchCourseBody {
             title: None,

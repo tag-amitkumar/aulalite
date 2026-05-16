@@ -37,10 +37,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 #[doc(hidden)]
-pub fn router_for_tests(
-    pool: PgPool,
-    storage: Arc<dyn S3Client>,
-) -> Router {
+pub fn router_for_tests(pool: PgPool, storage: Arc<dyn S3Client>) -> Router {
     Router::new()
         .route("/v1/file-assets/:id/url", routing::get(get_url_t))
         .route("/v1/file-assets/:id", routing::delete(delete_asset_t))
@@ -65,14 +62,14 @@ async fn caller_can_read_linked_entity(
 ) -> Result<bool, ApiError> {
     let course_id = match (asset.linked_entity_type.as_deref(), asset.linked_entity_id) {
         (Some("course"), Some(id)) => id,
-        (Some("lesson"), Some(id)) => sqlx::query_scalar::<_, Uuid>(
-            "SELECT course_id FROM lessons WHERE id = $1"
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::FileAssetNotFound)?,
+        (Some("lesson"), Some(id)) => {
+            sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .ok_or(ApiError::FileAssetNotFound)?
+        }
         _ => return Ok(false),
     };
     db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
@@ -87,14 +84,14 @@ async fn caller_can_admin_linked_entity(
 ) -> Result<bool, ApiError> {
     let course_id = match (asset.linked_entity_type.as_deref(), asset.linked_entity_id) {
         (Some("course"), Some(id)) => id,
-        (Some("lesson"), Some(id)) => sqlx::query_scalar::<_, Uuid>(
-            "SELECT course_id FROM lessons WHERE id = $1"
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::FileAssetNotFound)?,
+        (Some("lesson"), Some(id)) => {
+            sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .ok_or(ApiError::FileAssetNotFound)?
+        }
         _ => return Ok(false),
     };
     db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
@@ -203,11 +200,20 @@ async fn delete_inner(
     db::file_assets::mark_pruned(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
-        "file_asset.delete", "file_asset", id, None)
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "file_asset.delete",
+        "file_asset",
+        id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
 
     if let Err(e) = storage.delete_object(&asset.object_key).await {
         tracing::warn!(?e, key = %asset.object_key, "object delete failed; row marked pruned anyway");
@@ -221,17 +227,16 @@ async fn list_lesson_files_inner(
     ctx: &RequestContext,
     lid: Uuid,
 ) -> Result<Json<Vec<LessonFileDto>>, ApiError> {
-    let course_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT course_id FROM lessons WHERE id = $1"
-    )
-    .bind(lid)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let course_id = course_id.ok_or(ApiError::NotFound)?;
-    let allowed = db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+    let course_id: Option<Uuid> = sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")
+        .bind(lid)
+        .fetch_optional(pool)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let course_id = course_id.ok_or(ApiError::NotFound)?;
+    let allowed =
+        db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -243,7 +248,12 @@ async fn list_lesson_files_inner(
         rows.into_iter()
             .map(|r| LessonFileDto {
                 asset_id: r.id,
-                filename: r.object_key.rsplit('/').next().unwrap_or("file").to_string(),
+                filename: r
+                    .object_key
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("file")
+                    .to_string(),
                 content_type: r.content_type,
                 size_bytes: r.size_bytes,
             })

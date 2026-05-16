@@ -51,9 +51,12 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
         let session_id = session_id_for_resource.clone();
         async move {
             fetch_json::<JoinResp>(
-                &api, "POST", &format!("/v1/sessions/{session_id}/join"),
+                &api,
+                "POST",
+                &format!("/v1/sessions/{session_id}/join"),
                 None::<&()>,
-            ).await
+            )
+            .await
         }
     });
 

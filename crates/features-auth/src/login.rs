@@ -48,7 +48,10 @@ pub fn Login(props: LoginProps) -> Element {
     #[cfg(target_arch = "wasm32")]
     let api_ctx = api::use_api();
     #[cfg(not(target_arch = "wasm32"))]
-    let api_ctx = ApiContext { base_url: String::new(), id_token: String::new() };
+    let api_ctx = ApiContext {
+        base_url: String::new(),
+        id_token: String::new(),
+    };
 
     rsx! {
         div { class: "auth-screen auth-login-card",

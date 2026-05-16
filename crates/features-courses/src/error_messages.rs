@@ -34,18 +34,27 @@ mod tests {
 
     #[test]
     fn maps_known_variants() {
-        assert!(humanize_error("course not found or not accessible")
-            .contains("doesn't exist"));
-        assert!(humanize_error("enrollment code is invalid, expired, or fully used")
-            .contains("invalid"));
-        assert!(humanize_error("invitation is invalid, expired, or already accepted")
-            .contains("Ask the teacher"));
-        assert!(humanize_error("lesson type not yet supported: video")
-            .contains("isn't available yet"));
-        assert!(humanize_error("recurrence shape invalid: byweekday required")
-            .contains("Pick a valid recurrence"));
+        assert!(humanize_error("course not found or not accessible").contains("doesn't exist"));
+        assert!(
+            humanize_error("enrollment code is invalid, expired, or fully used")
+                .contains("invalid")
+        );
+        assert!(
+            humanize_error("invitation is invalid, expired, or already accepted")
+                .contains("Ask the teacher")
+        );
+        assert!(
+            humanize_error("lesson type not yet supported: video").contains("isn't available yet")
+        );
+        assert!(
+            humanize_error("recurrence shape invalid: byweekday required")
+                .contains("Pick a valid recurrence")
+        );
         assert!(humanize_error("file asset not found").contains("no longer available"));
-        assert!(humanize_error("upload validation failed: size 6000000 exceeds 5242880").contains("Check the type"));
+        assert!(
+            humanize_error("upload validation failed: size 6000000 exceeds 5242880")
+                .contains("Check the type")
+        );
         assert!(humanize_error("upload object missing or size mismatch").contains("didn't finish"));
         assert!(humanize_error("forbidden").contains("permission"));
     }

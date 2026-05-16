@@ -47,10 +47,7 @@ impl From<db::modules::ModuleRow> for ModuleDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/courses/:cid/modules", routing::post(create))
-        .route(
-            "/v1/courses/:cid/modules/reorder",
-            routing::post(reorder),
-        )
+        .route("/v1/courses/:cid/modules/reorder", routing::post(reorder))
         .route(
             "/v1/courses/:cid/modules/:mid",
             routing::patch(patch).delete(delete_one),
@@ -61,10 +58,7 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/courses/:cid/modules", routing::post(create_t))
-        .route(
-            "/v1/courses/:cid/modules/reorder",
-            routing::post(reorder_t),
-        )
+        .route("/v1/courses/:cid/modules/reorder", routing::post(reorder_t))
         .route(
             "/v1/courses/:cid/modules/:mid",
             routing::patch(patch_t).delete(delete_one_t),
@@ -154,9 +148,10 @@ async fn create_inner(
     course_id: Uuid,
     body: CreateModule,
 ) -> Result<Json<ModuleDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -173,10 +168,17 @@ async fn create_inner(
     let row = db::modules::insert_module(&mut tx, tenant_id, course_id, &body.title, so)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
-        "module.create", "module", row.id, None)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "module.create",
+        "module",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -189,9 +191,10 @@ async fn reorder_inner(
     course_id: Uuid,
     body: ReorderRequest,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -215,9 +218,10 @@ async fn patch_inner(
     module_id: Uuid,
     body: PatchModule,
 ) -> Result<Json<ModuleDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -244,9 +248,10 @@ async fn delete_inner(
     course_id: Uuid,
     module_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }

@@ -204,10 +204,7 @@ pub async fn patch(
         .await
 }
 
-pub async fn publish(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<AssignmentRow> {
+pub async fn publish(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<AssignmentRow> {
     let sql = format!(
         "WITH upd AS (
              UPDATE assignments SET status='published', published_at=now(), updated_at=now()
@@ -238,15 +235,14 @@ pub async fn unpublish(
         .await
 }
 
-pub async fn delete(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<u64> {
-    Ok(sqlx::query("DELETE FROM assignments WHERE id=$1 AND status='draft'")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected())
+pub async fn delete(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<u64> {
+    Ok(
+        sqlx::query("DELETE FROM assignments WHERE id=$1 AND status='draft'")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected(),
+    )
 }
 
 pub async fn count_submissions(

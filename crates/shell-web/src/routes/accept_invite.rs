@@ -19,7 +19,9 @@ pub fn AcceptInvite(token: String) -> Element {
             let redeemed = match api::accept_invitation(&api, &token).await {
                 Ok(r) => r,
                 Err(e) => {
-                    state.set(AcceptState::Failure { reason: format!("{e}") });
+                    state.set(AcceptState::Failure {
+                        reason: format!("{e}"),
+                    });
                     return;
                 }
             };

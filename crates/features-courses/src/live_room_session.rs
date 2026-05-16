@@ -206,11 +206,7 @@ impl LiveRoomSession {
     /// Teacher-side: open a WHEP subscription onto a promoted student.
     /// `path` is the publish path the server reports in `StudentPublishing`.
     #[cfg(target_arch = "wasm32")]
-    pub async fn attach_student(
-        &mut self,
-        user_id: Uuid,
-        path: &str,
-    ) -> Result<(), String> {
+    pub async fn attach_student(&mut self, user_id: Uuid, path: &str) -> Result<(), String> {
         let url = format!("{}/{}/whep", self.config.api_origin, path);
         let viewer = crate::live_room_whep::view(&url, &self.api.id_token).await?;
         if let Some(mut prev) = self.students.insert(user_id, viewer) {
@@ -385,11 +381,7 @@ mod tests {
     /// characters (`+`, `/`, `=`) survive the URL boundary.
     #[test]
     fn build_ws_url_urlencodes_token() {
-        let url = build_ws_url(
-            "http://localhost:3000",
-            "session-1",
-            "abc+def/ghi=jkl",
-        );
+        let url = build_ws_url("http://localhost:3000", "session-1", "abc+def/ghi=jkl");
         assert!(
             url.starts_with("ws://localhost:3000/v1/sessions/session-1/socket?access_token="),
             "unexpected prefix: {url}",

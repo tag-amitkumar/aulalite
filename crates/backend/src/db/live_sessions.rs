@@ -161,10 +161,7 @@ pub async fn list_occurrences_for_series(
     .await
 }
 
-pub async fn delete_series(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<bool> {
+pub async fn delete_series(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
     Ok(sqlx::query("DELETE FROM live_session_series WHERE id = $1")
         .bind(id)
         .execute(&mut **tx)
@@ -321,10 +318,7 @@ pub struct LiveSessionForJoin {
     pub course_title: String,
 }
 
-pub async fn load_for_join(
-    pool: &PgPool,
-    id: Uuid,
-) -> sqlx::Result<Option<LiveSessionForJoin>> {
+pub async fn load_for_join(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<LiveSessionForJoin>> {
     sqlx::query_as::<_, LiveSessionForJoin>(
         "SELECT s.id, s.tenant_id, s.course_id, s.status, s.starts_at,
                 s.duration_minutes, s.actual_started_at, s.actual_ended_at,

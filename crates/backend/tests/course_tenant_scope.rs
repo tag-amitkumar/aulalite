@@ -4,7 +4,7 @@ use uuid::Uuid;
 mod fixtures;
 
 use backend::handlers::courses::router_for_tests as course_routes;
-use fixtures::{StubAuth, attach_membership, build_test_app, create_tenant, create_user, fire};
+use fixtures::{attach_membership, build_test_app, create_tenant, create_user, fire, StubAuth};
 
 async fn insert_course(
     pool: &sqlx::PgPool,

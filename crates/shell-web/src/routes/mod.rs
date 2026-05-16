@@ -9,10 +9,10 @@ use crate::contexts::UserContextSignal;
 pub mod login;
 pub use login::Login;
 
-pub mod signup;
 pub mod forgot;
-pub use signup::Signup;
+pub mod signup;
 pub use forgot::Forgot;
+pub use signup::Signup;
 
 pub mod dashboard;
 pub use dashboard::Dashboard;
@@ -23,28 +23,28 @@ pub use course_list::CourseList;
 pub use course_new::CourseNew;
 
 pub mod course_detail;
-pub use course_detail::{CourseDetail, CoursePeople, CourseEdit, CourseSchedule};
+pub use course_detail::{CourseDetail, CourseEdit, CoursePeople, CourseSchedule};
 
 pub mod accept_invite;
-pub mod redeem;
 pub mod my_schedule;
+pub mod redeem;
 pub use accept_invite::AcceptInvite;
-pub use redeem::Redeem;
 pub use my_schedule::MySchedule;
+pub use redeem::Redeem;
 
 pub mod live_session;
 pub use live_session::LiveSession;
 
+pub mod assignments_detail;
+pub mod assignments_edit;
+pub mod assignments_grade;
 pub mod assignments_list;
 pub mod assignments_new;
-pub mod assignments_edit;
-pub mod assignments_detail;
-pub mod assignments_grade;
+pub use assignments_detail::AssignmentDetail;
+pub use assignments_edit::AssignmentEdit;
+pub use assignments_grade::AssignmentGrade;
 pub use assignments_list::AssignmentList;
 pub use assignments_new::AssignmentNew;
-pub use assignments_edit::AssignmentEdit;
-pub use assignments_detail::AssignmentDetail;
-pub use assignments_grade::AssignmentGrade;
 
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {

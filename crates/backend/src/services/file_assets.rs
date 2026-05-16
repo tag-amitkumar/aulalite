@@ -47,7 +47,11 @@ pub const COVER_MAX_SIZE: i64 = 5 * 1024 * 1024;
 pub const VIDEO_MAX_SIZE: i64 = 500 * 1024 * 1024;
 pub const ATTACHMENT_MAX_SIZE: i64 = 100 * 1024 * 1024;
 
-pub fn validate_request(purpose: &str, content_type: &str, size_bytes: i64) -> Result<(), ValidateError> {
+pub fn validate_request(
+    purpose: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> Result<(), ValidateError> {
     if size_bytes < 0 {
         return Err(ValidateError::SizeNegative);
     }
@@ -65,7 +69,11 @@ pub fn validate_request(purpose: &str, content_type: &str, size_bytes: i64) -> R
         ));
     }
     if size_bytes > cap {
-        return Err(ValidateError::SizeOverCap(size_bytes, cap, purpose.to_string()));
+        return Err(ValidateError::SizeOverCap(
+            size_bytes,
+            cap,
+            purpose.to_string(),
+        ));
     }
     Ok(())
 }
@@ -104,9 +112,7 @@ pub fn sanitize_filename(input: &str) -> String {
     // Step 3: remove underscores adjacent to dots (e.g. "hi_.txt" → "hi.txt", ".._" → "")
     // Repeatedly remove '_' immediately before or after a '.' until stable.
     loop {
-        let new = buf
-            .replace("_.", ".")
-            .replace("._", ".");
+        let new = buf.replace("_.", ".").replace("._", ".");
         if new == buf {
             break;
         }
@@ -130,7 +136,11 @@ pub fn sanitize_filename(input: &str) -> String {
         let ext = &buf[dot..];
         if ext.len() <= 16 {
             let prefix_len = 200 - ext.len();
-            return format!("{}{}", truncate_to_byte_boundary(&buf, prefix_len.min(dot)), ext);
+            return format!(
+                "{}{}",
+                truncate_to_byte_boundary(&buf, prefix_len.min(dot)),
+                ext
+            );
         }
     }
     truncate_to_byte_boundary(&buf, 200).to_string()
@@ -167,7 +177,10 @@ mod tests {
 
     #[test]
     fn sanitize_collapses_spaces_to_underscore() {
-        assert_eq!(sanitize_filename("Week 1 Slides.pptx"), "Week_1_Slides.pptx");
+        assert_eq!(
+            sanitize_filename("Week 1 Slides.pptx"),
+            "Week_1_Slides.pptx"
+        );
     }
 
     #[test]
@@ -245,10 +258,7 @@ mod tests {
         let err = validate_request("cover", "image/svg+xml", 1000).unwrap_err();
         assert_eq!(
             err,
-            ValidateError::ContentTypeNotAllowed(
-                "image/svg+xml".into(),
-                "cover".into()
-            )
+            ValidateError::ContentTypeNotAllowed("image/svg+xml".into(), "cover".into())
         );
     }
 

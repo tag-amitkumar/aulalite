@@ -16,26 +16,30 @@ pub fn CourseNew() -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
 
-    let create_fn = move |(title, description, cb): (
-        String,
-        String,
-        EventHandler<Result<String, String>>,
-    )| {
-        let api = api.clone();
-        spawn(async move {
-            let body = CreateCourseBody {
-                title: &title,
-                description: if description.is_empty() { None } else { Some(&description) },
-            };
-            match api::create_course(&api, &body).await {
-                Ok(c) => cb.call(Ok(c.slug)),
-                Err(e) => cb.call(Err(format!("{e}"))),
-            }
-        });
-    };
+    let create_fn =
+        move |(title, description, cb): (String, String, EventHandler<Result<String, String>>)| {
+            let api = api.clone();
+            spawn(async move {
+                let body = CreateCourseBody {
+                    title: &title,
+                    description: if description.is_empty() {
+                        None
+                    } else {
+                        Some(&description)
+                    },
+                };
+                match api::create_course(&api, &body).await {
+                    Ok(c) => cb.call(Ok(c.slug)),
+                    Err(e) => cb.call(Err(format!("{e}"))),
+                }
+            });
+        };
 
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),

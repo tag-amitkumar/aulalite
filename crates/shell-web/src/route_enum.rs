@@ -6,9 +6,9 @@ use dioxus_router::Routable;
 // The `Routable` derive emits `rsx! { Login {} }` etc., so each variant ident
 // must resolve to a component in this module.
 use crate::routes::{
-    AcceptInvite, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList,
-    AssignmentNew, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople, CourseSchedule,
-    Dashboard, Forgot, LiveSession, Login, MySchedule, Redeem, Signup,
+    AcceptInvite, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
+    CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople, CourseSchedule, Dashboard,
+    Forgot, LiveSession, Login, MySchedule, Redeem, Signup,
 };
 
 #[rustfmt::skip]

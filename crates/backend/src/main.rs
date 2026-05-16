@@ -26,10 +26,9 @@ async fn main() -> anyhow::Result<()> {
 
     let firebase_web_api_key = std::env::var("FIREBASE_WEB_API_KEY")?;
     let app_origin = std::env::var("APP_ORIGIN")?;
-    let email_link_sender: Arc<dyn backend::services::invitations::EmailLinkSender> =
-        Arc::new(backend::services::invitations::FirebaseEmailLinkSender::new(
-            firebase_web_api_key,
-        ));
+    let email_link_sender: Arc<dyn backend::services::invitations::EmailLinkSender> = Arc::new(
+        backend::services::invitations::FirebaseEmailLinkSender::new(firebase_web_api_key),
+    );
 
     let s3_endpoint_url = std::env::var("S3_ENDPOINT_URL")?;
     let s3_region = std::env::var("S3_REGION")?;
@@ -49,12 +48,12 @@ async fn main() -> anyhow::Result<()> {
     storage.ensure_bucket(&bucket_name).await?;
     tracing::info!(%bucket_name, "minio bucket ready");
 
-    let mediamtx_http_url = std::env::var("MEDIAMTX_HTTP_URL")
-        .unwrap_or_else(|_| "http://mediamtx:9997".into());
+    let mediamtx_http_url =
+        std::env::var("MEDIAMTX_HTTP_URL").unwrap_or_else(|_| "http://mediamtx:9997".into());
     let mediamtx_public_webrtc_url = std::env::var("MEDIAMTX_PUBLIC_WEBRTC_URL")
         .unwrap_or_else(|_| "http://localhost:8889".into());
-    let mediamtx_public_hls_url = std::env::var("MEDIAMTX_PUBLIC_HLS_URL")
-        .unwrap_or_else(|_| "http://localhost:8888".into());
+    let mediamtx_public_hls_url =
+        std::env::var("MEDIAMTX_PUBLIC_HLS_URL").unwrap_or_else(|_| "http://localhost:8888".into());
     let mediamtx: Arc<dyn backend::services::mediamtx::MediaMtxClient> = Arc::new(
         backend::services::mediamtx::HttpMediaMtxClient::new(mediamtx_http_url),
     );
@@ -70,18 +69,16 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    let redis_url = std::env::var("REDIS_URL")
-        .unwrap_or_else(|_| "redis://redis:6379".into());
+    let redis_url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379".into());
     let live_room: Arc<dyn backend::services::live_room::LiveRoomBroker> = Arc::new(
-        backend::services::live_room_redis::RedisLiveRoomBroker::connect(&redis_url).await
+        backend::services::live_room_redis::RedisLiveRoomBroker::connect(&redis_url)
+            .await
             .map_err(|e| anyhow::anyhow!("live_room broker connect: {e}"))?,
     );
 
-    let recorder: Arc<dyn backend::services::recording::RecorderTool> = Arc::new(
-        backend::services::recording::RealFfmpegRecorder::new(),
-    );
-    let recordings_dir = std::env::var("RECORDINGS_DIR")
-        .unwrap_or_else(|_| "/recordings".into());
+    let recorder: Arc<dyn backend::services::recording::RecorderTool> =
+        Arc::new(backend::services::recording::RealFfmpegRecorder::new());
+    let recordings_dir = std::env::var("RECORDINGS_DIR").unwrap_or_else(|_| "/recordings".into());
     let local_login = LocalLoginConfig::from_env();
     if local_login.is_enabled() {
         tracing::warn!(
@@ -124,14 +121,18 @@ async fn main() -> anyhow::Result<()> {
     // Daily live-room chat prune (default 90 days).
     let pool_for_prune = pool.clone();
     let retention_days: i64 = std::env::var("LIVE_ROOM_CHAT_RETENTION_DAYS")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(90);
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(90);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             match backend::db::live_room::prune_older_than(&pool_for_prune, retention_days).await {
-                Ok(n) if n > 0 => tracing::info!(rows = n, days = retention_days, "live_room chat prune"),
+                Ok(n) if n > 0 => {
+                    tracing::info!(rows = n, days = retention_days, "live_room chat prune")
+                }
                 Ok(_) => {}
                 Err(e) => tracing::warn!(?e, "live_room chat prune failed"),
             }
@@ -150,19 +151,36 @@ async fn main() -> anyhow::Result<()> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            match backend::db::recordings::list_ended_sessions_needing_recording(&pool_for_recording, 1).await {
+            match backend::db::recordings::list_ended_sessions_needing_recording(
+                &pool_for_recording,
+                1,
+            )
+            .await
+            {
                 Ok(rows) => {
                     for (session_id, tenant_id, started, ended) in rows {
-                        let recordings_dir_buf = std::path::PathBuf::from(&recordings_dir_for_recording);
+                        let recordings_dir_buf =
+                            std::path::PathBuf::from(&recordings_dir_for_recording);
                         match backend::services::recording::process_one_session(
-                            &pool_for_recording, storage_for_recording.as_ref(),
+                            &pool_for_recording,
+                            storage_for_recording.as_ref(),
                             &bucket_for_recording,
-                            recorder_for_recording.as_ref(), &recordings_dir_buf,
-                            tenant_id, session_id, started, ended,
-                        ).await {
-                            Ok(Some(rec_id)) => tracing::info!(?rec_id, ?session_id, "recording processed"),
+                            recorder_for_recording.as_ref(),
+                            &recordings_dir_buf,
+                            tenant_id,
+                            session_id,
+                            started,
+                            ended,
+                        )
+                        .await
+                        {
+                            Ok(Some(rec_id)) => {
+                                tracing::info!(?rec_id, ?session_id, "recording processed")
+                            }
                             Ok(None) => {}
-                            Err(e) => tracing::warn!(?e, ?session_id, "recording processing failed"),
+                            Err(e) => {
+                                tracing::warn!(?e, ?session_id, "recording processing failed")
+                            }
                         }
                     }
                 }
@@ -175,16 +193,25 @@ async fn main() -> anyhow::Result<()> {
     let pool_for_retention = pool.clone();
     let storage_for_retention = storage.clone();
     let retention_days: i64 = std::env::var("LIVE_ROOM_RECORDING_RETENTION_DAYS")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(365);
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(365);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             match backend::services::recording::run_retention_janitor(
-                &pool_for_retention, storage_for_retention.as_ref(), retention_days, 100,
-            ).await {
-                Ok(n) if n > 0 => tracing::info!(rows = n, days = retention_days, "recording retention prune"),
+                &pool_for_retention,
+                storage_for_retention.as_ref(),
+                retention_days,
+                100,
+            )
+            .await
+            {
+                Ok(n) if n > 0 => {
+                    tracing::info!(rows = n, days = retention_days, "recording retention prune")
+                }
                 Ok(_) => {}
                 Err(e) => tracing::warn!(?e, "recording retention janitor failed"),
             }

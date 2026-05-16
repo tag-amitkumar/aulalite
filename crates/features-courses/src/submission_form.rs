@@ -50,7 +50,11 @@ pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
     let api_for_save = api.clone();
     let on_save_draft = move |_| {
         let api = api_for_save.clone();
-        let sid = submission.read().as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        let sid = submission
+            .read()
+            .as_ref()
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
         let body_text = text_answer.read().clone();
         spawn(async move {
             let body = PatchSubmissionBody {
@@ -67,7 +71,11 @@ pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
     let api_for_submit = api.clone();
     let on_submit = move |_| {
         let api = api_for_submit.clone();
-        let sid = submission.read().as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        let sid = submission
+            .read()
+            .as_ref()
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
         spawn(async move {
             match api::submit_submission(&api, &sid).await {
                 Ok(s) => submission.set(Some(s)),

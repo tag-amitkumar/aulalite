@@ -128,8 +128,7 @@ fn weekly_iter(
     while out.len() < cap.saturating_add(1) && week < 1000 {
         if week % interval_weeks == 0 {
             for wd in &sorted {
-                let day = week0
-                    + Days::new((week as u64) * 7 + wd.num_days_from_monday() as u64);
+                let day = week0 + Days::new((week as u64) * 7 + wd.num_days_from_monday() as u64);
                 let ts = Utc
                     .with_ymd_and_hms(day.year(), day.month(), day.day(), h, m, s)
                     .single()

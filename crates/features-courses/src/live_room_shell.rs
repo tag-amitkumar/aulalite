@@ -30,11 +30,11 @@ pub enum Branch {
 pub fn route_for(role: &CallerRole, status: &SessionStatus) -> Branch {
     match (role, status) {
         (CallerRole::Teacher, SessionStatus::Scheduled) => Branch::Broadcast,
-        (CallerRole::Teacher, SessionStatus::Live)      => Branch::Broadcast,
+        (CallerRole::Teacher, SessionStatus::Live) => Branch::Broadcast,
         (CallerRole::Student, SessionStatus::Scheduled) => Branch::Lobby,
-        (CallerRole::Student, SessionStatus::Live)      => Branch::View,
-        (_,                   SessionStatus::Ended)     => Branch::Ended,
-        (_,                   SessionStatus::Cancelled) => Branch::Cancelled,
+        (CallerRole::Student, SessionStatus::Live) => Branch::View,
+        (_, SessionStatus::Ended) => Branch::Ended,
+        (_, SessionStatus::Cancelled) => Branch::Cancelled,
     }
 }
 
@@ -107,7 +107,7 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                     }
                 }
             }
-        },
+        }
         Branch::Cancelled => rsx! {
             div { class: "live-room-shell",
                 div { class: "live-room-cancelled", "Class was cancelled." }
@@ -122,28 +122,52 @@ mod tests {
 
     #[test]
     fn teacher_scheduled_renders_broadcast() {
-        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Scheduled), Branch::Broadcast);
+        assert_eq!(
+            route_for(&CallerRole::Teacher, &SessionStatus::Scheduled),
+            Branch::Broadcast
+        );
     }
     #[test]
     fn teacher_live_renders_broadcast() {
-        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Live), Branch::Broadcast);
+        assert_eq!(
+            route_for(&CallerRole::Teacher, &SessionStatus::Live),
+            Branch::Broadcast
+        );
     }
     #[test]
     fn student_scheduled_renders_lobby() {
-        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Scheduled), Branch::Lobby);
+        assert_eq!(
+            route_for(&CallerRole::Student, &SessionStatus::Scheduled),
+            Branch::Lobby
+        );
     }
     #[test]
     fn student_live_renders_view() {
-        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Live), Branch::View);
+        assert_eq!(
+            route_for(&CallerRole::Student, &SessionStatus::Live),
+            Branch::View
+        );
     }
     #[test]
     fn ended_for_any_role() {
-        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Ended), Branch::Ended);
-        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Ended), Branch::Ended);
+        assert_eq!(
+            route_for(&CallerRole::Teacher, &SessionStatus::Ended),
+            Branch::Ended
+        );
+        assert_eq!(
+            route_for(&CallerRole::Student, &SessionStatus::Ended),
+            Branch::Ended
+        );
     }
     #[test]
     fn cancelled_for_any_role() {
-        assert_eq!(route_for(&CallerRole::Teacher, &SessionStatus::Cancelled), Branch::Cancelled);
-        assert_eq!(route_for(&CallerRole::Student, &SessionStatus::Cancelled), Branch::Cancelled);
+        assert_eq!(
+            route_for(&CallerRole::Teacher, &SessionStatus::Cancelled),
+            Branch::Cancelled
+        );
+        assert_eq!(
+            route_for(&CallerRole::Student, &SessionStatus::Cancelled),
+            Branch::Cancelled
+        );
     }
 }

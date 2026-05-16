@@ -13,8 +13,14 @@ rendered DOM and CSS, and screenshots each page to `target/playwright-ui/`.
 - Node 20+ with `npx playwright install chromium`
 - Rust toolchain (the `dx` CLI from `cargo install dioxus-cli`)
 - `.env` populated, including `LOCAL_LOGIN_*` and `LOCAL_LOGIN_*_PASSWORD`
+- If backend or frontend Rust code has changed since the last image build:
+  `docker compose build backend frontend && docker compose up -d` to refresh.
 
 ### Run
+
+**Before first run after code changes:** the docker compose images may be
+stale. Refresh with `docker compose build backend frontend && docker compose
+up -d` before invoking the script.
 
 From repo root:
 

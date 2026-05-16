@@ -16,7 +16,10 @@ pub fn MySchedule() -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
 
     let schedule = use_resource({
@@ -37,24 +40,33 @@ pub fn MySchedule() -> Element {
     // Build the slug lookup map from courses.
     let courses_snap = courses.read_unchecked();
     let course_slug_by_id: std::collections::HashMap<String, String> = match courses_snap.as_ref() {
-        Some(Ok(cs)) => cs.iter().map(|c| (c.course_id.clone(), c.slug.clone())).collect(),
+        Some(Ok(cs)) => cs
+            .iter()
+            .map(|c| (c.course_id.clone(), c.slug.clone()))
+            .collect(),
         _ => std::collections::HashMap::new(),
     };
     drop(courses_snap);
 
     let schedule_snap = schedule.read_unchecked();
     let entries: Vec<ScheduleEntry> = match schedule_snap.as_ref() {
-        Some(Ok(rows)) => rows.iter().map(|s| ScheduleEntry {
-            session_id: s.session_id.clone(),
-            course_title: s.course_title.clone(),
-            course_slug: course_slug_by_id.get(&s.course_id).cloned().unwrap_or_default(),
-            title: s.title.clone(),
-            starts_at_display: s.starts_at.clone(),
-            duration_minutes: s.duration_minutes,
-            status: s.status.clone(),
-            diverged: false,
-            can_edit: user.is_teacher(),
-        }).collect(),
+        Some(Ok(rows)) => rows
+            .iter()
+            .map(|s| ScheduleEntry {
+                session_id: s.session_id.clone(),
+                course_title: s.course_title.clone(),
+                course_slug: course_slug_by_id
+                    .get(&s.course_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                title: s.title.clone(),
+                starts_at_display: s.starts_at.clone(),
+                duration_minutes: s.duration_minutes,
+                status: s.status.clone(),
+                diverged: false,
+                can_edit: user.is_teacher(),
+            })
+            .collect(),
         _ => vec![],
     };
     drop(schedule_snap);

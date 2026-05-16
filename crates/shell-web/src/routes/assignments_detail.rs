@@ -15,7 +15,10 @@ pub fn AssignmentDetail(slug: String, id: String) -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
 
     let shell_user = ShellUser {

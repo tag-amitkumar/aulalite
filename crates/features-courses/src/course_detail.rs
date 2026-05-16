@@ -17,13 +17,28 @@ pub struct CourseDetailProps {
 #[component]
 pub fn CourseDetail(props: CourseDetailProps) -> Element {
     let mut tabs: Vec<Tab> = vec![
-        Tab { key: "outline".to_string(), label: "Outline".to_string() },
-        Tab { key: "assignments".to_string(), label: "Assignments".to_string() },
-        Tab { key: "schedule".to_string(), label: "Schedule".to_string() },
+        Tab {
+            key: "outline".to_string(),
+            label: "Outline".to_string(),
+        },
+        Tab {
+            key: "assignments".to_string(),
+            label: "Assignments".to_string(),
+        },
+        Tab {
+            key: "schedule".to_string(),
+            label: "Schedule".to_string(),
+        },
     ];
     if props.can_admin {
-        tabs.push(Tab { key: "people".to_string(), label: "People".to_string() });
-        tabs.push(Tab { key: "edit".to_string(), label: "Edit".to_string() });
+        tabs.push(Tab {
+            key: "people".to_string(),
+            label: "People".to_string(),
+        });
+        tabs.push(Tab {
+            key: "edit".to_string(),
+            label: "Edit".to_string(),
+        });
     }
     let on_change = props.on_tab_change.clone();
 

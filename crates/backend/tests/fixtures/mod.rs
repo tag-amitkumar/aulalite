@@ -36,14 +36,13 @@ pub async fn create_tenant(pool: &PgPool) -> Uuid {
 pub async fn create_user(pool: &PgPool) -> (Uuid, String, String) {
     let firebase_uid = format!("fbuid-{}", Uuid::new_v4());
     let email = format!("u-{}@example.test", Uuid::new_v4());
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO users (firebase_uid, email) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(&firebase_uid)
-    .bind(&email)
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let id: Uuid =
+        sqlx::query_scalar("INSERT INTO users (firebase_uid, email) VALUES ($1, $2) RETURNING id")
+            .bind(&firebase_uid)
+            .bind(&email)
+            .fetch_one(pool)
+            .await
+            .unwrap();
     (id, firebase_uid, email)
 }
 
@@ -135,10 +134,7 @@ pub fn build_test_app_no_auth(router: Router) -> Router {
 
 /// Binds the given app to a free local port and returns the address. Useful
 /// for tests that need a real HTTP/WebSocket server.
-pub async fn bind_test_server(
-    router: Router,
-    auth: StubAuth,
-) -> std::net::SocketAddr {
+pub async fn bind_test_server(router: Router, auth: StubAuth) -> std::net::SocketAddr {
     let app = build_test_app(router, auth);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

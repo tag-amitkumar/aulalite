@@ -34,7 +34,10 @@ pub fn path_for_session(tenant_id: Uuid, course_id: Uuid, session_id: Uuid) -> S
 }
 
 pub fn screen_path_for_session(tenant_id: Uuid, course_id: Uuid, session_id: Uuid) -> String {
-    format!("{}/screen", path_for_session(tenant_id, course_id, session_id))
+    format!(
+        "{}/screen",
+        path_for_session(tenant_id, course_id, session_id)
+    )
 }
 
 pub fn parse_path(path: &str) -> Result<ParsedPath, PathParseError> {
@@ -58,14 +61,11 @@ pub fn parse_path(path: &str) -> Result<ParsedPath, PathParseError> {
     })
 }
 
-use jsonwebtoken::{
-    Algorithm, DecodingKey, EncodingKey, Header, Validation,
-    decode, encode,
-};
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rsa::{
-    RsaPrivateKey,
-    pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, DecodeRsaPrivateKey},
+    pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey},
     traits::PublicKeyParts,
+    RsaPrivateKey,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -124,7 +124,12 @@ impl JwtSigner {
         let kid = format!("aulalite-{}", uuid::Uuid::new_v4().simple());
         let jwks_json = build_jwks_json(&pub_key, &kid);
         Self {
-            inner: Arc::new(JwtSignerInner { encoding, decoding, jwks_json, kid }),
+            inner: Arc::new(JwtSignerInner {
+                encoding,
+                decoding,
+                jwks_json,
+                kid,
+            }),
         }
     }
 
@@ -153,7 +158,7 @@ impl JwtSigner {
 }
 
 fn build_jwks_json(pub_key: &rsa::RsaPublicKey, kid: &str) -> String {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.n().to_bytes_be());
     let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be());
     serde_json::json!({
@@ -165,7 +170,8 @@ fn build_jwks_json(pub_key: &rsa::RsaPublicKey, kid: &str) -> String {
             "n": n_b64,
             "e": e_b64,
         }]
-    }).to_string()
+    })
+    .to_string()
 }
 
 use async_trait::async_trait;
@@ -214,7 +220,9 @@ pub struct MockMediaMtxClient {
 use std::sync::Mutex;
 
 impl MockMediaMtxClient {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn calls(&self) -> Vec<MediaMtxCall> {
         self.calls.lock().unwrap().clone()
@@ -281,33 +289,59 @@ impl MediaMtxClient for HttpMediaMtxClient {
     async fn publish_ended(&self, path: &str) -> Result<(), MediaMtxError> {
         // Best-effort: kick the path so any lingering reader drops cleanly.
         let url = format!("{}/v3/paths/kick/{}", self.base_url, path);
-        let resp = self.http.post(&url).send().await
+        let resp = self
+            .http
+            .post(&url)
+            .send()
+            .await
             .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
         if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
-            return Err(MediaMtxError::Api(format!("kick {}: {}", path, resp.status())));
+            return Err(MediaMtxError::Api(format!(
+                "kick {}: {}",
+                path,
+                resp.status()
+            )));
         }
         Ok(())
     }
 
     async fn path_status(&self, path: &str) -> Result<PathStatus, MediaMtxError> {
         let url = format!("{}/v3/paths/get/{}", self.base_url, path);
-        let resp = self.http.get(&url).send().await
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
             .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(PathStatus::Inactive);
         }
         if !resp.status().is_success() {
-            return Err(MediaMtxError::Api(format!("path get {}: {}", path, resp.status())));
+            return Err(MediaMtxError::Api(format!(
+                "path get {}: {}",
+                path,
+                resp.status()
+            )));
         }
-        let body: serde_json::Value = resp.json().await
+        let body: serde_json::Value = resp
+            .json()
+            .await
             .map_err(|e| MediaMtxError::Api(e.to_string()))?;
         let active = body.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-        Ok(if active { PathStatus::Active } else { PathStatus::Inactive })
+        Ok(if active {
+            PathStatus::Active
+        } else {
+            PathStatus::Inactive
+        })
     }
 
     async fn healthz(&self) -> Result<(), MediaMtxError> {
         let url = format!("{}/v3/config/global/get", self.base_url);
-        let resp = self.http.get(&url).send().await
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
             .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
         if !resp.status().is_success() {
             return Err(MediaMtxError::Api(format!("healthz {}", resp.status())));
@@ -320,9 +354,15 @@ impl MediaMtxClient for HttpMediaMtxClient {
 mod tests {
     use super::*;
 
-    fn t() -> Uuid { Uuid::parse_str("9c2f4a8e-7b13-4f7c-91d2-b6a8e5c0d3e1").unwrap() }
-    fn c() -> Uuid { Uuid::parse_str("4f1a2c8b-9d6e-4a7f-8c5b-3d2e1f9a0c8e").unwrap() }
-    fn s() -> Uuid { Uuid::parse_str("a1b2c3d4-e5f6-4789-abcd-ef0123456789").unwrap() }
+    fn t() -> Uuid {
+        Uuid::parse_str("9c2f4a8e-7b13-4f7c-91d2-b6a8e5c0d3e1").unwrap()
+    }
+    fn c() -> Uuid {
+        Uuid::parse_str("4f1a2c8b-9d6e-4a7f-8c5b-3d2e1f9a0c8e").unwrap()
+    }
+    fn s() -> Uuid {
+        Uuid::parse_str("a1b2c3d4-e5f6-4789-abcd-ef0123456789").unwrap()
+    }
 
     #[test]
     fn path_for_session_uses_simple_uuids_with_aula_prefix() {
@@ -344,14 +384,30 @@ mod tests {
     fn parse_path_round_trips_main() {
         let path = path_for_session(t(), c(), s());
         let parsed = parse_path(&path).unwrap();
-        assert_eq!(parsed, ParsedPath { tenant_id: t(), course_id: c(), session_id: s(), is_screen: false });
+        assert_eq!(
+            parsed,
+            ParsedPath {
+                tenant_id: t(),
+                course_id: c(),
+                session_id: s(),
+                is_screen: false
+            }
+        );
     }
 
     #[test]
     fn parse_path_round_trips_screen() {
         let path = screen_path_for_session(t(), c(), s());
         let parsed = parse_path(&path).unwrap();
-        assert_eq!(parsed, ParsedPath { tenant_id: t(), course_id: c(), session_id: s(), is_screen: true });
+        assert_eq!(
+            parsed,
+            ParsedPath {
+                tenant_id: t(),
+                course_id: c(),
+                session_id: s(),
+                is_screen: true
+            }
+        );
     }
 
     #[test]
@@ -379,9 +435,10 @@ mod tests {
             iss: "aulalite".into(),
             sub: "user-uuid".into(),
             tnt: "tenant-uuid".into(),
-            mediamtx_permissions: vec![
-                MediaMtxPermission { action: "read".into(), path: "aula/x/y/z".into() },
-            ],
+            mediamtx_permissions: vec![MediaMtxPermission {
+                action: "read".into(),
+                path: "aula/x/y/z".into(),
+            }],
             exp: 0,
         };
         let token = signer.mint_viewer_jwt(claims, std::time::Duration::from_secs(900));

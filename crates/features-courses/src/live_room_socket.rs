@@ -19,7 +19,9 @@ pub enum ServerEvent {
         body: String,
         created_at: String,
     },
-    ChatDeleted { id: String },
+    ChatDeleted {
+        id: String,
+    },
     HandRaiseChanged {
         user_id: String,
         raised: bool,
@@ -30,8 +32,12 @@ pub enum ServerEvent {
         display_name: String,
         queue_position: Option<u32>,
     },
-    PresenceCount { count: u32 },
-    PresenceList { participants: Vec<PresenceParticipant> },
+    PresenceCount {
+        count: u32,
+    },
+    PresenceList {
+        participants: Vec<PresenceParticipant>,
+    },
     Promoted {
         user_id: String,
         publish_url: String,
@@ -48,13 +54,23 @@ pub enum ServerEvent {
         #[serde(default)]
         display_name: String,
     },
-    Kicked { user_id: String },
+    Kicked {
+        user_id: String,
+    },
     SessionEnded,
-    RateLimited { retry_after_ms: u64 },
-    Error { code: String, message: String },
+    RateLimited {
+        retry_after_ms: u64,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
     /// A client-issued command failed server-side. The client should surface
     /// `reason` (already user-facing) and not retry automatically.
-    CommandFailed { command: String, reason: String },
+    CommandFailed {
+        command: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -115,8 +131,14 @@ pub fn classify_close_action(code: u16) -> CloseAction {
 
 #[cfg(target_arch = "wasm32")]
 pub fn build_ws_url(api_origin: &str, session_id: &str) -> String {
-    let scheme = if api_origin.starts_with("https") { "wss" } else { "ws" };
-    let host = api_origin.trim_start_matches("http://").trim_start_matches("https://");
+    let scheme = if api_origin.starts_with("https") {
+        "wss"
+    } else {
+        "ws"
+    };
+    let host = api_origin
+        .trim_start_matches("http://")
+        .trim_start_matches("https://");
     format!("{scheme}://{host}/v1/sessions/{session_id}/socket")
 }
 
@@ -133,7 +155,11 @@ mod tests {
     fn parses_chat_event() {
         let raw = r#"{"type":"chat","id":"00000000-0000-0000-0000-000000000000","sender_user_id":"00000000-0000-0000-0000-000000000000","sender_display_name":"A","body":"hi","created_at":"2026-05-09T12:00:00Z"}"#;
         match parse_event(raw).unwrap() {
-            ServerEvent::Chat { body, sender_display_name, .. } => {
+            ServerEvent::Chat {
+                body,
+                sender_display_name,
+                ..
+            } => {
                 assert_eq!(body, "hi");
                 assert_eq!(sender_display_name, "A");
             }
@@ -208,8 +234,8 @@ mod tests {
 #[cfg(target_arch = "wasm32")]
 pub mod conn {
     use super::*;
-    use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
     use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
     /// Thin owning wrapper around a `web_sys::WebSocket`.
@@ -262,7 +288,9 @@ pub mod conn {
         }
 
         pub fn send_text(&self, text: &str) -> Result<(), String> {
-            self.ws.send_with_str(text).map_err(|e| format!("ws send: {e:?}"))
+            self.ws
+                .send_with_str(text)
+                .map_err(|e| format!("ws send: {e:?}"))
         }
 
         /// Register a close-event listener. The callback receives the

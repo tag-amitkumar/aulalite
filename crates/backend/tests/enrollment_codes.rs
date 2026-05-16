@@ -238,8 +238,18 @@ async fn concurrent_redemption_only_one_wins() {
     let code1 = code.clone();
     let code2 = code.clone();
     let (r1, r2) = tokio::join!(
-        fire(&app1, "POST", "/v1/codes/redeem", Some(serde_json::json!({ "code": code1 }))),
-        fire(&app2, "POST", "/v1/codes/redeem", Some(serde_json::json!({ "code": code2 }))),
+        fire(
+            &app1,
+            "POST",
+            "/v1/codes/redeem",
+            Some(serde_json::json!({ "code": code1 }))
+        ),
+        fire(
+            &app2,
+            "POST",
+            "/v1/codes/redeem",
+            Some(serde_json::json!({ "code": code2 }))
+        ),
     );
 
     let statuses = (r1.0.as_u16(), r2.0.as_u16());

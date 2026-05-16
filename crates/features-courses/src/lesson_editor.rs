@@ -2,8 +2,8 @@
 use design_system::{Button, ButtonVariant, Input, MarkdownEditor, Select, SelectOption};
 use dioxus::prelude::*;
 
-use crate::lesson_video_editor::LessonVideoEditor;
 use crate::lesson_files_editor::LessonFilesEditor;
+use crate::lesson_video_editor::LessonVideoEditor;
 
 #[derive(Clone, PartialEq)]
 pub struct UnscheduledSession {
@@ -44,8 +44,16 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
         let lesson_id = props.lesson_id.clone();
         let r#type = r#type.clone();
         move |_| {
-            let body_md = if r#type == "rich_text" { Some(body.read().clone()) } else { None };
-            let linked_session_id = if r#type == "live_session" { linked.read().clone() } else { None };
+            let body_md = if r#type == "rich_text" {
+                Some(body.read().clone())
+            } else {
+                None
+            };
+            let linked_session_id = if r#type == "live_session" {
+                linked.read().clone()
+            } else {
+                None
+            };
             on_save.call(SaveLessonRequest {
                 lesson_id: lesson_id.clone(),
                 title: title.read().clone(),

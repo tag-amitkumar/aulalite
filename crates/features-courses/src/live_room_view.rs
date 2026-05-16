@@ -53,8 +53,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     // Holds the WhipPublisher for the current promotion, so Demoted can close()
     // it (releases the mic capture + tears down the WHIP PeerConnection).
     #[cfg(target_arch = "wasm32")]
-    let publisher: Signal<Option<crate::live_room_whip::WhipPublisher>> =
-        use_signal(|| None);
+    let publisher: Signal<Option<crate::live_room_whip::WhipPublisher>> = use_signal(|| None);
 
     // Inline banner for transient WebSocket-side notifications
     // (RateLimited / Error). Auto-clears after a few seconds.
@@ -63,12 +62,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 
     // wasm32: establish persistent WebSocket, hydrate state on events.
     #[cfg(target_arch = "wasm32")]
-    let socket = use_persistent_socket(
-        props.session_id.clone(),
-        state,
-        publisher,
-        banner,
-    );
+    let socket = use_persistent_socket(props.session_id.clone(), state, publisher, banner);
 
     // Build action closures — wasm32 sends through the socket, native is no-op.
     let on_send = {
@@ -77,8 +71,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         move |body: String| {
             #[cfg(target_arch = "wasm32")]
             {
-                let payload =
-                    serde_json::json!({"type": "chat", "body": body}).to_string();
+                let payload = serde_json::json!({"type": "chat", "body": body}).to_string();
                 if let Some(s) = socket.borrow().as_ref() {
                     let _ = s.send_text(&payload);
                 }
@@ -95,8 +88,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             #[cfg(target_arch = "wasm32")]
             {
                 let payload =
-                    serde_json::json!({"type": "delete_message", "message_id": id})
-                        .to_string();
+                    serde_json::json!({"type": "delete_message", "message_id": id}).to_string();
                 if let Some(s) = socket.borrow().as_ref() {
                     let _ = s.send_text(&payload);
                 }
@@ -112,8 +104,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         move |raise: bool| {
             #[cfg(target_arch = "wasm32")]
             {
-                let payload =
-                    serde_json::json!({"type": "hand_raise", "raise": raise}).to_string();
+                let payload = serde_json::json!({"type": "hand_raise", "raise": raise}).to_string();
                 if let Some(s) = socket.borrow().as_ref() {
                     let _ = s.send_text(&payload);
                 }
@@ -248,8 +239,7 @@ fn use_persistent_socket(
     state: Signal<LiveRoomState>,
     publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
     banner: Signal<Option<String>>,
-) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>>
-{
+) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -282,9 +272,8 @@ fn use_persistent_socket(
             let banner_cb = banner;
             let session_cb = session;
             let socket_cb = socket_for_effect.clone();
-            if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
-                &url,
-                move |evt| {
+            if let Ok(s) =
+                crate::live_room_socket::conn::LiveRoomSocket::connect(&url, move |evt| {
                     let mut current = state_cb.write();
                     apply_event_to_state(
                         &mut current,
@@ -294,8 +283,8 @@ fn use_persistent_socket(
                         banner_cb,
                         session_cb,
                     );
-                },
-            ) {
+                })
+            {
                 *socket_for_effect.borrow_mut() = Some(s);
             }
         }
@@ -401,9 +390,7 @@ fn apply_event_to_state(
                 {
                     Ok(p) => publisher.set(Some(p)),
                     Err(e) => {
-                        web_sys::console::warn_1(
-                            &format!("publish_audio failed: {e}").into(),
-                        );
+                        web_sys::console::warn_1(&format!("publish_audio failed: {e}").into());
                     }
                 }
             });
@@ -490,7 +477,9 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
         {
             let session = session;
             wasm_bindgen_futures::spawn_local(async move {
-                if main_url.is_empty() { return; }
+                if main_url.is_empty() {
+                    return;
+                }
                 if let Some(mut session_sig) = session {
                     // Session-owned path: attach_main stores the viewer
                     // inside the aggregate so route exit / Drop can close it.
@@ -554,14 +543,20 @@ fn render_hls(props: &LiveRoomViewProps) -> Element {
                                 .unwrap_or(wasm_bindgen::JsValue::UNDEFINED);
                             if !hls_ctor.is_undefined() {
                                 if let Ok(hls_ctor_fn) = hls_ctor.dyn_into::<js_sys::Function>() {
-                                    if let Ok(hls) = js_sys::Reflect::construct(&hls_ctor_fn, &js_sys::Array::new()) {
-                                        if let Ok(load_source) = js_sys::Reflect::get(&hls, &"loadSource".into())
-                                            .and_then(|v| v.dyn_into::<js_sys::Function>())
+                                    if let Ok(hls) = js_sys::Reflect::construct(
+                                        &hls_ctor_fn,
+                                        &js_sys::Array::new(),
+                                    ) {
+                                        if let Ok(load_source) =
+                                            js_sys::Reflect::get(&hls, &"loadSource".into())
+                                                .and_then(|v| v.dyn_into::<js_sys::Function>())
                                         {
-                                            let _ = load_source.call1(&hls, &main_url.clone().into());
+                                            let _ =
+                                                load_source.call1(&hls, &main_url.clone().into());
                                         }
-                                        if let Ok(attach) = js_sys::Reflect::get(&hls, &"attachMedia".into())
-                                            .and_then(|v| v.dyn_into::<js_sys::Function>())
+                                        if let Ok(attach) =
+                                            js_sys::Reflect::get(&hls, &"attachMedia".into())
+                                                .and_then(|v| v.dyn_into::<js_sys::Function>())
                                         {
                                             let video_val: wasm_bindgen::JsValue = video.into();
                                             let _ = attach.call1(&hls, &video_val);

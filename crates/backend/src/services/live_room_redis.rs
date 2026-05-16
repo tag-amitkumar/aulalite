@@ -159,7 +159,11 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
 
     // ── presence ─────────────────────────────────────────────────────────────
 
-    async fn presence_join(&self, session_id: Uuid, entry: PresenceEntry) -> Result<(), BrokerError> {
+    async fn presence_join(
+        &self,
+        session_id: Uuid,
+        entry: PresenceEntry,
+    ) -> Result<(), BrokerError> {
         let key = presence_key(session_id);
         let score = entry.last_seen_ms as f64;
         let member =
@@ -173,11 +177,7 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         Ok(())
     }
 
-    async fn presence_heartbeat(
-        &self,
-        session_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<(), BrokerError> {
+    async fn presence_heartbeat(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
         // Re-fetch the list, find the matching entry, re-ZADD with fresh timestamp
         let entries = self.presence_list(session_id).await?;
         if let Some(mut entry) = entries.into_iter().find(|e| e.user_id == user_id) {

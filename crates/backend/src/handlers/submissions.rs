@@ -50,10 +50,7 @@ pub struct SubmissionDto {
     pub updated_at: DateTime<Utc>,
 }
 
-fn dto_for_viewer(
-    row: db::submissions::SubmissionRow,
-    is_teacher: bool,
-) -> SubmissionDto {
+fn dto_for_viewer(row: db::submissions::SubmissionRow, is_teacher: bool) -> SubmissionDto {
     let released = row.released_at.is_some();
     let show_grade = is_teacher || released;
     SubmissionDto {
@@ -67,11 +64,18 @@ fn dto_for_viewer(
         submitted_at: row.submitted_at,
         is_late: row.is_late,
         numeric_grade: if show_grade {
-            row.numeric_grade.and_then(|d| d.to_string().parse::<f64>().ok())
-        } else { None },
+            row.numeric_grade
+                .and_then(|d| d.to_string().parse::<f64>().ok())
+        } else {
+            None
+        },
         letter_grade: if show_grade { row.letter_grade } else { None },
         passed: if show_grade { row.passed } else { None },
-        student_visible_feedback: if show_grade { row.student_visible_feedback } else { None },
+        student_visible_feedback: if show_grade {
+            row.student_visible_feedback
+        } else {
+            None
+        },
         graded_at: if show_grade { row.graded_at } else { None },
         released_at: if show_grade { row.released_at } else { None },
         created_at: row.created_at,
@@ -81,8 +85,10 @@ fn dto_for_viewer(
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/assignments/:aid/submissions",
-               routing::post(create_or_get).get(list_for_assignment))
+        .route(
+            "/v1/assignments/:aid/submissions",
+            routing::post(create_or_get).get(list_for_assignment),
+        )
         .route("/v1/submissions/:id", routing::get(get_one).patch(patch))
         .route("/v1/submissions/:id/submit", routing::post(submit))
         .route("/v1/submissions/:id/grade", routing::post(grade))
@@ -93,18 +99,28 @@ pub fn routes() -> Router<AppState> {
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
-        .route("/v1/assignments/:aid/submissions",
-               routing::post(create_or_get_t).get(list_for_assignment_t))
-        .route("/v1/submissions/:id", routing::get(get_one_t).patch(patch_t))
+        .route(
+            "/v1/assignments/:aid/submissions",
+            routing::post(create_or_get_t).get(list_for_assignment_t),
+        )
+        .route(
+            "/v1/submissions/:id",
+            routing::get(get_one_t).patch(patch_t),
+        )
         .route("/v1/submissions/:id/submit", routing::post(submit_t))
         .route("/v1/submissions/:id/grade", routing::post(grade_t))
         .route("/v1/submissions/:id/release", routing::post(release_t))
-        .route("/v1/submissions/:id/return", routing::post(return_resubmit_t))
+        .route(
+            "/v1/submissions/:id/return",
+            routing::post(return_resubmit_t),
+        )
         .with_state(TestState { pool })
 }
 
 #[derive(Clone)]
-struct TestState { pool: PgPool }
+struct TestState {
+    pool: PgPool,
+}
 
 fn is_teacher(ctx: &RequestContext) -> bool {
     matches!(
@@ -115,49 +131,77 @@ fn is_teacher(ctx: &RequestContext) -> bool {
     ) || ctx.is_platform_admin
 }
 
-async fn set_tenant(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, tenant: Uuid)
-    -> sqlx::Result<()>
-{
+async fn set_tenant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+) -> sqlx::Result<()> {
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
-        .execute(&mut **tx).await?;
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
 // --- shared inner functions ---
 
 async fn create_or_get_inner(
-    pool: &PgPool, ctx: &RequestContext, aid: Uuid,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    aid: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let assignment = db::assignments::fetch_by_id(&mut tx, aid).await
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let assignment = db::assignments::fetch_by_id(&mut tx, aid)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     if assignment.status != "published" {
         return Err(ApiError::NotFound);
     }
     let row = db::submissions::upsert_for_student(
-        &mut tx, tenant, aid, assignment.course_id, ctx.user_id,
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        &mut tx,
+        tenant,
+        aid,
+        assignment.course_id,
+        ctx.user_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(row, is_teacher(ctx))))
 }
 
 async fn patch_inner(
-    pool: &PgPool, ctx: &RequestContext, id: Uuid, body: PatchSubmission,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+    body: PatchSubmission,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::submissions::fetch_by_id(&mut tx, id).await
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::submissions::fetch_by_id(&mut tx, id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     if row.student_user_id != ctx.user_id {
         return Err(ApiError::NotFound);
     }
-    let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id).await
+    let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     let editable = match row.status.as_str() {
@@ -170,21 +214,34 @@ async fn patch_inner(
     }
     let text_arg: Option<Option<&str>> = body.text_answer.as_ref().map(|opt| opt.as_deref());
     let updated = db::submissions::patch_draft_fields(
-        &mut tx, id,
+        &mut tx,
+        id,
         text_arg,
         body.attachment_asset_ids.as_deref(),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(updated, is_teacher(ctx))))
 }
 
 async fn submit_inner(
-    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::submissions::fetch_by_id(&mut tx, id).await
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::submissions::fetch_by_id(&mut tx, id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     if row.student_user_id != ctx.user_id {
@@ -193,7 +250,8 @@ async fn submit_inner(
     if !matches!(row.status.as_str(), "draft" | "returned") {
         return Err(ApiError::Conflict("not_in_draft_or_returned".into()));
     }
-    let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id).await
+    let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     let now = chrono::Utc::now();
@@ -201,66 +259,108 @@ async fn submit_inner(
     if is_late && !assn.allow_late {
         return Err(ApiError::Validation("submission_late_not_allowed".into()));
     }
-    let updated = db::submissions::mark_submitted(&mut tx, id, is_late).await
+    let updated = db::submissions::mark_submitted(&mut tx, id, is_late)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(updated, is_teacher(ctx))))
 }
 
 async fn list_inner(
-    pool: &PgPool, ctx: &RequestContext, aid: Uuid,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    aid: Uuid,
 ) -> Result<Json<Vec<SubmissionDto>>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    if !is_teacher(ctx) { return Err(ApiError::Forbidden); }
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rows = db::submissions::list_for_assignment(&mut tx, aid).await
+    if !is_teacher(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = pool
+        .begin()
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(rows.into_iter().map(|r| dto_for_viewer(r, true)).collect()))
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::submissions::list_for_assignment(&mut tx, aid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(
+        rows.into_iter().map(|r| dto_for_viewer(r, true)).collect(),
+    ))
 }
 
 async fn get_one_inner(
-    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::submissions::fetch_by_id(&mut tx, id).await
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::submissions::fetch_by_id(&mut tx, id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     let teacher = is_teacher(ctx);
     if !teacher && row.student_user_id != ctx.user_id {
         return Err(ApiError::NotFound);
     }
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(row, teacher)))
 }
 
 async fn grade_inner(
-    pool: &PgPool, ctx: &RequestContext, id: Uuid, body: GradeBody,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+    body: GradeBody,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    if !is_teacher(ctx) { return Err(ApiError::Forbidden); }
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::submissions::fetch_by_id(&mut tx, id).await
+    if !is_teacher(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::submissions::fetch_by_id(&mut tx, id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id).await
+    let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
     match assn.grading_mode.as_str() {
         "numeric" => {
-            let n = body.numeric_grade.ok_or(
-                ApiError::Validation("numeric_grade_required".into()))?;
+            let n = body
+                .numeric_grade
+                .ok_or(ApiError::Validation("numeric_grade_required".into()))?;
             let max = assn.max_points.unwrap_or(0);
             if n < 0.0 || n > max as f64 {
                 return Err(ApiError::Validation("numeric_grade_out_of_range".into()));
             }
             if body.passed.is_some() {
-                return Err(ApiError::Validation("passed_not_allowed_for_numeric".into()));
+                return Err(ApiError::Validation(
+                    "passed_not_allowed_for_numeric".into(),
+                ));
             }
         }
         "pass_fail" => {
@@ -268,17 +368,21 @@ async fn grade_inner(
                 return Err(ApiError::Validation("passed_required".into()));
             }
             if body.numeric_grade.is_some() || body.letter_grade.is_some() {
-                return Err(ApiError::Validation("numeric_letter_not_allowed_for_pass_fail".into()));
+                return Err(ApiError::Validation(
+                    "numeric_letter_not_allowed_for_pass_fail".into(),
+                ));
             }
         }
         _ => return Err(ApiError::Internal("bad grading_mode".into())),
     }
 
     let release_now = assn.release_mode == "instant";
-    let numeric = body.numeric_grade
+    let numeric = body
+        .numeric_grade
         .and_then(|f| BigDecimal::from_str(&f.to_string()).ok());
     let updated = db::submissions::save_grade(
-        &mut tx, id,
+        &mut tx,
+        id,
         db::submissions::GradeFields {
             numeric_grade: numeric,
             letter_grade: body.letter_grade.as_deref(),
@@ -288,95 +392,189 @@ async fn grade_inner(
             grader_id: ctx.user_id,
             release_now,
         },
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(updated, true)))
 }
 
 async fn release_inner(
-    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    if !is_teacher(ctx) { return Err(ApiError::Forbidden); }
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let updated = db::submissions::mark_released(&mut tx, id).await
+    if !is_teacher(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let updated = db::submissions::mark_released(&mut tx, id)
+        .await
         .map_err(|e| match e {
-            sqlx::Error::RowNotFound => ApiError::Conflict("not_in_graded_or_already_released".into()),
+            sqlx::Error::RowNotFound => {
+                ApiError::Conflict("not_in_graded_or_already_released".into())
+            }
             other => ApiError::Internal(other.to_string()),
         })?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(updated, true)))
 }
 
 async fn return_inner(
-    pool: &PgPool, ctx: &RequestContext, id: Uuid,
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    if !is_teacher(ctx) { return Err(ApiError::Forbidden); }
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let updated = db::submissions::return_for_resubmit(&mut tx, id).await
+    if !is_teacher(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let updated = db::submissions::return_for_resubmit(&mut tx, id)
+        .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => ApiError::Conflict("not_in_submitted_or_graded".into()),
             other => ApiError::Internal(other.to_string()),
         })?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(dto_for_viewer(updated, true)))
 }
 
 // --- production handlers ---
 async fn create_or_get(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>, Path(aid): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { create_or_get_inner(&s.pool, &ctx, aid).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(aid): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    create_or_get_inner(&s.pool, &ctx, aid).await
+}
 async fn patch(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
-    Path(id): Path<Uuid>, Json(body): Json<PatchSubmission>,
-) -> Result<Json<SubmissionDto>, ApiError> { patch_inner(&s.pool, &ctx, id, body).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchSubmission>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    patch_inner(&s.pool, &ctx, id, body).await
+}
 async fn submit(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { submit_inner(&s.pool, &ctx, id).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    submit_inner(&s.pool, &ctx, id).await
+}
 async fn list_for_assignment(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>, Path(aid): Path<Uuid>,
-) -> Result<Json<Vec<SubmissionDto>>, ApiError> { list_inner(&s.pool, &ctx, aid).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(aid): Path<Uuid>,
+) -> Result<Json<Vec<SubmissionDto>>, ApiError> {
+    list_inner(&s.pool, &ctx, aid).await
+}
 async fn get_one(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { get_one_inner(&s.pool, &ctx, id).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    get_one_inner(&s.pool, &ctx, id).await
+}
 async fn grade(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>,
-    Path(id): Path<Uuid>, Json(body): Json<GradeBody>,
-) -> Result<Json<SubmissionDto>, ApiError> { grade_inner(&s.pool, &ctx, id, body).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<GradeBody>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    grade_inner(&s.pool, &ctx, id, body).await
+}
 async fn release(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { release_inner(&s.pool, &ctx, id).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    release_inner(&s.pool, &ctx, id).await
+}
 async fn return_resubmit(
-    State(s): State<AppState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { return_inner(&s.pool, &ctx, id).await }
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    return_inner(&s.pool, &ctx, id).await
+}
 
 // --- test wrappers ---
 async fn create_or_get_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>, Path(aid): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { create_or_get_inner(&ts.pool, &ctx, aid).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(aid): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    create_or_get_inner(&ts.pool, &ctx, aid).await
+}
 async fn patch_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
-    Path(id): Path<Uuid>, Json(body): Json<PatchSubmission>,
-) -> Result<Json<SubmissionDto>, ApiError> { patch_inner(&ts.pool, &ctx, id, body).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchSubmission>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    patch_inner(&ts.pool, &ctx, id, body).await
+}
 async fn submit_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { submit_inner(&ts.pool, &ctx, id).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    submit_inner(&ts.pool, &ctx, id).await
+}
 async fn list_for_assignment_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>, Path(aid): Path<Uuid>,
-) -> Result<Json<Vec<SubmissionDto>>, ApiError> { list_inner(&ts.pool, &ctx, aid).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(aid): Path<Uuid>,
+) -> Result<Json<Vec<SubmissionDto>>, ApiError> {
+    list_inner(&ts.pool, &ctx, aid).await
+}
 async fn get_one_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { get_one_inner(&ts.pool, &ctx, id).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    get_one_inner(&ts.pool, &ctx, id).await
+}
 async fn grade_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>,
-    Path(id): Path<Uuid>, Json(body): Json<GradeBody>,
-) -> Result<Json<SubmissionDto>, ApiError> { grade_inner(&ts.pool, &ctx, id, body).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<GradeBody>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    grade_inner(&ts.pool, &ctx, id, body).await
+}
 async fn release_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { release_inner(&ts.pool, &ctx, id).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    release_inner(&ts.pool, &ctx, id).await
+}
 async fn return_resubmit_t(
-    State(ts): State<TestState>, Extension(ctx): Extension<RequestContext>, Path(id): Path<Uuid>,
-) -> Result<Json<SubmissionDto>, ApiError> { return_inner(&ts.pool, &ctx, id).await }
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SubmissionDto>, ApiError> {
+    return_inner(&ts.pool, &ctx, id).await
+}

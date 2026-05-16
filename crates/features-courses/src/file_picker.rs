@@ -136,12 +136,14 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                 let content_type = file.type_();
                 let size_bytes = file.size() as i64;
 
-                let allowed_refs: Vec<&str> =
-                    allowed.iter().map(|s| s.as_str()).collect();
+                let allowed_refs: Vec<&str> = allowed.iter().map(|s| s.as_str()).collect();
                 state.set(PickerState::Validating);
                 if let Err(e) = validation::client_side_check(
-                    &purpose, &content_type, size_bytes,
-                    &allowed_refs, max_size,
+                    &purpose,
+                    &content_type,
+                    size_bytes,
+                    &allowed_refs,
+                    max_size,
                 ) {
                     state.set(PickerState::Error(e));
                     return;
@@ -165,8 +167,13 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                         purpose: &purpose,
                     };
                     let begin_resp = match fetch_json::<BeginResponse>(
-                        &cx, "POST", "/v1/uploads/begin", Some(&begin_body)
-                    ).await {
+                        &cx,
+                        "POST",
+                        "/v1/uploads/begin",
+                        Some(&begin_body),
+                    )
+                    .await
+                    {
                         Ok(r) => r,
                         Err(ApiError::Status(_, body)) => {
                             state_for_async.set(PickerState::Error(body));
@@ -184,25 +191,25 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                         &content_type,
                         &file,
                         move |frac| state_for_async.set(PickerState::Uploading(frac)),
-                    ).await {
+                    )
+                    .await
+                    {
                         state_for_async.set(PickerState::Error(msg));
                         return;
                     }
 
                     state_for_async.set(PickerState::Completing);
-                    let complete_path = format!(
-                        "/v1/uploads/{}/complete", begin_resp.asset_id
-                    );
-                    let _: serde_json::Value = match fetch_json(
-                        &cx, "POST", &complete_path,
-                        Some(&serde_json::json!({})),
-                    ).await {
-                        Ok(v) => v,
-                        Err(e) => {
-                            state_for_async.set(PickerState::Error(e.to_string()));
-                            return;
-                        }
-                    };
+                    let complete_path = format!("/v1/uploads/{}/complete", begin_resp.asset_id);
+                    let _: serde_json::Value =
+                        match fetch_json(&cx, "POST", &complete_path, Some(&serde_json::json!({})))
+                            .await
+                        {
+                            Ok(v) => v,
+                            Err(e) => {
+                                state_for_async.set(PickerState::Error(e.to_string()));
+                                return;
+                            }
+                        };
 
                     on_uploaded.call(begin_resp.asset_id);
                     state_for_async.set(PickerState::Idle);
@@ -210,8 +217,19 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let _ = (evt, &allowed, max_size, &on_uploaded, &cx, &purpose, &entity_type, &entity_id);
-                state.set(PickerState::Error("file picker only available on web".into()));
+                let _ = (
+                    evt,
+                    &allowed,
+                    max_size,
+                    &on_uploaded,
+                    &cx,
+                    &purpose,
+                    &entity_type,
+                    &entity_id,
+                );
+                state.set(PickerState::Error(
+                    "file picker only available on web".into(),
+                ));
             }
         }
     };
@@ -249,19 +267,19 @@ async fn upload_via_xhr(
     use wasm_bindgen::JsCast;
 
     let xhr = web_sys::XmlHttpRequest::new().map_err(|e| format!("xhr init: {e:?}"))?;
-    xhr.open("PUT", url).map_err(|e| format!("xhr open: {e:?}"))?;
+    xhr.open("PUT", url)
+        .map_err(|e| format!("xhr open: {e:?}"))?;
     xhr.set_request_header("Content-Type", content_type)
         .map_err(|e| format!("xhr header: {e:?}"))?;
 
     let upload = xhr.upload().map_err(|e| format!("xhr upload: {e:?}"))?;
-    let progress_cb = Closure::<dyn FnMut(web_sys::ProgressEvent)>::new(
-        move |evt: web_sys::ProgressEvent| {
+    let progress_cb =
+        Closure::<dyn FnMut(web_sys::ProgressEvent)>::new(move |evt: web_sys::ProgressEvent| {
             if evt.length_computable() {
                 let frac = (evt.loaded() / evt.total()) as f32;
                 on_progress(frac.clamp(0.0, 1.0));
             }
-        },
-    );
+        });
     upload.set_onprogress(Some(progress_cb.as_ref().unchecked_ref()));
 
     let (tx, rx) = futures_channel::oneshot::channel::<Result<(), String>>();
@@ -284,7 +302,8 @@ async fn upload_via_xhr(
     });
     xhr.set_onloadend(Some(load_cb.as_ref().unchecked_ref()));
 
-    xhr.send_with_opt_blob(Some(file)).map_err(|e| format!("xhr send: {e:?}"))?;
+    xhr.send_with_opt_blob(Some(file))
+        .map_err(|e| format!("xhr send: {e:?}"))?;
 
     let result = rx.await.map_err(|_| "xhr cancelled".to_string())?;
     drop(progress_cb);
@@ -303,8 +322,8 @@ mod tests {
 
     #[test]
     fn cover_rejects_svg() {
-        let err = client_side_check("cover", "image/svg+xml", 1000, COVER_TYPES, COVER_MAX)
-            .unwrap_err();
+        let err =
+            client_side_check("cover", "image/svg+xml", 1000, COVER_TYPES, COVER_MAX).unwrap_err();
         assert!(err.contains("not allowed"));
     }
 
@@ -317,7 +336,9 @@ mod tests {
 
     #[test]
     fn video_accepts_mp4_under_cap() {
-        assert!(client_side_check("video", "video/mp4", 100_000_000, VIDEO_TYPES, VIDEO_MAX).is_ok());
+        assert!(
+            client_side_check("video", "video/mp4", 100_000_000, VIDEO_TYPES, VIDEO_MAX).is_ok()
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! S3-compatible blob storage abstraction. Production implementation wraps
 //! aws-sdk-s3 against MinIO; tests inject MockS3Client.
 
-pub mod mock;
 pub mod minio;
+pub mod mock;
 
 use async_trait::async_trait;
 use std::time::Duration;
@@ -42,11 +42,7 @@ pub trait S3Client: Send + Sync {
     ) -> Result<String, StorageError>;
 
     /// Mint a presigned URL the client uses to GET bytes for display/download.
-    async fn presigned_get_url(
-        &self,
-        key: &str,
-        ttl: Duration,
-    ) -> Result<String, StorageError>;
+    async fn presigned_get_url(&self, key: &str, ttl: Duration) -> Result<String, StorageError>;
 
     /// HEAD the object; used by `/uploads/:id/complete` to verify size + presence.
     async fn head_object(&self, key: &str) -> Result<ObjectHead, StorageError>;

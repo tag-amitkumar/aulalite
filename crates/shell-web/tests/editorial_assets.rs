@@ -6,7 +6,8 @@ fn shell_asset(name: &str) -> String {
         .join("public")
         .join("assets")
         .join(name);
-    fs::read_to_string(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+    fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
 }
 
 fn design_asset(name: &str) -> String {
@@ -15,13 +16,17 @@ fn design_asset(name: &str) -> String {
         .join("design-system")
         .join("assets")
         .join(name);
-    fs::read_to_string(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+    fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
 }
 
 #[test]
 fn shell_and_design_system_assets_stay_in_sync() {
     assert_eq!(shell_asset("tokens.css"), design_asset("tokens.css"));
-    assert_eq!(shell_asset("components.css"), design_asset("components.css"));
+    assert_eq!(
+        shell_asset("components.css"),
+        design_asset("components.css")
+    );
 }
 
 #[test]

@@ -51,9 +51,12 @@ pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
         let session_id = session_id.clone();
         async move {
             fetch_json::<RecordingDto>(
-                &cx, "GET", &format!("/v1/sessions/{session_id}/recording"),
+                &cx,
+                "GET",
+                &format!("/v1/sessions/{session_id}/recording"),
                 None::<&()>,
-            ).await
+            )
+            .await
         }
     });
 
@@ -154,7 +157,12 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (cx_for_effect.clone(), session_id_for_effect.clone(), video_seconds, chat_window);
+            let _ = (
+                cx_for_effect.clone(),
+                session_id_for_effect.clone(),
+                video_seconds,
+                chat_window,
+            );
         }
     });
 
@@ -195,10 +203,12 @@ fn render_failed(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
             let session_id = session_id.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let _: Result<RecordingDto, _> = fetch_json(
-                    &cx, "POST",
+                    &cx,
+                    "POST",
                     &format!("/v1/sessions/{session_id}/recording/retry"),
                     Some(&serde_json::json!({})),
-                ).await;
+                )
+                .await;
                 if let Some(win) = web_sys::window() {
                     let _ = win.location().reload();
                 }

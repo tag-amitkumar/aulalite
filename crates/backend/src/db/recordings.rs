@@ -58,8 +58,11 @@ pub async fn set_status(
         RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
                   duration_seconds, processing_status, processing_error, created_at",
     )
-    .bind(id).bind(status).bind(error)
-    .fetch_optional(&mut **tx).await
+    .bind(id)
+    .bind(status)
+    .bind(error)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub async fn mark_available(
@@ -78,8 +81,11 @@ pub async fn mark_available(
         RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
                   duration_seconds, processing_status, processing_error, created_at",
     )
-    .bind(id).bind(file_asset_id).bind(duration_seconds)
-    .fetch_optional(&mut **tx).await
+    .bind(id)
+    .bind(file_asset_id)
+    .bind(duration_seconds)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub async fn fetch_by_session(
@@ -93,14 +99,30 @@ pub async fn fetch_by_session(
           WHERE session_id = $1",
     )
     .bind(session_id)
-    .fetch_optional(pool).await
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn list_ended_sessions_needing_recording(
     pool: &PgPool,
     limit: i64,
-) -> sqlx::Result<Vec<(Uuid, Uuid, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>> {
-    sqlx::query_as::<_, (Uuid, Uuid, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(
+) -> sqlx::Result<
+    Vec<(
+        Uuid,
+        Uuid,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    )>,
+> {
+    sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            Uuid,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+        ),
+    >(
         "SELECT s.id, s.tenant_id, s.actual_started_at, s.actual_ended_at
            FROM live_sessions s
           WHERE s.status = 'ended'
@@ -113,7 +135,8 @@ pub async fn list_ended_sessions_needing_recording(
           LIMIT $1",
     )
     .bind(limit)
-    .fetch_all(pool).await
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn list_orphaned_in_progress(
@@ -132,7 +155,8 @@ pub async fn list_orphaned_in_progress(
     )
     .bind(format!("{} seconds", stuck_after.num_seconds()))
     .bind(limit)
-    .fetch_all(pool).await
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn list_for_retention_prune(
@@ -149,15 +173,14 @@ pub async fn list_for_retention_prune(
     )
     .bind(retention_days as i32)
     .bind(limit)
-    .fetch_all(pool).await
+    .fetch_all(pool)
+    .await
 }
 
-pub async fn delete_by_id(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<u64> {
+pub async fn delete_by_id(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<u64> {
     let r = sqlx::query("DELETE FROM recordings WHERE id = $1")
         .bind(id)
-        .execute(&mut **tx).await?;
+        .execute(&mut **tx)
+        .await?;
     Ok(r.rows_affected())
 }

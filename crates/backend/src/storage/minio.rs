@@ -8,9 +8,7 @@ use async_trait::async_trait;
 use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::Credentials;
 use aws_sdk_s3::{
-    config::Builder as S3ConfigBuilder,
-    presigning::PresigningConfig,
-    primitives::ByteStream,
+    config::Builder as S3ConfigBuilder, presigning::PresigningConfig, primitives::ByteStream,
     Client,
 };
 use std::time::Duration;
@@ -66,8 +64,8 @@ impl S3Client for MinIoClient {
         content_length: i64,
         ttl: Duration,
     ) -> Result<String, StorageError> {
-        let presigning = PresigningConfig::expires_in(ttl)
-            .map_err(|e| map_err("presigning config", e))?;
+        let presigning =
+            PresigningConfig::expires_in(ttl).map_err(|e| map_err("presigning config", e))?;
         let req = self
             .client
             .put_object()
@@ -82,8 +80,8 @@ impl S3Client for MinIoClient {
     }
 
     async fn presigned_get_url(&self, key: &str, ttl: Duration) -> Result<String, StorageError> {
-        let presigning = PresigningConfig::expires_in(ttl)
-            .map_err(|e| map_err("presigning config", e))?;
+        let presigning =
+            PresigningConfig::expires_in(ttl).map_err(|e| map_err("presigning config", e))?;
         let req = self
             .client
             .get_object()
@@ -151,12 +149,7 @@ impl S3Client for MinIoClient {
 
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError> {
         // HEAD bucket; if 404, create.
-        let head = self
-            .client
-            .head_bucket()
-            .bucket(name)
-            .send()
-            .await;
+        let head = self.client.head_bucket().bucket(name).send().await;
         if head.is_ok() {
             return Ok(());
         }

@@ -13,28 +13,58 @@ async fn course_with_module_and_video_lesson_and_filebundle(
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
-        .execute(&mut *tx).await.unwrap();
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let course: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
          VALUES ($1, $2, 'C', $3) RETURNING id",
-    ).bind(tenant).bind(format!("c-{}", uuid::Uuid::new_v4())).bind(user)
-        .fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(format!("c-{}", uuid::Uuid::new_v4()))
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
          VALUES ($1,$2,$3,'teacher')",
-    ).bind(course).bind(user).bind(tenant).execute(&mut *tx).await.unwrap();
+    )
+    .bind(course)
+    .bind(user)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     let module: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO modules (tenant_id, course_id, title, sort_order)
          VALUES ($1,$2,'M',10) RETURNING id",
-    ).bind(tenant).bind(course).fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(course)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     let video_lesson: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO lessons (tenant_id, course_id, module_id, type, title, sort_order)
          VALUES ($1, $2, $3, 'video', 'V', 10) RETURNING id",
-    ).bind(tenant).bind(course).bind(module).fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(course)
+    .bind(module)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     let fb_lesson: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO lessons (tenant_id, course_id, module_id, type, title, sort_order)
          VALUES ($1, $2, $3, 'file_bundle', 'F', 20) RETURNING id",
-    ).bind(tenant).bind(course).bind(module).fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(course)
+    .bind(module)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     (course, video_lesson, fb_lesson)
 }
@@ -52,7 +82,10 @@ async fn validation_matrix_end_to_end() {
     let app = build_test_app(
         backend::handlers::uploads::router_for_tests(pool.clone(), s3, "aulalite".into()),
         StubAuth {
-            pool: pool.clone(), user_id: user, firebase_uid: fb, email: em,
+            pool: pool.clone(),
+            user_id: user,
+            firebase_uid: fb,
+            email: em,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
@@ -69,24 +102,75 @@ async fn validation_matrix_end_to_end() {
         // cover: fail (oversized)
         ("cover", "image/png", 5_242_881, "course", course, 400),
         // video: pass
-        ("video", "video/mp4", 100_000_000, "lesson", video_lesson, 200),
-        ("video", "video/webm", 50_000_000, "lesson", video_lesson, 200),
+        (
+            "video",
+            "video/mp4",
+            100_000_000,
+            "lesson",
+            video_lesson,
+            200,
+        ),
+        (
+            "video",
+            "video/webm",
+            50_000_000,
+            "lesson",
+            video_lesson,
+            200,
+        ),
         // video: fail (oversized)
-        ("video", "video/mp4", 524_288_001, "lesson", video_lesson, 400),
+        (
+            "video",
+            "video/mp4",
+            524_288_001,
+            "lesson",
+            video_lesson,
+            400,
+        ),
         // video: fail (bad content type)
         ("video", "image/png", 1000, "lesson", video_lesson, 400),
         // attachment: pass
-        ("attachment", "application/pdf", 50_000_000, "lesson", fb_lesson, 200),
-        ("attachment", "application/zip", 100_000_000, "lesson", fb_lesson, 200),
+        (
+            "attachment",
+            "application/pdf",
+            50_000_000,
+            "lesson",
+            fb_lesson,
+            200,
+        ),
+        (
+            "attachment",
+            "application/zip",
+            100_000_000,
+            "lesson",
+            fb_lesson,
+            200,
+        ),
         // attachment: fail (executable)
-        ("attachment", "application/x-msdownload", 1000, "lesson", fb_lesson, 400),
+        (
+            "attachment",
+            "application/x-msdownload",
+            1000,
+            "lesson",
+            fb_lesson,
+            400,
+        ),
         // attachment: fail (oversized)
-        ("attachment", "application/pdf", 104_857_601, "lesson", fb_lesson, 400),
+        (
+            "attachment",
+            "application/pdf",
+            104_857_601,
+            "lesson",
+            fb_lesson,
+            400,
+        ),
     ];
 
     for (purpose, ct, size, etype, eid, expected) in cases {
         let (status, body) = fire(
-            &app, "POST", "/v1/uploads/begin",
+            &app,
+            "POST",
+            "/v1/uploads/begin",
             Some(json!({
                 "filename": format!("f-{}.bin", uuid::Uuid::new_v4()),
                 "content_type": ct,
@@ -95,11 +179,14 @@ async fn validation_matrix_end_to_end() {
                 "linked_entity_id": eid,
                 "purpose": purpose
             })),
-        ).await;
+        )
+        .await;
         assert_eq!(
-            status.as_u16(), expected,
+            status.as_u16(),
+            expected,
             "case (purpose={purpose}, ct={ct}, size={size}, etype={etype}, eid={eid}): \
-             expected {expected}, got {} body {body}", status.as_u16()
+             expected {expected}, got {} body {body}",
+            status.as_u16()
         );
     }
 }

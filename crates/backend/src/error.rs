@@ -116,10 +116,7 @@ impl IntoResponse for ApiError {
                 StatusCode::BAD_REQUEST,
                 format!("recurrence shape invalid: {reason}"),
             ),
-            ApiError::FileAssetNotFound => (
-                StatusCode::NOT_FOUND,
-                "file asset not found".into(),
-            ),
+            ApiError::FileAssetNotFound => (StatusCode::NOT_FOUND, "file asset not found".into()),
             ApiError::UploadValidationFailed(reason) => (
                 StatusCode::BAD_REQUEST,
                 format!("upload validation failed: {reason}"),
@@ -128,10 +125,9 @@ impl IntoResponse for ApiError {
                 StatusCode::BAD_REQUEST,
                 "upload object missing or size mismatch".into(),
             ),
-            ApiError::SessionStateInvalid(reason) => (
-                StatusCode::CONFLICT,
-                format!("session state: {reason}"),
-            ),
+            ApiError::SessionStateInvalid(reason) => {
+                (StatusCode::CONFLICT, format!("session state: {reason}"))
+            }
             ApiError::SessionWindowClosed(reason) => (
                 StatusCode::BAD_REQUEST,
                 format!("session window closed: {reason}"),
@@ -144,18 +140,12 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "media server unreachable".into(),
             ),
-            ApiError::RateLimited => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate limited".into(),
-            ),
+            ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate limited".into()),
             ApiError::Validation(reason) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("validation: {reason}"),
             ),
-            ApiError::Conflict(reason) => (
-                StatusCode::CONFLICT,
-                format!("conflict: {reason}"),
-            ),
+            ApiError::Conflict(reason) => (StatusCode::CONFLICT, format!("conflict: {reason}")),
         };
 
         (status, axum::Json(json!({ "error": message }))).into_response()

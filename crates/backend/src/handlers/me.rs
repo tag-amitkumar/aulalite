@@ -44,9 +44,15 @@ pub async fn my_courses(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<Vec<MyCourse>>, ApiError> {
-    let rows: Vec<(Uuid, String, String, String, String, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as(
-            r#"
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        r#"
             SELECT
                 c.id, c.slug, c.title, c.status,
                 cm.role,
@@ -59,21 +65,23 @@ pub async fn my_courses(
              WHERE cm.user_id = $1 AND cm.status = 'active'
              ORDER BY c.title
             "#,
-        )
-        .bind(ctx.user_id)
-        .fetch_all(&state.pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    )
+    .bind(ctx.user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(
         rows.into_iter()
-            .map(|(course_id, slug, title, status, role, next_session_at)| MyCourse {
-                course_id,
-                slug,
-                title,
-                status,
-                role,
-                next_session_at,
-            })
+            .map(
+                |(course_id, slug, title, status, role, next_session_at)| MyCourse {
+                    course_id,
+                    slug,
+                    title,
+                    status,
+                    role,
+                    next_session_at,
+                },
+            )
             .collect(),
     ))
 }
@@ -99,9 +107,16 @@ pub async fn my_schedule(
     Query(q): Query<ScheduleQuery>,
 ) -> Result<Json<Vec<ScheduleEntry>>, ApiError> {
     let days = q.days.unwrap_or(30);
-    let rows: Vec<(Uuid, Uuid, String, String, chrono::DateTime<chrono::Utc>, i32, String)> =
-        sqlx::query_as(
-            r#"
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+        i32,
+        String,
+    )> = sqlx::query_as(
+        r#"
             SELECT ls.id, ls.course_id, c.title, ls.title, ls.starts_at,
                    ls.duration_minutes, ls.status
               FROM live_sessions ls
@@ -115,25 +130,27 @@ pub async fn my_schedule(
                AND ls.status IN ('scheduled','live')
              ORDER BY ls.starts_at
             "#,
-        )
-        .bind(ctx.user_id)
-        .bind(days as i32)
-        .fetch_all(&state.pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    )
+    .bind(ctx.user_id)
+    .bind(days as i32)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(
         rows.into_iter()
-            .map(|(session_id, course_id, course_title, title, starts_at, dur, status)| {
-                ScheduleEntry {
-                    session_id,
-                    course_id,
-                    course_title,
-                    title,
-                    starts_at,
-                    duration_minutes: dur,
-                    status,
-                }
-            })
+            .map(
+                |(session_id, course_id, course_title, title, starts_at, dur, status)| {
+                    ScheduleEntry {
+                        session_id,
+                        course_id,
+                        course_title,
+                        title,
+                        starts_at,
+                        duration_minutes: dur,
+                        status,
+                    }
+                },
+            )
             .collect(),
     ))
 }

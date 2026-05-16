@@ -56,24 +56,24 @@ pub fn video_offset_seconds(
 ) -> f64 {
     let delta = message_created_at - recording_started_at;
     let secs = delta.num_milliseconds() as f64 / 1000.0;
-    if secs < 0.0 { 0.0 } else { secs }
+    if secs < 0.0 {
+        0.0
+    } else {
+        secs
+    }
 }
 
+use crate::db::recordings as db_rec;
+use crate::storage::S3Client;
 use async_trait::async_trait;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use crate::storage::S3Client;
-use crate::db::recordings as db_rec;
 
 #[async_trait]
 pub trait RecorderTool: Send + Sync {
     /// Concatenate fmp4 segments via ffmpeg `-c copy` (no re-encode).
     /// Writes the produced MP4 to `output`.
-    async fn remux_to_mp4(
-        &self,
-        segments: &[PathBuf],
-        output: &Path,
-    ) -> Result<(), RecorderError>;
+    async fn remux_to_mp4(&self, segments: &[PathBuf], output: &Path) -> Result<(), RecorderError>;
 
     /// Probe duration in seconds via ffprobe.
     async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError>;
@@ -81,8 +81,13 @@ pub trait RecorderTool: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecorderCall {
-    Remux { segments: Vec<PathBuf>, output: PathBuf },
-    ProbeDuration { path: PathBuf },
+    Remux {
+        segments: Vec<PathBuf>,
+        output: PathBuf,
+    },
+    ProbeDuration {
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -114,11 +119,7 @@ impl MockRecorderTool {
 
 #[async_trait]
 impl RecorderTool for MockRecorderTool {
-    async fn remux_to_mp4(
-        &self,
-        segments: &[PathBuf],
-        output: &Path,
-    ) -> Result<(), RecorderError> {
+    async fn remux_to_mp4(&self, segments: &[PathBuf], output: &Path) -> Result<(), RecorderError> {
         self.record(RecorderCall::Remux {
             segments: segments.to_vec(),
             output: output.to_path_buf(),
@@ -140,28 +141,33 @@ impl RecorderTool for MockRecorderTool {
 pub struct RealFfmpegRecorder;
 
 impl RealFfmpegRecorder {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 }
 
 #[async_trait]
 impl RecorderTool for RealFfmpegRecorder {
-    async fn remux_to_mp4(
-        &self,
-        segments: &[PathBuf],
-        output: &Path,
-    ) -> Result<(), RecorderError> {
+    async fn remux_to_mp4(&self, segments: &[PathBuf], output: &Path) -> Result<(), RecorderError> {
         let manifest_text = concat_list_for(segments);
-        let manifest_path = std::env::temp_dir()
-            .join(format!("aulalite-concat-{}.txt", uuid::Uuid::new_v4().simple()));
-        tokio::fs::write(&manifest_path, &manifest_text).await
+        let manifest_path = std::env::temp_dir().join(format!(
+            "aulalite-concat-{}.txt",
+            uuid::Uuid::new_v4().simple()
+        ));
+        tokio::fs::write(&manifest_path, &manifest_text)
+            .await
             .map_err(|e| RecorderError::Io(format!("write manifest: {e}")))?;
 
         let status = tokio::process::Command::new("ffmpeg")
             .arg("-y")
-            .arg("-f").arg("concat")
-            .arg("-safe").arg("0")
-            .arg("-i").arg(&manifest_path)
-            .arg("-c").arg("copy")
+            .arg("-f")
+            .arg("concat")
+            .arg("-safe")
+            .arg("0")
+            .arg("-i")
+            .arg(&manifest_path)
+            .arg("-c")
+            .arg("copy")
             .arg(output)
             .stderr(std::process::Stdio::piped())
             .output()
@@ -185,9 +191,12 @@ impl RecorderTool for RealFfmpegRecorder {
 
     async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError> {
         let output = tokio::process::Command::new("ffprobe")
-            .arg("-v").arg("error")
-            .arg("-show_entries").arg("format=duration")
-            .arg("-of").arg("default=nw=1:nk=1")
+            .arg("-v")
+            .arg("error")
+            .arg("-show_entries")
+            .arg("format=duration")
+            .arg("-of")
+            .arg("default=nw=1:nk=1")
             .arg(path)
             .output()
             .await
@@ -197,7 +206,9 @@ impl RecorderTool for RealFfmpegRecorder {
             return Err(RecorderError::FfprobeFailed(stderr.to_string()));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let secs: f64 = stdout.trim().parse()
+        let secs: f64 = stdout
+            .trim()
+            .parse()
             .map_err(|e| RecorderError::FfprobeFailed(format!("parse duration: {e}")))?;
         Ok(secs.max(0.0).round() as i32)
     }
@@ -226,15 +237,28 @@ pub async fn process_one_session(
     let tenant_id_str = tenant_id.to_string();
 
     // Step 1: insert pending (ON CONFLICT DO NOTHING).
-    let mut tx = pool.begin().await
+    let mut tx = pool
+        .begin()
+        .await
         .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(&tenant_id_str).execute(&mut *tx).await
-        .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
-    let row = db_rec::insert_pending(&mut tx, tenant_id, session_id, started_at, ended_at, duration_initial)
+        .bind(&tenant_id_str)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| RecorderError::Io(format!("insert_pending: {e}")))?;
-    tx.commit().await.map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
+        .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
+    let row = db_rec::insert_pending(
+        &mut tx,
+        tenant_id,
+        session_id,
+        started_at,
+        ended_at,
+        duration_initial,
+    )
+    .await
+    .map_err(|e| RecorderError::Io(format!("insert_pending: {e}")))?;
+    tx.commit()
+        .await
+        .map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
     let row = match row {
         Some(r) => r,
         None => return Ok(None),
@@ -243,7 +267,9 @@ pub async fn process_one_session(
     // Step 2: status → remuxing.
     if let Ok(mut tx) = pool.begin().await {
         let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(&tenant_id_str).execute(&mut *tx).await;
+            .bind(&tenant_id_str)
+            .execute(&mut *tx)
+            .await;
         let _ = db_rec::set_status(&mut tx, row.id, "remuxing", None).await;
         let _ = tx.commit().await;
     }
@@ -262,8 +288,8 @@ pub async fn process_one_session(
     };
 
     // Step 4: remux to tmp MP4.
-    let tmp_mp4 = std::env::temp_dir()
-        .join(format!("aulalite-recording-{}.mp4", session_id.simple()));
+    let tmp_mp4 =
+        std::env::temp_dir().join(format!("aulalite-recording-{}.mp4", session_id.simple()));
     if let Err(e) = recorder.remux_to_mp4(&segments, &tmp_mp4).await {
         mark_failed(pool, row.id, tenant_id, &format!("ffmpeg: {e}")).await;
         return Err(e);
@@ -281,7 +307,9 @@ pub async fn process_one_session(
     // Step 6: status → uploading.
     if let Ok(mut tx) = pool.begin().await {
         let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(&tenant_id_str).execute(&mut *tx).await;
+            .bind(&tenant_id_str)
+            .execute(&mut *tx)
+            .await;
         let _ = db_rec::set_status(&mut tx, row.id, "uploading", None).await;
         let _ = tx.commit().await;
     }
@@ -305,30 +333,44 @@ pub async fn process_one_session(
     }
 
     // Fetch the session's primary_teacher_id to use as the file_asset owner.
-    let owner_user_id: uuid::Uuid = sqlx::query_scalar(
-        "SELECT primary_teacher_id FROM live_sessions WHERE id = $1"
-    ).bind(session_id)
-        .fetch_one(pool).await
-        .map_err(|e| RecorderError::Io(format!("fetch session owner: {e}")))?;
+    let owner_user_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT primary_teacher_id FROM live_sessions WHERE id = $1")
+            .bind(session_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| RecorderError::Io(format!("fetch session owner: {e}")))?;
 
     // Step 8: insert file_assets row + Step 9: mark available — atomic.
-    let mut tx = pool.begin().await
+    let mut tx = pool
+        .begin()
+        .await
         .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(&tenant_id_str).execute(&mut *tx).await
+        .bind(&tenant_id_str)
+        .execute(&mut *tx)
+        .await
         .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
     sqlx::query(
         "INSERT INTO file_assets (id, tenant_id, owner_user_id, bucket, object_key,
                                   content_type, size_bytes, status, visibility,
                                   linked_entity_type, linked_entity_id)
          VALUES ($1, $2, $3, $4, $5, 'video/mp4', $6, 'available', 'private',
-                 'session_recording', $7)"
-    ).bind(asset_id).bind(tenant_id).bind(owner_user_id).bind(bucket).bind(&key)
-        .bind(mp4_size).bind(row.id)
-        .execute(&mut *tx).await
-        .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
+                 'session_recording', $7)",
+    )
+    .bind(asset_id)
+    .bind(tenant_id)
+    .bind(owner_user_id)
+    .bind(bucket)
+    .bind(&key)
+    .bind(mp4_size)
+    .bind(row.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
     let _ = db_rec::mark_available(&mut tx, row.id, asset_id, duration).await;
-    tx.commit().await.map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
+    tx.commit()
+        .await
+        .map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
 
     // Step 10: best-effort cleanup of the temp MP4.
     let _ = tokio::fs::remove_file(&tmp_mp4).await;
@@ -345,7 +387,9 @@ async fn mark_failed(pool: &sqlx::PgPool, id: uuid::Uuid, tenant_id: uuid::Uuid,
     };
     if let Ok(mut tx) = pool.begin().await {
         let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(tenant_id.to_string()).execute(&mut *tx).await;
+            .bind(tenant_id.to_string())
+            .execute(&mut *tx)
+            .await;
         let _ = db_rec::set_status(&mut tx, id, "failed", Some(truncated)).await;
         let _ = tx.commit().await;
     }
@@ -368,9 +412,13 @@ fn enumerate_session_segments(
     }
     for course_entry in std::fs::read_dir(&tenant_dir)? {
         let course_dir = course_entry?.path();
-        if !course_dir.is_dir() { continue; }
+        if !course_dir.is_dir() {
+            continue;
+        }
         let session_dir = course_dir.join(&session_simple);
-        if !session_dir.is_dir() { continue; }
+        if !session_dir.is_dir() {
+            continue;
+        }
         for seg_entry in std::fs::read_dir(&session_dir)? {
             let p = seg_entry?.path();
             if p.is_file() {
@@ -378,9 +426,11 @@ fn enumerate_session_segments(
             }
         }
     }
-    segments.sort_by_key(|p| std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH));
+    segments.sort_by_key(|p| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
     Ok(segments)
 }
 
@@ -399,10 +449,12 @@ pub async fn run_retention_janitor(
     let mut count = 0u64;
     for (recording_id, file_asset_id) in pairs {
         // Look up tenant for RLS context.
-        let tenant_row: Option<(uuid::Uuid,)> = sqlx::query_as(
-            "SELECT tenant_id FROM recordings WHERE id = $1"
-        ).bind(recording_id).fetch_optional(pool).await
-        .map_err(|e| RecorderError::Io(format!("fetch tenant_id: {e}")))?;
+        let tenant_row: Option<(uuid::Uuid,)> =
+            sqlx::query_as("SELECT tenant_id FROM recordings WHERE id = $1")
+                .bind(recording_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| RecorderError::Io(format!("fetch tenant_id: {e}")))?;
         let tenant_id = match tenant_row {
             Some((t,)) => t,
             None => continue, // already gone
@@ -411,11 +463,14 @@ pub async fn run_retention_janitor(
         if let Some(fid) = file_asset_id {
             // Fetch file_asset inside a tx with RLS context to get the object_key.
             let asset_opt: Option<crate::db::file_assets::FileAssetRow> = {
-                let mut tx = pool.begin().await
+                let mut tx = pool
+                    .begin()
+                    .await
                     .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
                 let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
                     .bind(tenant_id.to_string())
-                    .execute(&mut *tx).await;
+                    .execute(&mut *tx)
+                    .await;
                 let result = sqlx::query_as::<_, crate::db::file_assets::FileAssetRow>(
                     "SELECT id, tenant_id, owner_user_id, bucket, object_key, content_type, size_bytes,
                             status, visibility, linked_entity_type, linked_entity_id, created_at
@@ -432,9 +487,12 @@ pub async fn run_retention_janitor(
             if let Ok(mut tx) = pool.begin().await {
                 let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
                     .bind(tenant_id.to_string())
-                    .execute(&mut *tx).await;
+                    .execute(&mut *tx)
+                    .await;
                 let _ = sqlx::query("UPDATE file_assets SET status='pruned' WHERE id=$1")
-                    .bind(fid).execute(&mut *tx).await;
+                    .bind(fid)
+                    .execute(&mut *tx)
+                    .await;
                 let _ = tx.commit().await;
             }
         }
@@ -443,7 +501,8 @@ pub async fn run_retention_janitor(
         if let Ok(mut tx) = pool.begin().await {
             let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
                 .bind(tenant_id.to_string())
-                .execute(&mut *tx).await;
+                .execute(&mut *tx)
+                .await;
             let _ = db_rec::delete_by_id(&mut tx, recording_id).await;
             let _ = tx.commit().await;
         }
@@ -457,8 +516,12 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    fn t() -> Uuid { Uuid::parse_str("9c2f4a8e-7b13-4f7c-91d2-b6a8e5c0d3e1").unwrap() }
-    fn a() -> Uuid { Uuid::parse_str("4f1a2c8b-9d6e-4a7f-8c5b-3d2e1f9a0c8e").unwrap() }
+    fn t() -> Uuid {
+        Uuid::parse_str("9c2f4a8e-7b13-4f7c-91d2-b6a8e5c0d3e1").unwrap()
+    }
+    fn a() -> Uuid {
+        Uuid::parse_str("4f1a2c8b-9d6e-4a7f-8c5b-3d2e1f9a0c8e").unwrap()
+    }
 
     #[test]
     fn object_key_uses_simple_uuids_and_zero_padded_month() {
@@ -479,7 +542,10 @@ mod tests {
 
     #[test]
     fn concat_list_for_simple_segments() {
-        let segs = vec![PathBuf::from("/recordings/aula/x/y/z/seg1.mp4"), PathBuf::from("/recordings/aula/x/y/z/seg2.mp4")];
+        let segs = vec![
+            PathBuf::from("/recordings/aula/x/y/z/seg1.mp4"),
+            PathBuf::from("/recordings/aula/x/y/z/seg2.mp4"),
+        ];
         let out = concat_list_for(&segs);
         assert_eq!(
             out,
@@ -526,7 +592,10 @@ mod tests {
         let recorder = MockRecorderTool::new();
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("out.mp4");
-        recorder.remux_to_mp4(&[PathBuf::from("seg1.mp4")], &out).await.unwrap();
+        recorder
+            .remux_to_mp4(&[PathBuf::from("seg1.mp4")], &out)
+            .await
+            .unwrap();
         assert!(out.exists());
         let contents = std::fs::read(&out).unwrap();
         assert!(!contents.is_empty(), "stub MP4 must be non-empty");
@@ -538,7 +607,10 @@ mod tests {
         recorder.set_duration_seconds(120);
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("out.mp4");
-        recorder.remux_to_mp4(&[PathBuf::from("seg1.mp4")], &out).await.unwrap();
+        recorder
+            .remux_to_mp4(&[PathBuf::from("seg1.mp4")], &out)
+            .await
+            .unwrap();
         let dur = recorder.probe_duration_seconds(&out).await.unwrap();
         assert_eq!(dur, 120);
     }

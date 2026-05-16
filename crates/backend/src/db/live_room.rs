@@ -54,8 +54,11 @@ pub async fn fetch_paginated(
               ORDER BY created_at DESC
               LIMIT $3",
         )
-        .bind(session_id).bind(cursor).bind(limit)
-        .fetch_all(pool).await
+        .bind(session_id)
+        .bind(cursor)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
     } else {
         sqlx::query_as::<_, ChatMessageRow>(
             "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
@@ -65,8 +68,10 @@ pub async fn fetch_paginated(
               ORDER BY created_at DESC
               LIMIT $2",
         )
-        .bind(session_id).bind(limit)
-        .fetch_all(pool).await
+        .bind(session_id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
     }
 }
 
@@ -82,20 +87,20 @@ pub async fn soft_delete(
         RETURNING id, tenant_id, session_id, sender_user_id, body, created_at,
                   deleted_at, deleted_by_user_id",
     )
-    .bind(message_id).bind(deleted_by)
-    .fetch_optional(&mut **tx).await
+    .bind(message_id)
+    .bind(deleted_by)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
-pub async fn prune_older_than(
-    pool: &PgPool,
-    days: i64,
-) -> sqlx::Result<u64> {
+pub async fn prune_older_than(pool: &PgPool, days: i64) -> sqlx::Result<u64> {
     let res = sqlx::query(
         "DELETE FROM live_room_messages
-          WHERE created_at < now() - ($1::int || ' days')::interval"
+          WHERE created_at < now() - ($1::int || ' days')::interval",
     )
     .bind(days as i32)
-    .execute(pool).await?;
+    .execute(pool)
+    .await?;
     Ok(res.rows_affected())
 }
 
@@ -112,21 +117,22 @@ pub async fn insert_kick(
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (session_id, user_id) DO NOTHING",
     )
-    .bind(tenant_id).bind(session_id).bind(user_id).bind(kicked_by_user_id)
-    .execute(&mut **tx).await?;
+    .bind(tenant_id)
+    .bind(session_id)
+    .bind(user_id)
+    .bind(kicked_by_user_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
-pub async fn kick_exists(
-    pool: &PgPool,
-    session_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<bool> {
-    let row: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM live_room_kicks WHERE session_id = $1 AND user_id = $2"
-    )
-    .bind(session_id).bind(user_id)
-    .fetch_optional(pool).await?;
+pub async fn kick_exists(pool: &PgPool, session_id: Uuid, user_id: Uuid) -> sqlx::Result<bool> {
+    let row: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM live_room_kicks WHERE session_id = $1 AND user_id = $2")
+            .bind(session_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
     Ok(row.is_some())
 }
 
@@ -151,7 +157,8 @@ pub async fn set_student_publish_nonce(
     .bind(student_user_id.simple().to_string())
     .bind(nonce_hash)
     .bind(expires_at.to_rfc3339())
-    .execute(&mut **tx).await?;
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -161,22 +168,30 @@ pub async fn consume_student_publish_nonce(
     student_user_id: Uuid,
     candidate_hash: &str,
 ) -> sqlx::Result<bool> {
-    let row: Option<(serde_json::Value,)> = sqlx::query_as(
-        "SELECT student_publish_nonces FROM live_sessions WHERE id = $1"
-    )
-    .bind(session_id).fetch_optional(pool).await?;
+    let row: Option<(serde_json::Value,)> =
+        sqlx::query_as("SELECT student_publish_nonces FROM live_sessions WHERE id = $1")
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await?;
     let nonces = match row {
         Some((v,)) => v,
         None => return Ok(false),
     };
     let key = student_user_id.simple().to_string();
     let entry = nonces.get(&key);
-    let stored_hash = entry.and_then(|e| e.get("hash")).and_then(|v| v.as_str()).unwrap_or("");
-    let expires_at_str = entry.and_then(|e| e.get("expires_at")).and_then(|v| v.as_str()).unwrap_or("");
+    let stored_hash = entry
+        .and_then(|e| e.get("hash"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let expires_at_str = entry
+        .and_then(|e| e.get("expires_at"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if stored_hash != candidate_hash || stored_hash.is_empty() {
         return Ok(false);
     }
-    let expires_at: chrono::DateTime<chrono::Utc> = expires_at_str.parse()
+    let expires_at: chrono::DateTime<chrono::Utc> = expires_at_str
+        .parse()
         .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
     if expires_at < chrono::Utc::now() {
         return Ok(false);
@@ -187,8 +202,11 @@ pub async fn consume_student_publish_nonce(
           WHERE id = $1
             AND student_publish_nonces -> $2::text ->> 'hash' = $3::text",
     )
-    .bind(session_id).bind(&key).bind(candidate_hash)
-    .execute(pool).await?;
+    .bind(session_id)
+    .bind(&key)
+    .bind(candidate_hash)
+    .execute(pool)
+    .await?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -202,8 +220,10 @@ pub async fn clear_student_publish_nonce(
             SET student_publish_nonces = student_publish_nonces - $2::text
           WHERE id = $1",
     )
-    .bind(session_id).bind(student_user_id.simple().to_string())
-    .execute(&mut **tx).await?;
+    .bind(session_id)
+    .bind(student_user_id.simple().to_string())
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -212,19 +232,14 @@ pub async fn clear_student_publish_nonce(
 /// not exist. Never errors on missing rows — callers want a best-effort
 /// label for events.
 pub async fn lookup_display_name(pool: &PgPool, user_id: Uuid) -> sqlx::Result<String> {
-    let row: Option<(Option<String>, String)> = sqlx::query_as(
-        "SELECT display_name, email FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<(Option<String>, String)> =
+        sqlx::query_as("SELECT display_name, email FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
     Ok(match row {
         Some((Some(name), _)) if !name.trim().is_empty() => name,
-        Some((_, email)) => email
-            .split('@')
-            .next()
-            .unwrap_or(&email)
-            .to_string(),
+        Some((_, email)) => email.split('@').next().unwrap_or(&email).to_string(),
         None => String::new(),
     })
 }

@@ -14,31 +14,58 @@ async fn course_with_session_recording_enabled(
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
-        .execute(&mut *tx).await.unwrap();
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let course: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
          VALUES ($1, $2, 'C', $3) RETURNING id",
-    ).bind(tenant).bind(format!("c-{}", uuid::Uuid::new_v4())).bind(teacher)
-        .fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(format!("c-{}", uuid::Uuid::new_v4()))
+    .bind(teacher)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
          VALUES ($1, $2, $3, 'teacher')",
-    ).bind(course).bind(teacher).bind(tenant).execute(&mut *tx).await.unwrap();
+    )
+    .bind(course)
+    .bind(teacher)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     let series: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO live_session_series (tenant_id, course_id, title, starts_at,
                                           duration_minutes, frequency, end_kind,
                                           transport_mode, primary_teacher_id, recording_enabled)
          VALUES ($1, $2, 'S', $3, 60, 'none', 'open', 'webrtc', $4, true)
          RETURNING id",
-    ).bind(tenant).bind(course).bind(starts_at).bind(teacher).fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(course)
+    .bind(starts_at)
+    .bind(teacher)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     let session: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO live_sessions (tenant_id, course_id, series_id, occurrence_index, title,
                                     status, starts_at, duration_minutes, primary_teacher_id, mode,
                                     recording_enabled, transport_mode)
          VALUES ($1, $2, $3, 0, 'L', 'scheduled', $4, 60, $5, 'lecture', true, 'webrtc')
          RETURNING id",
-    ).bind(tenant).bind(course).bind(series).bind(starts_at).bind(teacher)
-        .fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(course)
+    .bind(series)
+    .bind(starts_at)
+    .bind(teacher)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     (course, session)
 }
@@ -49,22 +76,35 @@ async fn recording_route_returns_404_when_no_recording() {
     let tenant = create_tenant(&pool).await;
     let (teacher, fb, em) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
     let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
     let app = build_test_app(
         backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(), mediamtx, signer,
-            "http://localhost:8889".into(), "http://localhost:8888".into(),
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
         ),
         StubAuth {
-            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
-    let (s, _) = fire(&app, "GET", &format!("/v1/sessions/{session}/recording"), None).await;
+    let (s, _) = fire(
+        &app,
+        "GET",
+        &format!("/v1/sessions/{session}/recording"),
+        None,
+    )
+    .await;
     assert_eq!(s, 404);
 }
 
@@ -74,27 +114,45 @@ async fn recording_route_returns_processing_state_when_pending() {
     let tenant = create_tenant(&pool).await;
     let (teacher, fb, em) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     sqlx::query(
         "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds)
-         VALUES ($1, $2, now() - interval '10 minutes', now() - interval '5 minutes', 300)"
-    ).bind(tenant).bind(session).execute(&pool).await.unwrap();
+         VALUES ($1, $2, now() - interval '10 minutes', now() - interval '5 minutes', 300)",
+    )
+    .bind(tenant)
+    .bind(session)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
     let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
     let app = build_test_app(
         backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(), mediamtx, signer,
-            "http://localhost:8889".into(), "http://localhost:8888".into(),
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
         ),
         StubAuth {
-            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
-    let (s, body) = fire(&app, "GET", &format!("/v1/sessions/{session}/recording"), None).await;
+    let (s, body) = fire(
+        &app,
+        "GET",
+        &format!("/v1/sessions/{session}/recording"),
+        None,
+    )
+    .await;
     assert_eq!(s, 200, "{body}");
     assert_eq!(body["processing_status"], "pending");
     assert!(body["playback_url"].is_null());
@@ -106,7 +164,8 @@ async fn recording_chat_window_returns_messages_in_range() {
     let tenant = create_tenant(&pool).await;
     let (teacher, fb, em) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     let started = chrono::Utc::now() - chrono::Duration::minutes(10);
     sqlx::query(
@@ -128,19 +187,29 @@ async fn recording_chat_window_returns_messages_in_range() {
     let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
     let app = build_test_app(
         backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(), mediamtx, signer,
-            "http://localhost:8889".into(), "http://localhost:8888".into(),
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
         ),
         StubAuth {
-            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
     // Window 0..120 should match first two messages (at 30s and 90s).
-    let (s, body) = fire(&app, "GET",
+    let (s, body) = fire(
+        &app,
+        "GET",
         &format!("/v1/sessions/{session}/recording/chat?from_seconds=0&to_seconds=120"),
-        None).await;
+        None,
+    )
+    .await;
     assert_eq!(s, 200, "{body}");
     let arr = body["messages"].as_array().unwrap();
     assert_eq!(arr.len(), 2);
@@ -154,36 +223,57 @@ async fn recording_retry_resets_failed_to_pending() {
     let tenant = create_tenant(&pool).await;
     let (teacher, fb, em) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     sqlx::query(
         "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds,
                                  processing_status, processing_error)
          VALUES ($1, $2, now() - interval '10 minutes', now() - interval '5 minutes', 300,
-                 'failed', 'ffmpeg crash')"
-    ).bind(tenant).bind(session).execute(&pool).await.unwrap();
+                 'failed', 'ffmpeg crash')",
+    )
+    .bind(tenant)
+    .bind(session)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
     let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
     let app = build_test_app(
         backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(), mediamtx, signer,
-            "http://localhost:8889".into(), "http://localhost:8888".into(),
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
         ),
         StubAuth {
-            pool: pool.clone(), user_id: teacher, firebase_uid: fb, email: em,
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
-    let (s, body) = fire(&app, "POST", &format!("/v1/sessions/{session}/recording/retry"),
-        Some(json!({}))).await;
+    let (s, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/sessions/{session}/recording/retry"),
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(s, 200, "{body}");
     assert_eq!(body["processing_status"], "pending");
 
     let row: (String, Option<String>) = sqlx::query_as(
-        "SELECT processing_status, processing_error FROM recordings WHERE session_id = $1"
-    ).bind(session).fetch_one(&pool).await.unwrap();
+        "SELECT processing_status, processing_error FROM recordings WHERE session_id = $1",
+    )
+    .bind(session)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(row.0, "pending");
     assert!(row.1.is_none());
 }
@@ -194,7 +284,8 @@ async fn recording_retry_by_non_admin_returns_403() {
     let tenant = create_tenant(&pool).await;
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
     let (student, fb, em) = create_user(&pool).await;
     attach_membership(&pool, tenant, student, "student").await;
 
@@ -202,24 +293,40 @@ async fn recording_retry_by_non_admin_returns_403() {
         "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds,
                                  processing_status, processing_error)
          VALUES ($1, $2, now() - interval '10 minutes', now() - interval '5 minutes', 300,
-                 'failed', 'ffmpeg crash')"
-    ).bind(tenant).bind(session).execute(&pool).await.unwrap();
+                 'failed', 'ffmpeg crash')",
+    )
+    .bind(tenant)
+    .bind(session)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
     let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
     let app = build_test_app(
         backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(), mediamtx, signer,
-            "http://localhost:8889".into(), "http://localhost:8888".into(),
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
         ),
         StubAuth {
-            pool: pool.clone(), user_id: student, firebase_uid: fb, email: em,
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: fb,
+            email: em,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Student),
         },
     );
-    let (s, _) = fire(&app, "POST", &format!("/v1/sessions/{session}/recording/retry"),
-        Some(json!({}))).await;
+    let (s, _) = fire(
+        &app,
+        "POST",
+        &format!("/v1/sessions/{session}/recording/retry"),
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(s, 403);
 }
 
@@ -229,20 +336,30 @@ async fn process_one_session_skips_under_5s() {
     let tenant = create_tenant(&pool).await;
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
     let storage = Arc::new(backend::storage::mock::MockS3Client::new());
     let recorder = backend::services::recording::MockRecorderTool::new();
     let tmp = tempfile::tempdir().unwrap();
     let now = chrono::Utc::now();
     let res = backend::services::recording::process_one_session(
-        &pool, storage.as_ref(), "aulalite",
-        &recorder, tmp.path(),
-        tenant, session,
-        now, now, // duration 0
-    ).await;
+        &pool,
+        storage.as_ref(),
+        "aulalite",
+        &recorder,
+        tmp.path(),
+        tenant,
+        session,
+        now,
+        now, // duration 0
+    )
+    .await;
     assert!(matches!(res, Ok(None)));
     let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM recordings WHERE session_id=$1")
-        .bind(session).fetch_one(&pool).await.unwrap();
+        .bind(session)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(count.0, 0);
 }
 
@@ -253,13 +370,15 @@ async fn process_one_session_succeeds_with_mock_segments() {
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let started = chrono::Utc::now() - chrono::Duration::minutes(10);
-    let (course, session) = course_with_session_recording_enabled(&pool, tenant, teacher, started).await;
+    let (course, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, started).await;
     let ended = started + chrono::Duration::minutes(2);
 
     // Build a fake segment tree matching the on-disk layout:
     //   <tmp>/aula/<tenant_simple>/<course_simple>/<session_simple>/seg.*
     let tmp = tempfile::tempdir().unwrap();
-    let session_dir = tmp.path()
+    let session_dir = tmp
+        .path()
         .join("aula")
         .join(tenant.simple().to_string())
         .join(course.simple().to_string())
@@ -272,11 +391,18 @@ async fn process_one_session_succeeds_with_mock_segments() {
     recorder.set_duration_seconds(120);
 
     let res = backend::services::recording::process_one_session(
-        &pool, storage.as_ref(), "aulalite",
-        &recorder, tmp.path(),
-        tenant, session,
-        started, ended,
-    ).await.unwrap();
+        &pool,
+        storage.as_ref(),
+        "aulalite",
+        &recorder,
+        tmp.path(),
+        tenant,
+        session,
+        started,
+        ended,
+    )
+    .await
+    .unwrap();
     assert!(res.is_some());
 
     let row: (String, Option<uuid::Uuid>, i32) = sqlx::query_as(
@@ -294,14 +420,22 @@ async fn process_one_session_dedupes_via_unique_session_id() {
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let started = chrono::Utc::now() - chrono::Duration::minutes(10);
-    let (_course, session) = course_with_session_recording_enabled(&pool, tenant, teacher, started).await;
+    let (_course, session) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, started).await;
     let ended = started + chrono::Duration::minutes(2);
 
     // Pre-insert a pending row (simulating first sweep already won the race).
     sqlx::query(
         "INSERT INTO recordings (tenant_id, session_id, started_at, ended_at, duration_seconds)
-         VALUES ($1, $2, $3, $4, 120)"
-    ).bind(tenant).bind(session).bind(started).bind(ended).execute(&pool).await.unwrap();
+         VALUES ($1, $2, $3, $4, 120)",
+    )
+    .bind(tenant)
+    .bind(session)
+    .bind(started)
+    .bind(ended)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
     let storage = Arc::new(backend::storage::mock::MockS3Client::new());
@@ -309,11 +443,18 @@ async fn process_one_session_dedupes_via_unique_session_id() {
 
     // Second sweep tick: should return None due to ON CONFLICT.
     let res = backend::services::recording::process_one_session(
-        &pool, storage.as_ref(), "aulalite",
-        &recorder, tmp.path(),
-        tenant, session,
-        started, ended,
-    ).await.unwrap();
+        &pool,
+        storage.as_ref(),
+        "aulalite",
+        &recorder,
+        tmp.path(),
+        tenant,
+        session,
+        started,
+        ended,
+    )
+    .await
+    .unwrap();
     assert!(res.is_none());
 }
 
@@ -325,8 +466,15 @@ async fn retention_janitor_deletes_recordings_older_than_n_days() {
     attach_membership(&pool, tenant, teacher, "teacher").await;
     // Two sessions: session_a is far in the past (older than retention),
     // session_b is recent.
-    let (_, session_a) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now() - chrono::Duration::days(400)).await;
-    let (_, session_b) = course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_, session_a) = course_with_session_recording_enabled(
+        &pool,
+        tenant,
+        teacher,
+        chrono::Utc::now() - chrono::Duration::days(400),
+    )
+    .await;
+    let (_, session_b) =
+        course_with_session_recording_enabled(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     // Insert two file_assets owned by the teacher (NOT tenant_id; FK to users).
     // UUID-suffixed object_keys to avoid UNIQUE(bucket, object_key) collisions
@@ -339,16 +487,30 @@ async fn retention_janitor_deletes_recordings_older_than_n_days() {
                                   linked_entity_type, linked_entity_id)
          VALUES ($1, $2, 'aulalite', $3, 'video/mp4', 100, 'available', 'private',
                  'session_recording', $4)
-         RETURNING id"
-    ).bind(tenant).bind(teacher).bind(&old_key).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
+         RETURNING id",
+    )
+    .bind(tenant)
+    .bind(teacher)
+    .bind(&old_key)
+    .bind(uuid::Uuid::new_v4())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let asset_fresh: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO file_assets (tenant_id, owner_user_id, bucket, object_key,
                                   content_type, size_bytes, status, visibility,
                                   linked_entity_type, linked_entity_id)
          VALUES ($1, $2, 'aulalite', $3, 'video/mp4', 100, 'available', 'private',
                  'session_recording', $4)
-         RETURNING id"
-    ).bind(tenant).bind(teacher).bind(&fresh_key).bind(uuid::Uuid::new_v4()).fetch_one(&pool).await.unwrap();
+         RETURNING id",
+    )
+    .bind(tenant)
+    .bind(teacher)
+    .bind(&fresh_key)
+    .bind(uuid::Uuid::new_v4())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     // Insert two recordings: one stale, one fresh.
     sqlx::query(
@@ -360,25 +522,41 @@ async fn retention_janitor_deletes_recordings_older_than_n_days() {
     sqlx::query(
         "INSERT INTO recordings (tenant_id, session_id, file_asset_id, started_at, ended_at,
                                  duration_seconds, processing_status)
-         VALUES ($1, $2, $3, now(), now() + interval '1 hour', 3600, 'available')"
-    ).bind(tenant).bind(session_b).bind(asset_fresh).execute(&pool).await.unwrap();
+         VALUES ($1, $2, $3, now(), now() + interval '1 hour', 3600, 'available')",
+    )
+    .bind(tenant)
+    .bind(session_b)
+    .bind(asset_fresh)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let storage = Arc::new(backend::storage::mock::MockS3Client::new());
-    let pruned = backend::services::recording::run_retention_janitor(
-        &pool, storage.as_ref(), 365, 100,
-    ).await.unwrap();
+    let pruned =
+        backend::services::recording::run_retention_janitor(&pool, storage.as_ref(), 365, 100)
+            .await
+            .unwrap();
     assert!(pruned >= 1);
 
     // Old recording is gone.
     let old_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM recordings WHERE session_id=$1")
-        .bind(session_a).fetch_one(&pool).await.unwrap();
+        .bind(session_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(old_count.0, 0);
     // Fresh recording survives.
     let fresh_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM recordings WHERE session_id=$1")
-        .bind(session_b).fetch_one(&pool).await.unwrap();
+        .bind(session_b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(fresh_count.0, 1);
     // Old file_asset is pruned.
     let old_status: (String,) = sqlx::query_as("SELECT status FROM file_assets WHERE id=$1")
-        .bind(asset_old).fetch_one(&pool).await.unwrap();
+        .bind(asset_old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(old_status.0, "pruned");
 }

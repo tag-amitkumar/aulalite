@@ -6,8 +6,7 @@ mod imp {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        MediaStream, RtcConfiguration, RtcPeerConnection, RtcSdpType,
-        RtcSessionDescriptionInit,
+        MediaStream, RtcConfiguration, RtcPeerConnection, RtcSdpType, RtcSessionDescriptionInit,
     };
 
     pub struct WhepViewer {
@@ -17,16 +16,12 @@ mod imp {
         closed: bool,
     }
 
-    pub async fn view(
-        whep_url: &str,
-        viewer_jwt: &str,
-    ) -> Result<WhepViewer, String> {
+    pub async fn view(whep_url: &str, viewer_jwt: &str) -> Result<WhepViewer, String> {
         let cfg = RtcConfiguration::new();
         let pc = RtcPeerConnection::new_with_configuration(&cfg)
             .map_err(|e| format!("RtcPeerConnection: {e:?}"))?;
 
-        let remote_stream = MediaStream::new()
-            .map_err(|e| format!("MediaStream::new: {e:?}"))?;
+        let remote_stream = MediaStream::new().map_err(|e| format!("MediaStream::new: {e:?}"))?;
 
         let mut t_init_video = web_sys::RtcRtpTransceiverInit::new();
         t_init_video.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
@@ -44,53 +39,68 @@ mod imp {
         pc.set_ontrack(Some(on_track_cb.as_ref().unchecked_ref()));
         on_track_cb.forget();
 
-        let offer = JsFuture::from(pc.create_offer()).await
+        let offer = JsFuture::from(pc.create_offer())
+            .await
             .map_err(|e| format!("create_offer: {e:?}"))?;
-        let offer: RtcSessionDescriptionInit = offer.dyn_into()
-            .map_err(|_| "offer cast".to_string())?;
-        JsFuture::from(pc.set_local_description(&offer)).await
+        let offer: RtcSessionDescriptionInit =
+            offer.dyn_into().map_err(|_| "offer cast".to_string())?;
+        JsFuture::from(pc.set_local_description(&offer))
+            .await
             .map_err(|e| format!("set_local_description: {e:?}"))?;
         // Typed read of the local description (no Reflect.get fallback).
-        let local_sdp = pc.local_description()
+        let local_sdp = pc
+            .local_description()
             .ok_or_else(|| "no local SDP".to_string())?
             .sdp();
 
         let mut init = web_sys::RequestInit::new();
         init.method("POST");
         init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
-        let headers = web_sys::Headers::new()
-            .map_err(|e| format!("headers: {e:?}"))?;
-        headers.set("Content-Type", "application/sdp")
+        let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
+        headers
+            .set("Content-Type", "application/sdp")
             .map_err(|e| format!("set ct: {e:?}"))?;
         // Bearer-only: per design Q1-C the WHEP client always sends the JWT
         // as an `Authorization: Bearer` header, regardless of whether the
         // URL already contains a `?jwt=` query parameter. The server keeps
         // the query path for third-party players but our own client never
         // emits secrets in the URL.
-        headers.set("Authorization", &format!("Bearer {viewer_jwt}"))
+        headers
+            .set("Authorization", &format!("Bearer {viewer_jwt}"))
             .map_err(|e| format!("set authz: {e:?}"))?;
         init.headers(&headers);
         let req = web_sys::Request::new_with_str_and_init(whep_url, &init)
             .map_err(|e| format!("Request: {e:?}"))?;
         let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
-        let resp_value = JsFuture::from(win.fetch_with_request(&req)).await
+        let resp_value = JsFuture::from(win.fetch_with_request(&req))
+            .await
             .map_err(|e| format!("fetch: {e:?}"))?;
-        let resp: web_sys::Response = resp_value.dyn_into()
+        let resp: web_sys::Response = resp_value
+            .dyn_into()
             .map_err(|_| "response cast".to_string())?;
         if !resp.ok() {
             return Err(format!("WHEP returned {}", resp.status()));
         }
         let location = resp.headers().get("Location").ok().flatten();
         let answer_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
-        let answer_value = JsFuture::from(answer_promise).await
+        let answer_value = JsFuture::from(answer_promise)
+            .await
             .map_err(|e| format!("body await: {e:?}"))?;
-        let answer_sdp = answer_value.as_string().ok_or_else(|| "non-string SDP".to_string())?;
+        let answer_sdp = answer_value
+            .as_string()
+            .ok_or_else(|| "non-string SDP".to_string())?;
         let mut answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
         answer_init.sdp(&answer_sdp);
-        JsFuture::from(pc.set_remote_description(&answer_init)).await
+        JsFuture::from(pc.set_remote_description(&answer_init))
+            .await
             .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-        Ok(WhepViewer { pc, remote_stream, resource_url: location, closed: false })
+        Ok(WhepViewer {
+            pc,
+            remote_stream,
+            resource_url: location,
+            closed: false,
+        })
     }
 
     impl WhepViewer {

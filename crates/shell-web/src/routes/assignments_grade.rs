@@ -16,10 +16,16 @@ pub fn AssignmentGrade(slug: String, id: String) -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
     if !user.is_teacher() {
-        nav.push(Route::AssignmentDetail { slug: slug.clone(), id: id.clone() });
+        nav.push(Route::AssignmentDetail {
+            slug: slug.clone(),
+            id: id.clone(),
+        });
         return rsx! { p { "Redirecting…" } };
     }
 

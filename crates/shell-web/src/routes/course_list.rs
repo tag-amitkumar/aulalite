@@ -17,7 +17,10 @@ pub fn CourseList() -> Element {
     let user_snapshot = user_ctx.read().clone();
     let user = match user_snapshot {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
     let can_create = user.is_teacher();
 
@@ -31,15 +34,18 @@ pub fn CourseList() -> Element {
 
     let snap = courses.read_unchecked();
     let items: Vec<CourseListItem> = match snap.as_ref() {
-        Some(Ok(rows)) => rows.iter().map(|c| CourseListItem {
-            id: c.id.clone(),
-            slug: c.slug.clone(),
-            title: c.title.clone(),
-            status: c.status.clone(),
-            description: c.description.clone(),
-            owner_user_id: c.owner_user_id.clone(),
-            cover_asset_id: c.cover_asset_id.clone(),
-        }).collect(),
+        Some(Ok(rows)) => rows
+            .iter()
+            .map(|c| CourseListItem {
+                id: c.id.clone(),
+                slug: c.slug.clone(),
+                title: c.title.clone(),
+                status: c.status.clone(),
+                description: c.description.clone(),
+                owner_user_id: c.owner_user_id.clone(),
+                cover_asset_id: c.cover_asset_id.clone(),
+            })
+            .collect(),
         _ => vec![],
     };
     drop(snap);

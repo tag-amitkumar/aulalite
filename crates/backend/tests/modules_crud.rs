@@ -3,11 +3,7 @@ mod fixtures;
 use fixtures::*;
 use serde_json::json;
 
-async fn course_owned_by(
-    pool: &sqlx::PgPool,
-    tenant: uuid::Uuid,
-    user: uuid::Uuid,
-) -> uuid::Uuid {
+async fn course_owned_by(pool: &sqlx::PgPool, tenant: uuid::Uuid, user: uuid::Uuid) -> uuid::Uuid {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
@@ -59,15 +55,27 @@ async fn modules_create_then_reorder() {
         stub,
     );
 
-    let (s1, b1) = fire(&app, "POST",
+    let (s1, b1) = fire(
+        &app,
+        "POST",
         &format!("/v1/courses/{course}/modules"),
-        Some(json!({ "title": "Week 1" }))).await;
-    let (s2, b2) = fire(&app, "POST",
+        Some(json!({ "title": "Week 1" })),
+    )
+    .await;
+    let (s2, b2) = fire(
+        &app,
+        "POST",
         &format!("/v1/courses/{course}/modules"),
-        Some(json!({ "title": "Week 2" }))).await;
-    let (s3, b3) = fire(&app, "POST",
+        Some(json!({ "title": "Week 2" })),
+    )
+    .await;
+    let (s3, b3) = fire(
+        &app,
+        "POST",
         &format!("/v1/courses/{course}/modules"),
-        Some(json!({ "title": "Week 3" }))).await;
+        Some(json!({ "title": "Week 3" })),
+    )
+    .await;
     assert_eq!(s1, 200);
     assert_eq!(s2, 200);
     assert_eq!(s3, 200);

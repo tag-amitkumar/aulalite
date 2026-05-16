@@ -18,7 +18,10 @@ pub fn Redeem() -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
 
     let on_submit = move |code: String| {
@@ -37,8 +40,12 @@ pub fn Redeem() -> Element {
                     };
                     submitting.set(false);
                     match slug {
-                        Some(s) => { nav.push(Route::CourseDetail { slug: s }); }
-                        None => { nav.push(Route::Dashboard {}); }
+                        Some(s) => {
+                            nav.push(Route::CourseDetail { slug: s });
+                        }
+                        None => {
+                            nav.push(Route::Dashboard {});
+                        }
                     }
                 }
                 Err(e) => {

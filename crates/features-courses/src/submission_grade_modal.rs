@@ -15,9 +15,16 @@ pub struct SubmissionGradeModalProps {
 
 pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
     let mut numeric: Signal<Option<f64>> = use_signal(|| props.submission.numeric_grade);
-    let mut letter: Signal<String> = use_signal(|| props.submission.letter_grade.clone().unwrap_or_default());
+    let mut letter: Signal<String> =
+        use_signal(|| props.submission.letter_grade.clone().unwrap_or_default());
     let mut passed: Signal<Option<bool>> = use_signal(|| props.submission.passed);
-    let mut feedback: Signal<String> = use_signal(|| props.submission.student_visible_feedback.clone().unwrap_or_default());
+    let mut feedback: Signal<String> = use_signal(|| {
+        props
+            .submission
+            .student_visible_feedback
+            .clone()
+            .unwrap_or_default()
+    });
     let mut error: Signal<Option<String>> = use_signal(|| None);
 
     let api = props.api.clone();
@@ -36,18 +43,36 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
         let mode = mode_save.clone();
         let on_close = on_close_save.clone();
         spawn(async move {
-            let n = if mode == "numeric" { *numeric.read() } else { None };
+            let n = if mode == "numeric" {
+                *numeric.read()
+            } else {
+                None
+            };
             let l = if mode == "numeric" {
                 let s = letter.read().clone();
-                if s.is_empty() { None } else { Some(s) }
-            } else { None };
-            let p = if mode == "pass_fail" { *passed.read() } else { None };
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s)
+                }
+            } else {
+                None
+            };
+            let p = if mode == "pass_fail" {
+                *passed.read()
+            } else {
+                None
+            };
             let fb = feedback.read().clone();
             let body = GradeBody {
                 numeric_grade: n,
                 letter_grade: l.as_deref(),
                 passed: p,
-                student_visible_feedback: if fb.is_empty() { None } else { Some(fb.as_str()) },
+                student_visible_feedback: if fb.is_empty() {
+                    None
+                } else {
+                    Some(fb.as_str())
+                },
                 teacher_only_notes: None,
             };
             match api::grade_submission(&api, &sid, &body).await {

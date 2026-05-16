@@ -398,8 +398,14 @@ async fn join_returns_live_state_with_jwt_and_urls() {
     let main_url = body["main_url"].as_str().unwrap();
     assert!(viewer_jwt.contains('.'));
     // WebRTC viewers send `Authorization: Bearer <jwt>` instead of `?jwt=...`.
-    assert!(main_url.ends_with("/whep"), "expected webrtc /whep url, got {main_url}");
-    assert!(!main_url.contains("jwt="), "jwt must not appear in webrtc url, got {main_url}");
+    assert!(
+        main_url.ends_with("/whep"),
+        "expected webrtc /whep url, got {main_url}"
+    );
+    assert!(
+        !main_url.contains("jwt="),
+        "jwt must not appear in webrtc url, got {main_url}"
+    );
     assert_eq!(body["transport_mode"], "webrtc");
 }
 
@@ -1753,7 +1759,10 @@ async fn whep_main_url_has_no_jwt_in_query() {
     assert_eq!(s, 200, "{body}");
     let main_url = body["main_url"].as_str().unwrap();
     let screen_url = body["screen_url"].as_str().unwrap();
-    assert!(!main_url.contains("jwt="), "main_url leaked jwt: {main_url}");
+    assert!(
+        !main_url.contains("jwt="),
+        "main_url leaked jwt: {main_url}"
+    );
     assert!(
         !main_url.contains("access_token="),
         "main_url leaked access_token: {main_url}"
@@ -1990,7 +1999,11 @@ async fn messages_limit_clamped_to_200() {
     .await;
     assert_eq!(s, 200, "{body}");
     let arr = body["messages"].as_array().unwrap();
-    assert!(arr.len() <= 200, "got {} messages; expected <= 200", arr.len());
+    assert!(
+        arr.len() <= 200,
+        "got {} messages; expected <= 200",
+        arr.len()
+    );
 }
 
 /// `to_seconds=NaN` falls back to MAX_UTC instead of overflowing.
@@ -2038,9 +2051,7 @@ async fn messages_inner_rejects_non_finite_to() {
     let (s, body) = fire(
         &app,
         "GET",
-        &format!(
-            "/v1/sessions/{session}/recording/chat?from_seconds=0&to_seconds=NaN"
-        ),
+        &format!("/v1/sessions/{session}/recording/chat?from_seconds=0&to_seconds=NaN"),
         None,
     )
     .await;

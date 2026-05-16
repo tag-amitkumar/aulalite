@@ -1631,7 +1631,12 @@ async fn handle_client_envelope(
                 Ok(t) => t,
                 Err(e) => {
                     tracing::warn!(error = %e, command = "chat", "command failed");
-                    send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    send_command_failed(
+                        sender,
+                        "chat",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
                     return;
                 }
             };
@@ -1642,13 +1647,23 @@ async fn handle_client_envelope(
                     Ok(r) => r,
                     Err(e) => {
                         tracing::warn!(error = %e, command = "chat", "command failed");
-                        send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing()).await;
+                        send_command_failed(
+                            sender,
+                            "chat",
+                            &ApiError::Internal(e.to_string()).user_facing(),
+                        )
+                        .await;
                         return;
                     }
                 };
             if let Err(e) = tx.commit().await {
                 tracing::warn!(error = %e, command = "chat", "command failed");
-                send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "chat",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             let _ = broker
@@ -1666,33 +1681,57 @@ async fn handle_client_envelope(
         }
         ClientEnvelope::DeleteMessage { message_id } => {
             if !is_teacher {
-                send_command_failed(sender, "delete_message", &ApiError::Forbidden.user_facing()).await;
+                send_command_failed(sender, "delete_message", &ApiError::Forbidden.user_facing())
+                    .await;
                 return;
             }
             let mut tx = match pool.begin().await {
                 Ok(t) => t,
                 Err(e) => {
                     tracing::warn!(error = %e, command = "delete_message", "command failed");
-                    send_command_failed(sender, "delete_message", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    send_command_failed(
+                        sender,
+                        "delete_message",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
                     return;
                 }
             };
             let row = match db::live_room::soft_delete(&mut tx, message_id, user_id).await {
                 Ok(Some(r)) => r,
                 Ok(None) => {
-                    tracing::warn!(command = "delete_message", "message not found or already deleted");
-                    send_command_failed(sender, "delete_message", &ApiError::NotFound.user_facing()).await;
+                    tracing::warn!(
+                        command = "delete_message",
+                        "message not found or already deleted"
+                    );
+                    send_command_failed(
+                        sender,
+                        "delete_message",
+                        &ApiError::NotFound.user_facing(),
+                    )
+                    .await;
                     return;
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, command = "delete_message", "command failed");
-                    send_command_failed(sender, "delete_message", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    send_command_failed(
+                        sender,
+                        "delete_message",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
                     return;
                 }
             };
             if let Err(e) = tx.commit().await {
                 tracing::warn!(error = %e, command = "delete_message", "command failed");
-                send_command_failed(sender, "delete_message", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "delete_message",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             let _ = broker
@@ -1733,7 +1772,8 @@ async fn handle_client_envelope(
             user_id: target_user_id,
         } => {
             if !is_teacher {
-                send_command_failed(sender, "accept_hand", &ApiError::Forbidden.user_facing()).await;
+                send_command_failed(sender, "accept_hand", &ApiError::Forbidden.user_facing())
+                    .await;
                 return;
             }
             let mut buf = [0u8; 24];
@@ -1745,7 +1785,12 @@ async fn handle_client_envelope(
                 Ok(t) => t,
                 Err(e) => {
                     tracing::warn!(error = %e, command = "accept_hand", "command failed");
-                    send_command_failed(sender, "accept_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    send_command_failed(
+                        sender,
+                        "accept_hand",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
                     return;
                 }
             };
@@ -1759,12 +1804,22 @@ async fn handle_client_envelope(
             .await
             {
                 tracing::warn!(error = %e, command = "accept_hand", "command failed");
-                send_command_failed(sender, "accept_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "accept_hand",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             if let Err(e) = tx.commit().await {
                 tracing::warn!(error = %e, command = "accept_hand", "command failed");
-                send_command_failed(sender, "accept_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "accept_hand",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             let _ = broker.hand_lower(session_id, target_user_id).await;
@@ -1805,7 +1860,8 @@ async fn handle_client_envelope(
             user_id: target_user_id,
         } => {
             if !is_teacher {
-                send_command_failed(sender, "demote_hand", &ApiError::Forbidden.user_facing()).await;
+                send_command_failed(sender, "demote_hand", &ApiError::Forbidden.user_facing())
+                    .await;
                 return;
             }
             // The clear MUST succeed BEFORE we emit `Demoted`: if a client
@@ -1816,20 +1872,36 @@ async fn handle_client_envelope(
                 Ok(t) => t,
                 Err(e) => {
                     tracing::warn!(error = %e, command = "demote_hand", "command failed");
-                    send_command_failed(sender, "demote_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    send_command_failed(
+                        sender,
+                        "demote_hand",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
                     return;
                 }
             };
             if let Err(e) =
-                db::live_room::clear_student_publish_nonce(&mut tx, session_id, target_user_id).await
+                db::live_room::clear_student_publish_nonce(&mut tx, session_id, target_user_id)
+                    .await
             {
                 tracing::warn!(error = %e, command = "demote_hand", "command failed");
-                send_command_failed(sender, "demote_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "demote_hand",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             if let Err(e) = tx.commit().await {
                 tracing::warn!(error = %e, command = "demote_hand", "command failed");
-                send_command_failed(sender, "demote_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "demote_hand",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             let target_display_name = db::live_room::lookup_display_name(pool, target_user_id)
@@ -1853,14 +1925,24 @@ async fn handle_client_envelope(
                 return;
             }
             if target_user_id == user_id {
-                send_command_failed(sender, "kick", &ApiError::BadRequest("cannot kick self".into()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "kick",
+                    &ApiError::BadRequest("cannot kick self".into()).user_facing(),
+                )
+                .await;
                 return;
             }
             let mut tx = match pool.begin().await {
                 Ok(t) => t,
                 Err(e) => {
                     tracing::warn!(error = %e, command = "kick", "command failed");
-                    send_command_failed(sender, "kick", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    send_command_failed(
+                        sender,
+                        "kick",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
                     return;
                 }
             };
@@ -1869,12 +1951,22 @@ async fn handle_client_envelope(
                     .await
             {
                 tracing::warn!(error = %e, command = "kick", "command failed");
-                send_command_failed(sender, "kick", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "kick",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             if let Err(e) = tx.commit().await {
                 tracing::warn!(error = %e, command = "kick", "command failed");
-                send_command_failed(sender, "kick", &ApiError::Internal(e.to_string()).user_facing()).await;
+                send_command_failed(
+                    sender,
+                    "kick",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             let _ = broker

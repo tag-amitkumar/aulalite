@@ -9,7 +9,10 @@ pub struct LiveRoomLobbyProps {
 }
 
 pub fn LiveRoomLobby(props: LiveRoomLobbyProps) -> Element {
-    let instructor = props.instructor_name.clone().unwrap_or_else(|| "Your instructor".into());
+    let instructor = props
+        .instructor_name
+        .clone()
+        .unwrap_or_else(|| "Your instructor".into());
     rsx! {
         div { class: "live-room-lobby",
             h2 { "{props.course_title}" }

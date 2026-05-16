@@ -48,15 +48,15 @@ pub fn routes() -> Router<AppState> {
 }
 
 #[doc(hidden)]
-pub fn router_for_tests(
-    pool: PgPool,
-    storage: Arc<dyn S3Client>,
-    bucket: String,
-) -> Router {
+pub fn router_for_tests(pool: PgPool, storage: Arc<dyn S3Client>, bucket: String) -> Router {
     Router::new()
         .route("/v1/uploads/begin", routing::post(begin_t))
         .route("/v1/uploads/:asset_id/complete", routing::post(complete_t))
-        .with_state(TestState { pool, storage, bucket })
+        .with_state(TestState {
+            pool,
+            storage,
+            bucket,
+        })
 }
 
 #[derive(Clone)]
@@ -107,9 +107,10 @@ async fn require_admin_for_course(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -128,34 +129,30 @@ async fn begin_inner(
             require_admin_for_course(pool, ctx, b.linked_entity_id).await?;
         }
         ("lesson", "video") => {
-            let course_id: Option<Uuid> = sqlx::query_scalar(
-                "SELECT course_id FROM lessons WHERE id = $1",
-            )
-            .bind(b.linked_entity_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")
+                    .bind(b.linked_entity_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
             let course_id = course_id.ok_or(ApiError::NotFound)?;
-            let lesson_type: String = sqlx::query_scalar(
-                "SELECT type FROM lessons WHERE id = $1",
-            )
-            .bind(b.linked_entity_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let lesson_type: String = sqlx::query_scalar("SELECT type FROM lessons WHERE id = $1")
+                .bind(b.linked_entity_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
             if lesson_type != "video" {
                 return Err(ApiError::BadRequest("lesson is not type 'video'".into()));
             }
             require_admin_for_course(pool, ctx, course_id).await?;
         }
         ("lesson", "attachment") => {
-            let row: Option<(Uuid, String)> = sqlx::query_as(
-                "SELECT course_id, type FROM lessons WHERE id = $1",
-            )
-            .bind(b.linked_entity_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let row: Option<(Uuid, String)> =
+                sqlx::query_as("SELECT course_id, type FROM lessons WHERE id = $1")
+                    .bind(b.linked_entity_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
             let (course_id, lesson_type) = row.ok_or(ApiError::NotFound)?;
             if lesson_type != "file_bundle" {
                 return Err(ApiError::BadRequest(
@@ -165,24 +162,22 @@ async fn begin_inner(
             require_admin_for_course(pool, ctx, course_id).await?;
         }
         ("assignment_attachment", "attachment") => {
-            let course_id: Option<Uuid> = sqlx::query_scalar(
-                "SELECT course_id FROM assignments WHERE id = $1",
-            )
-            .bind(b.linked_entity_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT course_id FROM assignments WHERE id = $1")
+                    .bind(b.linked_entity_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
             let course_id = course_id.ok_or(ApiError::NotFound)?;
             require_admin_for_course(pool, ctx, course_id).await?;
         }
         ("submission_attachment", "attachment") => {
-            let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-                "SELECT student_user_id, course_id FROM submissions WHERE id = $1",
-            )
-            .bind(b.linked_entity_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let row: Option<(Uuid, Uuid)> =
+                sqlx::query_as("SELECT student_user_id, course_id FROM submissions WHERE id = $1")
+                    .bind(b.linked_entity_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
             let (student_user_id, course_id) = row.ok_or(ApiError::NotFound)?;
             // Owner can upload to their submission OR a teacher/admin can upload (e.g., teacher annotations).
             if ctx.user_id != student_user_id {

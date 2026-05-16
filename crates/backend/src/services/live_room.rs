@@ -36,7 +36,9 @@ pub enum BrokerEvent {
         body: String,
         created_at: chrono::DateTime<chrono::Utc>,
     },
-    ChatDeleted { id: Uuid },
+    ChatDeleted {
+        id: Uuid,
+    },
     HandRaiseChanged {
         user_id: Uuid,
         raised: bool,
@@ -44,8 +46,12 @@ pub enum BrokerEvent {
         display_name: String,
         queue_position: Option<u32>,
     },
-    PresenceCount { count: u32 },
-    PresenceList { participants: Vec<PresenceEntry> },
+    PresenceCount {
+        count: u32,
+    },
+    PresenceList {
+        participants: Vec<PresenceEntry>,
+    },
     Promoted {
         user_id: Uuid,
         publish_url: String,
@@ -62,13 +68,23 @@ pub enum BrokerEvent {
         #[serde(default)]
         display_name: String,
     },
-    Kicked { user_id: Uuid },
+    Kicked {
+        user_id: Uuid,
+    },
     SessionEnded,
-    RateLimited { retry_after_ms: u64 },
-    Error { code: String, message: String },
+    RateLimited {
+        retry_after_ms: u64,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
     /// A client-issued command failed server-side. The client should surface
     /// `reason` (already user-facing) and not retry automatically.
-    CommandFailed { command: String, reason: String },
+    CommandFailed {
+        command: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -105,7 +121,12 @@ pub struct TokenBucket {
 
 impl TokenBucket {
     pub fn new(capacity: u32, refill_period: Duration) -> Self {
-        Self { capacity, tokens: capacity, refill_period, last_refill: Instant::now() }
+        Self {
+            capacity,
+            tokens: capacity,
+            refill_period,
+            last_refill: Instant::now(),
+        }
     }
 
     /// Returns Ok if a token was consumed, Err(retry_after) if not.
@@ -115,7 +136,9 @@ impl TokenBucket {
             self.tokens -= 1;
             Ok(())
         } else {
-            Err(self.refill_period.saturating_sub(self.last_refill.elapsed()))
+            Err(self
+                .refill_period
+                .saturating_sub(self.last_refill.elapsed()))
         }
     }
 
@@ -133,16 +156,29 @@ impl TokenBucket {
 pub trait LiveRoomBroker: Send + Sync {
     async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError>;
     async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError>;
-    async fn presence_join(&self, session_id: Uuid, entry: PresenceEntry) -> Result<(), BrokerError>;
+    async fn presence_join(
+        &self,
+        session_id: Uuid,
+        entry: PresenceEntry,
+    ) -> Result<(), BrokerError>;
     async fn presence_heartbeat(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError>;
     async fn presence_leave(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError>;
     async fn presence_count(&self, session_id: Uuid) -> Result<u32, BrokerError>;
     async fn presence_list(&self, session_id: Uuid) -> Result<Vec<PresenceEntry>, BrokerError>;
-    async fn presence_evict_stale(&self, session_id: Uuid, older_than_ms: i64) -> Result<u32, BrokerError>;
+    async fn presence_evict_stale(
+        &self,
+        session_id: Uuid,
+        older_than_ms: i64,
+    ) -> Result<u32, BrokerError>;
     async fn hand_raise(&self, session_id: Uuid, user_id: Uuid) -> Result<u32, BrokerError>;
     async fn hand_lower(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError>;
     async fn hand_queue(&self, session_id: Uuid) -> Result<Vec<HandRaiseEntry>, BrokerError>;
-    async fn kick_set(&self, session_id: Uuid, user_id: Uuid, ttl: Duration) -> Result<(), BrokerError>;
+    async fn kick_set(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+        ttl: Duration,
+    ) -> Result<(), BrokerError>;
     async fn is_kicked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, BrokerError>;
 }
 
@@ -170,7 +206,9 @@ struct MockBrokerInner {
 }
 
 impl MockLiveRoomBroker {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 }
 
 #[async_trait]
@@ -188,13 +226,27 @@ impl LiveRoomBroker for MockLiveRoomBroker {
 
     async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError> {
         let (tx, rx) = mpsc::channel(64);
-        self.inner.lock().unwrap().subs.entry(session_id).or_default().push(tx);
+        self.inner
+            .lock()
+            .unwrap()
+            .subs
+            .entry(session_id)
+            .or_default()
+            .push(tx);
         Ok(BrokerSubscription { rx })
     }
 
-    async fn presence_join(&self, session_id: Uuid, entry: PresenceEntry) -> Result<(), BrokerError> {
-        self.inner.lock().unwrap()
-            .presence.entry(session_id).or_default()
+    async fn presence_join(
+        &self,
+        session_id: Uuid,
+        entry: PresenceEntry,
+    ) -> Result<(), BrokerError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .presence
+            .entry(session_id)
+            .or_default()
             .insert(entry.user_id, entry);
         Ok(())
     }
@@ -217,21 +269,36 @@ impl LiveRoomBroker for MockLiveRoomBroker {
     }
 
     async fn presence_count(&self, session_id: Uuid) -> Result<u32, BrokerError> {
-        Ok(self.inner.lock().unwrap()
-            .presence.get(&session_id).map(|m| m.len() as u32).unwrap_or(0))
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .presence
+            .get(&session_id)
+            .map(|m| m.len() as u32)
+            .unwrap_or(0))
     }
 
     async fn presence_list(&self, session_id: Uuid) -> Result<Vec<PresenceEntry>, BrokerError> {
-        Ok(self.inner.lock().unwrap()
-            .presence.get(&session_id)
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .presence
+            .get(&session_id)
             .map(|m| m.values().cloned().collect())
             .unwrap_or_default())
     }
 
-    async fn presence_evict_stale(&self, session_id: Uuid, older_than_ms: i64) -> Result<u32, BrokerError> {
+    async fn presence_evict_stale(
+        &self,
+        session_id: Uuid,
+        older_than_ms: i64,
+    ) -> Result<u32, BrokerError> {
         let mut count = 0u32;
         if let Some(map) = self.inner.lock().unwrap().presence.get_mut(&session_id) {
-            let stale: Vec<Uuid> = map.iter()
+            let stale: Vec<Uuid> = map
+                .iter()
                 .filter(|(_, e)| e.last_seen_ms < older_than_ms)
                 .map(|(k, _)| *k)
                 .collect();
@@ -264,17 +331,40 @@ impl LiveRoomBroker for MockLiveRoomBroker {
     }
 
     async fn hand_queue(&self, session_id: Uuid) -> Result<Vec<HandRaiseEntry>, BrokerError> {
-        Ok(self.inner.lock().unwrap()
-            .queue.get(&session_id).map(|q| q.iter().cloned().collect()).unwrap_or_default())
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .queue
+            .get(&session_id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default())
     }
 
-    async fn kick_set(&self, session_id: Uuid, user_id: Uuid, _ttl: Duration) -> Result<(), BrokerError> {
-        self.inner.lock().unwrap().kicks.entry(session_id).or_default().insert(user_id);
+    async fn kick_set(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+        _ttl: Duration,
+    ) -> Result<(), BrokerError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .kicks
+            .entry(session_id)
+            .or_default()
+            .insert(user_id);
         Ok(())
     }
 
     async fn is_kicked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, BrokerError> {
-        Ok(self.inner.lock().unwrap().kicks.get(&session_id).is_some_and(|s| s.contains(&user_id)))
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .kicks
+            .get(&session_id)
+            .is_some_and(|s| s.contains(&user_id)))
     }
 }
 
@@ -284,23 +374,38 @@ mod tests {
 
     #[test]
     fn wildcard_matches_single_segment() {
-        assert!(matches_wildcard_path("aula/x/y/z/student/*", "aula/x/y/z/student/abc"));
-        assert!(matches_wildcard_path("aula/x/y/z/student/*", "aula/x/y/z/student/123"));
+        assert!(matches_wildcard_path(
+            "aula/x/y/z/student/*",
+            "aula/x/y/z/student/abc"
+        ));
+        assert!(matches_wildcard_path(
+            "aula/x/y/z/student/*",
+            "aula/x/y/z/student/123"
+        ));
     }
 
     #[test]
     fn wildcard_rejects_multi_segment() {
-        assert!(!matches_wildcard_path("aula/x/y/z/student/*", "aula/x/y/z/student/abc/screen"));
+        assert!(!matches_wildcard_path(
+            "aula/x/y/z/student/*",
+            "aula/x/y/z/student/abc/screen"
+        ));
     }
 
     #[test]
     fn wildcard_rejects_wrong_prefix() {
-        assert!(!matches_wildcard_path("aula/x/y/z/student/*", "aula/X/y/z/student/abc"));
+        assert!(!matches_wildcard_path(
+            "aula/x/y/z/student/*",
+            "aula/X/y/z/student/abc"
+        ));
     }
 
     #[test]
     fn wildcard_rejects_empty_segment() {
-        assert!(!matches_wildcard_path("aula/x/y/z/student/*", "aula/x/y/z/student/"));
+        assert!(!matches_wildcard_path(
+            "aula/x/y/z/student/*",
+            "aula/x/y/z/student/"
+        ));
     }
 
     #[test]
@@ -345,7 +450,11 @@ mod tests {
         let s = serde_json::to_string(&evt).unwrap();
         let d: BrokerEvent = serde_json::from_str(&s).unwrap();
         match d {
-            BrokerEvent::Chat { body, sender_display_name, .. } => {
+            BrokerEvent::Chat {
+                body,
+                sender_display_name,
+                ..
+            } => {
                 assert_eq!(body, "hello");
                 assert_eq!(sender_display_name, "Alice");
             }
@@ -366,7 +475,10 @@ mod tests {
         let session_id = Uuid::new_v4();
         let broker = MockLiveRoomBroker::new();
         let mut sub = broker.subscribe(session_id).await.unwrap();
-        broker.publish(session_id, BrokerEvent::SessionEnded).await.unwrap();
+        broker
+            .publish(session_id, BrokerEvent::SessionEnded)
+            .await
+            .unwrap();
         let evt = sub.recv().await.unwrap();
         assert!(matches!(evt, BrokerEvent::SessionEnded));
     }
@@ -379,19 +491,28 @@ mod tests {
         let mut sub = broker.subscribe(s1).await.unwrap();
         broker.publish(s2, BrokerEvent::SessionEnded).await.unwrap();
         let timeout = tokio::time::timeout(Duration::from_millis(100), sub.recv()).await;
-        assert!(timeout.is_err(), "subscriber on s1 must not receive s2's events");
+        assert!(
+            timeout.is_err(),
+            "subscriber on s1 must not receive s2's events"
+        );
     }
 
     #[tokio::test]
     async fn mock_broker_presence_join_increments_count() {
         let session_id = Uuid::new_v4();
         let broker = MockLiveRoomBroker::new();
-        broker.presence_join(session_id, PresenceEntry {
-            user_id: Uuid::new_v4(),
-            display_name: "A".into(),
-            role: "student".into(),
-            last_seen_ms: 0,
-        }).await.unwrap();
+        broker
+            .presence_join(
+                session_id,
+                PresenceEntry {
+                    user_id: Uuid::new_v4(),
+                    display_name: "A".into(),
+                    role: "student".into(),
+                    last_seen_ms: 0,
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(broker.presence_count(session_id).await.unwrap(), 1);
     }
 
@@ -399,19 +520,34 @@ mod tests {
     async fn mock_broker_presence_evict_stale() {
         let session_id = Uuid::new_v4();
         let broker = MockLiveRoomBroker::new();
-        broker.presence_join(session_id, PresenceEntry {
-            user_id: Uuid::new_v4(),
-            display_name: "old".into(),
-            role: "student".into(),
-            last_seen_ms: 1_000,
-        }).await.unwrap();
-        broker.presence_join(session_id, PresenceEntry {
-            user_id: Uuid::new_v4(),
-            display_name: "fresh".into(),
-            role: "student".into(),
-            last_seen_ms: 9_999_999_999_999,
-        }).await.unwrap();
-        let evicted = broker.presence_evict_stale(session_id, 5_000_000_000).await.unwrap();
+        broker
+            .presence_join(
+                session_id,
+                PresenceEntry {
+                    user_id: Uuid::new_v4(),
+                    display_name: "old".into(),
+                    role: "student".into(),
+                    last_seen_ms: 1_000,
+                },
+            )
+            .await
+            .unwrap();
+        broker
+            .presence_join(
+                session_id,
+                PresenceEntry {
+                    user_id: Uuid::new_v4(),
+                    display_name: "fresh".into(),
+                    role: "student".into(),
+                    last_seen_ms: 9_999_999_999_999,
+                },
+            )
+            .await
+            .unwrap();
+        let evicted = broker
+            .presence_evict_stale(session_id, 5_000_000_000)
+            .await
+            .unwrap();
         assert_eq!(evicted, 1);
         assert_eq!(broker.presence_count(session_id).await.unwrap(), 1);
     }
@@ -434,7 +570,10 @@ mod tests {
         let user_id = Uuid::new_v4();
         let broker = MockLiveRoomBroker::new();
         assert!(!broker.is_kicked(session_id, user_id).await.unwrap());
-        broker.kick_set(session_id, user_id, Duration::from_secs(3600)).await.unwrap();
+        broker
+            .kick_set(session_id, user_id, Duration::from_secs(3600))
+            .await
+            .unwrap();
         assert!(broker.is_kicked(session_id, user_id).await.unwrap());
     }
 }

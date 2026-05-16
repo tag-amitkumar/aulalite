@@ -11,15 +11,20 @@ pub async fn publish_audio(
 
     let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
     let nav = win.navigator();
-    let media = nav.media_devices().map_err(|e| format!("media_devices: {e:?}"))?;
+    let media = nav
+        .media_devices()
+        .map_err(|e| format!("media_devices: {e:?}"))?;
     let mut constraints = web_sys::MediaStreamConstraints::new();
     constraints.audio(&wasm_bindgen::JsValue::TRUE);
     constraints.video(&wasm_bindgen::JsValue::FALSE);
-    let stream_promise = media.get_user_media_with_constraints(&constraints)
+    let stream_promise = media
+        .get_user_media_with_constraints(&constraints)
         .map_err(|e| format!("getUserMedia: {e:?}"))?;
-    let stream_value = JsFuture::from(stream_promise).await
+    let stream_value = JsFuture::from(stream_promise)
+        .await
         .map_err(|e| format!("getUserMedia await: {e:?}"))?;
-    let stream: web_sys::MediaStream = stream_value.dyn_into()
+    let stream: web_sys::MediaStream = stream_value
+        .dyn_into()
         .map_err(|_| "stream cast".to_string())?;
     crate::live_room_whip::publish(publish_url, password, &stream).await
 }

@@ -27,14 +27,12 @@ pub fn AppShell(props: AppShellProps) -> Element {
             ("My Courses", "/courses"),
             ("All Tenant Courses", "/courses?scope=all"),
         ],
-        Some(core_types::TenantRole::Teacher) => vec![
-            ("Dashboard", "/dashboard"),
-            ("My Courses", "/courses"),
-        ],
-        Some(core_types::TenantRole::Ta) => vec![
-            ("Dashboard", "/dashboard"),
-            ("My Courses", "/courses"),
-        ],
+        Some(core_types::TenantRole::Teacher) => {
+            vec![("Dashboard", "/dashboard"), ("My Courses", "/courses")]
+        }
+        Some(core_types::TenantRole::Ta) => {
+            vec![("Dashboard", "/dashboard"), ("My Courses", "/courses")]
+        }
         Some(core_types::TenantRole::Student) | None => vec![
             ("Dashboard", "/dashboard"),
             ("My Courses", "/courses"),

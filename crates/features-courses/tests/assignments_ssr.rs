@@ -4,7 +4,10 @@ use dioxus::prelude::*;
 use features_courses::api::{ApiContext, SubmissionDto};
 
 fn fake_api() -> ApiContext {
-    ApiContext { base_url: "http://localhost:8080".into(), id_token: String::new() }
+    ApiContext {
+        base_url: "http://localhost:8080".into(),
+        id_token: String::new(),
+    }
 }
 
 #[test]
@@ -84,6 +87,12 @@ fn submission_view_hides_grade_when_unreleased() {
     );
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
-    assert!(!html.contains("Numeric: 80"), "grade leaked when released_at NULL: {html}");
-    assert!(!html.contains("Feedback: good"), "feedback leaked when released_at NULL: {html}");
+    assert!(
+        !html.contains("Numeric: 80"),
+        "grade leaked when released_at NULL: {html}"
+    );
+    assert!(
+        !html.contains("Feedback: good"),
+        "feedback leaked when released_at NULL: {html}"
+    );
 }

@@ -11,20 +11,38 @@ async fn make_course(
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
-        .execute(&mut *tx).await.unwrap();
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let cid: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
          VALUES ($1, $2, 'C', $3) RETURNING id",
-    ).bind(tenant).bind(format!("c-{}", uuid::Uuid::new_v4())).bind(owner)
-        .fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(format!("c-{}", uuid::Uuid::new_v4()))
+    .bind(owner)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
          VALUES ($1,$2,$3,'teacher')",
-    ).bind(cid).bind(owner).bind(tenant).execute(&mut *tx).await.unwrap();
+    )
+    .bind(cid)
+    .bind(owner)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     let mid: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO modules (tenant_id, course_id, title, sort_order)
          VALUES ($1,$2,'M',10) RETURNING id",
-    ).bind(tenant).bind(cid).fetch_one(&mut *tx).await.unwrap();
+    )
+    .bind(tenant)
+    .bind(cid)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     (cid, mid)
 }
@@ -49,7 +67,7 @@ async fn course_create_module_permissions_matrix() {
 
     for (role, expected_create_module) in [
         ("org_admin", 200),
-        ("teacher", 403),  // not the course owner
+        ("teacher", 403), // not the course owner
         ("ta", 403),
         ("student", 403),
     ] {

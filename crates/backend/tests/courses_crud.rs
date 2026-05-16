@@ -70,10 +70,20 @@ async fn slug_dedups_when_title_collides() {
         stub,
     );
 
-    let (s1, _) = fire(&app, "POST", "/v1/courses",
-        Some(json!({ "title": "Algebra" }))).await;
-    let (s2, b2) = fire(&app, "POST", "/v1/courses",
-        Some(json!({ "title": "Algebra" }))).await;
+    let (s1, _) = fire(
+        &app,
+        "POST",
+        "/v1/courses",
+        Some(json!({ "title": "Algebra" })),
+    )
+    .await;
+    let (s2, b2) = fire(
+        &app,
+        "POST",
+        "/v1/courses",
+        Some(json!({ "title": "Algebra" })),
+    )
+    .await;
     assert_eq!(s1, 200);
     assert_eq!(s2, 200);
     assert_eq!(b2["slug"], "algebra-2");
@@ -99,8 +109,7 @@ async fn student_cannot_create_course() {
         stub,
     );
 
-    let (status, _) = fire(&app, "POST", "/v1/courses",
-        Some(json!({ "title": "x" }))).await;
+    let (status, _) = fire(&app, "POST", "/v1/courses", Some(json!({ "title": "x" }))).await;
     assert_eq!(status, 403);
 }
 
@@ -124,8 +133,13 @@ async fn owner_can_patch_title_and_status() {
         stub,
     );
 
-    let (_, body) = fire(&app, "POST", "/v1/courses",
-        Some(serde_json::json!({ "title": "Stats" }))).await;
+    let (_, body) = fire(
+        &app,
+        "POST",
+        "/v1/courses",
+        Some(serde_json::json!({ "title": "Stats" })),
+    )
+    .await;
     let id = body["id"].as_str().unwrap().to_string();
 
     let (status, body) = fire(
@@ -159,14 +173,29 @@ async fn invalid_status_transition_rejected() {
         backend::handlers::courses::router_for_tests(pool.clone()),
         stub,
     );
-    let (_, body) = fire(&app, "POST", "/v1/courses",
-        Some(serde_json::json!({ "title": "x" }))).await;
+    let (_, body) = fire(
+        &app,
+        "POST",
+        "/v1/courses",
+        Some(serde_json::json!({ "title": "x" })),
+    )
+    .await;
     let id = body["id"].as_str().unwrap().to_string();
 
-    fire(&app, "PATCH", &format!("/v1/courses/{id}"),
-        Some(serde_json::json!({ "status": "archived" }))).await;
-    let (status, body) = fire(&app, "PATCH", &format!("/v1/courses/{id}"),
-        Some(serde_json::json!({ "status": "draft" }))).await;
+    fire(
+        &app,
+        "PATCH",
+        &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "status": "archived" })),
+    )
+    .await;
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({ "status": "draft" })),
+    )
+    .await;
     assert_eq!(status, 400, "expected reject; got body {body}");
 }
 
@@ -190,8 +219,13 @@ async fn other_teacher_cannot_edit_my_course() {
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
-    let (_, body) = fire(&owner_app, "POST", "/v1/courses",
-        Some(serde_json::json!({ "title": "Mine" }))).await;
+    let (_, body) = fire(
+        &owner_app,
+        "POST",
+        "/v1/courses",
+        Some(serde_json::json!({ "title": "Mine" })),
+    )
+    .await;
     let id = body["id"].as_str().unwrap().to_string();
 
     let other_app = build_test_app(
@@ -235,8 +269,13 @@ async fn org_admin_can_edit_any_course_in_tenant() {
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
-    let (_, body) = fire(&owner_app, "POST", "/v1/courses",
-        Some(serde_json::json!({ "title": "Course" }))).await;
+    let (_, body) = fire(
+        &owner_app,
+        "POST",
+        "/v1/courses",
+        Some(serde_json::json!({ "title": "Course" })),
+    )
+    .await;
     let id = body["id"].as_str().unwrap().to_string();
 
     let admin_app = build_test_app(

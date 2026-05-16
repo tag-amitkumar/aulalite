@@ -176,9 +176,10 @@ async fn create_inner(
     module_id: Uuid,
     b: CreateLesson,
 ) -> Result<Json<LessonDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -217,10 +218,17 @@ async fn create_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
-        "lesson.create", "lesson", row.id, None)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "lesson.create",
+        "lesson",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -234,9 +242,10 @@ async fn reorder_inner(
     module_id: Uuid,
     b: ReorderLessons,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -261,9 +270,10 @@ async fn patch_inner(
     lesson_id: Uuid,
     b: PatchLesson,
 ) -> Result<Json<LessonDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -322,9 +332,10 @@ async fn delete_inner(
     _module_id: Uuid,
     lesson_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }

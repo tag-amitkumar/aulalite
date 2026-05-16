@@ -5,8 +5,13 @@ use dioxus::prelude::*;
 #[derive(Clone, PartialEq)]
 pub enum AcceptState {
     Loading,
-    Success { course_title: String, course_slug: String },
-    Failure { reason: String },
+    Success {
+        course_title: String,
+        course_slug: String,
+    },
+    Failure {
+        reason: String,
+    },
 }
 
 #[derive(Props, Clone, PartialEq)]

@@ -16,7 +16,10 @@ pub fn AssignmentList(slug: String) -> Element {
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
-        None => { nav.push(Route::Login {}); return rsx! { p { "Redirecting…" } }; }
+        None => {
+            nav.push(Route::Login {});
+            return rsx! { p { "Redirecting…" } };
+        }
     };
 
     let course = use_resource({
@@ -27,7 +30,8 @@ pub fn AssignmentList(slug: String) -> Element {
             let slug = slug.clone();
             async move {
                 let all = api::list_courses(&api).await?;
-                all.into_iter().find(|c| c.slug == slug)
+                all.into_iter()
+                    .find(|c| c.slug == slug)
                     .ok_or(api::ApiError::Status(404, "course not found".into()))
             }
         }

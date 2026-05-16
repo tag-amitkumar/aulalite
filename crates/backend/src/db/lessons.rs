@@ -21,12 +21,11 @@ pub async fn next_sort_order(
     tx: &mut Transaction<'_, Postgres>,
     module_id: Uuid,
 ) -> sqlx::Result<i32> {
-    let max: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(sort_order) FROM lessons WHERE module_id = $1",
-    )
-    .bind(module_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let max: Option<i32> =
+        sqlx::query_scalar("SELECT MAX(sort_order) FROM lessons WHERE module_id = $1")
+            .bind(module_id)
+            .fetch_one(&mut **tx)
+            .await?;
     Ok(max.unwrap_or(0) + 10)
 }
 
@@ -99,30 +98,37 @@ pub async fn update_lesson(
     };
 
     let sql = match (set_video, set_live) {
-        (false, false) => "UPDATE lessons
+        (false, false) => {
+            "UPDATE lessons
                 SET title           = COALESCE($2, title),
                     body_md         = COALESCE($3, body_md),
                     updated_at      = now()
               WHERE id = $1
             RETURNING id, tenant_id, course_id, module_id, type, title,
-                      body_md, video_asset_id, live_session_id, sort_order",
-        (true, false) => "UPDATE lessons
+                      body_md, video_asset_id, live_session_id, sort_order"
+        }
+        (true, false) => {
+            "UPDATE lessons
                 SET title           = COALESCE($2, title),
                     body_md         = COALESCE($3, body_md),
                     video_asset_id  = $4,
                     updated_at      = now()
               WHERE id = $1
             RETURNING id, tenant_id, course_id, module_id, type, title,
-                      body_md, video_asset_id, live_session_id, sort_order",
-        (false, true) => "UPDATE lessons
+                      body_md, video_asset_id, live_session_id, sort_order"
+        }
+        (false, true) => {
+            "UPDATE lessons
                 SET title           = COALESCE($2, title),
                     body_md         = COALESCE($3, body_md),
                     live_session_id = $4,
                     updated_at      = now()
               WHERE id = $1
             RETURNING id, tenant_id, course_id, module_id, type, title,
-                      body_md, video_asset_id, live_session_id, sort_order",
-        (true, true) => "UPDATE lessons
+                      body_md, video_asset_id, live_session_id, sort_order"
+        }
+        (true, true) => {
+            "UPDATE lessons
                 SET title           = COALESCE($2, title),
                     body_md         = COALESCE($3, body_md),
                     video_asset_id  = $4,
@@ -130,7 +136,8 @@ pub async fn update_lesson(
                     updated_at      = now()
               WHERE id = $1
             RETURNING id, tenant_id, course_id, module_id, type, title,
-                      body_md, video_asset_id, live_session_id, sort_order",
+                      body_md, video_asset_id, live_session_id, sort_order"
+        }
     };
 
     let q = sqlx::query_as::<_, LessonRow>(sql)
@@ -146,10 +153,7 @@ pub async fn update_lesson(
     q.fetch_optional(&mut **tx).await
 }
 
-pub async fn delete_lesson(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> sqlx::Result<bool> {
+pub async fn delete_lesson(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
     Ok(sqlx::query("DELETE FROM lessons WHERE id = $1")
         .bind(id)
         .execute(&mut **tx)

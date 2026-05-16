@@ -22,12 +22,12 @@ async fn course(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid) -> Uuid {
     .unwrap()
 }
 
-async fn create_assignment(
-    pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid, cid: Uuid,
-) -> Uuid {
+async fn create_assignment(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid, cid: Uuid) -> Uuid {
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
-        .execute(pool).await.unwrap();
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query_scalar(
         "INSERT INTO assignments (tenant_id, course_id, title, grading_mode, max_points, created_by)
          VALUES ($1,$2,'A','numeric',100,$3) RETURNING id",
@@ -73,7 +73,8 @@ async fn teacher_creates_draft_assignment() {
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["status"], "draft");
     assert_eq!(body["grading_mode"], "numeric");
     assert_eq!(body["max_points"], 100);
@@ -92,35 +93,46 @@ async fn publish_then_list_excludes_drafts_for_students() {
 
     // Teacher publishes.
     let teacher_stub = fixtures::StubAuth {
-        pool: pool.clone(), user_id: teacher, firebase_uid: "fb".into(),
-        email: "t".into(), tenant_id: Some(tenant),
+        pool: pool.clone(),
+        user_id: teacher,
+        firebase_uid: "fb".into(),
+        email: "t".into(),
+        tenant_id: Some(tenant),
         tenant_role: Some(core_types::TenantRole::Teacher),
     };
     let app = fixtures::build_test_app(
         backend::handlers::assignments::router_for_tests(pool.clone()),
         teacher_stub,
     );
-    let req = Request::builder().method("POST")
+    let req = Request::builder()
+        .method("POST")
         .uri(format!("/v1/assignments/{aid}/publish"))
-        .body(Body::empty()).unwrap();
+        .body(Body::empty())
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
     // Student lists course assignments — sees published.
     let student_stub = fixtures::StubAuth {
-        pool: pool.clone(), user_id: student, firebase_uid: "fb2".into(),
-        email: "s".into(), tenant_id: Some(tenant),
+        pool: pool.clone(),
+        user_id: student,
+        firebase_uid: "fb2".into(),
+        email: "s".into(),
+        tenant_id: Some(tenant),
         tenant_role: Some(core_types::TenantRole::Student),
     };
     let app = fixtures::build_test_app(
         backend::handlers::assignments::router_for_tests(pool.clone()),
         student_stub.clone(),
     );
-    let req = Request::builder().method("GET")
+    let req = Request::builder()
+        .method("GET")
         .uri(format!("/v1/courses/{cid}/assignments"))
-        .body(Body::empty()).unwrap();
+        .body(Body::empty())
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body.as_array().unwrap().len(), 1);
 
     // Student GETs the assignment by id — visible.
@@ -128,9 +140,11 @@ async fn publish_then_list_excludes_drafts_for_students() {
         backend::handlers::assignments::router_for_tests(pool.clone()),
         student_stub,
     );
-    let req = Request::builder().method("GET")
+    let req = Request::builder()
+        .method("GET")
         .uri(format!("/v1/assignments/{aid}"))
-        .body(Body::empty()).unwrap();
+        .body(Body::empty())
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -147,17 +161,22 @@ async fn student_cannot_see_draft_assignment() {
     let aid = create_assignment(&pool, tenant, teacher, cid).await;
 
     let stub = fixtures::StubAuth {
-        pool: pool.clone(), user_id: student, firebase_uid: "fb".into(),
-        email: "s".into(), tenant_id: Some(tenant),
+        pool: pool.clone(),
+        user_id: student,
+        firebase_uid: "fb".into(),
+        email: "s".into(),
+        tenant_id: Some(tenant),
         tenant_role: Some(core_types::TenantRole::Student),
     };
     let app = fixtures::build_test_app(
         backend::handlers::assignments::router_for_tests(pool.clone()),
         stub,
     );
-    let req = Request::builder().method("GET")
+    let req = Request::builder()
+        .method("GET")
         .uri(format!("/v1/assignments/{aid}"))
-        .body(Body::empty()).unwrap();
+        .body(Body::empty())
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
