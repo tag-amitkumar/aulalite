@@ -351,6 +351,40 @@ pub async fn dev_login(ctx: &ApiContext, profile: &str) -> Result<DevLoginRespon
     fetch_json(ctx, "POST", "/v1/dev/login", Some(&DevLoginRequest { profile })).await
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct LocalLoginResponse {
+    pub id_token: String,
+}
+
+#[derive(serde::Serialize)]
+struct LocalLoginRequest<'a> {
+    email: &'a str,
+    password: &'a str,
+}
+
+pub async fn local_login(
+    ctx: &ApiContext,
+    email: &str,
+    password: &str,
+) -> Result<LocalLoginResponse, String> {
+    fetch_json::<LocalLoginResponse>(
+        ctx,
+        "POST",
+        "/v1/auth/local-login",
+        Some(&LocalLoginRequest { email, password }),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Dioxus hook that reads the Signal-wrapped ApiContext from context and
+/// returns a fresh clone. The call is repeated each render so it stays
+/// reactive inside Dioxus components.
+pub fn use_api() -> ApiContext {
+    use dioxus::prelude::*;
+    use_context::<Signal<ApiContext>>().read().clone()
+}
+
 // --- Phase 1.5: /v1/me/courses + /v1/me/schedule ---
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
