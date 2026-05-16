@@ -24,7 +24,7 @@ pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
     });
 
     rsx! {
-        div { class: "assignment-detail",
+        div { class: "assignment-detail assignment-shell motion-page",
             match &*assignment.read_unchecked() {
                 Some(Ok(a)) => rsx! {
                     h1 { "{a.title}" }
@@ -49,8 +49,13 @@ pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
                         }
                     }
                 },
-                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
-                None => rsx! { p { "Loading..." } },
+                Some(Err(e)) => rsx! { div { class: "system-state system-state--error", "{e}" } },
+                None => rsx! {
+                    div { class: "system-state system-state--loading",
+                        div { class: "skeleton-line" }
+                        div { class: "skeleton-line" }
+                    }
+                },
             }
         }
     }

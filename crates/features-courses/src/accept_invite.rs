@@ -22,7 +22,7 @@ pub struct AcceptInviteProps {
 #[component]
 pub fn AcceptInvite(props: AcceptInviteProps) -> Element {
     rsx! {
-        div { class: "accept-page",
+        div { class: "accept-page workflow-page motion-page",
             Card {
                 match &props.state {
                     AcceptState::Loading => rsx! {

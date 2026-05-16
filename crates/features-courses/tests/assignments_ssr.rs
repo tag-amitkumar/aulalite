@@ -24,6 +24,7 @@ fn assignment_list_renders() {
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
     assert!(html.contains("Assignments"), "got: {html}");
+    assert!(html.contains("assignment-shell"), "got: {html}");
 }
 
 #[test]
@@ -57,7 +58,7 @@ fn assignment_detail_renders_loading() {
     );
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
-    assert!(html.contains("Loading"), "got: {html}");
+    assert!(html.contains("system-state--loading"), "got: {html}");
 }
 
 #[test]

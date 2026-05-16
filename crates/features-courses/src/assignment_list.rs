@@ -3,6 +3,7 @@
 //! students see published only.
 
 use crate::api::{self, ApiContext, AssignmentDto};
+use design_system::EmptyState;
 use dioxus::prelude::*;
 
 #[derive(Clone, Props, PartialEq)]
@@ -25,7 +26,7 @@ pub fn AssignmentList(props: AssignmentListProps) -> Element {
     });
 
     rsx! {
-        div { class: "assignment-list",
+        div { class: "assignment-list assignment-shell motion-page",
             h2 { "Assignments" }
             if props.is_teacher {
                 a {
@@ -35,7 +36,13 @@ pub fn AssignmentList(props: AssignmentListProps) -> Element {
                 }
             }
             match &*assignments.read_unchecked() {
-                Some(Ok(items)) if items.is_empty() => rsx! { p { "No assignments yet." } },
+                Some(Ok(items)) if items.is_empty() => rsx! {
+                    EmptyState {
+                        title: "No assignments yet".to_string(),
+                        description: "Published work, drafts, and grading activity will appear here.".to_string(),
+                        cta: None,
+                    }
+                },
                 Some(Ok(items)) => rsx! {
                     ul { class: "assignment-list__items",
                         for a in items.iter() {
@@ -43,8 +50,15 @@ pub fn AssignmentList(props: AssignmentListProps) -> Element {
                         }
                     }
                 },
-                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
-                None => rsx! { p { "Loading..." } },
+                Some(Err(e)) => rsx! {
+                    div { class: "system-state system-state--error", "{e}" }
+                },
+                None => rsx! {
+                    div { class: "system-state system-state--loading",
+                        div { class: "skeleton-line" }
+                        div { class: "skeleton-line" }
+                    }
+                },
             }
         }
     }

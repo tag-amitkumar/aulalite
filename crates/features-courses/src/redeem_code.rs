@@ -16,10 +16,13 @@ pub fn RedeemCode(props: RedeemCodeProps) -> Element {
     let on_submit_btn = props.on_submit.clone();
 
     rsx! {
-        div { class: "redeem-page",
+        div { class: "redeem-page workflow-page motion-page",
             Card {
-                h1 { "Redeem an enrollment code" }
-                p { "Paste the code your teacher sent you." }
+                div { class: "workflow-heading",
+                    p { class: "page-kicker", "Enrollment" }
+                    h1 { "Redeem an enrollment code" }
+                    p { "Paste the code your teacher sent you." }
+                }
                 form {
                     onsubmit: move |e| {
                         e.prevent_default();
