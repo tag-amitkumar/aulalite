@@ -47,9 +47,22 @@
   --shadow-lg: 0 30px 72px rgba(18, 22, 20, 0.16);
   --shadow-gold: 0 18px 44px rgba(201, 164, 92, 0.18);
 
-  --motion-fast: 120ms ease;
-  --motion-medium: 180ms ease;
-  --motion-page: 420ms cubic-bezier(.2, .8, .2, 1);
+  /* ---- Motion: durations + cubic-bezier eases ---- */
+  --duration-fast: 120ms;
+  --duration-medium: 200ms;
+  --duration-slow: 320ms;
+  --duration-page-in: 420ms;
+
+  --ease-snappy: cubic-bezier(.4, 0, .2, 1);
+  --ease-decelerate: cubic-bezier(0, 0, .2, 1);
+  --ease-accelerate: cubic-bezier(.4, 0, 1, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --ease-page-in: cubic-bezier(.2, .8, .2, 1);
+
+  /* Legacy aliases retained until Plan B migrates references */
+  --motion-fast: var(--duration-fast) var(--ease-snappy);
+  --motion-medium: var(--duration-medium) var(--ease-snappy);
+  --motion-page: var(--duration-page-in) var(--ease-page-in);
 }
 
 * {

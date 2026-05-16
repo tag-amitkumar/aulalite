@@ -83,6 +83,22 @@ fn tokens_define_modern_academy_theme_contract() {
             "tokens.css missing expected token `{expected}`"
         );
     }
+
+    for expected in [
+        "--ease-snappy",
+        "--ease-decelerate",
+        "--ease-accelerate",
+        "--ease-spring",
+        "--ease-page-in",
+        "--duration-fast",
+        "--duration-medium",
+        "--duration-slow",
+    ] {
+        assert!(
+            css.contains(expected),
+            "tokens.css missing expected token `{expected}`"
+        );
+    }
 }
 
 #[test]
