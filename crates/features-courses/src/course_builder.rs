@@ -2,6 +2,72 @@
 use design_system::{Button, ButtonVariant, Card, EmptyState};
 use dioxus::prelude::*;
 
+#[derive(Props, Clone, PartialEq)]
+pub struct RenamableTitleProps {
+    pub value: String,
+    pub on_commit: EventHandler<String>,
+}
+
+/// Click-to-edit title. Renders a button by default; on click swaps to
+/// a text input that commits on Enter / blur and cancels on Escape.
+/// Empty / whitespace-only / unchanged values are treated as cancels.
+#[component]
+pub fn RenamableTitle(props: RenamableTitleProps) -> Element {
+    let mut editing = use_signal(|| false);
+    let mut draft = use_signal(|| props.value.clone());
+    let original = props.value.clone();
+    let on_commit = props.on_commit;
+
+    if *editing.read() {
+        let original_for_keys = original.clone();
+        let original_for_blur = original.clone();
+        rsx! {
+            input {
+                class: "ds-input renamable-title-input",
+                r#type: "text",
+                value: "{draft}",
+                autofocus: true,
+                oninput: move |e| draft.set(e.value()),
+                onkeydown: move |e| {
+                    let key = e.key().to_string();
+                    if key == "Enter" {
+                        e.prevent_default();
+                        let new_title = draft.read().trim().to_string();
+                        if !new_title.is_empty() && new_title != original_for_keys {
+                            on_commit.call(new_title);
+                        }
+                        editing.set(false);
+                    } else if key == "Escape" {
+                        editing.set(false);
+                    }
+                },
+                onblur: move |_| {
+                    if !*editing.read() {
+                        return;
+                    }
+                    let new_title = draft.read().trim().to_string();
+                    if !new_title.is_empty() && new_title != original_for_blur {
+                        on_commit.call(new_title);
+                    }
+                    editing.set(false);
+                },
+            }
+        }
+    } else {
+        rsx! {
+            button {
+                class: "renamable-title-display",
+                r#type: "button",
+                onclick: move |_| {
+                    draft.set(original.clone());
+                    editing.set(true);
+                },
+                "{original}"
+            }
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct LessonNode {
     pub id: String,
@@ -151,5 +217,35 @@ mod tests {
         let v = vec!["a", "b"];
         let out = move_to_index(&v, &"a", 99);
         assert_eq!(out, vec!["b", "a"]);
+    }
+
+    use super::RenamableTitle;
+    use dioxus::prelude::*;
+
+    #[test]
+    fn renamable_title_renders_value_inside_clickable_button() {
+        fn app() -> Element {
+            rsx! {
+                RenamableTitle {
+                    value: "Week 1".to_string(),
+                    on_commit: move |_: String| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("Week 1"),
+            "expected title text in render, got: {html}"
+        );
+        assert!(
+            html.contains("renamable-title-display"),
+            "expected display class in render, got: {html}"
+        );
+        assert!(
+            !html.contains("renamable-title-input"),
+            "input class should not render in the non-editing state, got: {html}"
+        );
     }
 }

@@ -995,3 +995,25 @@ select:focus {
   display: grid;
   gap: var(--space-2);
 }
+
+.renamable-title-display {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  margin: 0;
+  background: transparent;
+  border: 1px dashed transparent;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+  cursor: text;
+  text-align: left;
+}
+
+.renamable-title-display:hover {
+  border-color: var(--color-rule-strong);
+}
+
+.renamable-title-input {
+  max-width: 420px;
+}
