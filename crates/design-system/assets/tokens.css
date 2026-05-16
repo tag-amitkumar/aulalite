@@ -8,20 +8,71 @@
   --color-text-muted: #6d6558;
   --color-rule: rgba(18, 22, 20, 0.13);
   --color-rule-strong: rgba(18, 22, 20, 0.25);
-  --color-accent: #244f43;
-  --color-accent-strong: #10251f;
-  --color-accent-soft: #dbe7df;
-  --color-navy: #1d3144;
-  --color-gold: #c9a45c;
-  --color-gold-soft: #efe1bf;
-  --color-oxblood: #8f243d;
-  --color-primary: #244f43;
-  --color-primary-hover: #18372f;
+
+  /* ---- Brand chromatic ramps (Plan A v2) ---- */
+  --color-green-50:  #f0f5f3;
+  --color-green-100: #dbe7df;
+  --color-green-200: #b5cfc3;
+  --color-green-300: #82a89a;
+  --color-green-400: #588175;
+  --color-green-500: #386658;
+  --color-green-600: #244f43;
+  --color-green-700: #18372f;
+  --color-green-800: #10251f;
+  --color-green-900: #0a1812;
+  --color-green-950: #050d09;
+
+  --color-gold-50:  #fdfaf4;
+  --color-gold-100: #efe1bf;
+  --color-gold-200: #e5cf99;
+  --color-gold-300: #d8b975;
+  --color-gold-400: #cda35a;
+  --color-gold-500: #c9a45c;
+  --color-gold-600: #b08842;
+  --color-gold-700: #8d6c2f;
+  --color-gold-800: #6c5224;
+  --color-gold-900: #4d3a19;
+  --color-gold-950: #2e2210;
+
+  --color-navy-50:  #f2f5f8;
+  --color-navy-100: #d5dee5;
+  --color-navy-200: #b8c6d2;
+  --color-navy-300: #8ba1b5;
+  --color-navy-400: #5a7894;
+  --color-navy-500: #34546e;
+  --color-navy-600: #1d3144;
+  --color-navy-700: #142235;
+  --color-navy-800: #0d172a;
+  --color-navy-900: #060f1f;
+  --color-navy-950: #020611;
+
+  --color-oxblood-50:  #fbf3f5;
+  --color-oxblood-100: #f7e3e8;
+  --color-oxblood-200: #ebbac5;
+  --color-oxblood-300: #de8a9c;
+  --color-oxblood-400: #c45a71;
+  --color-oxblood-500: #b8324a;
+  --color-oxblood-600: #8f243d;
+  --color-oxblood-700: #6f1c30;
+  --color-oxblood-800: #531425;
+  --color-oxblood-900: #380c1a;
+  --color-oxblood-950: #20070f;
+
+  /* Semantic aliases — forward to ramps; preserved for ergonomic component CSS */
+  --color-primary: var(--color-green-600);
+  --color-primary-hover: var(--color-green-700);
+  --color-accent: var(--color-green-600);
+  --color-accent-strong: var(--color-green-800);
+  --color-accent-soft: var(--color-green-100);
+  --color-navy: var(--color-navy-600);
+  --color-gold: var(--color-gold-500);
+  --color-gold-soft: var(--color-gold-100);
+  --color-oxblood: var(--color-oxblood-600);
+  --color-live: var(--color-oxblood-500);
   --color-info: #2d5f88;
   --color-success: #2f6b45;
   --color-warning: #9b6a1e;
   --color-danger: #a33a36;
-  --color-live: #b8324a;
   --color-focus: rgba(201, 164, 92, 0.32);
 
   /* ---- Spacing: 4px base, extended ---- */

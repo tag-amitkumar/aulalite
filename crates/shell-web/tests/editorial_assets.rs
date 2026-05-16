@@ -151,6 +151,22 @@ fn tokens_define_modern_academy_theme_contract() {
 }
 
 #[test]
+fn brand_chromatic_ramps_are_complete() {
+    let css = shell_asset("tokens.css");
+    for color in ["green", "gold", "navy", "oxblood"] {
+        for step in [
+            "50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950",
+        ] {
+            let expected = format!("--color-{color}-{step}");
+            assert!(
+                css.contains(&expected),
+                "tokens.css missing expected ramp step `{expected}`"
+            );
+        }
+    }
+}
+
+#[test]
 fn components_cover_editorial_web_surface() {
     let css = shell_asset("components.css");
 
