@@ -19,4 +19,7 @@ fn signup_renders_account_fields_and_submit_control() {
     assert!(html.contains("placeholder=\"At least 8 characters\""));
     assert!(html.contains("placeholder=\"Repeat your password\""));
     assert!(html.contains("Create account"));
+    assert!(html.contains("auth-screen"));
+    assert!(html.contains("auth-heading-block"));
+    assert!(html.contains("AulaLite"));
 }

@@ -39,7 +39,6 @@ fn login_renders_email_password_and_submit_controls() {
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
 
-    assert!(html.contains("Sign in to AulaLite"));
     assert!(html.contains("placeholder=\"you@example.com\""));
     assert!(html.contains("type=\"password\""));
     assert!(html.contains("Sign in"));
@@ -47,4 +46,7 @@ fn login_renders_email_password_and_submit_controls() {
     assert!(html.contains("auth-title"));
     assert!(html.contains("auth-form"));
     assert!(html.contains("field-label"));
+    assert!(html.contains("AulaLite"));
+    assert!(html.contains("auth-heading-block"));
+    assert!(html.contains("auth-kicker"));
 }

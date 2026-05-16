@@ -15,4 +15,7 @@ fn forgot_password_renders_email_and_reset_control() {
     assert!(html.contains("Reset your password"));
     assert!(html.contains("placeholder=\"you@example.com\""));
     assert!(html.contains("Send reset link"));
+    assert!(html.contains("auth-screen"));
+    assert!(html.contains("auth-heading-block"));
+    assert!(html.contains("AulaLite"));
 }

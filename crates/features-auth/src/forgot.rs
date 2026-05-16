@@ -9,9 +9,13 @@ pub fn ForgotPassword() -> Element {
     let submitting = use_signal(|| false);
 
     rsx! {
-        div { class: "auth-screen",
+        div { class: "auth-screen auth-forgot-card",
             Card {
-                h1 { "Reset your password" }
+                div { class: "auth-heading-block",
+                    p { class: "auth-kicker", "AulaLite Academy" }
+                    h1 { class: "auth-title", "Reset your password" }
+                    p { class: "auth-subtitle", "We will send a reset link when your account can receive one." }
+                }
                 if *sent.read() {
                     p { "If an account exists for that email, a reset link has been sent." }
                 } else {

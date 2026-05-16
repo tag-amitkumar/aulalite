@@ -17,9 +17,13 @@ pub fn Signup(props: SignupProps) -> Element {
     let button_success = props.on_success.clone();
 
     rsx! {
-        div { class: "auth-screen",
+        div { class: "auth-screen auth-signup-card",
             Card {
-                h1 { "Create your AulaLite account" }
+                div { class: "auth-heading-block",
+                    p { class: "auth-kicker", "AulaLite Academy" }
+                    h1 { class: "auth-title", "Create your AulaLite account" }
+                    p { class: "auth-subtitle", "Join your courses and live sessions with a secure academy profile." }
+                }
                 form {
                     onsubmit: move |event| {
                         event.prevent_default();

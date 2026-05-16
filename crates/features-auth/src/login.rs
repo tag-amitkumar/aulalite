@@ -57,8 +57,9 @@ pub fn Login(props: LoginProps) -> Element {
         div { class: "auth-screen auth-login-card",
             Card {
                 div { class: "auth-heading-block",
-                    p { class: "auth-eyebrow", "AulaLite" }
-                    h1 { class: "auth-title", "Sign in to AulaLite" }
+                    p { class: "auth-kicker", "AulaLite Academy" }
+                    h1 { class: "auth-title", "Sign in to the academy" }
+                    p { class: "auth-subtitle", "Live classes, assignments, schedules, and course operations in one polished workspace." }
                 }
                 form {
                     class: "auth-form",

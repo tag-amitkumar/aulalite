@@ -1,4 +1,5 @@
 // crates/shell-web/src/routes/login.rs
+use design_system::AulaLogo;
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api::{self, ApiContext};
@@ -30,6 +31,7 @@ pub fn Login() -> Element {
         div { class: "auth-composite motion-page",
             section { class: "auth-hero-visual",
                 div { class: "auth-hero-copy",
+                    AulaLogo { class: "auth-hero-logo".to_string(), compact: false }
                     p { class: "auth-hero-kicker", "Elite live learning" }
                     h2 { "A workspace built for modern academies." }
                     p { "Run courses, live rooms, assignments, and schedules with the polish students expect." }

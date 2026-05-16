@@ -1,4 +1,5 @@
 // crates/features-courses/src/app_shell.rs
+use design_system::{AulaLogo, UiIcon, UiIconView};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -23,35 +24,41 @@ pub fn AppShell(props: AppShellProps) -> Element {
 
     let menu = match role {
         Some(core_types::TenantRole::OrgAdmin) => vec![
-            ("Dashboard", "/dashboard"),
-            ("My Courses", "/courses"),
-            ("All Tenant Courses", "/courses?scope=all"),
+            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("My Courses", "/courses", UiIcon::Courses),
+            ("All Tenant Courses", "/courses?scope=all", UiIcon::Settings),
         ],
-        Some(core_types::TenantRole::Teacher) => {
-            vec![("Dashboard", "/dashboard"), ("My Courses", "/courses")]
-        }
-        Some(core_types::TenantRole::Ta) => {
-            vec![("Dashboard", "/dashboard"), ("My Courses", "/courses")]
-        }
+        Some(core_types::TenantRole::Teacher) => vec![
+            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("My Courses", "/courses", UiIcon::Courses),
+        ],
+        Some(core_types::TenantRole::Ta) => vec![
+            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("My Courses", "/courses", UiIcon::Courses),
+        ],
         Some(core_types::TenantRole::Student) | None => vec![
-            ("Dashboard", "/dashboard"),
-            ("My Courses", "/courses"),
-            ("My Schedule", "/schedule"),
-            ("Redeem Code", "/redeem"),
+            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("My Courses", "/courses", UiIcon::Courses),
+            ("My Schedule", "/schedule", UiIcon::Schedule),
+            ("Redeem Code", "/redeem", UiIcon::Redeem),
         ],
-        Some(core_types::TenantRole::Parent) => vec![("Dashboard", "/dashboard")],
+        Some(core_types::TenantRole::Parent) => {
+            vec![("Dashboard", "/dashboard", UiIcon::Dashboard)]
+        }
     };
 
     rsx! {
         div { class: "app-shell-layout",
             aside { class: "app-side",
                 div { class: "app-brand",
-                    span { class: "app-brand-mark", "A" }
-                    span { class: "app-brand-name", "AulaLite" }
+                    AulaLogo { class: "app-brand-logo".to_string(), compact: false }
                 }
                 nav { class: "app-nav", aria_label: "Primary navigation",
-                    for (label, href) in &menu {
-                        a { class: "nav-link", href: "{href}", "{label}" }
+                    for (label, href, icon) in &menu {
+                        a { class: "nav-link", href: "{href}",
+                            UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
+                            span { "{label}" }
+                        }
                     }
                 }
             }
