@@ -170,7 +170,7 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
 
     rsx! {
         div { class: "live-room-replay",
-            div { class: "replay-video-pane",
+            div { class: "replay-video-pane live-room-stage",
                 h2 { "{props.course_title}" }
                 video {
                     id: "live-room-replay-video",

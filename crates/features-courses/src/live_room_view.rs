@@ -151,7 +151,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             {banner_body}
 
             // Main video area
-            div { class: "live-room-video-area",
+            div { class: "live-room-video-area live-room-stage",
                 {video_body}
             }
 

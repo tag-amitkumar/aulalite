@@ -34,7 +34,7 @@ pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
     };
 
     rsx! {
-        div { class: "live-room-chat",
+        div { class: "live-room-chat live-panel",
             h3 { "Chat" }
             div { class: "chat-messages",
                 if props.messages.is_empty() {

@@ -42,6 +42,8 @@ fn live_renders_video_tag_for_webrtc() {
     let html = render_shell(CallerRole::Student, SessionStatus::Live);
     assert!(html.contains("live-video-main"), "got: {html}");
     assert!(html.contains("● LIVE"), "got: {html}");
+    assert!(html.contains("live-room-stage"), "got: {html}");
+    assert!(html.contains("live-room-sidebars"), "got: {html}");
 }
 
 #[test]
@@ -63,6 +65,7 @@ fn teacher_scheduled_renders_broadcast_with_go_live() {
     let html = render_shell(CallerRole::Teacher, SessionStatus::Scheduled);
     assert!(html.contains("Go Live"), "got: {html}");
     assert!(html.contains("Broadcast"), "got: {html}");
+    assert!(html.contains("live-room-broadcast"), "got: {html}");
 }
 
 use features_courses::live_room_chat::{ChatMessage, LiveRoomChat};

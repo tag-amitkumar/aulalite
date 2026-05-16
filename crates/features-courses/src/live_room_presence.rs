@@ -19,7 +19,7 @@ pub struct LiveRoomPresenceProps {
 
 pub fn LiveRoomPresence(props: LiveRoomPresenceProps) -> Element {
     rsx! {
-        div { class: "live-room-presence",
+        div { class: "live-room-presence live-panel",
             div { class: "presence-count",
                 span { class: "presence-pulse", "●" }
                 "{props.count} watching"

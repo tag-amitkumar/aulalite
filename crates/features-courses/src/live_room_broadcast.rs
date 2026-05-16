@@ -230,7 +230,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             h2 { "Broadcast" }
 
             // Publish controls
-            div { class: "live-room-broadcast-controls",
+            div { class: "live-room-broadcast-controls live-room-stage",
                 match current {
                     PublishState::Idle => rsx! {
                         p { "Click 'Go Live' to start streaming." }

@@ -23,7 +23,7 @@ pub struct LiveRoomHandRaiseProps {
 
 pub fn LiveRoomHandRaise(props: LiveRoomHandRaiseProps) -> Element {
     rsx! {
-        div { class: "live-room-hand-raise",
+        div { class: "live-room-hand-raise live-panel",
             if props.is_teacher {
                 h3 { "Hand-raise queue" }
                 if props.queue.is_empty() {
