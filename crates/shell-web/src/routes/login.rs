@@ -11,13 +11,6 @@ pub fn Login() -> Element {
     let nav = use_navigator();
     let mut api_signal = use_context::<Signal<ApiContext>>();
     let mut user_signal = use_context::<UserContextSignal>();
-    let dev_login_config = use_resource(move || async move {
-        api::get_dev_login_config(&ApiContext {
-            base_url: String::new(),
-            id_token: String::new(),
-        })
-        .await
-    });
 
     let on_success = move |token: String| {
         api_signal.set(ApiContext {
@@ -34,42 +27,17 @@ pub fn Login() -> Element {
     };
 
     rsx! {
-        div { class: "auth-composite",
-            if let Some(Ok(config)) = dev_login_config.read().as_ref() {
-                if config.enabled && !config.profiles.is_empty() {
-                    section { class: "auth-local-panel ds-card",
-                        p { class: "auth-eyebrow", "Local testing" }
-                        h2 { "Choose a test profile" }
-                        div { class: "auth-account-grid",
-                            for profile in &config.profiles {
-                                button {
-                                    key: "{profile.name}",
-                                    class: "ds-button ds-button--secondary auth-account-button",
-                                    onclick: {
-                                        let profile_name = profile.name.clone();
-                                        let dev_on_success = on_success.clone();
-                                        move |_| {
-                                            let profile_name = profile_name.clone();
-                                            let mut dev_on_success = dev_on_success.clone();
-                                            spawn(async move {
-                                                let api_ctx = ApiContext {
-                                                    base_url: String::new(),
-                                                    id_token: String::new(),
-                                                };
-                                                if let Ok(response) = api::dev_login(&api_ctx, &profile_name).await {
-                                                    dev_on_success(response.id_token);
-                                                }
-                                            });
-                                        }
-                                    },
-                                    "{profile.display_name}"
-                                }
-                            }
-                        }
-                    }
+        div { class: "auth-composite motion-page",
+            section { class: "auth-hero-visual",
+                div { class: "auth-hero-copy",
+                    p { class: "auth-hero-kicker", "Elite live learning" }
+                    h2 { "A workspace built for modern academies." }
+                    p { "Run courses, live rooms, assignments, and schedules with the polish students expect." }
                 }
             }
-            features_auth::Login { on_success: on_success }
+            div { class: "auth-panel-stack",
+                features_auth::Login { on_success: on_success }
+            }
         }
     }
 }
