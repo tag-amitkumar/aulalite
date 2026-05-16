@@ -852,3 +852,135 @@ select:focus {
     grid-template-columns: 1fr;
   }
 }
+
+.aula-logo {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.aula-logo__image {
+  display: block;
+  width: auto;
+  height: 44px;
+  max-width: 220px;
+}
+
+.app-brand .aula-logo__image {
+  height: 52px;
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, .16));
+}
+
+.ui-icon {
+  flex: 0 0 auto;
+  display: inline-block;
+  vertical-align: -0.18em;
+}
+
+.motion-page {
+  animation: aula-page-in var(--motion-page) both;
+}
+
+@keyframes aula-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+.system-state {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.system-state--error {
+  border-color: rgba(163, 58, 54, .28);
+  background: #fbebe8;
+}
+
+.system-state--loading {
+  color: var(--color-text-muted);
+}
+
+.skeleton-line {
+  width: 100%;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(18, 22, 20, .08), rgba(201, 164, 92, .18), rgba(18, 22, 20, .08));
+  background-size: 220% 100%;
+  animation: aula-skeleton 1.4s linear infinite;
+}
+
+@keyframes aula-skeleton {
+  to {
+    background-position: -220% 0;
+  }
+}
+
+.auth-hero-visual {
+  position: relative;
+  min-height: 620px;
+  overflow: hidden;
+  background:
+    linear-gradient(180deg, rgba(16, 37, 31, .08), rgba(16, 37, 31, .82)),
+    url("/assets/brand/academy-hero.png") center / cover no-repeat;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.auth-hero-visual::after {
+  content: "";
+  position: absolute;
+  inset: auto var(--space-5) var(--space-5);
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(247, 239, 224, .86), transparent);
+}
+
+.dashboard-hero,
+.course-detail-hero,
+.assignment-shell {
+  position: relative;
+  overflow: hidden;
+}
+
+.dashboard-hero::before,
+.course-detail-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(135deg, rgba(201, 164, 92, .16), transparent 42%);
+}
+
+.course-card-art {
+  min-height: 164px;
+  background:
+    linear-gradient(135deg, rgba(16, 37, 31, .14), rgba(201, 164, 92, .18)),
+    url("/assets/brand/course-cover-academy.png") center / cover no-repeat;
+}
+
+.live-room-stage {
+  position: relative;
+}

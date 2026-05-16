@@ -1,25 +1,28 @@
 :root {
-  --color-paper: #f4efe6;
-  --color-paper-warm: #fbf7ef;
-  --color-surface: #fffdf8;
-  --color-surface-subtle: #f8f2e8;
-  --color-ink: #171a17;
+  --color-paper: #f6f0e6;
+  --color-paper-warm: #fbf6eb;
+  --color-surface: #fffdf7;
+  --color-surface-subtle: #f3eadb;
+  --color-ink: #121614;
   --color-text: #171a17;
-  --color-text-muted: #6f716c;
-  --color-rule: rgba(32, 42, 35, 0.14);
-  --color-rule-strong: rgba(32, 42, 35, 0.24);
-  --color-accent: #2f5d50;
-  --color-accent-strong: #183f36;
-  --color-accent-soft: #dce9e2;
+  --color-text-muted: #6d6558;
+  --color-rule: rgba(18, 22, 20, 0.13);
+  --color-rule-strong: rgba(18, 22, 20, 0.25);
+  --color-accent: #244f43;
+  --color-accent-strong: #10251f;
+  --color-accent-soft: #dbe7df;
   --color-navy: #1d3144;
-  --color-primary: #2f5d50;
-  --color-primary-hover: #21483e;
+  --color-gold: #c9a45c;
+  --color-gold-soft: #efe1bf;
+  --color-oxblood: #8f243d;
+  --color-primary: #244f43;
+  --color-primary-hover: #18372f;
   --color-info: #2d5f88;
   --color-success: #2f6b45;
   --color-warning: #9b6a1e;
   --color-danger: #a33a36;
   --color-live: #b8324a;
-  --color-focus: rgba(47, 93, 80, 0.24);
+  --color-focus: rgba(201, 164, 92, 0.32);
 
   --space-1: 4px;
   --space-2: 8px;
@@ -29,6 +32,7 @@
   --space-6: 32px;
   --space-7: 40px;
   --space-8: 56px;
+  --space-9: 72px;
 
   --radius-sm: 4px;
   --radius-md: 8px;
@@ -38,9 +42,14 @@
   --font-body: "Segoe UI", Roboto, Arial, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
 
-  --shadow-sm: 0 1px 2px rgba(23, 26, 23, 0.06);
-  --shadow-md: 0 14px 30px rgba(23, 26, 23, 0.08);
-  --shadow-lg: 0 28px 60px rgba(23, 26, 23, 0.12);
+  --shadow-sm: 0 1px 2px rgba(18, 22, 20, 0.06);
+  --shadow-md: 0 16px 34px rgba(18, 22, 20, 0.09);
+  --shadow-lg: 0 30px 72px rgba(18, 22, 20, 0.16);
+  --shadow-gold: 0 18px 44px rgba(201, 164, 92, 0.18);
+
+  --motion-fast: 120ms ease;
+  --motion-medium: 180ms ease;
+  --motion-page: 420ms cubic-bezier(.2, .8, .2, 1);
 }
 
 * {
@@ -57,7 +66,8 @@ body {
   margin: 0;
   color: var(--color-text);
   background:
-    linear-gradient(180deg, rgba(255, 253, 248, 0.88), rgba(244, 239, 230, 0.92)),
+    linear-gradient(180deg, rgba(255, 253, 247, 0.92), rgba(246, 240, 230, 0.96)),
+    radial-gradient(circle at 10% 0%, rgba(201, 164, 92, 0.18), transparent 34%),
     var(--color-paper);
   font-family: var(--font-body);
   font-size: 16px;

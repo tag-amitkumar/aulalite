@@ -65,6 +65,24 @@ fn tokens_define_modern_academy_theme_contract() {
             "tokens.css missing expected token `{expected}`"
         );
     }
+
+    for expected in [
+        "--color-paper",
+        "--color-ink",
+        "--color-accent",
+        "--color-gold",
+        "--color-oxblood",
+        "--motion-fast",
+        "--motion-page",
+        "--font-display",
+        "--font-body",
+        "--radius-md: 8px",
+    ] {
+        assert!(
+            css.contains(expected),
+            "tokens.css missing expected token `{expected}`"
+        );
+    }
 }
 
 #[test]
@@ -88,6 +106,24 @@ fn components_cover_editorial_web_surface() {
         ".live-room-view",
         ".live-room-broadcast",
         ".live-room-sidebars",
+    ] {
+        assert!(
+            css.contains(selector),
+            "components.css missing expected selector `{selector}`"
+        );
+    }
+
+    for selector in [
+        ".aula-logo",
+        ".ui-icon",
+        ".auth-hero-visual",
+        ".system-state",
+        ".skeleton-line",
+        ".motion-page",
+        ".dashboard-hero",
+        ".course-card-art",
+        ".assignment-shell",
+        ".live-room-stage",
     ] {
         assert!(
             css.contains(selector),
