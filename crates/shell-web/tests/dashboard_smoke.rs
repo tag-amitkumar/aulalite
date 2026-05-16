@@ -45,8 +45,14 @@ fn renders_role_aware_dashboard_for_teacher() {
         html.contains("dashboard-stat"),
         "expected dashboard stat cards in SSR output: {html}"
     );
-    assert!(html.contains("dashboard-hero"), "expected dashboard hero: {html}");
-    assert!(html.contains("motion-page"), "expected page animation class: {html}");
+    assert!(
+        html.contains("dashboard-hero"),
+        "expected dashboard hero: {html}"
+    );
+    assert!(
+        html.contains("motion-page"),
+        "expected page animation class: {html}"
+    );
     assert!(
         !html.contains("All Tenant Courses"),
         "teacher should not see admin-only nav items: {html}"
@@ -84,8 +90,14 @@ fn renders_student_schedule_nav_to_frontend_route() {
     let mut vdom = VirtualDom::new(app);
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
-    assert!(html.contains("href=\"/schedule\""), "student schedule link should use /schedule: {html}");
-    assert!(!html.contains("href=\"/me/schedule\""), "student nav leaked API path: {html}");
+    assert!(
+        html.contains("href=\"/schedule\""),
+        "student schedule link should use /schedule: {html}"
+    );
+    assert!(
+        !html.contains("href=\"/me/schedule\""),
+        "student nav leaked API path: {html}"
+    );
 }
 
 #[test]

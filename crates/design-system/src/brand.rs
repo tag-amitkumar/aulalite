@@ -41,7 +41,10 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("aulalite-wordmark.svg"), "got: {html}");
-        assert!(html.contains("AulaLite Live Learning Academy"), "got: {html}");
+        assert!(
+            html.contains("AulaLite Live Learning Academy"),
+            "got: {html}"
+        );
     }
 
     #[test]
