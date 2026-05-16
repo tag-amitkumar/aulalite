@@ -37,7 +37,7 @@ pub fn AcceptInvite(props: AcceptInviteProps) -> Element {
                     AcceptState::Failure { reason } => rsx! {
                         h2 { "We couldn't accept this invite" }
                         p { "{reason}" }
-                        a { href: "/dashboard", "Back to dashboard" }
+                        a { href: "/", "Back to dashboard" }
                     },
                 }
             }

@@ -100,6 +100,20 @@ fn dashboard_route_renders_for_signed_in_user() {
 }
 
 #[test]
+fn nav_links_do_not_point_at_unknown_dashboard_route() {
+    // The router defines Dashboard at "/", not "/dashboard". If any nav
+    // link ships pointing at "/dashboard", clicking it surfaces
+    // "Failed to parse route".
+    let mut dom = dom_for_path("/", true);
+    let _ = dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(
+        !html.contains("href=\"/dashboard\""),
+        "found nav link to /dashboard, which is not a real route. html: {html}"
+    );
+}
+
+#[test]
 fn course_list_route_renders_for_teacher() {
     let mut dom = dom_for_path("/courses", true);
     let _ = dom.rebuild_in_place();

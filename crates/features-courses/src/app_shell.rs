@@ -24,26 +24,26 @@ pub fn AppShell(props: AppShellProps) -> Element {
 
     let menu = match role {
         Some(core_types::TenantRole::OrgAdmin) => vec![
-            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("Dashboard", "/", UiIcon::Dashboard),
             ("My Courses", "/courses", UiIcon::Courses),
             ("All Tenant Courses", "/courses?scope=all", UiIcon::Settings),
         ],
         Some(core_types::TenantRole::Teacher) => vec![
-            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("Dashboard", "/", UiIcon::Dashboard),
             ("My Courses", "/courses", UiIcon::Courses),
         ],
         Some(core_types::TenantRole::Ta) => vec![
-            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("Dashboard", "/", UiIcon::Dashboard),
             ("My Courses", "/courses", UiIcon::Courses),
         ],
         Some(core_types::TenantRole::Student) | None => vec![
-            ("Dashboard", "/dashboard", UiIcon::Dashboard),
+            ("Dashboard", "/", UiIcon::Dashboard),
             ("My Courses", "/courses", UiIcon::Courses),
             ("My Schedule", "/schedule", UiIcon::Schedule),
             ("Redeem Code", "/redeem", UiIcon::Redeem),
         ],
         Some(core_types::TenantRole::Parent) => {
-            vec![("Dashboard", "/dashboard", UiIcon::Dashboard)]
+            vec![("Dashboard", "/", UiIcon::Dashboard)]
         }
     };
 
