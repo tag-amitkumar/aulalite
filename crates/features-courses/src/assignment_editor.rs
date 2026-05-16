@@ -285,19 +285,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn saved_assignment_renders_reference_attachment_picker_and_ids() {
+    fn render_with_api_context(initial: Option<AssignmentDto>) -> String {
         let mut dom = VirtualDom::new_with_props(
-            AssignmentEditor,
+            move |props: AssignmentEditorProps| {
+                use_context_provider::<Signal<ApiContext>>(|| Signal::new(fake_api()));
+                rsx! { AssignmentEditor {
+                    api: props.api.clone(),
+                    course_slug: props.course_slug.clone(),
+                    course_id: props.course_id.clone(),
+                    initial: props.initial.clone(),
+                } }
+            },
             AssignmentEditorProps {
                 api: fake_api(),
                 course_slug: "math".into(),
                 course_id: "course-1".into(),
-                initial: Some(assignment()),
+                initial,
             },
         );
         let _ = dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn saved_assignment_renders_reference_attachment_picker_and_ids() {
+        let html = render_with_api_context(Some(assignment()));
 
         assert!(html.contains("Reference attachments"), "got: {html}");
         assert!(html.contains("ds-file-picker"), "got: {html}");
@@ -306,17 +318,7 @@ mod tests {
 
     #[test]
     fn new_assignment_prompts_to_save_before_attaching_reference_files() {
-        let mut dom = VirtualDom::new_with_props(
-            AssignmentEditor,
-            AssignmentEditorProps {
-                api: fake_api(),
-                course_slug: "math".into(),
-                course_id: "course-1".into(),
-                initial: None,
-            },
-        );
-        let _ = dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        let html = render_with_api_context(None);
 
         assert!(
             html.contains("Save the assignment draft before attaching reference files."),
