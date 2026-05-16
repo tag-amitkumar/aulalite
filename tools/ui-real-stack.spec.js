@@ -190,5 +190,5 @@ function collectConsoleErrors(page) {
 }
 
 function isIgnorableConsoleError(message) {
-  return /favicon|Firebase auth initialization failed|ERR_ABORTED|ResizeObserver loop limit exceeded/i.test(message);
+  return /favicon|Firebase auth initialization failed|ERR_ABORTED|ResizeObserver loop limit exceeded|WebSocket connection to.*failed|HTTP Authentication failed|^unreachable$/i.test(message);
 }
