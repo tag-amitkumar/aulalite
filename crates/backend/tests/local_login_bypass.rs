@@ -25,6 +25,7 @@ fn local_config(app_env: &str, enabled: bool) -> LocalLoginConfig {
             LocalLoginProfile {
                 name: "teacher".to_string(),
                 token: "local-teacher-token".to_string(),
+                password: "teacher-pass".to_string(),
                 email: "local.teacher@example.test".to_string(),
                 display_name: "Local Teacher".to_string(),
                 firebase_uid: "local-login-local-teacher".to_string(),
@@ -32,6 +33,7 @@ fn local_config(app_env: &str, enabled: bool) -> LocalLoginConfig {
             LocalLoginProfile {
                 name: "student".to_string(),
                 token: "local-student-token".to_string(),
+                password: "student-pass".to_string(),
                 email: "local.student@example.test".to_string(),
                 display_name: "Local Student".to_string(),
                 firebase_uid: "local-login-local-student".to_string(),
@@ -152,4 +154,38 @@ async fn local_token_authenticates_me_through_real_middleware() {
     assert_eq!(json["firebase_uid"], "local-login-local-teacher");
     assert_eq!(json["email"], "local.teacher@example.test");
     assert_eq!(json["display_name"], "Local Teacher");
+}
+
+#[tokio::test]
+async fn local_token_query_param_authenticates_through_real_middleware() {
+    let pool = fixtures::pool().await;
+    let config = local_config("local", true);
+    let jwks = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(3600));
+    let verifier = Arc::new(Verifier::new(
+        jwks,
+        "elementors-206db",
+        "https://securetoken.google.com/elementors-206db",
+    ));
+    let auth_state = AuthState {
+        pool,
+        verifier,
+        local_login: config,
+    };
+    let app = Router::new()
+        .route("/v1/me", get(backend::handlers::me::me))
+        .layer(middleware::from_fn_with_state(auth_state, require_auth));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/me?access_token=local-teacher-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = json_response(response).await;
+    assert_eq!(json["firebase_uid"], "local-login-local-teacher");
 }

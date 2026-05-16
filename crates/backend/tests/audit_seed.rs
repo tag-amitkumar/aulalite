@@ -19,6 +19,7 @@ fn config(app_env: &str, enabled: bool) -> LocalLoginConfig {
             LocalLoginProfile {
                 name: "teacher".to_string(),
                 token: "teacher-token".to_string(),
+                password: "teacher-pass".to_string(),
                 email: "local.teacher@example.test".to_string(),
                 display_name: "Local Teacher".to_string(),
                 firebase_uid: "local-login-local-teacher".to_string(),
@@ -26,6 +27,7 @@ fn config(app_env: &str, enabled: bool) -> LocalLoginConfig {
             LocalLoginProfile {
                 name: "student".to_string(),
                 token: "student-token".to_string(),
+                password: "student-pass".to_string(),
                 email: "local.student@example.test".to_string(),
                 display_name: "Local Student".to_string(),
                 firebase_uid: "local-login-local-student".to_string(),
@@ -188,6 +190,57 @@ async fn audit_seed_creates_course_for_teacher_and_student() {
         .await,
         1
     );
+    let session_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM live_sessions WHERE course_id = $1 AND title = 'Audit Live Class'",
+    )
+    .bind(course_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status = 'ended',
+                actual_started_at = now() - interval '2 hours',
+                actual_ended_at = now() - interval '1 hour',
+                main_path = 'stale-main',
+                screen_path = 'stale-screen',
+                publish_nonce = 'stale-nonce',
+                publish_nonce_expires_at = now() + interval '1 hour'
+          WHERE id = $1",
+    )
+    .bind(session_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, _) = post_seed(pool.clone(), "local", true).await;
+    assert_eq!(status, StatusCode::OK);
+    let reset_session: (
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT status, actual_started_at, actual_ended_at, main_path,
+                screen_path, publish_nonce, publish_nonce_expires_at
+           FROM live_sessions
+          WHERE id = $1",
+    )
+    .bind(session_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reset_session.0, "scheduled");
+    assert!(reset_session.1.is_none());
+    assert!(reset_session.2.is_none());
+    assert!(reset_session.3.is_none());
+    assert!(reset_session.4.is_none());
+    assert!(reset_session.5.is_none());
+    assert!(reset_session.6.is_none());
+
     assert_eq!(
         scalar_i64(
             &pool,
