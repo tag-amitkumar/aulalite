@@ -189,14 +189,32 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                         for l in &m.lessons {
                                             {
                                                 let lesson_id_click = l.id.clone();
+                                                let lesson_id_for_rename = l.id.clone();
+                                                let module_id_for_lesson_rename = m.id.clone();
                                                 let on_click = props.on_lesson_clicked.clone();
+                                                let on_lesson_renamed = props.on_lesson_renamed.clone();
+                                                let lesson_title = l.title.clone();
+                                                let lesson_type = l.r#type.clone();
                                                 rsx! {
                                                     li {
                                                         key: "{l.id}",
                                                         class: "builder-lesson",
                                                         onclick: move |_| on_click.call(lesson_id_click.clone()),
-                                                        span { class: "type-pill", "{l.r#type}" }
-                                                        span { class: "lesson-title", "{l.title}" }
+                                                        span { class: "type-pill", "{lesson_type}" }
+                                                        span {
+                                                            class: "lesson-title",
+                                                            onclick: move |evt: dioxus::events::MouseEvent| evt.stop_propagation(),
+                                                            RenamableTitle {
+                                                                value: lesson_title.clone(),
+                                                                on_commit: move |new_title: String| {
+                                                                    on_lesson_renamed.call((
+                                                                        module_id_for_lesson_rename.clone(),
+                                                                        lesson_id_for_rename.clone(),
+                                                                        new_title,
+                                                                    ));
+                                                                },
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -272,7 +290,7 @@ mod tests {
         );
     }
 
-    use super::{CourseBuilder, ModuleNode};
+    use super::{CourseBuilder, LessonNode, ModuleNode};
 
     #[test]
     fn course_builder_renders_module_title_in_renamable_display() {
@@ -305,6 +323,43 @@ mod tests {
         assert!(
             !html.contains("<h3>Week 1</h3>"),
             "module title should not be a plain h3: {html}"
+        );
+    }
+
+    #[test]
+    fn course_builder_renders_lesson_title_in_renamable_display() {
+        fn app() -> Element {
+            rsx! {
+                CourseBuilder {
+                    modules: vec![ModuleNode {
+                        id: "m1".to_string(),
+                        title: "Week 1".to_string(),
+                        lessons: vec![LessonNode {
+                            id: "l1".to_string(),
+                            title: "Limits".to_string(),
+                            r#type: "rich_text".to_string(),
+                        }],
+                    }],
+                    on_add_module: move |_| {},
+                    on_add_lesson: move |_: String| {},
+                    on_lesson_clicked: move |_: String| {},
+                    on_modules_reordered: move |_: Vec<String>| {},
+                    on_lessons_reordered: move |_: (String, Vec<String>)| {},
+                    on_module_renamed: move |_: (String, String)| {},
+                    on_lesson_renamed: move |_: (String, String, String)| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Limits"), "missing lesson title: {html}");
+        // Lesson title is now inside a RenamableTitle, which renders its
+        // display element with the renamable-title-display class.
+        let renamable_count = html.matches("renamable-title-display").count();
+        assert!(
+            renamable_count >= 2,
+            "expected both module and lesson renamable displays, got {renamable_count} in: {html}"
         );
     }
 }
