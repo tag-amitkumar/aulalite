@@ -1,4 +1,29 @@
 use dioxus::prelude::*;
+use features_auth::login_internals::{decide_outcome, LocalAttempt, LoginOutcome};
+
+#[test]
+fn local_login_success_yields_local_token() {
+    let outcome = decide_outcome(LocalAttempt::Ok("local-token".into()), None);
+    assert!(matches!(outcome, LoginOutcome::Token(ref t) if t == "local-token"));
+}
+
+#[test]
+fn local_login_failure_falls_back_to_firebase_success() {
+    let outcome = decide_outcome(
+        LocalAttempt::Err("401".into()),
+        Some(Ok("firebase-token".into())),
+    );
+    assert!(matches!(outcome, LoginOutcome::Token(ref t) if t == "firebase-token"));
+}
+
+#[test]
+fn both_failing_yields_error_with_firebase_message() {
+    let outcome = decide_outcome(
+        LocalAttempt::Err("401".into()),
+        Some(Err("invalid password".into())),
+    );
+    assert!(matches!(outcome, LoginOutcome::Err(ref m) if m.contains("invalid password")));
+}
 
 #[test]
 fn login_renders_email_password_and_submit_controls() {

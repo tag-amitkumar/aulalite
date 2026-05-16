@@ -10,6 +10,7 @@ publish.workspace = true
 dioxus = { workspace = true }
 core-types = { path = "../core-types" }
 design-system = { path = "../design-system" }
+features-courses = { path = "../features-courses" }
 platform-bridge = { path = "../platform-bridge" }
 
 [dev-dependencies]

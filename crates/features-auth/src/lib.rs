@@ -6,5 +6,5 @@ pub mod login;
 pub mod signup;
 
 pub use forgot::ForgotPassword;
-pub use login::{Login, LoginProps};
+pub use login::{login_internals, Login, LoginProps};
 pub use signup::{Signup, SignupProps};
