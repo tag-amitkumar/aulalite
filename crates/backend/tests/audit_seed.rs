@@ -270,3 +270,43 @@ async fn audit_seed_creates_course_for_teacher_and_student() {
         1
     );
 }
+
+#[tokio::test]
+async fn starts_at_consistent_between_series_and_session() {
+    let pool = fixtures::pool().await;
+
+    let (status, _) = post_seed(pool.clone(), "local", true).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (tenant_id, course_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT t.id, c.id
+         FROM tenants t
+         JOIN courses c ON c.tenant_id = t.id
+         WHERE t.slug = 'local-audit' AND c.slug = 'audit-course'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    set_tenant(&pool, tenant_id).await;
+
+    let (series_starts_at, session_starts_at): (
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "SELECT s.starts_at, ls.starts_at
+           FROM live_session_series s
+           JOIN live_sessions ls ON ls.series_id = s.id
+          WHERE s.course_id = $1
+            AND s.title = 'Audit Live Class'
+            AND ls.occurrence_index = 0",
+    )
+    .bind(course_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        series_starts_at, session_starts_at,
+        "live_session_series.starts_at must equal live_sessions.starts_at for the seeded row"
+    );
+}

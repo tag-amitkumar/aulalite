@@ -1,7 +1,7 @@
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -88,14 +88,22 @@ async fn seed(State(state): State<DevSeedState>) -> Result<Json<DevSeedResponse>
     .await?;
 
     let module_id = get_or_create_module(&mut tx, tenant_id, course_id).await?;
-    let series_id =
-        get_or_create_live_series(&mut tx, tenant_id, course_id, teacher_user.user_id).await?;
+    let live_starts_at = Utc::now() + Duration::days(1);
+    let series_id = get_or_create_live_series(
+        &mut tx,
+        tenant_id,
+        course_id,
+        teacher_user.user_id,
+        live_starts_at,
+    )
+    .await?;
     let session_id = get_or_create_live_session(
         &mut tx,
         tenant_id,
         course_id,
         series_id,
         teacher_user.user_id,
+        live_starts_at,
     )
     .await?;
     get_or_create_lesson(&mut tx, tenant_id, course_id, module_id, session_id).await?;
@@ -244,6 +252,7 @@ async fn get_or_create_live_series(
     tenant_id: Uuid,
     course_id: Uuid,
     teacher_user_id: Uuid,
+    starts_at: DateTime<Utc>,
 ) -> Result<Uuid, ApiError> {
     if let Some(id) = sqlx::query_scalar(
         "SELECT id FROM live_session_series
@@ -255,10 +264,25 @@ async fn get_or_create_live_series(
     .await
     .map_err(db_error)?
     {
+        sqlx::query(
+            "UPDATE live_session_series
+                SET starts_at = $2,
+                    duration_minutes = 45,
+                    primary_teacher_id = $3,
+                    recording_enabled = true,
+                    transport_mode = 'webrtc',
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(starts_at)
+        .bind(teacher_user_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
         return Ok(id);
     }
 
-    let starts_at = Utc::now() + Duration::days(1);
     sqlx::query_scalar(
         "INSERT INTO live_session_series
             (tenant_id, course_id, title, starts_at, duration_minutes, frequency,
@@ -282,6 +306,7 @@ async fn get_or_create_live_session(
     course_id: Uuid,
     series_id: Uuid,
     teacher_user_id: Uuid,
+    starts_at: DateTime<Utc>,
 ) -> Result<Uuid, ApiError> {
     if let Some(id) = sqlx::query_scalar(
         "SELECT id FROM live_sessions WHERE series_id = $1 AND occurrence_index = 0",
@@ -291,10 +316,34 @@ async fn get_or_create_live_session(
     .await
     .map_err(db_error)?
     {
+        sqlx::query(
+            "UPDATE live_sessions
+                SET title = 'Audit Live Class',
+                    starts_at = $2,
+                    duration_minutes = 45,
+                    primary_teacher_id = $3,
+                    recording_enabled = true,
+                    transport_mode = 'webrtc',
+                    status = 'scheduled',
+                    actual_started_at = NULL,
+                    actual_ended_at = NULL,
+                    main_path = NULL,
+                    screen_path = NULL,
+                    publish_nonce = NULL,
+                    publish_nonce_expires_at = NULL,
+                    diverged = false,
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(starts_at)
+        .bind(teacher_user_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
         return Ok(id);
     }
 
-    let starts_at = Utc::now() + Duration::days(1);
     sqlx::query_scalar(
         "INSERT INTO live_sessions
             (tenant_id, course_id, series_id, occurrence_index, title, starts_at,
@@ -362,11 +411,13 @@ async fn get_or_create_assignment(
     .await
     .map_err(db_error)?
     {
-        sqlx::query("UPDATE assignments SET accepts_files = true, updated_at = now() WHERE id = $1")
-            .bind(id)
-            .execute(&mut **tx)
-            .await
-            .map_err(db_error)?;
+        sqlx::query(
+            "UPDATE assignments SET accepts_files = true, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
         return Ok(id);
     }
 
