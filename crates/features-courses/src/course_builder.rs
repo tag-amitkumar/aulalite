@@ -27,6 +27,11 @@ pub fn RenamableTitle(props: RenamableTitleProps) -> Element {
                 r#type: "text",
                 value: "{draft}",
                 autofocus: true,
+                onmounted: move |e: Event<MountedData>| {
+                    spawn(async move {
+                        let _ = e.set_focus(true).await;
+                    });
+                },
                 oninput: move |e| draft.set(e.value()),
                 onkeydown: move |e| {
                     let key = e.key().to_string();
