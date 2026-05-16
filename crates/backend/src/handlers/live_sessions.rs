@@ -28,7 +28,9 @@ pub struct CreateSeries {
     pub transport_mode: String,
 }
 
-fn default_transport_mode() -> String { "webrtc".to_string() }
+fn default_transport_mode() -> String {
+    "webrtc".to_string()
+}
 
 #[derive(Serialize)]
 pub struct SeriesDto {
@@ -67,7 +69,10 @@ pub struct PatchOccurrence {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/courses/:cid/sessions", routing::post(create_series))
-        .route("/v1/series/:sid", routing::get(get_series).delete(delete_series))
+        .route(
+            "/v1/series/:sid",
+            routing::get(get_series).delete(delete_series),
+        )
         .route("/v1/sessions/:id", routing::patch(patch_occurrence_h))
 }
 
@@ -75,7 +80,10 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/courses/:cid/sessions", routing::post(create_series_t))
-        .route("/v1/series/:sid", routing::get(get_series_t).delete(delete_series_t))
+        .route(
+            "/v1/series/:sid",
+            routing::get(get_series_t).delete(delete_series_t),
+        )
         .route("/v1/sessions/:id", routing::patch(patch_occurrence_t))
         .with_state(TestState { pool })
 }
@@ -183,9 +191,10 @@ async fn create_series_inner(
     course_id: Uuid,
     b: CreateSeries,
 ) -> Result<Json<SeriesCreatedDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -196,7 +205,10 @@ async fn create_series_inner(
 
     let frequency = parse_freq(&b.frequency)?;
     let byweekday: Vec<Weekday> = match &b.byweekday {
-        Some(list) => list.iter().map(|s| parse_weekday(s)).collect::<Result<_, _>>()?,
+        Some(list) => list
+            .iter()
+            .map(|s| parse_weekday(s))
+            .collect::<Result<_, _>>()?,
         None => vec![],
     };
     let end_kind = match b.end_kind.as_str() {
@@ -235,13 +247,13 @@ async fn create_series_inner(
 
     let recording_enabled_resolved = match b.recording_enabled {
         Some(v) => v,
-        None => sqlx::query_scalar::<_, bool>(
-            "SELECT recording_default FROM tenants WHERE id = $1",
-        )
-        .bind(tenant_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?,
+        None => {
+            sqlx::query_scalar::<_, bool>("SELECT recording_default FROM tenants WHERE id = $1")
+                .bind(tenant_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+        }
     };
 
     let mut tx = pool
@@ -250,7 +262,8 @@ async fn create_series_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !matches!(b.transport_mode.as_str(), "webrtc" | "hls") {
         return Err(ApiError::BadRequest(format!(
-            "transport_mode must be 'webrtc' or 'hls', got '{}'", b.transport_mode
+            "transport_mode must be 'webrtc' or 'hls', got '{}'",
+            b.transport_mode
         )));
     }
 
@@ -302,10 +315,17 @@ async fn create_series_inner(
         });
     }
 
-    db::audit::emit_audit_event(&mut tx, tenant_id, ctx.user_id,
-        "live_session_series.create", "live_session_series", series_id, None)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "live_session_series.create",
+        "live_session_series",
+        series_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -331,14 +351,10 @@ async fn get_series_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let allowed = db::courses::caller_can_read_course(
-        pool,
-        series.course_id,
-        ctx.user_id,
-        is_org_admin(ctx),
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_read_course(pool, series.course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::NotFound);
     }
@@ -414,9 +430,10 @@ async fn patch_occurrence_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let allowed = db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -497,11 +514,10 @@ async fn require_admin_for_session_course(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    let allowed = db::courses::caller_can_admin_course(
-        pool, course_id, ctx.user_id, is_org_admin(ctx),
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -520,7 +536,8 @@ async fn go_live_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     if session.tenant_id != tenant_id {
         return Err(ApiError::NotFound);
@@ -529,7 +546,8 @@ async fn go_live_inner(
 
     if !matches!(session.status.as_str(), "scheduled" | "live") {
         return Err(ApiError::SessionStateInvalid(format!(
-            "session is {}; cannot go live", session.status
+            "session is {}; cannot go live",
+            session.status
         )));
     }
 
@@ -542,29 +560,48 @@ async fn go_live_inner(
         )));
     }
 
-    let main_path = crate::services::mediamtx::path_for_session(
-        tenant_id, session.course_id, session_id,
-    );
+    let main_path =
+        crate::services::mediamtx::path_for_session(tenant_id, session.course_id, session_id);
     let screen_path = crate::services::mediamtx::screen_path_for_session(
-        tenant_id, session.course_id, session_id,
+        tenant_id,
+        session.course_id,
+        session_id,
     );
     let nonce_plain = mint_publish_nonce();
     let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
     let nonce_expires_at = now + chrono::Duration::from_std(PUBLISH_NONCE_TTL).unwrap();
 
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let _row = db::live_sessions::go_live(
-        &mut tx, session_id, &main_path, Some(&screen_path),
-        &nonce_hash, nonce_expires_at,
+        &mut tx,
+        session_id,
+        &main_path,
+        Some(&screen_path),
+        &nonce_hash,
+        nonce_expires_at,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::SessionStateInvalid("session no longer in valid state".into()))?;
+    .ok_or(ApiError::SessionStateInvalid(
+        "session no longer in valid state".into(),
+    ))?;
     db::audit::emit_audit_event(
-        &mut tx, tenant_id, ctx.user_id,
-        "live_session.go_live", "live_session", session_id, None,
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "live_session.go_live",
+        "live_session",
+        session_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     if let Err(e) = mediamtx_client.publish_started(&main_path).await {
         tracing::warn!(?e, %main_path, "publish_started best-effort failed");
@@ -595,7 +632,14 @@ async fn go_live_t(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<GoLiveResponse>, ApiError> {
-    go_live_inner(&s.pool, s.mediamtx.as_ref(), &s.public_webrtc_url, &ctx, session_id).await
+    go_live_inner(
+        &s.pool,
+        s.mediamtx.as_ref(),
+        &s.public_webrtc_url,
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 async fn go_live(
@@ -603,7 +647,14 @@ async fn go_live(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<GoLiveResponse>, ApiError> {
-    go_live_inner(&s.pool, s.mediamtx.as_ref(), &s.mediamtx_public_webrtc_url, &ctx, session_id).await
+    go_live_inner(
+        &s.pool,
+        s.mediamtx.as_ref(),
+        &s.mediamtx_public_webrtc_url,
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -622,21 +673,38 @@ async fn end_class_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
     require_admin_for_session_course(pool, ctx, session.course_id).await?;
 
-    let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::live_sessions::end_class(&mut tx, session_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::SessionStateInvalid("session not live or ended".into()))?;
+        .ok_or(ApiError::SessionStateInvalid(
+            "session not live or ended".into(),
+        ))?;
     db::audit::emit_audit_event(
-        &mut tx, tenant_id, ctx.user_id,
-        "live_session.end_class", "live_session", session_id, None,
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "live_session.end_class",
+        "live_session",
+        session_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     if let Some(p) = &row.main_path {
         if let Err(e) = mediamtx_client.publish_ended(p).await {
@@ -699,18 +767,29 @@ async fn join_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
 
     let allowed = db::courses::caller_can_read_course(
-        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed { return Err(ApiError::Forbidden); }
+        pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
 
     let now = chrono::Utc::now();
     let join_open_from = session.starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
-    let join_open_until = session.actual_ended_at
+    let join_open_until = session
+        .actual_ended_at
         .unwrap_or(session.starts_at + chrono::Duration::minutes(session.duration_minutes as i64))
         + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END);
     if now < join_open_from || now > join_open_until {
@@ -719,20 +798,28 @@ async fn join_inner(
 
     let state_str = match session.status.as_str() {
         "scheduled" => "lobby",
-        "live"      => "live",
-        "ended"     => "ended",
+        "live" => "live",
+        "ended" => "ended",
         "cancelled" => "cancelled",
         other => other,
     };
 
     let (viewer_jwt, main_url, screen_url) = if state_str == "live" {
-        let main_path = session.main_path.clone()
+        let main_path = session
+            .main_path
+            .clone()
             .ok_or_else(|| ApiError::Internal("session live but main_path null".into()))?;
         let screen_path = session.screen_path.clone();
 
-        let mut perms = vec![MediaMtxPermission { action: "read".into(), path: main_path.clone() }];
+        let mut perms = vec![MediaMtxPermission {
+            action: "read".into(),
+            path: main_path.clone(),
+        }];
         if let Some(sp) = &screen_path {
-            perms.push(MediaMtxPermission { action: "read".into(), path: sp.clone() });
+            perms.push(MediaMtxPermission {
+                action: "read".into(),
+                path: sp.clone(),
+            });
         }
         let claims = ViewerClaims {
             iss: "aulalite".into(),
@@ -743,15 +830,28 @@ async fn join_inner(
         };
         let jwt = signer.mint_viewer_jwt(claims, VIEWER_JWT_TTL);
 
+        // WebRTC viewers now send `Authorization: Bearer <jwt>` instead of
+        // `?jwt=<jwt>` in the URL (Q1-C). HLS still uses the query because
+        // third-party players have no way to attach a header.
         let main_url = match session.transport_mode.as_str() {
             "webrtc" => format!("{public_webrtc_url}/{main_path}/whep"),
-            "hls"    => format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}"),
-            other => return Err(ApiError::Internal(format!("unknown transport_mode '{other}'"))),
+            "hls" => format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}"),
+            other => {
+                return Err(ApiError::Internal(format!(
+                    "unknown transport_mode '{other}'"
+                )))
+            }
         };
+        // Same transport_mode contract as `main_url`. The previous fallback
+        // arm `_ => format!("{public_webrtc_url}/{sp}/whep")` was dead code:
+        // `main_url` above already errors on any non-webrtc/non-hls mode, so
+        // by the time we reach here `transport_mode` is one of those two.
         let screen_url = screen_path.map(|sp| match session.transport_mode.as_str() {
-            "webrtc" => format!("{public_webrtc_url}/{sp}/whep"),
-            "hls"    => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
-            _        => format!("{public_webrtc_url}/{sp}/whep"),
+            "hls" => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
+            // "webrtc" and any future-additive WebRTC-like modes default to
+            // WHEP. We treat this arm as the WebRTC branch because the upstream
+            // `main_url` match has already filtered to `"webrtc" | "hls"`.
+            _ => format!("{public_webrtc_url}/{sp}/whep"),
         });
         (Some(jwt), Some(main_url), screen_url)
     } else {
@@ -763,8 +863,11 @@ async fn join_inner(
             SELECT 1 FROM recordings
              WHERE session_id = $1
                AND processing_status IN ('pending','remuxing','uploading','available')
-        )"
-    ).bind(session_id).fetch_one(pool).await
+        )",
+    )
+    .bind(session_id)
+    .fetch_one(pool)
+    .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(JoinResponse {
@@ -786,7 +889,15 @@ async fn join(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<JoinResponse>, ApiError> {
-    join_inner(&s.pool, s.jwt_signer.as_ref(), &s.mediamtx_public_webrtc_url, &s.mediamtx_public_hls_url, &ctx, session_id).await
+    join_inner(
+        &s.pool,
+        s.jwt_signer.as_ref(),
+        &s.mediamtx_public_webrtc_url,
+        &s.mediamtx_public_hls_url,
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 async fn join_t(
@@ -794,7 +905,15 @@ async fn join_t(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<JoinResponse>, ApiError> {
-    join_inner(&s.pool, s.signer.as_ref(), &s.public_webrtc_url, &s.public_hls_url, &ctx, session_id).await
+    join_inner(
+        &s.pool,
+        s.signer.as_ref(),
+        &s.public_webrtc_url,
+        &s.public_hls_url,
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -814,23 +933,41 @@ async fn refresh_token_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
     if session.status != "live" {
         return Err(ApiError::SessionStateInvalid("session not live".into()));
     }
 
     let allowed = db::courses::caller_can_read_course(
-        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed { return Err(ApiError::Forbidden); }
+        pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
 
-    let main_path = session.main_path.clone()
+    let main_path = session
+        .main_path
+        .clone()
         .ok_or_else(|| ApiError::Internal("live session has no main_path".into()))?;
-    let mut perms = vec![MediaMtxPermission { action: "read".into(), path: main_path }];
+    let mut perms = vec![MediaMtxPermission {
+        action: "read".into(),
+        path: main_path,
+    }];
     if let Some(sp) = &session.screen_path {
-        perms.push(MediaMtxPermission { action: "read".into(), path: sp.clone() });
+        perms.push(MediaMtxPermission {
+            action: "read".into(),
+            path: sp.clone(),
+        });
     }
     let claims = ViewerClaims {
         iss: "aulalite".into(),
@@ -865,13 +1002,22 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
-        .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token))
+        .route(
+            "/v1/sessions/:id/refresh-token",
+            routing::post(refresh_token),
+        )
         .route("/v1/sessions/:id/messages", routing::get(messages))
         .route("/v1/sessions/:id/socket", routing::get(socket))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
         .route("/v1/sessions/:id/recording", routing::get(recording))
-        .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat))
-        .route("/v1/sessions/:id/recording/retry", routing::post(recording_retry))
+        .route(
+            "/v1/sessions/:id/recording/chat",
+            routing::get(recording_chat),
+        )
+        .route(
+            "/v1/sessions/:id/recording/retry",
+            routing::post(recording_retry),
+        )
 }
 
 #[doc(hidden)]
@@ -890,15 +1036,33 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
-        .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
+        .route(
+            "/v1/sessions/:id/refresh-token",
+            routing::post(refresh_token_t),
+        )
         .route("/v1/sessions/:id/messages", routing::get(messages_t))
         .route("/v1/sessions/:id/socket", routing::get(socket_t))
-        .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
+        .route(
+            "/v1/mediamtx/auth/publish",
+            routing::post(mediamtx_auth_publish_t),
+        )
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
-        .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat_t))
-        .route("/v1/sessions/:id/recording/retry", routing::post(recording_retry_t))
+        .route(
+            "/v1/sessions/:id/recording/chat",
+            routing::get(recording_chat_t),
+        )
+        .route(
+            "/v1/sessions/:id/recording/retry",
+            routing::post(recording_retry_t),
+        )
         .with_state(LiveRoomTestState {
-            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
+            pool,
+            mediamtx,
+            signer,
+            public_webrtc_url,
+            public_hls_url,
+            broker,
+            s3_client,
         })
 }
 
@@ -917,15 +1081,33 @@ pub fn live_room_router_for_tests_with_broker(
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
-        .route("/v1/sessions/:id/refresh-token", routing::post(refresh_token_t))
+        .route(
+            "/v1/sessions/:id/refresh-token",
+            routing::post(refresh_token_t),
+        )
         .route("/v1/sessions/:id/messages", routing::get(messages_t))
         .route("/v1/sessions/:id/socket", routing::get(socket_t))
-        .route("/v1/mediamtx/auth/publish", routing::post(mediamtx_auth_publish_t))
+        .route(
+            "/v1/mediamtx/auth/publish",
+            routing::post(mediamtx_auth_publish_t),
+        )
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
-        .route("/v1/sessions/:id/recording/chat", routing::get(recording_chat_t))
-        .route("/v1/sessions/:id/recording/retry", routing::post(recording_retry_t))
+        .route(
+            "/v1/sessions/:id/recording/chat",
+            routing::get(recording_chat_t),
+        )
+        .route(
+            "/v1/sessions/:id/recording/retry",
+            routing::post(recording_retry_t),
+        )
         .with_state(LiveRoomTestState {
-            pool, mediamtx, signer, public_webrtc_url, public_hls_url, broker, s3_client,
+            pool,
+            mediamtx,
+            signer,
+            public_webrtc_url,
+            public_hls_url,
+            broker,
+            s3_client,
         })
 }
 
@@ -942,6 +1124,23 @@ pub struct MediaMtxAuthRequest {
     pub password: Option<String>,
     pub protocol: Option<String>,
     pub query: Option<String>,
+}
+
+/// Extract a viewer JWT from a query string body, e.g. `jwt=eyJh...&foo=1`.
+///
+/// Used as a fallback when MediaMTX delivers the token in the URL query
+/// instead of the password field (third-party HLS / WHEP players that can't
+/// attach a header).
+fn extract_jwt_from_query(query: &Option<String>) -> Option<String> {
+    let q = query.as_deref()?;
+    for pair in q.split('&') {
+        if let Some(rest) = pair.strip_prefix("jwt=") {
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Extract the session UUID from an aula path. Accepts both the standard
@@ -967,8 +1166,7 @@ async fn mediamtx_auth_publish_inner(
 ) -> Result<axum::http::StatusCode, ApiError> {
     match body.action.as_str() {
         "publish" => {
-            let session_id = session_id_from_path(&body.path)
-                .ok_or(ApiError::Forbidden)?;
+            let session_id = session_id_from_path(&body.path).ok_or(ApiError::Forbidden)?;
             let candidate = body.password.clone().unwrap_or_default();
             if candidate.is_empty() {
                 return Err(ApiError::PublishNonceInvalid);
@@ -991,8 +1189,12 @@ async fn mediamtx_auth_publish_inner(
             if middle == "student" && last.len() == 32 {
                 if let Ok(student_id) = uuid::Uuid::parse_str(last) {
                     let consumed = db::live_room::consume_student_publish_nonce(
-                        pool, session_id, student_id, &candidate_hash,
-                    ).await
+                        pool,
+                        session_id,
+                        student_id,
+                        &candidate_hash,
+                    )
+                    .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
                     if consumed {
                         return Ok(axum::http::StatusCode::OK);
@@ -1002,22 +1204,33 @@ async fn mediamtx_auth_publish_inner(
             Err(ApiError::PublishNonceInvalid)
         }
         "read" => {
-            // Try password first (Bearer token typically coalesced here),
-            // then query string (HLS uses ?jwt=...).
-            let candidate_jwt = body.password.clone()
+            // Accept the token in any of three forms:
+            //   1. Password = `Bearer <jwt>` (case-insensitive, whitespace-tolerant).
+            //      Standards-compliant clients send this.
+            //   2. Password = `<jwt>` directly.
+            //      MediaMTX coalesces some HTTP auth headers into the password.
+            //   3. `?jwt=<jwt>` in the query body.
+            //      Third-party HLS / WHEP players that can't attach a header.
+            let candidate_jwt = body
+                .password
+                .as_deref()
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    body.query.as_ref().and_then(|q| {
-                        for pair in q.split('&') {
-                            if let Some(rest) = pair.strip_prefix("jwt=") {
-                                return Some(rest.to_string());
-                            }
-                        }
-                        None
-                    })
-                });
+                .and_then(|s| {
+                    let has_bearer_prefix = s
+                        .get(..7)
+                        .map(|p| p.eq_ignore_ascii_case("bearer "))
+                        .unwrap_or(false);
+                    if has_bearer_prefix {
+                        Some(s[7..].trim().to_string())
+                    } else {
+                        Some(s.to_string())
+                    }
+                })
+                .or_else(|| extract_jwt_from_query(&body.query));
             let token = candidate_jwt.ok_or(ApiError::Forbidden)?;
-            let claims = signer.verify_viewer_jwt(&token)
+            let claims = signer
+                .verify_viewer_jwt(&token)
                 .map_err(|_| ApiError::Forbidden)?;
             // Wildcard-aware match (Phase 1b-γ).
             let allowed = claims.mediamtx_permissions.iter().any(|p| {
@@ -1111,36 +1324,55 @@ async fn messages_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
     let allowed = db::courses::caller_can_read_course(
-        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed { return Err(ApiError::Forbidden); }
+        pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
 
-    let limit = q.limit.unwrap_or(50);
+    // Clamp the per-request page size; defends against attackers passing
+    // `limit=1000000` and against accidental zero/negative values.
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let rows = db::live_room::fetch_paginated(pool, session_id, q.before, limit)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let is_admin = is_org_admin(ctx);
-    let is_teacher = db::courses::caller_can_admin_course(
-        pool, session.course_id, ctx.user_id, is_admin,
-    ).await.unwrap_or(false);
+    let is_teacher =
+        db::courses::caller_can_admin_course(pool, session.course_id, ctx.user_id, is_admin)
+            .await
+            .unwrap_or(false);
 
-    let messages: Vec<ChatMessageDto> = rows.iter().map(|r| ChatMessageDto {
-        id: r.id,
-        sender_user_id: r.sender_user_id,
-        body: if r.deleted_at.is_some() && !is_teacher {
-            "[deleted]".into()
-        } else {
-            r.body.clone()
-        },
-        created_at: r.created_at,
-        deleted: r.deleted_at.is_some(),
-    }).collect();
+    let messages: Vec<ChatMessageDto> = rows
+        .iter()
+        .map(|r| ChatMessageDto {
+            id: r.id,
+            sender_user_id: r.sender_user_id,
+            body: if r.deleted_at.is_some() && !is_teacher {
+                "[deleted]".into()
+            } else {
+                r.body.clone()
+            },
+            created_at: r.created_at,
+            deleted: r.deleted_at.is_some(),
+        })
+        .collect();
     let next_cursor = rows.last().map(|r| r.id);
-    Ok(Json(MessagesResponse { messages, next_cursor }))
+    Ok(Json(MessagesResponse {
+        messages,
+        next_cursor,
+    }))
 }
 
 async fn messages(
@@ -1181,15 +1413,25 @@ async fn socket_gate(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
 
     // Course membership gate.
     let allowed = db::courses::caller_can_read_course(
-        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed { return Err(ApiError::Forbidden); }
+        pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
 
     // Kick gate (DB is durable source of truth).
     if db::live_room::kick_exists(pool, session_id, ctx.user_id)
@@ -1202,7 +1444,8 @@ async fn socket_gate(
     // Session must be scheduled or live.
     if !matches!(session.status.as_str(), "scheduled" | "live") {
         return Err(ApiError::SessionStateInvalid(format!(
-            "session is {}; cannot open socket", session.status
+            "session is {}; cannot open socket",
+            session.status
         )));
     }
 
@@ -1250,14 +1493,25 @@ async fn run_socket(
     };
 
     // Register presence.
-    let _ = broker.presence_join(session_id, PresenceEntry {
-        user_id,
-        display_name: display_name.clone(),
-        role: if is_teacher { "teacher".into() } else { "student".into() },
-        last_seen_ms: chrono::Utc::now().timestamp_millis(),
-    }).await;
+    let _ = broker
+        .presence_join(
+            session_id,
+            PresenceEntry {
+                user_id,
+                display_name: display_name.clone(),
+                role: if is_teacher {
+                    "teacher".into()
+                } else {
+                    "student".into()
+                },
+                last_seen_ms: chrono::Utc::now().timestamp_millis(),
+            },
+        )
+        .await;
     let count = broker.presence_count(session_id).await.unwrap_or(0);
-    let _ = broker.publish(session_id, BrokerEvent::PresenceCount { count }).await;
+    let _ = broker
+        .publish(session_id, BrokerEvent::PresenceCount { count })
+        .await;
 
     let mut chat_bucket = TokenBucket::new(1, Duration::from_secs(2));
     let mut hand_bucket = TokenBucket::new(5, Duration::from_secs(60));
@@ -1310,7 +1564,28 @@ async fn run_socket(
 
     let _ = broker.presence_leave(session_id, user_id).await;
     let count = broker.presence_count(session_id).await.unwrap_or(0);
-    let _ = broker.publish(session_id, BrokerEvent::PresenceCount { count }).await;
+    let _ = broker
+        .publish(session_id, BrokerEvent::PresenceCount { count })
+        .await;
+}
+
+/// Serialize a `CommandFailed` event and push it down the caller's socket
+/// sink. The error is best-effort: if the send itself fails, the socket is
+/// already gone and there is nothing we can do.
+async fn send_command_failed(
+    sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
+    command: &str,
+    reason: &str,
+) {
+    use crate::services::live_room::BrokerEvent;
+    use futures_util::SinkExt;
+    let evt = BrokerEvent::CommandFailed {
+        command: command.to_string(),
+        reason: reason.to_string(),
+    };
+    if let Ok(json) = serde_json::to_string(&evt) {
+        let _ = sender.send(axum::extract::ws::Message::Text(json)).await;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1338,43 +1613,102 @@ async fn handle_client_envelope(
         }
         ClientEnvelope::Chat { body } => {
             if chat_bucket.try_consume().is_err() {
-                let _ = sender.send(axum::extract::ws::Message::Text(
-                    serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 2000 }).unwrap()
-                )).await;
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 2000,
+                        })
+                        .unwrap(),
+                    ))
+                    .await;
                 return;
             }
             if body.is_empty() || body.len() > 2000 {
+                send_command_failed(sender, "chat", "validation error").await;
                 return;
             }
-            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
-            let row = match db::live_room::insert_message(&mut tx, tenant_id, session_id, user_id, &body).await {
-                Ok(r) => r,
-                Err(_) => return,
+            let mut tx = match pool.begin().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "chat", "command failed");
+                    send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    return;
+                }
             };
-            if tx.commit().await.is_err() { return; }
-            let _ = broker.publish(session_id, BrokerEvent::Chat {
-                id: row.id,
-                sender_user_id: user_id,
-                sender_display_name: display_name.to_string(),
-                body: row.body,
-                created_at: row.created_at,
-            }).await;
+            let row =
+                match db::live_room::insert_message(&mut tx, tenant_id, session_id, user_id, &body)
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!(error = %e, command = "chat", "command failed");
+                        send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing()).await;
+                        return;
+                    }
+                };
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(error = %e, command = "chat", "command failed");
+                send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::Chat {
+                        id: row.id,
+                        sender_user_id: user_id,
+                        sender_display_name: display_name.to_string(),
+                        body: row.body,
+                        created_at: row.created_at,
+                    },
+                )
+                .await;
         }
         ClientEnvelope::DeleteMessage { message_id } => {
-            if !is_teacher { return; }
-            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
+            if !is_teacher {
+                send_command_failed(sender, "delete_message", &ApiError::Forbidden.user_facing()).await;
+                return;
+            }
+            let mut tx = match pool.begin().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "delete_message", "command failed");
+                    send_command_failed(sender, "delete_message", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    return;
+                }
+            };
             let row = match db::live_room::soft_delete(&mut tx, message_id, user_id).await {
                 Ok(Some(r)) => r,
-                _ => return,
+                Ok(None) => {
+                    tracing::warn!(command = "delete_message", "message not found or already deleted");
+                    send_command_failed(sender, "delete_message", &ApiError::NotFound.user_facing()).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "delete_message", "command failed");
+                    send_command_failed(sender, "delete_message", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    return;
+                }
             };
-            if tx.commit().await.is_err() { return; }
-            let _ = broker.publish(session_id, BrokerEvent::ChatDeleted { id: row.id }).await;
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(error = %e, command = "delete_message", "command failed");
+                send_command_failed(sender, "delete_message", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            let _ = broker
+                .publish(session_id, BrokerEvent::ChatDeleted { id: row.id })
+                .await;
         }
         ClientEnvelope::HandRaise { raise } => {
             if hand_bucket.try_consume().is_err() {
-                let _ = sender.send(axum::extract::ws::Message::Text(
-                    serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 12000 }).unwrap()
-                )).await;
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 12000,
+                        })
+                        .unwrap(),
+                    ))
+                    .await;
                 return;
             }
             let pos = if raise {
@@ -1383,53 +1717,181 @@ async fn handle_client_envelope(
                 let _ = broker.hand_lower(session_id, user_id).await;
                 None
             };
-            let _ = broker.publish(session_id, BrokerEvent::HandRaiseChanged {
-                user_id, raised: raise, queue_position: pos,
-            }).await;
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::HandRaiseChanged {
+                        user_id,
+                        raised: raise,
+                        display_name: display_name.to_string(),
+                        queue_position: pos,
+                    },
+                )
+                .await;
         }
-        ClientEnvelope::AcceptHand { user_id: target_user_id } => {
-            if !is_teacher { return; }
+        ClientEnvelope::AcceptHand {
+            user_id: target_user_id,
+        } => {
+            if !is_teacher {
+                send_command_failed(sender, "accept_hand", &ApiError::Forbidden.user_facing()).await;
+                return;
+            }
             let mut buf = [0u8; 24];
             rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut buf);
             use base64::Engine;
             let nonce_plain = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
             let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
-            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
-            if db::live_room::set_student_publish_nonce(
-                &mut tx, session_id, target_user_id, &nonce_hash,
+            let mut tx = match pool.begin().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "accept_hand", "command failed");
+                    send_command_failed(sender, "accept_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    return;
+                }
+            };
+            if let Err(e) = db::live_room::set_student_publish_nonce(
+                &mut tx,
+                session_id,
+                target_user_id,
+                &nonce_hash,
                 chrono::Utc::now() + chrono::Duration::hours(4),
-            ).await.is_err() { return; }
-            if tx.commit().await.is_err() { return; }
-            let _ = broker.hand_lower(session_id, target_user_id).await;
-            let path = format!("aula/{}/{}/{}/student/{}",
-                tenant_id.simple(), course_id.simple(), session_id.simple(), target_user_id.simple());
-            let publish_url = format!("{}/{}/whip", public_webrtc_url, path);
-            let _ = broker.publish(session_id, BrokerEvent::Promoted {
-                user_id: target_user_id,
-                publish_url,
-                publish_password: nonce_plain,
-            }).await;
-            let _ = broker.publish(session_id, BrokerEvent::HandRaiseChanged {
-                user_id: target_user_id, raised: false, queue_position: None,
-            }).await;
-        }
-        ClientEnvelope::DemoteHand { user_id: target_user_id } => {
-            if !is_teacher { return; }
-            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
-            let _ = db::live_room::clear_student_publish_nonce(&mut tx, session_id, target_user_id).await;
-            let _ = tx.commit().await;
-            let _ = broker.publish(session_id, BrokerEvent::Demoted { user_id: target_user_id }).await;
-        }
-        ClientEnvelope::Kick { user_id: target_user_id } => {
-            if !is_teacher { return; }
-            if target_user_id == user_id { return; }
-            let mut tx = match pool.begin().await { Ok(t) => t, Err(_) => return };
-            if db::live_room::insert_kick(&mut tx, tenant_id, session_id, target_user_id, user_id).await.is_err() {
+            )
+            .await
+            {
+                tracing::warn!(error = %e, command = "accept_hand", "command failed");
+                send_command_failed(sender, "accept_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
                 return;
             }
-            if tx.commit().await.is_err() { return; }
-            let _ = broker.kick_set(session_id, target_user_id, std::time::Duration::from_secs(86400)).await;
-            let _ = broker.publish(session_id, BrokerEvent::Kicked { user_id: target_user_id }).await;
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(error = %e, command = "accept_hand", "command failed");
+                send_command_failed(sender, "accept_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            let _ = broker.hand_lower(session_id, target_user_id).await;
+            let target_display_name = db::live_room::lookup_display_name(pool, target_user_id)
+                .await
+                .unwrap_or_default();
+            let path = format!(
+                "aula/{}/{}/{}/student/{}",
+                tenant_id.simple(),
+                course_id.simple(),
+                session_id.simple(),
+                target_user_id.simple()
+            );
+            let publish_url = format!("{}/{}/whip", public_webrtc_url, path);
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::Promoted {
+                        user_id: target_user_id,
+                        publish_url,
+                        publish_password: nonce_plain,
+                    },
+                )
+                .await;
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::HandRaiseChanged {
+                        user_id: target_user_id,
+                        raised: false,
+                        display_name: target_display_name,
+                        queue_position: None,
+                    },
+                )
+                .await;
+        }
+        ClientEnvelope::DemoteHand {
+            user_id: target_user_id,
+        } => {
+            if !is_teacher {
+                send_command_failed(sender, "demote_hand", &ApiError::Forbidden.user_facing()).await;
+                return;
+            }
+            // The clear MUST succeed BEFORE we emit `Demoted`: if a client
+            // sees a Demoted event for a target whose publish nonce is still
+            // valid, the target could keep publishing for the rest of the
+            // nonce TTL.
+            let mut tx = match pool.begin().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "demote_hand", "command failed");
+                    send_command_failed(sender, "demote_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    return;
+                }
+            };
+            if let Err(e) =
+                db::live_room::clear_student_publish_nonce(&mut tx, session_id, target_user_id).await
+            {
+                tracing::warn!(error = %e, command = "demote_hand", "command failed");
+                send_command_failed(sender, "demote_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(error = %e, command = "demote_hand", "command failed");
+                send_command_failed(sender, "demote_hand", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            let target_display_name = db::live_room::lookup_display_name(pool, target_user_id)
+                .await
+                .unwrap_or_default();
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::Demoted {
+                        user_id: target_user_id,
+                        display_name: target_display_name,
+                    },
+                )
+                .await;
+        }
+        ClientEnvelope::Kick {
+            user_id: target_user_id,
+        } => {
+            if !is_teacher {
+                send_command_failed(sender, "kick", &ApiError::Forbidden.user_facing()).await;
+                return;
+            }
+            if target_user_id == user_id {
+                send_command_failed(sender, "kick", &ApiError::BadRequest("cannot kick self".into()).user_facing()).await;
+                return;
+            }
+            let mut tx = match pool.begin().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "kick", "command failed");
+                    send_command_failed(sender, "kick", &ApiError::Internal(e.to_string()).user_facing()).await;
+                    return;
+                }
+            };
+            if let Err(e) =
+                db::live_room::insert_kick(&mut tx, tenant_id, session_id, target_user_id, user_id)
+                    .await
+            {
+                tracing::warn!(error = %e, command = "kick", "command failed");
+                send_command_failed(sender, "kick", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(error = %e, command = "kick", "command failed");
+                send_command_failed(sender, "kick", &ApiError::Internal(e.to_string()).user_facing()).await;
+                return;
+            }
+            let _ = broker
+                .kick_set(
+                    session_id,
+                    target_user_id,
+                    std::time::Duration::from_secs(86400),
+                )
+                .await;
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::Kicked {
+                        user_id: target_user_id,
+                    },
+                )
+                .await;
         }
     }
 }
@@ -1451,11 +1913,17 @@ async fn socket(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let is_teacher = db::courses::caller_can_admin_course(
-        &s.pool, session.course_id, ctx.user_id, is_org_admin(&ctx),
-    ).await.unwrap_or(false);
+        &s.pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(&ctx),
+    )
+    .await
+    .unwrap_or(false);
     let display_name = display_name_from_email(&ctx.email);
 
     let pool = s.pool.clone();
@@ -1466,10 +1934,18 @@ async fn socket(
 
     let upgrade = ws.on_upgrade(move |socket: WebSocket| async move {
         run_socket(
-            socket, pool, broker,
-            user_id, tenant_id, session_id, course_id,
-            is_teacher, display_name, public_webrtc_url,
-        ).await;
+            socket,
+            pool,
+            broker,
+            user_id,
+            tenant_id,
+            session_id,
+            course_id,
+            is_teacher,
+            display_name,
+            public_webrtc_url,
+        )
+        .await;
     });
     Ok(upgrade.into_response())
 }
@@ -1486,11 +1962,17 @@ async fn socket_t(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id
+    let tenant_id = ctx
+        .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let is_teacher = db::courses::caller_can_admin_course(
-        &s.pool, session.course_id, ctx.user_id, is_org_admin(&ctx),
-    ).await.unwrap_or(false);
+        &s.pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(&ctx),
+    )
+    .await
+    .unwrap_or(false);
     let display_name = display_name_from_email(&ctx.email);
 
     let pool = s.pool.clone();
@@ -1508,10 +1990,18 @@ async fn socket_t(
         Ok(ws) => {
             let upgrade = ws.on_upgrade(move |socket: WebSocket| async move {
                 run_socket(
-                    socket, pool, broker,
-                    user_id, tenant_id, session_id, course_id,
-                    is_teacher, display_name, public_webrtc_url,
-                ).await;
+                    socket,
+                    pool,
+                    broker,
+                    user_id,
+                    tenant_id,
+                    session_id,
+                    course_id,
+                    is_teacher,
+                    display_name,
+                    public_webrtc_url,
+                )
+                .await;
             });
             Ok(upgrade.into_response())
         }
@@ -1550,12 +2040,23 @@ async fn recording_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id.ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
     let allowed = db::courses::caller_can_read_course(
-        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed { return Err(ApiError::Forbidden); }
+        pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
 
     let row = db::recordings::fetch_by_session(pool, session_id)
         .await
@@ -1568,19 +2069,28 @@ async fn recording_inner(
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?
                 .ok_or_else(|| ApiError::Internal("recording file_asset missing".into()))?;
-            let url = storage.presigned_get_url(&asset.object_key, RECORDING_PLAYBACK_TTL)
+            let url = storage
+                .presigned_get_url(&asset.object_key, RECORDING_PLAYBACK_TTL)
                 .await
                 .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
             Some(url)
-        } else { None }
-    } else { None };
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let duration = if row.processing_status == "available" {
         Some(row.duration_seconds)
-    } else { None };
+    } else {
+        None
+    };
     let started = if row.processing_status == "available" {
         Some(row.started_at)
-    } else { None };
+    } else {
+        None
+    };
 
     Ok(Json(RecordingDto {
         session_id,
@@ -1645,12 +2155,23 @@ async fn recording_chat_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id.ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
     let allowed = db::courses::caller_can_read_course(
-        pool, session.course_id, ctx.user_id, is_org_admin(ctx),
-    ).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !allowed { return Err(ApiError::Forbidden); }
+        pool,
+        session.course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
 
     let recording = db::recordings::fetch_by_session(pool, session_id)
         .await
@@ -1659,17 +2180,23 @@ async fn recording_chat_inner(
 
     let from_secs = q.from_seconds.unwrap_or(0.0).max(0.0);
     let to_secs = q.to_seconds.unwrap_or(f64::MAX);
-    let from_ts = recording.started_at + chrono::Duration::milliseconds((from_secs * 1000.0) as i64);
-    let to_ts = if to_secs == f64::MAX {
+    // 4_102_444_800.0 = 2100-01-01 UTC in seconds; chosen well below i64::MAX
+    // so chrono::Duration::seconds(MAX_SAFE_SECS as i64) can't overflow when
+    // we later add to a started_at timestamp.
+    const MAX_SAFE_SECS: f64 = 4_102_444_800.0;
+    let from_ts =
+        recording.started_at + chrono::Duration::milliseconds((from_secs * 1000.0) as i64);
+    let to_ts = if !to_secs.is_finite() || to_secs > MAX_SAFE_SECS {
         chrono::DateTime::<chrono::Utc>::MAX_UTC
     } else {
         recording.started_at + chrono::Duration::milliseconds((to_secs * 1000.0) as i64)
     };
 
     let is_admin = is_org_admin(ctx);
-    let is_teacher = db::courses::caller_can_admin_course(
-        pool, session.course_id, ctx.user_id, is_admin,
-    ).await.unwrap_or(false);
+    let is_teacher =
+        db::courses::caller_can_admin_course(pool, session.course_id, ctx.user_id, is_admin)
+            .await
+            .unwrap_or(false);
 
     let rows = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
         "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
@@ -1680,43 +2207,55 @@ async fn recording_chat_inner(
             AND created_at <= $3
           ORDER BY created_at ASC",
     )
-    .bind(session_id).bind(from_ts).bind(to_ts)
-    .fetch_all(pool).await
+    .bind(session_id)
+    .bind(from_ts)
+    .bind(to_ts)
+    .fetch_all(pool)
+    .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     use std::collections::HashMap;
     let unique_ids: Vec<Uuid> = {
         let mut s: Vec<Uuid> = rows.iter().map(|r| r.sender_user_id).collect();
-        s.sort_unstable(); s.dedup(); s
+        s.sort_unstable();
+        s.dedup();
+        s
     };
     let names: HashMap<Uuid, String> = if unique_ids.is_empty() {
         HashMap::new()
     } else {
         let pairs: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, COALESCE(SPLIT_PART(email, '@', 1), '') FROM users WHERE id = ANY($1)"
-        ).bind(&unique_ids).fetch_all(pool).await
+            "SELECT id, COALESCE(SPLIT_PART(email, '@', 1), '') FROM users WHERE id = ANY($1)",
+        )
+        .bind(&unique_ids)
+        .fetch_all(pool)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
         pairs.into_iter().collect()
     };
 
-    let messages: Vec<RecordingChatMessageDto> = rows.iter().map(|r| {
-        let display_name = names.get(&r.sender_user_id).cloned().unwrap_or_default();
-        let body = if r.deleted_at.is_some() && !is_teacher {
-            "[deleted]".into()
-        } else {
-            r.body.clone()
-        };
-        RecordingChatMessageDto {
-            id: r.id,
-            sender_user_id: r.sender_user_id,
-            sender_display_name: display_name,
-            body,
-            video_offset_seconds: crate::services::recording::video_offset_seconds(
-                r.created_at, recording.started_at,
-            ),
-            deleted: r.deleted_at.is_some(),
-        }
-    }).collect();
+    let messages: Vec<RecordingChatMessageDto> = rows
+        .iter()
+        .map(|r| {
+            let display_name = names.get(&r.sender_user_id).cloned().unwrap_or_default();
+            let body = if r.deleted_at.is_some() && !is_teacher {
+                "[deleted]".into()
+            } else {
+                r.body.clone()
+            };
+            RecordingChatMessageDto {
+                id: r.id,
+                sender_user_id: r.sender_user_id,
+                sender_display_name: display_name,
+                body,
+                video_offset_seconds: crate::services::recording::video_offset_seconds(
+                    r.created_at,
+                    recording.started_at,
+                ),
+                deleted: r.deleted_at.is_some(),
+            }
+        })
+        .collect();
 
     Ok(Json(RecordingChatWindowResponse { messages }))
 }
@@ -1752,8 +2291,12 @@ async fn recording_retry_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let tenant_id = ctx.tenant_id.ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    if session.tenant_id != tenant_id { return Err(ApiError::NotFound); }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
     require_admin_for_session_course(pool, ctx, session.course_id).await?;
 
     let row = db::recordings::fetch_by_session(pool, session_id)
@@ -1762,10 +2305,16 @@ async fn recording_retry_inner(
         .ok_or(ApiError::NotFound)?;
 
     let updated = if row.processing_status == "failed" {
-        let mut tx = pool.begin().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-        let r = db::recordings::set_status(&mut tx, row.id, "pending", None).await
+        let mut tx = pool
+            .begin()
+            .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        tx.commit().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        let r = db::recordings::set_status(&mut tx, row.id, "pending", None)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         r.unwrap_or(row)
     } else {
         row
@@ -1798,4 +2347,3 @@ async fn recording_retry_t(
 ) -> Result<Json<RecordingDto>, ApiError> {
     recording_retry_inner(&s.pool, &ctx, session_id).await
 }
-

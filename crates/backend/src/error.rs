@@ -56,6 +56,38 @@ pub enum ApiError {
     Conflict(String),
 }
 
+impl ApiError {
+    /// Returns a short, user-safe string describing this error suitable for
+    /// surfacing in UI toasts via the `command_failed` socket event. The text
+    /// must never leak server internals; we map every variant to a stable
+    /// short reason rather than reusing the raw `Display` impl (which can
+    /// embed inner error strings).
+    pub fn user_facing(&self) -> String {
+        match self {
+            ApiError::Unauthorized(_) => "unauthorized".into(),
+            ApiError::Forbidden => "forbidden".into(),
+            ApiError::NotFound => "not found".into(),
+            ApiError::BadRequest(_) => "bad request".into(),
+            ApiError::Internal(_) => "internal error".into(),
+            ApiError::CourseNotFound => "course not found".into(),
+            ApiError::EnrollmentCodeInvalid => "enrollment code invalid".into(),
+            ApiError::InvitationInvalid => "invitation invalid".into(),
+            ApiError::LessonTypeNotSupported(_) => "lesson type not supported".into(),
+            ApiError::RecurrenceShapeInvalid(_) => "recurrence shape invalid".into(),
+            ApiError::FileAssetNotFound => "file asset not found".into(),
+            ApiError::UploadValidationFailed(_) => "upload validation failed".into(),
+            ApiError::UploadObjectMissing => "upload missing".into(),
+            ApiError::SessionStateInvalid(_) => "session state invalid".into(),
+            ApiError::SessionWindowClosed(_) => "session window closed".into(),
+            ApiError::PublishNonceInvalid => "publish credential invalid".into(),
+            ApiError::MediaServerUnreachable => "media server unreachable".into(),
+            ApiError::RateLimited => "rate limited".into(),
+            ApiError::Validation(_) => "validation error".into(),
+            ApiError::Conflict(_) => "conflict".into(),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {

@@ -40,6 +40,8 @@ pub enum BrokerEvent {
     HandRaiseChanged {
         user_id: Uuid,
         raised: bool,
+        #[serde(default)]
+        display_name: String,
         queue_position: Option<u32>,
     },
     PresenceCount { count: u32 },
@@ -49,12 +51,24 @@ pub enum BrokerEvent {
         publish_url: String,
         publish_password: String,
     },
-    Demoted { user_id: Uuid },
-    StudentPublishing { user_id: Uuid, path: String },
+    Demoted {
+        user_id: Uuid,
+        #[serde(default)]
+        display_name: String,
+    },
+    StudentPublishing {
+        user_id: Uuid,
+        path: String,
+        #[serde(default)]
+        display_name: String,
+    },
     Kicked { user_id: Uuid },
     SessionEnded,
     RateLimited { retry_after_ms: u64 },
     Error { code: String, message: String },
+    /// A client-issued command failed server-side. The client should surface
+    /// `reason` (already user-facing) and not retry automatically.
+    CommandFailed { command: String, reason: String },
 }
 
 #[derive(Debug, thiserror::Error)]

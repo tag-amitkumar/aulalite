@@ -206,3 +206,25 @@ pub async fn clear_student_publish_nonce(
     .execute(&mut **tx).await?;
     Ok(())
 }
+
+/// Returns the user's display name. Falls back to the email local-part if
+/// `users.display_name` is null, and to an empty string if the user does
+/// not exist. Never errors on missing rows — callers want a best-effort
+/// label for events.
+pub async fn lookup_display_name(pool: &PgPool, user_id: Uuid) -> sqlx::Result<String> {
+    let row: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT display_name, email FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        Some((Some(name), _)) if !name.trim().is_empty() => name,
+        Some((_, email)) => email
+            .split('@')
+            .next()
+            .unwrap_or(&email)
+            .to_string(),
+        None => String::new(),
+    })
+}
