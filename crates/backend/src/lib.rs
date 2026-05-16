@@ -6,6 +6,7 @@ pub mod error;
 pub mod handlers;
 pub mod services;
 pub mod storage;
+pub mod trace_scrub;
 
 use std::sync::Arc;
 
