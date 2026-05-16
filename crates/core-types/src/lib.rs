@@ -1,6 +1,8 @@
 // crates/core-types/src/lib.rs
 use serde::{Deserialize, Serialize};
 
+pub mod live_room;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TenantRole {

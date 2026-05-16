@@ -1,0 +1,134 @@
+// crates/core-types/src/live_room.rs
+//! Canonical wire types for the live-room socket protocol.
+//!
+//! This is the shared cross-crate definition. The backend (`BrokerEvent` in
+//! `backend/src/services/live_room.rs`) and frontend (`ServerEvent` in
+//! `features-courses/src/live_room_socket.rs`) currently maintain their own
+//! mirror types; migrating them to consume this module is tracked in the
+//! follow-up tasks of the 2026-05-15 live-room safety pass.
+//!
+//! These types are intentionally additive on the wire (no
+//! `#[serde(deny_unknown_fields)]`) so new variants and fields can roll out
+//! without breaking older clients.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Hand-raise state change for a single student.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandRaiseChanged {
+    pub user_id: Uuid,
+    pub raised: bool,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<u32>,
+}
+
+/// Notification that a promoted student has started publishing media.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudentPublishing {
+    pub user_id: Uuid,
+    pub publish_path: String,
+    pub display_name: String,
+}
+
+/// Notification that a previously-promoted student was demoted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudentDemoted {
+    pub user_id: Uuid,
+    pub display_name: String,
+}
+
+/// Server → client events on the live-room WebSocket.
+///
+/// New variants are additive. `#[serde(deny_unknown_fields)]` is intentionally
+/// NOT present so old clients keep parsing newer event streams.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEvent {
+    HandRaiseChanged {
+        user_id: Uuid,
+        raised: bool,
+        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_position: Option<u32>,
+    },
+    StudentPublishing {
+        user_id: Uuid,
+        publish_path: String,
+        display_name: String,
+    },
+    StudentDemoted {
+        user_id: Uuid,
+        display_name: String,
+    },
+    /// A client-issued command failed server-side. The client should surface
+    /// `reason` (already user-facing) and not retry automatically.
+    CommandFailed {
+        command: String,
+        reason: String,
+    },
+}
+
+/// WebSocket close codes used by the live-room socket.
+///
+/// Values are in the application-private range (4000-4999) per RFC 6455.
+pub mod close_codes {
+    /// The client's JWT was valid at connect time but has since expired.
+    /// The client should refresh and reconnect.
+    pub const AUTH_EXPIRED: u16 = 4001;
+
+    /// The client's JWT was invalid (signature, audience, or principal).
+    /// The client should not auto-reconnect.
+    pub const AUTH_INVALID: u16 = 4003;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_failed_round_trips_json() {
+        let evt = ServerEvent::CommandFailed {
+            command: "demote_hand".into(),
+            reason: "broker unavailable".into(),
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn hand_raise_changed_includes_display_name() {
+        let evt = ServerEvent::HandRaiseChanged {
+            user_id: Uuid::nil(),
+            raised: true,
+            display_name: "Ada".into(),
+            queue_position: Some(2),
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"display_name\":\"Ada\""));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_on_server_event() {
+        // Additive-on-the-wire guarantee: unknown future fields must not break
+        // the parser.
+        let raw = r#"{"type":"student_demoted","user_id":"00000000-0000-0000-0000-000000000000","display_name":"Bo","future_field":42}"#;
+        let d: ServerEvent = serde_json::from_str(raw).unwrap();
+        match d {
+            ServerEvent::StudentDemoted { display_name, .. } => {
+                assert_eq!(display_name, "Bo");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn close_codes_match_design() {
+        assert_eq!(close_codes::AUTH_EXPIRED, 4001);
+        assert_eq!(close_codes::AUTH_INVALID, 4003);
+    }
+}
