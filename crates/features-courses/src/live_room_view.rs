@@ -339,9 +339,9 @@ fn apply_event_to_state(
             // we move it into a spawn_local task: it stops the local mic
             // capture and tears down the WHIP PeerConnection (DELETE
             // resource_url).
-            if let Some(p) = publisher.write().take() {
+            if let Some(mut p) = publisher.write().take() {
                 wasm_bindgen_futures::spawn_local(async move {
-                    p.close().await;
+                    let _ = p.close().await;
                 });
             }
         }

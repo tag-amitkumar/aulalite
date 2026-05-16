@@ -191,8 +191,8 @@ impl LiveRoomSession {
     pub async fn attach_main(&mut self, url: &str) -> Result<(), String> {
         let viewer = crate::live_room_whep::view(url, &self.api.id_token).await?;
         // Replace any prior viewer.
-        if let Some(prev) = self.viewer.take() {
-            prev.close().await;
+        if let Some(mut prev) = self.viewer.take() {
+            let _ = prev.close().await;
         }
         self.viewer = Some(viewer);
         Ok(())
@@ -213,8 +213,8 @@ impl LiveRoomSession {
     ) -> Result<(), String> {
         let url = format!("{}/{}/whep", self.config.api_origin, path);
         let viewer = crate::live_room_whep::view(&url, &self.api.id_token).await?;
-        if let Some(prev) = self.students.insert(user_id, viewer) {
-            prev.close().await;
+        if let Some(mut prev) = self.students.insert(user_id, viewer) {
+            let _ = prev.close().await;
         }
         Ok(())
     }
@@ -227,8 +227,8 @@ impl LiveRoomSession {
     /// Drop a student WHEP viewer (e.g. when the student is demoted).
     #[cfg(target_arch = "wasm32")]
     pub async fn detach_student(&mut self, user_id: Uuid) {
-        if let Some(v) = self.students.remove(&user_id) {
-            v.close().await;
+        if let Some(mut v) = self.students.remove(&user_id) {
+            let _ = v.close().await;
         }
     }
 
@@ -271,15 +271,15 @@ impl LiveRoomSession {
             if let Some(mut s) = self.socket.take() {
                 s.close();
             }
-            if let Some(p) = self.publisher.take() {
-                p.close().await;
+            if let Some(mut p) = self.publisher.take() {
+                let _ = p.close().await;
             }
-            if let Some(v) = self.viewer.take() {
-                v.close().await;
+            if let Some(mut v) = self.viewer.take() {
+                let _ = v.close().await;
             }
             let students = std::mem::take(&mut self.students);
-            for (_uid, v) in students {
-                v.close().await;
+            for (_uid, mut v) in students {
+                let _ = v.close().await;
             }
         }
     }
@@ -313,14 +313,14 @@ impl Drop for LiveRoomSession {
                 if let Some(mut s) = socket {
                     s.close();
                 }
-                if let Some(p) = publisher {
-                    p.close().await;
+                if let Some(mut p) = publisher {
+                    let _ = p.close().await;
                 }
-                if let Some(v) = viewer {
-                    v.close().await;
+                if let Some(mut v) = viewer {
+                    let _ = v.close().await;
                 }
-                for (_uid, sv) in students {
-                    sv.close().await;
+                for (_uid, mut sv) in students {
+                    let _ = sv.close().await;
                 }
             });
         }

@@ -16,6 +16,7 @@ mod imp {
     pub struct WhipPublisher {
         pub pc: RtcPeerConnection,
         pub resource_url: Option<String>,
+        closed: bool,
     }
 
     pub async fn publish(
@@ -40,6 +41,9 @@ mod imp {
             .map_err(|_| "offer cast".to_string())?;
         JsFuture::from(pc.set_local_description(&offer)).await
             .map_err(|e| format!("set_local_description: {e:?}"))?;
+        // Typed read of the local description (per design Q1-C / typed SDP
+        // section). `pc.local_description()` returns `Option<RtcSessionDescription>`
+        // and `.sdp()` is a typed accessor — no Reflect.get fallback needed.
         let local_sdp = pc.local_description()
             .ok_or_else(|| "no local SDP".to_string())?
             .sdp();
@@ -82,13 +86,44 @@ mod imp {
         JsFuture::from(pc.set_remote_description(&answer_init)).await
             .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-        Ok(WhipPublisher { pc, resource_url: location })
+        Ok(WhipPublisher { pc, resource_url: location, closed: false })
     }
 
     impl WhipPublisher {
-        pub async fn close(self) {
+        /// Release every resource owned by this publisher:
+        ///
+        ///   1. Stop every local `MediaStreamTrack` so the browser releases
+        ///      the camera / microphone indicator.
+        ///   2. `RTCPeerConnection.close()` so the ICE / DTLS stack tears down.
+        ///   3. `DELETE resource_url` so the WHIP server frees the session.
+        ///
+        /// Idempotent — second call is a no-op. Errors during DELETE are
+        /// downgraded to `Ok(())` because there is nothing meaningful the
+        /// caller can do (we have already released the local resources).
+        pub async fn close(&mut self) -> Result<(), String> {
+            if self.closed {
+                return Ok(());
+            }
+            self.closed = true;
+
+            // 1. Stop every track attached to this peer connection. We walk
+            // the senders because the `MediaStream` is not stored on the
+            // publisher; senders are the canonical handle the PC exposes.
+            let senders = self.pc.get_senders();
+            for i in 0..senders.length() {
+                let sender_val = senders.get(i);
+                if let Ok(sender) = sender_val.dyn_into::<web_sys::RtcRtpSender>() {
+                    if let Some(track) = sender.track() {
+                        track.stop();
+                    }
+                }
+            }
+
+            // 2. Close the peer connection.
             self.pc.close();
-            if let Some(url) = self.resource_url {
+
+            // 3. Best-effort DELETE on the WHIP resource URL.
+            if let Some(url) = self.resource_url.take() {
                 let mut init = web_sys::RequestInit::new();
                 init.method("DELETE");
                 if let Some(win) = web_sys::window() {
@@ -96,6 +131,46 @@ mod imp {
                         let _ = JsFuture::from(win.fetch_with_request(&req)).await;
                     }
                 }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for WhipPublisher {
+        /// Best-effort cleanup on Drop. Stops local tracks and closes the PC
+        /// synchronously, then spawns the async DELETE so the server learns
+        /// about the close. The spawned task is not awaited — if the page is
+        /// closing the browser will cancel it, which is fine: the local
+        /// resources are already released.
+        fn drop(&mut self) {
+            if self.closed {
+                return;
+            }
+            self.closed = true;
+
+            // Stop tracks + close PC inline.
+            let senders = self.pc.get_senders();
+            for i in 0..senders.length() {
+                let sender_val = senders.get(i);
+                if let Ok(sender) = sender_val.dyn_into::<web_sys::RtcRtpSender>() {
+                    if let Some(track) = sender.track() {
+                        track.stop();
+                    }
+                }
+            }
+            self.pc.close();
+
+            // Best-effort DELETE in a detached task.
+            if let Some(url) = self.resource_url.take() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let mut init = web_sys::RequestInit::new();
+                    init.method("DELETE");
+                    if let Some(win) = web_sys::window() {
+                        if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
+                            let _ = JsFuture::from(win.fetch_with_request(&req)).await;
+                        }
+                    }
+                });
             }
         }
     }
@@ -108,7 +183,12 @@ mod imp {
         Err("WHIP only available on wasm32".into())
     }
     impl WhipPublisher {
-        pub async fn close(self) {}
+        pub async fn close(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    impl Drop for WhipPublisher {
+        fn drop(&mut self) {}
     }
 }
 

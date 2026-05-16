@@ -14,6 +14,7 @@ mod imp {
         pub pc: RtcPeerConnection,
         pub remote_stream: MediaStream,
         pub resource_url: Option<String>,
+        closed: bool,
     }
 
     pub async fn view(
@@ -49,6 +50,7 @@ mod imp {
             .map_err(|_| "offer cast".to_string())?;
         JsFuture::from(pc.set_local_description(&offer)).await
             .map_err(|e| format!("set_local_description: {e:?}"))?;
+        // Typed read of the local description (no Reflect.get fallback).
         let local_sdp = pc.local_description()
             .ok_or_else(|| "no local SDP".to_string())?
             .sdp();
@@ -60,6 +62,11 @@ mod imp {
             .map_err(|e| format!("headers: {e:?}"))?;
         headers.set("Content-Type", "application/sdp")
             .map_err(|e| format!("set ct: {e:?}"))?;
+        // Bearer-only: per design Q1-C the WHEP client always sends the JWT
+        // as an `Authorization: Bearer` header, regardless of whether the
+        // URL already contains a `?jwt=` query parameter. The server keeps
+        // the query path for third-party players but our own client never
+        // emits secrets in the URL.
         headers.set("Authorization", &format!("Bearer {viewer_jwt}"))
             .map_err(|e| format!("set authz: {e:?}"))?;
         init.headers(&headers);
@@ -83,13 +90,34 @@ mod imp {
         JsFuture::from(pc.set_remote_description(&answer_init)).await
             .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-        Ok(WhepViewer { pc, remote_stream, resource_url: location })
+        Ok(WhepViewer { pc, remote_stream, resource_url: location, closed: false })
     }
 
     impl WhepViewer {
-        pub async fn close(self) {
+        /// Mirror of `WhipPublisher::close`. Stops every track on the remote
+        /// stream, closes the peer connection, and DELETEs the WHEP resource
+        /// URL so the server frees the egress. Idempotent.
+        pub async fn close(&mut self) -> Result<(), String> {
+            if self.closed {
+                return Ok(());
+            }
+            self.closed = true;
+
+            // 1. Stop every remote track. The browser keeps the receiver
+            // socket alive until the track itself is stopped, so closing the
+            // PC is not enough on its own.
+            let tracks = self.remote_stream.get_tracks();
+            for i in 0..tracks.length() {
+                if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                    track.stop();
+                }
+            }
+
+            // 2. Close the peer connection.
             self.pc.close();
-            if let Some(url) = self.resource_url {
+
+            // 3. Best-effort DELETE on the WHEP resource URL.
+            if let Some(url) = self.resource_url.take() {
                 let mut init = web_sys::RequestInit::new();
                 init.method("DELETE");
                 if let Some(win) = web_sys::window() {
@@ -97,6 +125,38 @@ mod imp {
                         let _ = JsFuture::from(win.fetch_with_request(&req)).await;
                     }
                 }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for WhepViewer {
+        /// Best-effort cleanup on Drop. Stops remote tracks and closes the
+        /// PC synchronously, then spawns the async DELETE.
+        fn drop(&mut self) {
+            if self.closed {
+                return;
+            }
+            self.closed = true;
+
+            let tracks = self.remote_stream.get_tracks();
+            for i in 0..tracks.length() {
+                if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                    track.stop();
+                }
+            }
+            self.pc.close();
+
+            if let Some(url) = self.resource_url.take() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let mut init = web_sys::RequestInit::new();
+                    init.method("DELETE");
+                    if let Some(win) = web_sys::window() {
+                        if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
+                            let _ = JsFuture::from(win.fetch_with_request(&req)).await;
+                        }
+                    }
+                });
             }
         }
     }
@@ -109,7 +169,12 @@ mod imp {
         Err("WHEP only available on wasm32".into())
     }
     impl WhepViewer {
-        pub async fn close(self) {}
+        pub async fn close(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    impl Drop for WhepViewer {
+        fn drop(&mut self) {}
     }
 }
 
