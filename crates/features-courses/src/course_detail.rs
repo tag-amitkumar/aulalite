@@ -54,7 +54,23 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
                 }
             }
             header { class: "course-detail-header course-detail-hero",
-                h1 { "{props.course_title}" }
+                div { class: "course-title-row",
+                    h1 { "{props.course_title}" }
+                    if props.can_admin {
+                        {
+                            let on_change = props.on_tab_change.clone();
+                            rsx! {
+                                button {
+                                    class: "linkish course-title-edit",
+                                    r#type: "button",
+                                    title: "Edit course settings",
+                                    onclick: move |_| on_change.call("edit".to_string()),
+                                    "Edit"
+                                }
+                            }
+                        }
+                    }
+                }
                 Badge {
                     label: props.course_status.clone(),
                     tone: match props.course_status.as_str() {

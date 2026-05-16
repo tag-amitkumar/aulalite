@@ -777,4 +777,52 @@ mod tests {
         );
         assert!(!html.contains("+ Module"), "html has edit control: {html}");
     }
+
+    #[test]
+    fn course_detail_header_shows_edit_affordance_for_admin() {
+        fn app() -> Element {
+            rsx! {
+                features_courses::course_detail::CourseDetail {
+                    course_title: "Math".to_string(),
+                    course_status: "draft".to_string(),
+                    course_cover_asset_id: None::<String>,
+                    can_admin: true,
+                    active_tab: "outline".to_string(),
+                    on_tab_change: move |_: String| {},
+                    div { "body" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        let _ = vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("course-title-edit"),
+            "expected edit affordance class for admin: {html}"
+        );
+    }
+
+    #[test]
+    fn course_detail_header_hides_edit_affordance_for_non_admin() {
+        fn app() -> Element {
+            rsx! {
+                features_courses::course_detail::CourseDetail {
+                    course_title: "Math".to_string(),
+                    course_status: "draft".to_string(),
+                    course_cover_asset_id: None::<String>,
+                    can_admin: false,
+                    active_tab: "outline".to_string(),
+                    on_tab_change: move |_: String| {},
+                    div { "body" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        let _ = vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            !html.contains("course-title-edit"),
+            "non-admin should not see edit affordance: {html}"
+        );
+    }
 }
