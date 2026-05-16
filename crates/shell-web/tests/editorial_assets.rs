@@ -93,6 +93,41 @@ fn tokens_define_modern_academy_theme_contract() {
         "--duration-fast",
         "--duration-medium",
         "--duration-slow",
+        "--duration-page-in",
+    ] {
+        assert!(
+            css.contains(expected),
+            "tokens.css missing expected token `{expected}`"
+        );
+    }
+
+    for expected in [
+        // Type scale
+        "--text-xs",
+        "--text-sm",
+        "--text-base",
+        "--text-md",
+        "--text-lg",
+        "--text-xl",
+        "--text-2xl",
+        "--text-3xl",
+        "--text-4xl",
+        "--text-5xl",
+        "--text-6xl",
+        // Spacing extensions
+        "--space-0",
+        "--space-10",
+        "--space-12",
+        // Radius scale
+        "--radius-xs",
+        "--radius-lg",
+        "--radius-xl",
+        "--radius-2xl",
+        "--radius-full",
+        // Shadow elevation scale
+        "--shadow-xs",
+        "--shadow-xl",
+        "--shadow-2xl",
     ] {
         assert!(
             css.contains(expected),

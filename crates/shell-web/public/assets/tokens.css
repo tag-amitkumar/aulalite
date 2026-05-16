@@ -24,7 +24,12 @@
   --color-live: #b8324a;
   --color-focus: rgba(201, 164, 92, 0.32);
 
+  /* ---- Spacing: 4px base, extended ---- */
+  --space-0: 0;
+  --space-px: 1px;
+  --space-0_5: 2px;
   --space-1: 4px;
+  --space-1_5: 6px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
@@ -33,18 +38,43 @@
   --space-7: 40px;
   --space-8: 56px;
   --space-9: 72px;
+  --space-10: 96px;
+  --space-12: 128px;
 
+  /* ---- Type scale ---- */
+  --text-xs: 12px;       --leading-xs: 16px;
+  --text-sm: 13px;       --leading-sm: 18px;
+  --text-base: 14px;     --leading-base: 20px;
+  --text-md: 15px;       --leading-md: 22px;
+  --text-lg: 16px;       --leading-lg: 24px;
+  --text-xl: 18px;       --leading-xl: 26px;
+  --text-2xl: 20px;      --leading-2xl: 28px;
+  --text-3xl: 24px;      --leading-3xl: 32px;
+  --text-4xl: 30px;      --leading-4xl: 36px;
+  --text-5xl: 36px;      --leading-5xl: 40px;
+  --text-6xl: 48px;      --leading-6xl: 52px;
+  --text-7xl: 60px;      --leading-7xl: 64px;
+
+  /* ---- Radius scale ---- */
+  --radius-xs: 2px;
   --radius-sm: 4px;
   --radius-md: 8px;
-  --radius-lg: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 24px;
+  --radius-full: 9999px;
 
   --font-display: Georgia, "Times New Roman", serif;
   --font-body: "Segoe UI", Roboto, Arial, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
 
-  --shadow-sm: 0 1px 2px rgba(18, 22, 20, 0.06);
-  --shadow-md: 0 16px 34px rgba(18, 22, 20, 0.09);
-  --shadow-lg: 0 30px 72px rgba(18, 22, 20, 0.16);
+  /* ---- Elevation / shadows (soft, layered) ---- */
+  --shadow-xs: 0 1px 2px rgba(18, 22, 20, 0.04);
+  --shadow-sm: 0 1px 3px rgba(18, 22, 20, 0.06), 0 1px 2px rgba(18, 22, 20, 0.04);
+  --shadow-md: 0 4px 12px rgba(18, 22, 20, 0.08), 0 2px 4px rgba(18, 22, 20, 0.04);
+  --shadow-lg: 0 16px 32px rgba(18, 22, 20, 0.10), 0 6px 12px rgba(18, 22, 20, 0.06);
+  --shadow-xl: 0 30px 60px rgba(18, 22, 20, 0.14), 0 12px 24px rgba(18, 22, 20, 0.08);
+  --shadow-2xl: 0 50px 100px rgba(18, 22, 20, 0.20), 0 20px 40px rgba(18, 22, 20, 0.12);
   --shadow-gold: 0 18px 44px rgba(201, 164, 92, 0.18);
 
   /* ---- Motion: durations + cubic-bezier eases ---- */
