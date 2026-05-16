@@ -8,15 +8,25 @@ pub mod routes;
 
 use dioxus::prelude::*;
 use dioxus_router::Router;
+#[cfg(target_arch = "wasm32")]
 use std::sync::Arc;
 
-use crate::contexts::{UserContext, UserContextSignal};
-use features_courses::api::{self, ApiContext};
+#[cfg(target_arch = "wasm32")]
+use crate::contexts::UserContext;
+use crate::contexts::UserContextSignal;
+#[cfg(target_arch = "wasm32")]
+use features_courses::api;
+use features_courses::api::ApiContext;
 
 #[component]
 pub fn App() -> Element {
     // Auth + ApiContext: read the current Firebase ID token at boot.
-    let mut api_ctx_signal = use_signal(|| ApiContext { base_url: String::new(), id_token: String::new() });
+    #[allow(unused_mut)]
+    let mut api_ctx_signal = use_signal(|| ApiContext {
+        base_url: String::new(),
+        id_token: String::new(),
+    });
+    #[allow(unused_mut)]
     let mut user_ctx_signal: UserContextSignal = use_signal(|| None);
     let mut bootstrapped = use_signal(|| false);
 
@@ -28,10 +38,7 @@ pub fn App() -> Element {
             let refresh: api::RefreshFn = Arc::new(|| {
                 Box::pin(async move {
                     let bridge = platform_bridge::web::WebBridge;
-                    bridge
-                        .current_id_token()
-                        .await
-                        .map_err(|e| format!("{e}"))
+                    bridge.current_id_token().await.map_err(|e| format!("{e}"))
                 })
             });
             api::set_refresh_fn(refresh);
@@ -59,23 +66,34 @@ pub fn App() -> Element {
             let bridge = platform_bridge::web::WebBridge;
             match bridge.current_id_token().await {
                 Ok(token) => {
-                    api_ctx_signal.set(ApiContext {
+                    if !api_ctx_signal.read().id_token.is_empty() {
+                        return;
+                    }
+                    let bootstrap_ctx = ApiContext {
                         base_url: String::new(),
-                        id_token: token,
-                    });
-                    let cx_for_me = api_ctx_signal.read().clone();
-                    match api::get_me(&cx_for_me).await {
-                        Ok(dto) => user_ctx_signal.set(Some(UserContext::from_dto(dto))),
+                        id_token: token.clone(),
+                    };
+                    api_ctx_signal.set(bootstrap_ctx.clone());
+                    match api::get_me(&bootstrap_ctx).await {
+                        Ok(dto) => {
+                            if api_ctx_signal.read().id_token == token {
+                                user_ctx_signal.set(Some(UserContext::from_dto(dto)));
+                            }
+                        }
                         Err(_) => {
                             // Token was probably stale or /v1/me failed.
                             // Leave api_ctx populated; let the router send to /login.
-                            user_ctx_signal.set(None);
+                            if api_ctx_signal.read().id_token == token {
+                                user_ctx_signal.set(None);
+                            }
                         }
                     }
                 }
                 Err(_) => {
                     // Not signed in. ApiContext stays empty; router shows /login.
-                    user_ctx_signal.set(None);
+                    if api_ctx_signal.read().id_token.is_empty() {
+                        user_ctx_signal.set(None);
+                    }
                 }
             }
         }
@@ -84,10 +102,6 @@ pub fn App() -> Element {
     // Provide the live signals to the rest of the tree.
     use_context_provider::<Signal<ApiContext>>(|| api_ctx_signal);
     use_context_provider::<UserContextSignal>(|| user_ctx_signal);
-    // Bare ApiContext for components that use_context::<ApiContext>() directly
-    // (e.g. file_picker::FilePicker). Captured at mount; the 401-retry
-    // interceptor handles token refresh internally.
-    use_context_provider(|| api_ctx_signal.read().clone());
 
     rsx! {
         Router::<route_enum::Route> {}
