@@ -148,6 +148,22 @@ fn tokens_define_modern_academy_theme_contract() {
             "tokens.css missing expected token `{expected}`"
         );
     }
+
+    // Font-family tokens lead with the self-hosted faces.
+    assert!(
+        css.contains("\"Source Serif 4\""),
+        "tokens.css must reference Source Serif 4 in --font-display"
+    );
+    assert!(
+        css.contains("\"Inter\""),
+        "tokens.css must reference Inter in --font-body"
+    );
+
+    // Dark-mode placeholder selector reserved for future plan.
+    assert!(
+        css.contains("[data-theme=\"dark\"]"),
+        "tokens.css must reserve the [data-theme=\"dark\"] selector"
+    );
 }
 
 #[test]
@@ -241,6 +257,22 @@ fn brand_assets_exist_and_stay_in_sync() {
         let design = design_asset_bytes(asset);
         assert!(shell.len() > 100, "asset too small: {asset}");
         assert_eq!(shell, design, "asset not mirrored: {asset}");
+    }
+}
+
+#[test]
+fn fonts_exist_and_stay_in_sync() {
+    for asset in [
+        "fonts/SourceSerif4-Variable.woff2",
+        "fonts/SourceSerif4-Italic-Variable.woff2",
+        "fonts/Inter-Variable.woff2",
+        "fonts/Inter-Italic-Variable.woff2",
+        "fonts/LICENSE.md",
+    ] {
+        let shell = shell_asset_bytes(asset);
+        let design = design_asset_bytes(asset);
+        assert!(shell.len() > 100, "font asset too small: {asset}");
+        assert_eq!(shell, design, "font asset not mirrored: {asset}");
     }
 }
 
