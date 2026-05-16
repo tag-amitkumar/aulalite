@@ -858,6 +858,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "jsonwebtoken",
+ "percent-encoding",
  "rand 0.8.6",
  "reqwest",
  "rsa",
@@ -2662,6 +2663,7 @@ dependencies = [
  "design-system",
  "dioxus",
  "dioxus-ssr",
+ "features-courses",
  "platform-bridge",
  "wasm-bindgen-futures",
 ]

@@ -43,6 +43,7 @@ aws-sdk-s3 = { workspace = true }
 aws-credential-types = { workspace = true }
 serde_with = { workspace = true }
 futures-util = "0.3"
+percent-encoding = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }

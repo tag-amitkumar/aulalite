@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{AUTHORIZATION, CONNECTION, UPGRADE};
+use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::Response;
+use percent_encoding::percent_decode_str;
 use sqlx::PgPool;
 
 use crate::auth::{jit_provision::ensure_user, local_login::LocalLoginConfig, verify::Verifier};
@@ -22,22 +24,17 @@ pub async fn require_auth(
     mut req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let token = req
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|header| header.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| ApiError::Unauthorized("missing bearer token".into()))?
-        .to_string();
+    let token = resolve_token(&req)
+        .ok_or_else(|| ApiError::Unauthorized("missing bearer token".into()))?;
 
-    let claims = if let Some(claims) = state.local_login.claims_for_token(&token) {
-        claims
-    } else {
-        state
-            .verifier
-            .verify(&token)
-            .await
-            .map_err(|err| ApiError::Unauthorized(format!("token verification failed: {err}")))?
+    let claims = match state.verifier.verify(&token).await {
+        Ok(claims) => claims,
+        Err(verify_err) => state
+            .local_login
+            .claims_for_token(&token)
+            .ok_or_else(|| {
+                ApiError::Unauthorized(format!("token verification failed: {verify_err}"))
+            })?,
     };
 
     let user = ensure_user(&state.pool, &claims)
@@ -98,6 +95,61 @@ pub async fn require_auth(
 
     req.extensions_mut().insert(context);
     Ok(next.run(req).await)
+}
+
+fn resolve_token(req: &Request) -> Option<String> {
+    if let Some(token) = bearer_header(req.headers()) {
+        return Some(token.to_string());
+    }
+    if is_websocket_upgrade(req.headers()) {
+        if let Some(query) = req.uri().query() {
+            return query_access_token(query);
+        }
+    }
+    None
+}
+
+fn bearer_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    let upgrade_is_websocket = headers
+        .get(UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+    let connection_has_upgrade = headers
+        .get(CONNECTION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
+        })
+        .unwrap_or(false);
+    upgrade_is_websocket && connection_has_upgrade
+}
+
+fn query_access_token(query: &str) -> Option<String> {
+    query.split('&').find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        if key != "access_token" || value.is_empty() {
+            return None;
+        }
+        let decoded = percent_decode_str(value).decode_utf8().ok()?;
+        let decoded = decoded.into_owned();
+        if decoded.is_empty() {
+            None
+        } else {
+            Some(decoded)
+        }
+    })
 }
 
 fn parse_role(role: &str) -> Result<core_types::TenantRole, ApiError> {

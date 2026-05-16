@@ -220,3 +220,116 @@ async fn local_token_authenticates_me_through_real_middleware() {
     assert_eq!(json["email"], "local.teacher@example.test");
     assert_eq!(json["display_name"], "Local Teacher");
 }
+
+#[tokio::test]
+async fn access_token_query_rejected_on_non_upgrade() {
+    let pool = fixtures::pool().await;
+    let config = local_config("local", true);
+    let jwks = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(3600));
+    let verifier = Arc::new(Verifier::new(
+        jwks,
+        "elementors-206db",
+        "https://securetoken.google.com/elementors-206db",
+    ));
+    let auth_state = AuthState {
+        pool,
+        verifier,
+        local_login: config,
+    };
+    let app = Router::new()
+        .route("/v1/me", get(backend::handlers::me::me))
+        .layer(middleware::from_fn_with_state(auth_state, require_auth));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/me?access_token=local-teacher-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn access_token_query_accepted_when_ws_upgrade() {
+    let pool = fixtures::pool().await;
+    let config = local_config("local", true);
+    let jwks = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(3600));
+    let verifier = Arc::new(Verifier::new(
+        jwks,
+        "elementors-206db",
+        "https://securetoken.google.com/elementors-206db",
+    ));
+    let auth_state = AuthState {
+        pool,
+        verifier,
+        local_login: config,
+    };
+    let app = Router::new()
+        .route("/v1/me", get(backend::handlers::me::me))
+        .layer(middleware::from_fn_with_state(auth_state, require_auth));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/me?access_token=local-teacher-token")
+                .header("upgrade", "websocket")
+                .header("connection", "upgrade")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn access_token_url_decoded_on_ws_upgrade() {
+    let pool = fixtures::pool().await;
+    let token = "tkn+/abc=";
+    let encoded = "tkn%2B%2Fabc%3D";
+    let config = LocalLoginConfig::from_profiles(
+        "local",
+        true,
+        vec![LocalLoginProfile {
+            name: "teacher".to_string(),
+            token: token.to_string(),
+            password: "teacher-pass".to_string(),
+            email: "local.teacher@example.test".to_string(),
+            display_name: "Local Teacher".to_string(),
+            firebase_uid: "local-login-local-teacher".to_string(),
+        }],
+    );
+    let jwks = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(3600));
+    let verifier = Arc::new(Verifier::new(
+        jwks,
+        "elementors-206db",
+        "https://securetoken.google.com/elementors-206db",
+    ));
+    let auth_state = AuthState {
+        pool,
+        verifier,
+        local_login: config,
+    };
+    let app = Router::new()
+        .route("/v1/me", get(backend::handlers::me::me))
+        .layer(middleware::from_fn_with_state(auth_state, require_auth));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/me?access_token={encoded}"))
+                .header("upgrade", "websocket")
+                .header("connection", "upgrade")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
