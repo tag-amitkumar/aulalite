@@ -29,6 +29,7 @@ pub use lesson_video_editor::LessonVideoEditor;
 pub mod lesson_files_editor;
 pub use lesson_files_editor::LessonFilesEditor;
 pub mod live_room_broadcast;
+pub mod live_room_session;
 pub mod live_room_socket;
 pub mod live_room_lobby;
 pub mod live_room_shell;

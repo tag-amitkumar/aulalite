@@ -1,0 +1,421 @@
+// crates/features-courses/src/live_room_session.rs
+//! `LiveRoomSession` — owning aggregate for the per-route live-room
+//! resources (WebSocket, WHIP publisher, WHEP viewer for the teacher feed,
+//! and a map of WHEP viewers for promoted students).
+//!
+//! Wiring this aggregate into the route is the load-bearing step that stops
+//! the live-room from leaking RTC peer connections, media tracks, and
+//! WebSockets on every Go-Live and every route exit. The current screens
+//! manage these connections individually inside `use_signal` / `use_effect`
+//! and never release them.
+//!
+//! This module ships the aggregate. Tasks 18 / 19 / 20 wire it into the
+//! socket, WHIP / WHEP clients, and the broadcast / view routes.
+//!
+//! The connection-bearing fields (`socket`, `publisher`, `viewer`,
+//! `students`) only exist on `target_arch = "wasm32"` because the
+//! underlying types are wasm-only. The lifecycle surface (`new`, `close`,
+//! the `closed` flag, the `build_ws_url` helper, the `Drop` impl) compiles
+//! on both targets so unit tests can run on host.
+
+use crate::api::ApiContext;
+#[cfg(target_arch = "wasm32")]
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// Minimal config the session needs to operate. Carries the session id,
+/// the API origin (used to build the WebSocket URL), and the current
+/// access token. Kept small so the host-side tests can construct one
+/// without pulling in dioxus / wasm types.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionConfig {
+    pub session_id: String,
+    pub api_origin: String,
+    pub access_token: String,
+}
+
+/// Transport for `go_live`. Mirrors the server-side `transport_mode`
+/// string but as a typed enum so the call sites cannot misspell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportMode {
+    WebRtc,
+    Hls,
+}
+
+impl TransportMode {
+    pub fn as_wire(&self) -> &'static str {
+        match self {
+            TransportMode::WebRtc => "webrtc",
+            TransportMode::Hls => "hls",
+        }
+    }
+}
+
+/// Build the WebSocket URL the client uses to connect to the live room.
+/// Pure function — no I/O — so it is unit-testable on host.
+///
+/// Percent-encodes the access token so that JWTs containing `+`, `/`,
+/// or `=` survive the URL boundary intact. The server (after the
+/// auth-middleware change in the design doc) decodes the value with
+/// `percent_encoding::percent_decode_str`.
+pub fn build_ws_url(api_origin: &str, session_id: &str, access_token: &str) -> String {
+    let scheme = if api_origin.starts_with("https") {
+        "wss"
+    } else {
+        "ws"
+    };
+    let host = api_origin
+        .trim_start_matches("http://")
+        .trim_start_matches("https://");
+    format!(
+        "{scheme}://{host}/v1/sessions/{session_id}/socket?access_token={}",
+        urlencoding::encode(access_token)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// LiveRoomSession
+// ---------------------------------------------------------------------------
+
+/// Aggregate owning the per-route live-room resources.
+///
+/// Methods that touch real connections are stubs on non-wasm because the
+/// underlying `LiveRoomSocket`, `WhipPublisher`, and `WhepViewer` types are
+/// wasm-only. The `close` / `Drop` / `closed`-flag surface is uniform.
+pub struct LiveRoomSession {
+    config: SessionConfig,
+    api: ApiContext,
+    #[cfg(target_arch = "wasm32")]
+    socket: Option<crate::live_room_socket::conn::LiveRoomSocket>,
+    #[cfg(target_arch = "wasm32")]
+    publisher: Option<crate::live_room_whip::WhipPublisher>,
+    /// Student-side view of the teacher feed.
+    #[cfg(target_arch = "wasm32")]
+    viewer: Option<crate::live_room_whep::WhepViewer>,
+    /// Promoted-student viewers, keyed by student user id.
+    #[cfg(target_arch = "wasm32")]
+    students: HashMap<Uuid, crate::live_room_whep::WhepViewer>,
+    closed: bool,
+}
+
+impl LiveRoomSession {
+    pub fn new(config: SessionConfig, api: ApiContext) -> Self {
+        Self {
+            config,
+            api,
+            #[cfg(target_arch = "wasm32")]
+            socket: None,
+            #[cfg(target_arch = "wasm32")]
+            publisher: None,
+            #[cfg(target_arch = "wasm32")]
+            viewer: None,
+            #[cfg(target_arch = "wasm32")]
+            students: HashMap::new(),
+            closed: false,
+        }
+    }
+
+    pub fn config(&self) -> &SessionConfig {
+        &self.config
+    }
+
+    pub fn api(&self) -> &ApiContext {
+        &self.api
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Open the live-room WebSocket and start receiving events.
+    ///
+    /// Note: `connect_socket` currently spins up a fresh socket. Task 18
+    /// will add backoff + onclose-driven reconnect; until then this is a
+    /// one-shot connect.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn connect_socket(
+        &mut self,
+        on_event: impl FnMut(crate::live_room_socket::ServerEvent) + 'static,
+    ) -> Result<(), String> {
+        let url = build_ws_url(
+            &self.config.api_origin,
+            &self.config.session_id,
+            &self.config.access_token,
+        );
+        let sock = crate::live_room_socket::conn::LiveRoomSocket::connect(&url, on_event)?;
+        // Replace any prior socket; the old one drops on the next line.
+        let old = self.socket.replace(sock);
+        if let Some(s) = old {
+            s.close();
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn connect_socket(
+        &mut self,
+        _on_event: impl FnMut(crate::live_room_socket::ServerEvent) + 'static,
+    ) -> Result<(), String> {
+        // No-op on host: live-room sockets are wasm-only.
+        Ok(())
+    }
+
+    /// Teacher-side: kick off WHIP publish for the main camera. The actual
+    /// `getUserMedia` / WHIP call still lives in `live_room_broadcast` for
+    /// now (Task 20 will fold it in); this method only stores the result
+    /// so `close()` can release it.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn go_live(&mut self, _transport: TransportMode) -> Result<(), String> {
+        // Stubbed — Task 20 will fold the go-live flow from
+        // `live_room_broadcast::go_live_flow` into this method. The aggregate
+        // already owns the slot; storing the publisher just needs the caller
+        // to assign via `set_publisher`.
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn go_live(&mut self, _transport: TransportMode) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Set the active WHIP publisher (handing ownership to the session so
+    /// `close` can release it). Used by Task 20 to migrate from the local
+    /// `use_signal` storage in `live_room_broadcast` to session ownership.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_publisher(&mut self, publisher: crate::live_room_whip::WhipPublisher) {
+        self.publisher = Some(publisher);
+    }
+
+    /// Student-side: subscribe to the teacher's WHEP feed.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn attach_main(&mut self, url: &str) -> Result<(), String> {
+        let viewer = crate::live_room_whep::view(url, &self.api.id_token).await?;
+        // Replace any prior viewer.
+        if let Some(prev) = self.viewer.take() {
+            prev.close().await;
+        }
+        self.viewer = Some(viewer);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn attach_main(&mut self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Teacher-side: open a WHEP subscription onto a promoted student.
+    /// `path` is the publish path the server reports in `StudentPublishing`.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn attach_student(
+        &mut self,
+        user_id: Uuid,
+        path: &str,
+    ) -> Result<(), String> {
+        let url = format!("{}/{}/whep", self.config.api_origin, path);
+        let viewer = crate::live_room_whep::view(&url, &self.api.id_token).await?;
+        if let Some(prev) = self.students.insert(user_id, viewer) {
+            prev.close().await;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn attach_student(&mut self, _user_id: Uuid, _path: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Drop a student WHEP viewer (e.g. when the student is demoted).
+    #[cfg(target_arch = "wasm32")]
+    pub async fn detach_student(&mut self, user_id: Uuid) {
+        if let Some(v) = self.students.remove(&user_id) {
+            v.close().await;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn detach_student(&mut self, _user_id: Uuid) {}
+
+    /// Teacher-side end-class. Closes local resources **first** (so the
+    /// publisher / viewer release before the backend tears the session
+    /// down) then POSTs `/end-class`.
+    pub async fn end_class(&mut self) -> Result<(), String> {
+        self.close().await;
+        #[cfg(target_arch = "wasm32")]
+        {
+            use crate::api::{fetch_json, ApiError};
+            let _: serde_json::Value = fetch_json(
+                &self.api,
+                "POST",
+                &format!("/v1/sessions/{}/end-class", self.config.session_id),
+                Some(&serde_json::json!({})),
+            )
+            .await
+            .map_err(|e: ApiError| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Release every owned resource. Idempotent: a second call is a no-op.
+    ///
+    /// Note: `LiveRoomSocket::close` is sync today (Task 18 adds the
+    /// `Drop`); `WhipPublisher` / `WhepViewer::close` are async and consume
+    /// `self`, so we `take()` and `.await` them.
+    pub async fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(s) = self.socket.take() {
+                s.close();
+            }
+            if let Some(p) = self.publisher.take() {
+                p.close().await;
+            }
+            if let Some(v) = self.viewer.take() {
+                v.close().await;
+            }
+            let students = std::mem::take(&mut self.students);
+            for (_uid, v) in students {
+                v.close().await;
+            }
+        }
+    }
+
+    /// 4001-close-code recovery: ask the bridge for a fresh id_token and
+    /// reconnect the socket. Stubbed pending Task 18 + the auth refresh
+    /// integration on the shell.
+    pub async fn reconnect_with_fresh_token(&mut self) {
+        // Task 18 wires this against the auth bridge. The aggregate only
+        // needs to know how to swap its `access_token` field and reopen
+        // the socket; the bridge call lives at the shell.
+    }
+}
+
+impl Drop for LiveRoomSession {
+    fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
+        // Best-effort close on wasm. On native there is nothing to release.
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Take the resources out so the async block owns them; the
+            // session itself is being dropped right now and we can't borrow
+            // `&mut self` across the await.
+            let socket = self.socket.take();
+            let publisher = self.publisher.take();
+            let viewer = self.viewer.take();
+            let students = std::mem::take(&mut self.students);
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(s) = socket {
+                    s.close();
+                }
+                if let Some(p) = publisher {
+                    p.close().await;
+                }
+                if let Some(v) = viewer {
+                    v.close().await;
+                }
+                for (_uid, sv) in students {
+                    sv.close().await;
+                }
+            });
+        }
+        self.closed = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_api() -> ApiContext {
+        ApiContext {
+            base_url: String::new(),
+            id_token: String::new(),
+        }
+    }
+
+    fn dummy_config() -> SessionConfig {
+        SessionConfig {
+            session_id: "session-1".into(),
+            api_origin: "http://localhost:3000".into(),
+            access_token: "tok".into(),
+        }
+    }
+
+    /// `close()` must be a no-op the second time around (no panics, the
+    /// `closed` flag stays set).
+    #[test]
+    fn close_is_idempotent() {
+        // The host build of `close()` is sync-friendly because every
+        // wasm-only branch compiles out. We poll the future manually to
+        // avoid needing a runtime.
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        fn run<F: std::future::Future>(mut fut: F) {
+            // Safety: future is on the stack and we hold it pinned via
+            // `Pin::new_unchecked` for exactly this call. We assume the
+            // host-build close() is ready immediately, which it is because
+            // every `.await` lives behind `cfg(target_arch = "wasm32")`.
+            let waker = futures_task_noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            // SAFETY: we never move `fut` after pinning.
+            let mut pinned = unsafe { Pin::new_unchecked(&mut fut) };
+            match pinned.as_mut().poll(&mut cx) {
+                Poll::Ready(_) => {}
+                Poll::Pending => panic!("host close() should complete synchronously"),
+            }
+        }
+
+        let mut session = LiveRoomSession::new(dummy_config(), dummy_api());
+        assert!(!session.is_closed());
+        run(session.close());
+        assert!(session.is_closed());
+        // Second call: still no panic, still closed.
+        run(session.close());
+        assert!(session.is_closed());
+    }
+
+    /// `build_ws_url` must percent-encode the access token so JWT
+    /// characters (`+`, `/`, `=`) survive the URL boundary.
+    #[test]
+    fn build_ws_url_urlencodes_token() {
+        let url = build_ws_url(
+            "http://localhost:3000",
+            "session-1",
+            "abc+def/ghi=jkl",
+        );
+        assert!(
+            url.starts_with("ws://localhost:3000/v1/sessions/session-1/socket?access_token="),
+            "unexpected prefix: {url}",
+        );
+        assert!(url.contains("abc%2Bdef%2Fghi%3Djkl"), "not encoded: {url}");
+        // Confirm raw special chars do not survive.
+        assert!(!url.contains("abc+def"), "raw + leaked: {url}");
+        assert!(!url.contains("ghi=jkl"), "raw = leaked: {url}");
+    }
+
+    #[test]
+    fn build_ws_url_picks_wss_for_https_origin() {
+        let url = build_ws_url("https://api.example.com", "s", "t");
+        assert!(url.starts_with("wss://api.example.com/"), "got: {url}");
+    }
+
+    // --- minimal noop waker so we can drive close() futures on host ---
+    fn futures_task_noop_waker() -> std::task::Waker {
+        use std::task::{RawWaker, RawWakerVTable, Waker};
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &VTABLE)
+        }
+        fn wake(_: *const ()) {}
+        fn wake_by_ref(_: *const ()) {}
+        fn drop(_: *const ()) {}
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop);
+        unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+    }
+}
