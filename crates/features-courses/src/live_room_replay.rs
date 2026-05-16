@@ -1,7 +1,7 @@
 // crates/features-courses/src/live_room_replay.rs
 //! Recording playback view with time-synced chat side panel.
 
-use crate::api::{fetch_json, ApiContext, ApiError};
+use crate::api::{self, fetch_json, ApiError};
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use design_system::Button;
 use dioxus::prelude::*;
@@ -43,7 +43,7 @@ pub struct LiveRoomReplayProps {
 }
 
 pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
     let session_id = props.session_id.clone();
 
     let recording = use_resource(move || {
@@ -122,7 +122,7 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
         }
     });
 
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
     let session_id_for_effect = session_id.clone();
     let cx_for_effect = cx.clone();
     use_effect(move || {
@@ -187,7 +187,7 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
 fn render_failed(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
     let session_id = props.session_id.clone();
     let is_teacher = props.is_teacher;
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
     let on_retry = move |_| {
         #[cfg(target_arch = "wasm32")]
         {

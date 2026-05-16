@@ -2,7 +2,7 @@
 //! Student-side display: type-switches a single lesson into rich_text /
 //! video / live_session / file_bundle render branches.
 
-use crate::api::{fetch_json, ApiContext};
+use crate::api::{self, fetch_json, ApiContext};
 use crate::file_asset_image::FileAssetImage;
 use design_system::{Card, FileCard};
 use dioxus::prelude::*;
@@ -38,7 +38,7 @@ pub struct LessonOutlineViewProps {
 #[component]
 pub fn LessonOutlineView(props: LessonOutlineViewProps) -> Element {
     let lesson = props.lesson.clone();
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
 
     rsx! {
         Card {
@@ -81,7 +81,7 @@ fn render_markdown(body: &str) -> Element {
 fn render_video(lesson: &LessonView, _cx: &ApiContext) -> Element {
     if let Some(asset_id) = &lesson.video_asset_id {
         let asset_id = asset_id.clone();
-        let cx_inner = use_context::<ApiContext>();
+        let cx_inner = api::use_api();
         let url_resource = use_resource(move || {
             let cx = cx_inner.clone();
             let asset_id = asset_id.clone();
@@ -106,7 +106,7 @@ fn render_video(lesson: &LessonView, _cx: &ApiContext) -> Element {
 
 fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
     let lesson_id = lesson.id.clone();
-    let cx_inner = use_context::<ApiContext>();
+    let cx_inner = api::use_api();
     let files = use_resource(move || {
         let cx = cx_inner.clone();
         let lesson_id = lesson_id.clone();
@@ -130,7 +130,7 @@ fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
                             let filename = f.filename.clone();
                             let content_type = f.content_type.clone();
                             let size = f.size_bytes;
-                            let cx_open = use_context::<ApiContext>();
+                            let cx_open = api::use_api();
                             rsx! {
                                 li { key: "{asset_id}",
                                     FileCard {

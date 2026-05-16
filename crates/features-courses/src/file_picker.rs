@@ -54,7 +54,7 @@ pub mod validation {
 use design_system::{ProgressBar, Spinner};
 use dioxus::prelude::*;
 
-use crate::api::{fetch_json, ApiContext, ApiError};
+use crate::api::{self, fetch_json, ApiError};
 
 #[derive(serde::Serialize)]
 struct BeginBody<'a> {
@@ -97,7 +97,7 @@ enum PickerState {
 #[component]
 pub fn FilePicker(props: FilePickerProps) -> Element {
     let mut state = use_signal(|| PickerState::Idle);
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
 
     let on_change = {
         let purpose = props.purpose.clone();

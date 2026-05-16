@@ -1,5 +1,5 @@
 // crates/features-courses/src/lesson_video_editor.rs
-use crate::api::{fetch_json, ApiContext};
+use crate::api::{self, fetch_json};
 use crate::file_picker::{validation, FilePicker};
 use design_system::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -20,7 +20,7 @@ pub struct LessonVideoEditorProps {
 #[component]
 pub fn LessonVideoEditor(props: LessonVideoEditorProps) -> Element {
     let mut replacing = use_signal(|| false);
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
 
     let asset_present = props.current_video_asset_id.is_some() && !*replacing.read();
 

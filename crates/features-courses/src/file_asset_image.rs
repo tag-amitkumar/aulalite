@@ -5,7 +5,7 @@
 use dioxus::prelude::*;
 use serde::Deserialize;
 
-use crate::api::{fetch_json, ApiContext};
+use crate::api::{self, fetch_json};
 
 #[derive(Deserialize)]
 struct UrlResponse {
@@ -23,7 +23,7 @@ pub struct FileAssetImageProps {
 
 #[component]
 pub fn FileAssetImage(props: FileAssetImageProps) -> Element {
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
     let asset_id = props.asset_id.clone();
 
     let url_resource = use_resource(move || {

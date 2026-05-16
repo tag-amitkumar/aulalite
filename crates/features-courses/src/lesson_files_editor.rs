@@ -1,5 +1,5 @@
 // crates/features-courses/src/lesson_files_editor.rs
-use crate::api::{fetch_json, ApiContext, ApiError};
+use crate::api::{self, fetch_json, ApiError};
 use crate::file_picker::{validation, FilePicker};
 use design_system::{Card, FileCard};
 use dioxus::prelude::*;
@@ -20,7 +20,7 @@ pub struct LessonFilesEditorProps {
 
 #[component]
 pub fn LessonFilesEditor(props: LessonFilesEditorProps) -> Element {
-    let cx = use_context::<ApiContext>();
+    let cx = api::use_api();
     let lesson_id = props.lesson_id.clone();
 
     let mut reload = use_signal(|| 0u32);
