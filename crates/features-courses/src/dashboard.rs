@@ -76,7 +76,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                         h2 { "Upcoming" }
                     }
                     p { class: "dashboard-copy", "{props.upcoming_count} session(s) in the next 30 days." }
-                    a { class: "primary-link", href: "/me/schedule", "View full schedule" }
+                    a { class: "primary-link", href: "/schedule", "View full schedule" }
                 }
             }
         }

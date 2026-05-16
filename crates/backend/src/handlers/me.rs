@@ -101,12 +101,22 @@ pub struct ScheduleEntry {
     pub status: String,
 }
 
+fn normalize_schedule_days(days: Option<i64>) -> Result<i32, ApiError> {
+    let days = days.unwrap_or(30);
+    if !(1..=180).contains(&days) {
+        return Err(ApiError::BadRequest(
+            "days must be between 1 and 180".into(),
+        ));
+    }
+    Ok(days as i32)
+}
+
 pub async fn my_schedule(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Query(q): Query<ScheduleQuery>,
 ) -> Result<Json<Vec<ScheduleEntry>>, ApiError> {
-    let days = q.days.unwrap_or(30);
+    let days = normalize_schedule_days(q.days)?;
     let rows: Vec<(
         Uuid,
         Uuid,
@@ -132,7 +142,7 @@ pub async fn my_schedule(
             "#,
     )
     .bind(ctx.user_id)
-    .bind(days as i32)
+    .bind(days)
     .fetch_all(&state.pool)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -153,4 +163,27 @@ pub async fn my_schedule(
             )
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_schedule_days;
+
+    #[test]
+    fn schedule_days_defaults_to_thirty() {
+        assert_eq!(normalize_schedule_days(None).unwrap(), 30);
+    }
+
+    #[test]
+    fn schedule_days_accepts_bounds() {
+        assert_eq!(normalize_schedule_days(Some(1)).unwrap(), 1);
+        assert_eq!(normalize_schedule_days(Some(180)).unwrap(), 180);
+    }
+
+    #[test]
+    fn schedule_days_rejects_zero_negative_and_large_values() {
+        assert!(normalize_schedule_days(Some(0)).is_err());
+        assert!(normalize_schedule_days(Some(-1)).is_err());
+        assert!(normalize_schedule_days(Some(181)).is_err());
+    }
 }

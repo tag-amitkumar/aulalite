@@ -49,6 +49,41 @@ fn renders_role_aware_dashboard_for_teacher() {
         !html.contains("All Tenant Courses"),
         "teacher should not see admin-only nav items: {html}"
     );
+    assert!(
+        !html.contains("/me/schedule"),
+        "shell must not link to the backend API path as a frontend route: {html}"
+    );
+    assert!(
+        html.contains("/schedule") || !html.contains("My Schedule"),
+        "frontend schedule links should use /schedule when present: {html}"
+    );
+}
+
+#[test]
+fn renders_student_schedule_nav_to_frontend_route() {
+    fn app() -> Element {
+        rsx! {
+            AppShell {
+                user: ShellUser {
+                    display_name: "Student".to_string(),
+                    email: "s@x".to_string(),
+                    tenant_role: Some(core_types::TenantRole::Student),
+                    is_platform_admin: false,
+                },
+                on_signout: |_| {},
+                Dashboard {
+                    display_name: "Student".to_string(),
+                    courses: vec![],
+                    upcoming_count: 0,
+                }
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("href=\"/schedule\""), "student schedule link should use /schedule: {html}");
+    assert!(!html.contains("href=\"/me/schedule\""), "student nav leaked API path: {html}");
 }
 
 #[test]

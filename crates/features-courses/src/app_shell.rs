@@ -36,7 +36,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
         Some(core_types::TenantRole::Student) | None => vec![
             ("Dashboard", "/dashboard"),
             ("My Courses", "/courses"),
-            ("My Schedule", "/me/schedule"),
+            ("My Schedule", "/schedule"),
             ("Redeem Code", "/redeem"),
         ],
         Some(core_types::TenantRole::Parent) => vec![("Dashboard", "/dashboard")],
