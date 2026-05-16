@@ -135,7 +135,7 @@ pub async fn my_schedule(
                AND cm.user_id = $1
                AND cm.status = 'active'
               JOIN courses c ON c.id = ls.course_id
-             WHERE ls.starts_at >= now()
+             WHERE (ls.starts_at + make_interval(mins => ls.duration_minutes)) >= now()
                AND ls.starts_at <= now() + ($2::int || ' days')::interval
                AND ls.status IN ('scheduled','live')
              ORDER BY ls.starts_at
