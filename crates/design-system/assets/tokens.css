@@ -180,8 +180,8 @@
   --radius-2xl: 24px;
   --radius-full: 9999px;
 
-  --font-display: Georgia, "Times New Roman", serif;
-  --font-body: "Segoe UI", Roboto, Arial, sans-serif;
+  --font-display: "Source Serif 4", "ui-serif", Georgia, "Times New Roman", serif;
+  --font-body: "Inter", "ui-sans-serif", "Segoe UI", Roboto, Arial, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
 
   /* ---- Elevation / shadows (soft, layered) ---- */
