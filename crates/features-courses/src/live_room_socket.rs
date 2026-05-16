@@ -1,6 +1,11 @@
 // crates/features-courses/src/live_room_socket.rs
 //! WebSocket client for the live room. Pure helpers in this file are
 //! cross-platform and unit-tested; the wasm32 connection driver is gated.
+//!
+//! The canonical token-aware URL builder lives in `live_room_session.rs`
+//! (Task 17). The 2-arg `build_ws_url` here is kept for the legacy
+//! view/broadcast call sites that have not yet migrated to the session
+//! aggregate; do not add new callers — use the session helper instead.
 
 use serde::Deserialize;
 
@@ -55,6 +60,39 @@ pub fn backoff_delay_ms(attempt: u32) -> u64 {
         2 => 4000,
         3 => 8000,
         _ => 30000,
+    }
+}
+
+/// Maximum number of reconnect attempts before giving up and surfacing
+/// the disconnect to the UI. Matches the design doc cap.
+pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
+
+/// What the live-room socket should do in response to a close-event code.
+///
+/// The dispatch matches the protocol convention in `core-types`:
+/// * `4001` (`AUTH_EXPIRED`) — refresh the JWT then reconnect.
+/// * `4003` (`AUTH_INVALID`) — surface to the UI; do not reconnect.
+/// * other codes (incl. `1006` abnormal-close) — exponential-backoff
+///   reconnect (capped by [`MAX_RECONNECT_ATTEMPTS`] and [`backoff_delay_ms`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Reconnect after acquiring a fresh access token.
+    RefreshToken,
+    /// Reconnect immediately (subject to backoff in the caller).
+    Reconnect,
+    /// Stop reconnecting and surface the close reason to the UI.
+    Surface,
+}
+
+/// Pure dispatch for a WebSocket close code → the action the live-room
+/// session should take. Kept free of `web_sys` so it can be unit-tested
+/// on the host target.
+pub fn classify_close_action(code: u16) -> CloseAction {
+    match code {
+        // Keep these in sync with `core_types::live_room::close_codes`.
+        4001 => CloseAction::RefreshToken,
+        4003 => CloseAction::Surface,
+        _ => CloseAction::Reconnect,
     }
 }
 
@@ -116,6 +154,37 @@ mod tests {
         assert_eq!(backoff_delay_ms(4), 30000);
         assert_eq!(backoff_delay_ms(99), 30000);
     }
+
+    /// 4001 = AUTH_EXPIRED. The socket should request a fresh token and
+    /// queue a reconnect — surfaced here by classifying the close as
+    /// `RefreshToken`.
+    #[test]
+    fn onclose_4001_triggers_reconnect_with_fresh_token() {
+        assert_eq!(classify_close_action(4001), CloseAction::RefreshToken);
+    }
+
+    /// 4003 = AUTH_INVALID. The socket must NOT reconnect; the UI shows
+    /// a permanent error.
+    #[test]
+    fn onclose_4003_does_not_reconnect() {
+        assert_eq!(classify_close_action(4003), CloseAction::Surface);
+    }
+
+    /// 1006 is the standard "abnormal closure" code that browsers emit
+    /// when the TCP socket dies under the WebSocket. The session retries
+    /// with backoff.
+    #[test]
+    fn onclose_1006_triggers_plain_reconnect() {
+        assert_eq!(classify_close_action(1006), CloseAction::Reconnect);
+    }
+
+    #[test]
+    fn onclose_1000_normal_close_classifies_as_reconnect() {
+        // 1000 is normal close; in practice the session sets `closed = true`
+        // before close arrives so this branch is rare, but the classifier
+        // itself should not single-case-it.
+        assert_eq!(classify_close_action(1000), CloseAction::Reconnect);
+    }
 }
 
 // wasm32 connection driver
@@ -124,10 +193,22 @@ pub mod conn {
     use super::*;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
-    use web_sys::{WebSocket, MessageEvent};
+    use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
+    /// Thin owning wrapper around a `web_sys::WebSocket`.
+    ///
+    /// Lifetime contract: `close()` is synchronous, idempotent, and drops
+    /// every registered closure. `Drop` calls `close()` so that an
+    /// abandoned `LiveRoomSocket` cannot leak a live connection (the
+    /// browser would otherwise keep the upgrade open until GC).
     pub struct LiveRoomSocket {
         ws: WebSocket,
+        // Hold each closure for the WebSocket's lifetime so the JS side
+        // can still invoke it; on `close()` we drop them, which unregisters
+        // them on the JS side.
+        on_message: Option<Closure<dyn FnMut(MessageEvent)>>,
+        on_close: Option<Closure<dyn FnMut(CloseEvent)>>,
+        closed: bool,
     }
 
     impl LiveRoomSocket {
@@ -136,26 +217,79 @@ pub mod conn {
             mut on_event: impl FnMut(ServerEvent) + 'static,
         ) -> Result<Self, String> {
             let ws = WebSocket::new(url).map_err(|e| format!("ws new: {e:?}"))?;
-            let cb = Closure::<dyn FnMut(MessageEvent)>::new(move |evt: MessageEvent| {
+            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |evt: MessageEvent| {
                 if let Ok(s) = evt.data().dyn_into::<js_sys::JsString>() {
                     if let Some(rs) = s.as_string() {
-                        if let Ok(parsed) = parse_event(&rs) {
-                            on_event(parsed);
+                        match parse_event(&rs) {
+                            Ok(parsed) => on_event(parsed),
+                            Err(err) => {
+                                // Previously swallowed silently — surface
+                                // to console at debug level so dropped
+                                // events are visible during diagnostics.
+                                web_sys::console::debug_2(
+                                    &"[live_room_socket] parse_event error:".into(),
+                                    &err.into(),
+                                );
+                            }
                         }
                     }
                 }
             });
-            ws.set_onmessage(Some(cb.as_ref().unchecked_ref()));
-            cb.forget();
-            Ok(Self { ws })
+            ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+            Ok(Self {
+                ws,
+                on_message: Some(on_message),
+                on_close: None,
+                closed: false,
+            })
         }
 
         pub fn send_text(&self, text: &str) -> Result<(), String> {
             self.ws.send_with_str(text).map_err(|e| format!("ws send: {e:?}"))
         }
 
-        pub fn close(&self) {
+        /// Register a close-event listener. The callback receives the
+        /// classified action (per [`classify_close_action`]) so call
+        /// sites do not duplicate the dispatch table.
+        ///
+        /// Replacing the close handler drops any previously registered
+        /// one, which unregisters it on the JS side.
+        pub fn set_onclose(&mut self, mut handler: impl FnMut(CloseAction, u16) + 'static) {
+            let closure = Closure::<dyn FnMut(CloseEvent)>::new(move |evt: CloseEvent| {
+                let code = evt.code();
+                let action = classify_close_action(code);
+                handler(action, code);
+            });
+            self.ws.set_onclose(Some(closure.as_ref().unchecked_ref()));
+            // Drop the previous closure (if any) by overwriting.
+            self.on_close = Some(closure);
+        }
+
+        /// Synchronously close the socket and clear all registered
+        /// closures. Idempotent: subsequent calls are no-ops.
+        pub fn close(&mut self) {
+            if self.closed {
+                return;
+            }
+            self.closed = true;
+            // Detach handlers from the JS side first so a final close
+            // event cannot fire into a freed closure.
+            self.ws.set_onmessage(None);
+            self.ws.set_onclose(None);
             let _ = self.ws.close();
+            // Drop the closures — this also unregisters them on the JS
+            // side if any reference still lingered.
+            self.on_message.take();
+            self.on_close.take();
+        }
+    }
+
+    impl Drop for LiveRoomSocket {
+        fn drop(&mut self) {
+            // Best-effort: if the caller forgot to `close()`, do it now
+            // so the browser does not keep the upgrade alive past Rust's
+            // ownership boundary.
+            self.close();
         }
     }
 }

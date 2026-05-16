@@ -145,7 +145,7 @@ impl LiveRoomSession {
         let sock = crate::live_room_socket::conn::LiveRoomSocket::connect(&url, on_event)?;
         // Replace any prior socket; the old one drops on the next line.
         let old = self.socket.replace(sock);
-        if let Some(s) = old {
+        if let Some(mut s) = old {
             s.close();
         }
         Ok(())
@@ -257,9 +257,9 @@ impl LiveRoomSession {
 
     /// Release every owned resource. Idempotent: a second call is a no-op.
     ///
-    /// Note: `LiveRoomSocket::close` is sync today (Task 18 adds the
-    /// `Drop`); `WhipPublisher` / `WhepViewer::close` are async and consume
-    /// `self`, so we `take()` and `.await` them.
+    /// Note: `LiveRoomSocket::close` is sync (and idempotent + Drop-backed
+    /// per Task 18); `WhipPublisher` / `WhepViewer::close` are async and
+    /// consume `self`, so we `take()` and `.await` them.
     pub async fn close(&mut self) {
         if self.closed {
             return;
@@ -268,7 +268,7 @@ impl LiveRoomSession {
 
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some(s) = self.socket.take() {
+            if let Some(mut s) = self.socket.take() {
                 s.close();
             }
             if let Some(p) = self.publisher.take() {
@@ -310,7 +310,7 @@ impl Drop for LiveRoomSession {
             let viewer = self.viewer.take();
             let students = std::mem::take(&mut self.students);
             wasm_bindgen_futures::spawn_local(async move {
-                if let Some(s) = socket {
+                if let Some(mut s) = socket {
                     s.close();
                 }
                 if let Some(p) = publisher {
