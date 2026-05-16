@@ -45,6 +45,8 @@ fn renders_role_aware_dashboard_for_teacher() {
         html.contains("dashboard-stat"),
         "expected dashboard stat cards in SSR output: {html}"
     );
+    assert!(html.contains("dashboard-hero"), "expected dashboard hero: {html}");
+    assert!(html.contains("motion-page"), "expected page animation class: {html}");
     assert!(
         !html.contains("All Tenant Courses"),
         "teacher should not see admin-only nav items: {html}"

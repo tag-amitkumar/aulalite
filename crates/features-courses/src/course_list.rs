@@ -35,12 +35,12 @@ pub fn CourseList(props: CourseListProps) -> Element {
 
     let create_h = props.on_create_clicked.clone();
     rsx! {
-        div { class: "course-list-page",
+        div { class: "course-list-page motion-page",
             header { class: "page-header",
                 h1 { "Courses" }
                 if props.can_create {
                     Button {
-                        label: "+ New Course".to_string(),
+                        label: "New Course".to_string(),
                         variant: ButtonVariant::Primary,
                         on_click: move |_| create_h.call(()),
                     }
@@ -79,7 +79,7 @@ pub fn CourseList(props: CourseListProps) -> Element {
                                     class: Some("course-card-cover".to_string()),
                                 }
                             } else {
-                                div { class: "course-card-cover-empty" }
+                                div { class: "course-card-cover-empty course-card-art" }
                             }
                             h3 { a { href: "/courses/{course.slug}", "{course.title}" } }
                             div { class: "card-row",

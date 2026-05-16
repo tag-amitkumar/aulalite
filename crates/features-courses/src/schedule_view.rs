@@ -34,45 +34,47 @@ pub fn ScheduleView(props: ScheduleViewProps) -> Element {
         };
     }
     rsx! {
-        ul { class: "schedule-list",
-            for e in &props.entries {
-                {
-                    let session_id = e.session_id.clone();
-                    let cancel_id = session_id.clone();
-                    let resched_id = session_id.clone();
-                    let on_cancel = props.on_cancel.clone();
-                    let on_resched = props.on_reschedule.clone();
-                    let cancelled = e.status == "cancelled";
-                    rsx! {
-                        li { class: if cancelled { "schedule-item cancelled" } else { "schedule-item" },
-                            Card {
-                                div { class: "row-1",
-                                    span { class: "title", "{e.title}" }
-                                    Badge {
-                                        label: e.status.clone(),
-                                        tone: match e.status.as_str() {
-                                            "cancelled" => BadgeTone::Danger,
-                                            "live" => BadgeTone::Success,
-                                            "ended" => BadgeTone::Neutral,
-                                            _ => BadgeTone::Info,
-                                        },
+        div { class: "schedule-agenda motion-page",
+            ul { class: "schedule-list",
+                for e in &props.entries {
+                    {
+                        let session_id = e.session_id.clone();
+                        let cancel_id = session_id.clone();
+                        let resched_id = session_id.clone();
+                        let on_cancel = props.on_cancel.clone();
+                        let on_resched = props.on_reschedule.clone();
+                        let cancelled = e.status == "cancelled";
+                        rsx! {
+                            li { class: if cancelled { "schedule-item cancelled" } else { "schedule-item" },
+                                Card {
+                                    div { class: "row-1",
+                                        span { class: "title", "{e.title}" }
+                                        Badge {
+                                            label: e.status.clone(),
+                                            tone: match e.status.as_str() {
+                                                "cancelled" => BadgeTone::Danger,
+                                                "live" => BadgeTone::Success,
+                                                "ended" => BadgeTone::Neutral,
+                                                _ => BadgeTone::Info,
+                                            },
+                                        }
+                                        if e.diverged {
+                                            Badge { label: "edited".to_string(), tone: BadgeTone::Warning }
+                                        }
                                     }
-                                    if e.diverged {
-                                        Badge { label: "edited".to_string(), tone: BadgeTone::Warning }
+                                    div { class: "row-2",
+                                        span { "{e.starts_at_display} · {e.duration_minutes} min" }
+                                        a { href: "/courses/{e.course_slug}", "{e.course_title}" }
                                     }
-                                }
-                                div { class: "row-2",
-                                    span { "{e.starts_at_display} · {e.duration_minutes} min" }
-                                    a { href: "/courses/{e.course_slug}", "{e.course_title}" }
-                                }
-                                if e.can_edit && !cancelled {
-                                    div { class: "row-3 actions",
-                                        button { class: "linkish",
-                                            onclick: move |_| on_cancel.call(cancel_id.clone()),
-                                            "Cancel" }
-                                        button { class: "linkish",
-                                            onclick: move |_| on_resched.call(resched_id.clone()),
-                                            "Reschedule" }
+                                    if e.can_edit && !cancelled {
+                                        div { class: "row-3 actions",
+                                            button { class: "linkish",
+                                                onclick: move |_| on_cancel.call(cancel_id.clone()),
+                                                "Cancel" }
+                                            button { class: "linkish",
+                                                onclick: move |_| on_resched.call(resched_id.clone()),
+                                                "Reschedule" }
+                                        }
                                     }
                                 }
                             }

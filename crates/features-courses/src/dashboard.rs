@@ -22,11 +22,13 @@ pub struct DashboardProps {
 #[component]
 pub fn Dashboard(props: DashboardProps) -> Element {
     rsx! {
-        div { class: "dashboard page-stack",
-            header { class: "page-header",
-                p { class: "page-kicker", "Dashboard" }
-                h1 { "Welcome back, {props.display_name}" }
-                p { class: "page-subtitle", "Courses, sessions, and classroom activity in one view." }
+        div { class: "dashboard page-stack motion-page",
+            header { class: "page-header dashboard-hero",
+                div {
+                    p { class: "page-kicker", "Command center" }
+                    h1 { "Welcome back, {props.display_name}" }
+                    p { class: "page-subtitle", "Courses, live sessions, assignments, and academy activity in one view." }
+                }
             }
             div { class: "dashboard-stats",
                 div { class: "dashboard-stat",

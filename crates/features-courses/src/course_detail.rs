@@ -43,7 +43,7 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
     let on_change = props.on_tab_change.clone();
 
     rsx! {
-        div { class: "course-detail",
+        div { class: "course-detail motion-page",
             if let Some(asset_id) = &props.course_cover_asset_id {
                 div { class: "course-detail-banner",
                     FileAssetImage {
@@ -53,7 +53,7 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
                     }
                 }
             }
-            header { class: "course-detail-header",
+            header { class: "course-detail-header course-detail-hero",
                 h1 { "{props.course_title}" }
                 Badge {
                     label: props.course_status.clone(),
