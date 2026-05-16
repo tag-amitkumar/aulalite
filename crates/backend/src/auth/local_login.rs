@@ -6,6 +6,7 @@ use crate::auth::verify::FirebaseClaims;
 pub struct LocalLoginProfile {
     pub name: String,
     pub token: String,
+    pub password: String,
     pub email: String,
     pub display_name: String,
     pub firebase_uid: String,
@@ -35,6 +36,7 @@ impl LocalLoginConfig {
         let teacher = LocalLoginProfile {
             name: "teacher".into(),
             token: env_first_non_empty(&["LOCAL_LOGIN_TEACHER_TOKEN", "LOCAL_LOGIN_TOKEN"]),
+            password: std::env::var("LOCAL_LOGIN_TEACHER_PASSWORD").unwrap_or_default(),
             email: teacher_email.clone(),
             display_name: std::env::var("LOCAL_LOGIN_DISPLAY_NAME")
                 .unwrap_or_else(|_| "Local Teacher".into()),
@@ -44,6 +46,7 @@ impl LocalLoginConfig {
         let student = LocalLoginProfile {
             name: "student".into(),
             token: std::env::var("LOCAL_LOGIN_STUDENT_TOKEN").unwrap_or_default(),
+            password: std::env::var("LOCAL_LOGIN_STUDENT_PASSWORD").unwrap_or_default(),
             email: student_email.clone(),
             display_name: std::env::var("LOCAL_LOGIN_STUDENT_DISPLAY_NAME")
                 .unwrap_or_else(|_| "Local Student".into()),
@@ -122,6 +125,22 @@ impl LocalLoginConfig {
             .find(|profile| is_complete_profile(profile) && profile.token == token)
     }
 
+    pub fn profile_for_email_password(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Option<&LocalLoginProfile> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let email_lc = email.trim().to_ascii_lowercase();
+        self.profiles.iter().find(|p| {
+            is_complete_profile(p)
+                && p.email.trim().to_ascii_lowercase() == email_lc
+                && p.password == password
+        })
+    }
+
     pub fn is_token(&self, token: &str) -> bool {
         self.profile_for_token(token).is_some()
     }
@@ -163,6 +182,7 @@ fn claims_for_profile(profile: &LocalLoginProfile) -> FirebaseClaims {
 fn is_complete_profile(profile: &LocalLoginProfile) -> bool {
     !profile.name.trim().is_empty()
         && !profile.token.trim().is_empty()
+        && !profile.password.trim().is_empty()
         && !profile.email.trim().is_empty()
         && !profile.firebase_uid.trim().is_empty()
 }
@@ -195,4 +215,88 @@ fn firebase_uid_for_email(email: &str) -> String {
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect();
     format!("local-login-{safe_email}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(name: &str, email: &str, password: &str, token: &str) -> LocalLoginProfile {
+        LocalLoginProfile {
+            name: name.to_string(),
+            token: token.to_string(),
+            password: password.to_string(),
+            email: email.to_string(),
+            display_name: format!("Display {name}"),
+            firebase_uid: format!("uid-{name}"),
+        }
+    }
+
+    fn config_with(profiles: Vec<LocalLoginProfile>) -> LocalLoginConfig {
+        LocalLoginConfig::from_profiles("local", true, profiles)
+    }
+
+    #[test]
+    fn profile_for_email_password_matches_exact_email_and_password() {
+        let cfg = config_with(vec![profile(
+            "teacher",
+            "t@example.test",
+            "teacher-pass",
+            "t-token",
+        )]);
+        let hit = cfg.profile_for_email_password("t@example.test", "teacher-pass");
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().name, "teacher");
+    }
+
+    #[test]
+    fn profile_for_email_password_is_email_case_insensitive() {
+        let cfg = config_with(vec![profile(
+            "teacher",
+            "t@example.test",
+            "teacher-pass",
+            "t-token",
+        )]);
+        assert!(cfg
+            .profile_for_email_password("T@Example.TEST", "teacher-pass")
+            .is_some());
+    }
+
+    #[test]
+    fn profile_for_email_password_rejects_wrong_password() {
+        let cfg = config_with(vec![profile(
+            "teacher",
+            "t@example.test",
+            "teacher-pass",
+            "t-token",
+        )]);
+        assert!(cfg
+            .profile_for_email_password("t@example.test", "wrong")
+            .is_none());
+    }
+
+    #[test]
+    fn profile_for_email_password_returns_none_when_disabled() {
+        let cfg = LocalLoginConfig::from_profiles(
+            "production",
+            true,
+            vec![profile(
+                "teacher",
+                "t@example.test",
+                "teacher-pass",
+                "t-token",
+            )],
+        );
+        assert!(cfg
+            .profile_for_email_password("t@example.test", "teacher-pass")
+            .is_none());
+    }
+
+    #[test]
+    fn profile_without_password_is_incomplete() {
+        let cfg = config_with(vec![profile("teacher", "t@example.test", "", "t-token")]);
+        assert!(cfg
+            .profile_for_email_password("t@example.test", "")
+            .is_none());
+    }
 }
