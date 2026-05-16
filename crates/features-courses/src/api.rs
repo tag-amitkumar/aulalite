@@ -583,6 +583,18 @@ pub struct PatchAssignmentBody {
 }
 
 #[derive(serde::Serialize)]
+pub struct PatchModuleBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+pub struct PatchLessonBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
 pub struct CreateInvitationBody<'a> {
     pub email: &'a str,
     pub role: &'a str,
@@ -707,6 +719,37 @@ pub async fn reorder_lessons(
         ctx,
         "POST",
         &format!("/v1/courses/{course_id}/modules/{module_id}/lessons/reorder"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn patch_module(
+    ctx: &ApiContext,
+    course_id: &str,
+    module_id: &str,
+    body: &PatchModuleBody<'_>,
+) -> Result<ModuleDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}/modules/{module_id}"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn patch_lesson(
+    ctx: &ApiContext,
+    course_id: &str,
+    module_id: &str,
+    lesson_id: &str,
+    body: &PatchLessonBody<'_>,
+) -> Result<LessonSummaryDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}/modules/{module_id}/lessons/{lesson_id}"),
         Some(body),
     )
     .await
@@ -878,6 +921,40 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&cleared).unwrap(),
             serde_json::json!({ "cover_asset_id": null })
+        );
+    }
+
+    #[test]
+    fn patch_module_body_omits_unset_fields() {
+        let omitted = PatchModuleBody { title: None };
+        assert_eq!(
+            serde_json::to_value(&omitted).unwrap(),
+            serde_json::json!({})
+        );
+
+        let with_title = PatchModuleBody {
+            title: Some("Renamed module"),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_title).unwrap(),
+            serde_json::json!({ "title": "Renamed module" })
+        );
+    }
+
+    #[test]
+    fn patch_lesson_body_omits_unset_fields() {
+        let omitted = PatchLessonBody { title: None };
+        assert_eq!(
+            serde_json::to_value(&omitted).unwrap(),
+            serde_json::json!({})
+        );
+
+        let with_title = PatchLessonBody {
+            title: Some("Renamed lesson"),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_title).unwrap(),
+            serde_json::json!({ "title": "Renamed lesson" })
         );
     }
 }
