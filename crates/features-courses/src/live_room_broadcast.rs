@@ -32,6 +32,9 @@ struct BroadcastSidebarState {
     presence_count: u32,
     participants: Option<Vec<PresenceParticipant>>,
     queue: Vec<HandRaiseEntry>,
+    /// Last server-side command failure reason, surfaced as a
+    /// `.system-state--error` toast above the teacher's sidebars.
+    command_error: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -58,6 +61,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     });
 
     let sidebar_state = use_signal(BroadcastSidebarState::default);
+
+    // Pick up the session aggregate provided by `LiveSessionShell` (Task 20).
+    // When present, `go_live_flow` / `end_class_flow` route through the
+    // session so it owns the publisher and the POST-then-close ordering.
+    let session: Option<Signal<crate::live_room_session::LiveRoomSession>> =
+        try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
 
     // wasm32: establish persistent WebSocket, hydrate sidebar state on events.
     #[cfg(target_arch = "wasm32")]
@@ -159,14 +168,16 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     let session_id = props.session_id.clone();
     let on_go_live = {
         let session_id = session_id.clone();
+        let session = session;
         move |_| {
             state.set(PublishState::GoingLive);
             #[cfg(target_arch = "wasm32")]
             {
                 let session_id = session_id.clone();
+                let session = session;
                 let mut state_for_async = state;
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = go_live_flow(&session_id).await;
+                    let result = go_live_flow(&session_id, session).await;
                     match result {
                         Ok(_) => state_for_async.set(PublishState::Live {
                             main_active: true, screen_active: false,
@@ -177,24 +188,32 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let _ = session_id.clone();
+                let _ = (session_id.clone(), session);
                 state.set(PublishState::Error("publishing only available on web".into()));
             }
         }
     };
 
     let session_id_for_end = session_id.clone();
+    let sidebar_state_for_end = sidebar_state;
     let on_end = move |_| {
         #[cfg(target_arch = "wasm32")]
         {
             let session_id = session_id_for_end.clone();
+            let session = session;
+            let mut sidebar_for_async = sidebar_state_for_end;
             wasm_bindgen_futures::spawn_local(async move {
-                let _ = end_class_flow(&session_id).await;
+                if let Err(e) = end_class_flow(&session_id, session).await {
+                    // Surface the end-class failure to the operator via the
+                    // existing `.system-state--error` toast.
+                    let mut snap = sidebar_for_async.write();
+                    snap.command_error = Some(format!("end_class: {e}"));
+                }
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = session_id_for_end.clone();
+            let _ = (session_id_for_end.clone(), session, sidebar_state_for_end);
         }
         state.set(PublishState::Idle);
     };
@@ -244,6 +263,14 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 
             // Teacher sidebars — is_teacher = true
             div { class: "live-room-sidebars",
+                {match sidebar_state.read().command_error.as_ref() {
+                    Some(reason) => rsx! {
+                        div { class: "system-state system-state--error",
+                            "Command failed: {reason}"
+                        }
+                    },
+                    None => rsx! {},
+                }}
                 LiveRoomChat {
                     messages: sidebar_state.read().messages.clone(),
                     is_teacher: true,
@@ -367,20 +394,31 @@ fn apply_event_to_broadcast_state(
         ServerEvent::HandRaiseChanged {
             user_id,
             raised,
+            display_name,
             queue_position,
         } => {
             // Teacher sees the queue; add/remove entries as students raise/lower.
             if raised && queue_position.is_some() {
                 if !state.queue.iter().any(|e| e.user_id == user_id) {
-                    let short: String = user_id.chars().take(8).collect();
+                    let label = if display_name.is_empty() {
+                        let short: String = user_id.chars().take(8).collect();
+                        format!("user-{short}")
+                    } else {
+                        display_name.clone()
+                    };
                     state.queue.push(HandRaiseEntry {
                         user_id: user_id.clone(),
-                        display_name: format!("user-{short}"),
+                        display_name: label,
                     });
                 }
             } else {
                 state.queue.retain(|e| e.user_id != user_id);
             }
+        }
+        ServerEvent::CommandFailed { command, reason } => {
+            // Surface server-side command failures (e.g. demote/accept/kick)
+            // as a `.system-state--error` toast above the teacher's sidebars.
+            state.command_error = Some(format!("{command}: {reason}"));
         }
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }
@@ -400,12 +438,21 @@ fn apply_event_to_broadcast_state(
 // ---------------------------------------------------------------------------
 
 #[cfg(target_arch = "wasm32")]
-async fn go_live_flow(session_id: &str) -> Result<(), String> {
+async fn go_live_flow(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+) -> Result<(), String> {
     use crate::api::{fetch_json, ApiContext, ApiError};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    let cx = use_context::<ApiContext>();
+    // When the route wraps us in `LiveSessionShell`, the API context lives on
+    // the session aggregate. Otherwise fall back to the bare context.
+    let cx: ApiContext = match session.as_ref() {
+        Some(s) => s.read().api().clone(),
+        None => use_context::<ApiContext>(),
+    };
+
     #[derive(serde::Deserialize)]
     struct GoLiveResp {
         main_publish_url: String,
@@ -429,16 +476,36 @@ async fn go_live_flow(session_id: &str) -> Result<(), String> {
     let stream: web_sys::MediaStream = stream_value.dyn_into()
         .map_err(|_| "stream cast".to_string())?;
 
-    let _publisher = crate::live_room_whip::publish(
+    let publisher = crate::live_room_whip::publish(
         &resp.main_publish_url, &resp.publish_password, &stream,
     ).await?;
-    // 1b-γ: store publisher in a context so screen-share toggle + end-class can close it.
+
+    // Hand the publisher to the session aggregate so route exit (via
+    // `use_drop`) and `end_class()` can close it. If the session is absent
+    // (legacy mount path), the publisher drops at the end of this scope —
+    // its `Drop` impl best-effort closes the PeerConnection.
+    if let Some(mut s) = session {
+        s.write().set_publisher(publisher);
+    } else {
+        drop(publisher);
+    }
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn end_class_flow(session_id: &str) -> Result<(), String> {
+async fn end_class_flow(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+) -> Result<(), String> {
     use crate::api::{fetch_json, ApiContext, ApiError};
+
+    // Prefer the session-driven path: it closes the publisher (and any
+    // WHEP viewers / sockets) locally first, then POSTs `/end-class`, so a
+    // server-side teardown cannot race against a still-publishing PC.
+    if let Some(mut s) = session {
+        return s.write().end_class().await;
+    }
+
     let cx = use_context::<ApiContext>();
     let _: serde_json::Value = fetch_json(
         &cx, "POST", &format!("/v1/sessions/{session_id}/end-class"),

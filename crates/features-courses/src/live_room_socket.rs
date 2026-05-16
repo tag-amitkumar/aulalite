@@ -23,6 +23,11 @@ pub enum ServerEvent {
     HandRaiseChanged {
         user_id: String,
         raised: bool,
+        /// Display name of the student whose hand-raise state changed.
+        /// `#[serde(default)]` keeps older servers (which did not emit this
+        /// field) parseable; the UI falls back to a placeholder when empty.
+        #[serde(default)]
+        display_name: String,
         queue_position: Option<u32>,
     },
     PresenceCount { count: u32 },
@@ -32,12 +37,24 @@ pub enum ServerEvent {
         publish_url: String,
         publish_password: String,
     },
-    Demoted { user_id: String },
-    StudentPublishing { user_id: String, path: String },
+    Demoted {
+        user_id: String,
+        #[serde(default)]
+        display_name: String,
+    },
+    StudentPublishing {
+        user_id: String,
+        path: String,
+        #[serde(default)]
+        display_name: String,
+    },
     Kicked { user_id: String },
     SessionEnded,
     RateLimited { retry_after_ms: u64 },
     Error { code: String, message: String },
+    /// A client-issued command failed server-side. The client should surface
+    /// `reason` (already user-facing) and not retry automatically.
+    CommandFailed { command: String, reason: String },
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]

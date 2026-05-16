@@ -2,6 +2,7 @@
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api::fetch_json;
+use features_courses::live_room_session::{LiveRoomSession, SessionConfig};
 use features_courses::{CallerRole, LiveRoomShell, SessionStatus};
 
 use crate::route_enum::Route;
@@ -65,9 +66,9 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
                 CallerRole::Student
             };
             rsx! {
-                LiveRoomShell {
+                LiveSessionShell {
                     session_id: session_id.clone(),
-                    course_slug: slug.clone(),
+                    slug: slug.clone(),
                     caller_role: caller_role,
                     status: map_status(&j.state),
                     course_title: j.course_title.clone(),
@@ -88,4 +89,87 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
     drop(snap);
 
     body
+}
+
+/// Wrapper component that owns the `LiveRoomSession` aggregate for the route.
+///
+/// * Builds a fresh `LiveRoomSession` once per mount and provides it via
+///   `use_context_provider::<Signal<LiveRoomSession>>`.
+/// * Registers a `use_drop` callback that awaits `session.close()` on route
+///   exit so RTC peer connections, media tracks, and the WebSocket release
+///   instead of leaking until the browser GCs them.
+/// * Delegates rendering to `LiveRoomShell`, which picks the Broadcast / View
+///   / Lobby / Replay branch as before.
+#[component]
+fn LiveSessionShell(
+    session_id: String,
+    slug: String,
+    caller_role: CallerRole,
+    status: SessionStatus,
+    course_title: String,
+    instructor_name: Option<String>,
+    scheduled_starts_at_iso: String,
+    transport_mode: String,
+    viewer_jwt: Option<String>,
+    main_url: Option<String>,
+    screen_url: Option<String>,
+    has_recording: bool,
+    is_teacher: bool,
+) -> Element {
+    let api = use_api();
+
+    // Build the SessionConfig from the join response + the api signal. The
+    // `api_origin` mirrors the API base URL the bridge already resolved;
+    // `access_token` is the current JWT held by ApiContext (the live signal
+    // ensures the value here reflects the freshest token at construction).
+    let config = SessionConfig {
+        session_id: session_id.clone(),
+        api_origin: api.base_url.clone(),
+        access_token: api.id_token.clone(),
+    };
+
+    let session_signal: Signal<LiveRoomSession> =
+        use_signal(|| LiveRoomSession::new(config.clone(), api.clone()));
+
+    // Provide the session aggregate to descendant components (LiveRoomView,
+    // LiveRoomBroadcast). They read it via `try_consume_context` and route
+    // their socket / WHIP / WHEP work through the session.
+    use_context_provider(|| session_signal);
+
+    // Awaited cleanup on route exit. `use_drop` runs at component unmount
+    // (which happens on route change). We spawn a wasm task that takes the
+    // session out of the signal and awaits `close()` so the WebSocket and
+    // RTC PeerConnections release deterministically.
+    let session_for_drop = session_signal;
+    use_drop(move || {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut sig = session_for_drop;
+            wasm_bindgen_futures::spawn_local(async move {
+                sig.write().close().await;
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = session_for_drop;
+        }
+    });
+
+    rsx! {
+        LiveRoomShell {
+            session_id: session_id.clone(),
+            course_slug: slug.clone(),
+            caller_role: caller_role,
+            status: status,
+            course_title: course_title.clone(),
+            instructor_name: instructor_name.clone(),
+            scheduled_starts_at_iso: scheduled_starts_at_iso.clone(),
+            transport_mode: transport_mode.clone(),
+            viewer_jwt: viewer_jwt.clone(),
+            main_url: main_url.clone(),
+            screen_url: screen_url.clone(),
+            has_recording: has_recording,
+            is_teacher: is_teacher,
+        }
+    }
 }

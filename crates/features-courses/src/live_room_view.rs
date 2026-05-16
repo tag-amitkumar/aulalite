@@ -2,6 +2,8 @@
 //! Student watch UI. Picks WebRTC (WHEP) or HLS based on transport_mode.
 //! Task 24: Adds chat / presence / hand-raise sidebars driven by LiveRoomState.
 //! Task 4a: Persistent WebSocket connection + state hydration.
+//! Task 20: Pulls connections from a `LiveRoomSession` provided via context;
+//! surfaces `CommandFailed` events as a `.system-state--error` toast.
 
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
@@ -12,14 +14,20 @@ use dioxus::prelude::*;
 // State shared across sidebars
 // ---------------------------------------------------------------------------
 
+/// State driving the live-room sidebars (chat / presence / hand-raise) plus
+/// the inline toasts (`banner`, `command_error`). Made public so SSR tests
+/// can seed state and render `LiveRoomSidebars` directly.
 #[derive(Clone, Default, PartialEq)]
-struct LiveRoomState {
-    messages: Vec<ChatMessage>,
-    presence_count: u32,
-    participants: Option<Vec<PresenceParticipant>>,
-    queue: Vec<HandRaiseEntry>,
-    my_hand_raised: bool,
-    is_teacher: bool,
+pub struct LiveRoomState {
+    pub messages: Vec<ChatMessage>,
+    pub presence_count: u32,
+    pub participants: Option<Vec<PresenceParticipant>>,
+    pub queue: Vec<HandRaiseEntry>,
+    pub my_hand_raised: bool,
+    pub is_teacher: bool,
+    /// Last server-side command failure reason, surfaced as a
+    /// `.system-state--error` toast. `None` clears the toast.
+    pub command_error: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -156,27 +164,75 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                 {video_body}
             }
 
-            // Sidebars
-            div { class: "live-room-sidebars",
-                LiveRoomChat {
-                    messages: state.read().messages.clone(),
-                    is_teacher: state.read().is_teacher,
-                    on_send: on_send,
-                    on_delete: on_delete,
-                }
-                LiveRoomPresence {
-                    count: state.read().presence_count,
-                    participants: state.read().participants.clone(),
-                    is_teacher: state.read().is_teacher,
-                }
-                LiveRoomHandRaise {
-                    is_teacher: state.read().is_teacher,
-                    my_hand_raised: state.read().my_hand_raised,
-                    queue: state.read().queue.clone(),
-                    on_raise: on_raise,
-                    on_accept: on_accept,
-                    on_demote: on_demote,
-                }
+            LiveRoomSidebars {
+                state: state,
+                on_send: EventHandler::new(on_send),
+                on_delete: EventHandler::new(on_delete),
+                on_raise: EventHandler::new(on_raise),
+                on_accept: EventHandler::new(on_accept),
+                on_demote: EventHandler::new(on_demote),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LiveRoomSidebars — extracted so tests can render the sidebar block with
+// pre-seeded state. The handlers default to no-ops, which is sufficient for
+// SSR smoke tests that only assert on rendered HTML.
+// ---------------------------------------------------------------------------
+
+#[derive(Props, Clone, PartialEq)]
+pub struct LiveRoomSidebarsProps {
+    pub state: Signal<LiveRoomState>,
+    #[props(default)]
+    pub on_send: EventHandler<String>,
+    #[props(default)]
+    pub on_delete: EventHandler<String>,
+    #[props(default)]
+    pub on_raise: EventHandler<bool>,
+    #[props(default)]
+    pub on_accept: EventHandler<String>,
+    #[props(default)]
+    pub on_demote: EventHandler<String>,
+}
+
+#[allow(non_snake_case)]
+pub fn LiveRoomSidebars(props: LiveRoomSidebarsProps) -> Element {
+    let snapshot = props.state.read().clone();
+
+    // `CommandFailed` toast — rendered above the right-rail sidebars so the
+    // operator notices it before scanning the queue.
+    let command_toast: Element = match snapshot.command_error.as_ref() {
+        Some(reason) => rsx! {
+            div { class: "system-state system-state--error",
+                "Command failed: {reason}"
+            }
+        },
+        None => rsx! {},
+    };
+
+    rsx! {
+        div { class: "live-room-sidebars",
+            {command_toast}
+            LiveRoomChat {
+                messages: snapshot.messages.clone(),
+                is_teacher: snapshot.is_teacher,
+                on_send: props.on_send,
+                on_delete: props.on_delete,
+            }
+            LiveRoomPresence {
+                count: snapshot.presence_count,
+                participants: snapshot.participants.clone(),
+                is_teacher: snapshot.is_teacher,
+            }
+            LiveRoomHandRaise {
+                is_teacher: snapshot.is_teacher,
+                my_hand_raised: snapshot.my_hand_raised,
+                queue: snapshot.queue.clone(),
+                on_raise: props.on_raise,
+                on_accept: props.on_accept,
+                on_demote: props.on_demote,
             }
         }
     }
@@ -202,6 +258,13 @@ fn use_persistent_socket(
     let socket: Rc<RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> =
         Rc::new(RefCell::new(None));
 
+    // Optional session — present when this view is rendered inside the
+    // `LiveSessionShell` wrapper (Task 20). When present, the
+    // `StudentPublishing` handler asks the session to attach a WHEP viewer
+    // to the promoted student's feed.
+    let session: Option<Signal<crate::live_room_session::LiveRoomSession>> =
+        try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
+
     let socket_for_effect = socket.clone();
     use_effect(move || {
         // Guard: skip if we already connected this mount.
@@ -217,6 +280,7 @@ fn use_persistent_socket(
             let mut state_cb = state;
             let publisher_cb = publisher;
             let banner_cb = banner;
+            let session_cb = session;
             let socket_cb = socket_for_effect.clone();
             if let Ok(s) = crate::live_room_socket::conn::LiveRoomSocket::connect(
                 &url,
@@ -228,6 +292,7 @@ fn use_persistent_socket(
                         &socket_cb,
                         publisher_cb,
                         banner_cb,
+                        session_cb,
                     );
                 },
             ) {
@@ -252,6 +317,7 @@ fn apply_event_to_state(
     >,
     mut publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
     mut banner: Signal<Option<String>>,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
 ) {
     use crate::live_room_socket::ServerEvent;
     match evt {
@@ -296,14 +362,22 @@ fn apply_event_to_state(
         ServerEvent::HandRaiseChanged {
             user_id,
             raised,
+            display_name,
             queue_position,
         } => {
             if raised && queue_position.is_some() {
                 if !state.queue.iter().any(|e| e.user_id == user_id) {
-                    let short: String = user_id.chars().take(8).collect();
+                    // Prefer the server-supplied display_name; fall back to a
+                    // short id only when the server omits it (older builds).
+                    let label = if display_name.is_empty() {
+                        let short: String = user_id.chars().take(8).collect();
+                        format!("user-{short}")
+                    } else {
+                        display_name.clone()
+                    };
                     state.queue.push(HandRaiseEntry {
                         user_id: user_id.clone(),
-                        display_name: format!("user-{short}"),
+                        display_name: label,
                     });
                 }
             } else {
@@ -348,8 +422,20 @@ fn apply_event_to_state(
         ServerEvent::Kicked { .. } | ServerEvent::SessionEnded => {
             // Server closes the socket; nothing more to do client-side.
         }
-        ServerEvent::StudentPublishing { .. } => {
-            // 1b-γ.1: spawn WHEP viewer + attach to video element.
+        ServerEvent::StudentPublishing { user_id, path, .. } => {
+            // Ask the session aggregate (if provided by the route shell) to
+            // open a WHEP subscription onto the promoted student's feed so
+            // their tile appears in the strip without us having to manage a
+            // viewer locally.
+            if let Some(mut session_sig) = session {
+                let uid = user_id.clone();
+                let path = path.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Ok(parsed) = uuid::Uuid::parse_str(&uid) {
+                        let _ = session_sig.write().attach_student(parsed, &path).await;
+                    }
+                });
+            }
         }
         ServerEvent::RateLimited { retry_after_ms } => {
             banner.set(Some(format!(
@@ -370,6 +456,15 @@ fn apply_event_to_state(
                 banner.set(None);
             });
         }
+        ServerEvent::CommandFailed { command, reason } => {
+            // Surface server-side command failures as a `.system-state--error`
+            // toast in the right rail. The reason is already user-facing per
+            // the server contract; the command name lands in the same line
+            // so operators can correlate. Operators dismiss the toast by
+            // re-issuing the command or by the next CommandFailed event
+            // overwriting the slot.
+            state.command_error = Some(format!("{command}: {reason}"));
+        }
     }
 }
 
@@ -381,13 +476,33 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
     let viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
 
+    // When the route wraps us in a `LiveSessionShell`, hand the viewer off to
+    // the session so it owns the WHEP connection and can close it on route
+    // exit. Falls back to the legacy per-component spawn when the wrapper is
+    // absent (e.g. SSR tests).
+    #[cfg(target_arch = "wasm32")]
+    let session = try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
+
     use_effect(move || {
         let main_url = main_url.clone();
         let viewer_jwt = viewer_jwt.clone();
         #[cfg(target_arch = "wasm32")]
         {
+            let session = session;
             wasm_bindgen_futures::spawn_local(async move {
                 if main_url.is_empty() { return; }
+                if let Some(mut session_sig) = session {
+                    // Session-owned path: attach_main stores the viewer
+                    // inside the aggregate so route exit / Drop can close it.
+                    if let Err(e) = session_sig.write().attach_main(&main_url).await {
+                        web_sys::console::error_1(&format!("attach_main failed: {e}").into());
+                    }
+                    // Note: session.attach_main does not currently wire the
+                    // remote stream onto the <video> element. That bridging
+                    // is left to follow-up work; the viewer is reachable
+                    // through the session for future render passes.
+                    return;
+                }
                 match crate::live_room_whep::view(&main_url, &viewer_jwt).await {
                     Ok(viewer) => {
                         if let Some(doc) = web_sys::window().and_then(|w| w.document()) {

@@ -181,6 +181,60 @@ fn hand_raise_renders_queue_for_teacher() {
 
 use features_courses::live_room_replay::LiveRoomReplay;
 use features_courses::api::ApiContext;
+use features_courses::live_room_view::{LiveRoomState, LiveRoomSidebars};
+
+#[test]
+fn renders_command_failed_toast() {
+    // Render the sidebar block with a CommandFailed reason already in state.
+    // The view must surface a .system-state--error toast carrying the reason.
+    fn app() -> Element {
+        let state = use_signal(|| LiveRoomState {
+            command_error: Some("broker unavailable".into()),
+            ..LiveRoomState::default()
+        });
+        rsx! { LiveRoomSidebars { state: state } }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        html.contains("system-state--error"),
+        "expected .system-state--error toast in: {html}"
+    );
+    assert!(
+        html.contains("broker unavailable"),
+        "expected reason text in: {html}"
+    );
+}
+
+#[test]
+fn hand_raise_shows_real_display_name() {
+    // Seed the queue with an entry built from a HandRaiseChanged payload that
+    // carried display_name = "Student Sam". The view must render that name and
+    // must NOT fall back to a "user-<short>" placeholder.
+    fn app() -> Element {
+        let state = use_signal(|| LiveRoomState {
+            is_teacher: true,
+            queue: vec![HandRaiseEntry {
+                user_id: "abcdef1234567890".into(),
+                display_name: "Student Sam".into(),
+            }],
+            ..LiveRoomState::default()
+        });
+        rsx! { LiveRoomSidebars { state: state } }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        html.contains("Student Sam"),
+        "expected real display_name in: {html}"
+    );
+    assert!(
+        !html.contains("user-abcdef12"),
+        "fallback short id leaked into UI: {html}"
+    );
+}
 
 #[test]
 fn replay_renders_loading_initially() {
