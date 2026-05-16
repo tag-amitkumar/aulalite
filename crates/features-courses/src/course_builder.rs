@@ -95,6 +95,10 @@ pub struct CourseBuilderProps {
     pub on_lesson_clicked: EventHandler<String>,
     pub on_modules_reordered: EventHandler<Vec<String>>,
     pub on_lessons_reordered: EventHandler<(String, Vec<String>)>,
+    /// (module_id, new_title)
+    pub on_module_renamed: EventHandler<(String, String)>,
+    /// (module_id, lesson_id, new_title)
+    pub on_lesson_renamed: EventHandler<(String, String, String)>,
 }
 
 /// Pure-function reorder helper.
@@ -166,7 +170,21 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                     dragging_module.set(None);
                                 },
                                 Card {
-                                    h3 { "{m.title}" }
+                                    {
+                                        let module_id_for_rename = m.id.clone();
+                                        let on_module_renamed = props.on_module_renamed.clone();
+                                        rsx! {
+                                            h3 {
+                                                class: "builder-module-title",
+                                                RenamableTitle {
+                                                    value: m.title.clone(),
+                                                    on_commit: move |new_title: String| {
+                                                        on_module_renamed.call((module_id_for_rename.clone(), new_title));
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    }
                                     ol { class: "builder-lessons",
                                         for l in &m.lessons {
                                             {
@@ -251,6 +269,42 @@ mod tests {
         assert!(
             !html.contains("renamable-title-input"),
             "input class should not render in the non-editing state, got: {html}"
+        );
+    }
+
+    use super::{CourseBuilder, ModuleNode};
+
+    #[test]
+    fn course_builder_renders_module_title_in_renamable_display() {
+        fn app() -> Element {
+            rsx! {
+                CourseBuilder {
+                    modules: vec![ModuleNode {
+                        id: "m1".to_string(),
+                        title: "Week 1".to_string(),
+                        lessons: vec![],
+                    }],
+                    on_add_module: move |_| {},
+                    on_add_lesson: move |_: String| {},
+                    on_lesson_clicked: move |_: String| {},
+                    on_modules_reordered: move |_: Vec<String>| {},
+                    on_lessons_reordered: move |_: (String, Vec<String>)| {},
+                    on_module_renamed: move |_: (String, String)| {},
+                    on_lesson_renamed: move |_: (String, String, String)| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Week 1"), "missing module title: {html}");
+        assert!(
+            html.contains("renamable-title-display"),
+            "module title should render through RenamableTitle: {html}"
+        );
+        assert!(
+            !html.contains("<h3>Week 1</h3>"),
+            "module title should not be a plain h3: {html}"
         );
     }
 }

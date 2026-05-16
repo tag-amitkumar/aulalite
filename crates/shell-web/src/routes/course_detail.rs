@@ -379,6 +379,46 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
                                 });
                             }
                         },
+                        on_module_renamed: {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            move |(module_id, new_title): (String, String)| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    let body = api::PatchModuleBody {
+                                        title: Some(new_title.as_str()),
+                                    };
+                                    if api::patch_module(&api, &course_id, &module_id, &body)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        outline.restart();
+                                    }
+                                });
+                            }
+                        },
+                        on_lesson_renamed: {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            move |(module_id, lesson_id, new_title): (String, String, String)| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    let body = api::PatchLessonBody {
+                                        title: Some(new_title.as_str()),
+                                    };
+                                    if api::patch_lesson(&api, &course_id, &module_id, &lesson_id, &body)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        outline.restart();
+                                    }
+                                });
+                            }
+                        },
                     }
                 }
             } else {
