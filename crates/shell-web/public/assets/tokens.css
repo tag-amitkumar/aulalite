@@ -249,3 +249,21 @@ a {
 a:hover {
   color: var(--color-navy);
 }
+
+/* ---- Dark mode placeholder ----
+ * Structurally reserved for a future plan. Filling in values here will
+ * activate dark mode for any component that already references token names
+ * (which is the requirement enforced in Plan B and Plan D). Do not put
+ * component CSS in this block; only token overrides.
+ */
+[data-theme="dark"] {
+  /* Intentionally empty — fill in when the dark theme is designed. */
+}
+
+/* When the dark theme is shipped, the runtime should honour the OS preference
+ * by default. Uncomment and fill the body when ready:
+ *
+ * @media (prefers-color-scheme: dark) {
+ *   :root:not([data-theme="light"]) { ... }
+ * }
+ */
