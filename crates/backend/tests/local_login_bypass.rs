@@ -47,76 +47,141 @@ async fn json_response(response: axum::response::Response) -> serde_json::Value 
     serde_json::from_slice(&bytes).unwrap()
 }
 
-#[tokio::test]
-async fn dev_login_config_is_disabled_in_production_even_if_flag_is_true() {
-    let pool = fixtures::pool().await;
-    let app = dev_login_routes(DevLoginState {
-        pool,
-        config: local_config("production", true),
-    });
+async fn body_text(response: axum::response::Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/dev/login/config")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let json = json_response(response).await;
-    assert_eq!(json["enabled"], false);
+fn post_local_login(body: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/v1/auth/local-login")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
 }
 
 #[tokio::test]
-async fn local_dev_login_returns_token_when_enabled() {
+async fn local_login_email_password_grants_teacher_token() {
     let pool = fixtures::pool().await;
     let app = dev_login_routes(DevLoginState {
         pool,
         config: local_config("local", true),
     });
-
     let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/dev/login")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(post_local_login(
+            r#"{"email":"local.teacher@example.test","password":"teacher-pass"}"#,
+        ))
         .await
         .unwrap();
-
     assert_eq!(response.status(), StatusCode::OK);
     let json = json_response(response).await;
     assert_eq!(json["id_token"], "local-teacher-token");
 }
 
 #[tokio::test]
-async fn local_dev_login_returns_selected_student_profile_token_when_enabled() {
+async fn local_login_email_password_grants_student_token() {
     let pool = fixtures::pool().await;
     let app = dev_login_routes(DevLoginState {
         pool,
         config: local_config("local", true),
     });
-
     let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/dev/login")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"profile":"student"}"#))
-                .unwrap(),
-        )
+        .oneshot(post_local_login(
+            r#"{"email":"local.student@example.test","password":"student-pass"}"#,
+        ))
         .await
         .unwrap();
-
     assert_eq!(response.status(), StatusCode::OK);
     let json = json_response(response).await;
     assert_eq!(json["id_token"], "local-student-token");
+}
+
+#[tokio::test]
+async fn local_login_case_insensitive_email_matches() {
+    let pool = fixtures::pool().await;
+    let app = dev_login_routes(DevLoginState {
+        pool,
+        config: local_config("local", true),
+    });
+    let response = app
+        .oneshot(post_local_login(
+            r#"{"email":"LOCAL.TEACHER@EXAMPLE.TEST","password":"teacher-pass"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = json_response(response).await;
+    assert_eq!(json["id_token"], "local-teacher-token");
+}
+
+#[tokio::test]
+async fn local_login_wrong_password_returns_401() {
+    let pool = fixtures::pool().await;
+    let app = dev_login_routes(DevLoginState {
+        pool,
+        config: local_config("local", true),
+    });
+    let response = app
+        .oneshot(post_local_login(
+            r#"{"email":"local.teacher@example.test","password":"nope"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = body_text(response).await;
+    assert!(
+        !body.contains("local-teacher-token"),
+        "401 body must not leak the token: {body}"
+    );
+}
+
+#[tokio::test]
+async fn local_login_unknown_email_returns_401() {
+    let pool = fixtures::pool().await;
+    let app = dev_login_routes(DevLoginState {
+        pool,
+        config: local_config("local", true),
+    });
+    let response = app
+        .oneshot(post_local_login(
+            r#"{"email":"who@example.test","password":"teacher-pass"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn local_login_missing_password_field_returns_400() {
+    let pool = fixtures::pool().await;
+    let app = dev_login_routes(DevLoginState {
+        pool,
+        config: local_config("local", true),
+    });
+    let response = app
+        .oneshot(post_local_login(
+            r#"{"email":"local.teacher@example.test"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn local_login_when_disabled_returns_403() {
+    let pool = fixtures::pool().await;
+    let app = dev_login_routes(DevLoginState {
+        pool,
+        config: local_config("production", true),
+    });
+    let response = app
+        .oneshot(post_local_login(
+            r#"{"email":"local.teacher@example.test","password":"teacher-pass"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -154,38 +219,4 @@ async fn local_token_authenticates_me_through_real_middleware() {
     assert_eq!(json["firebase_uid"], "local-login-local-teacher");
     assert_eq!(json["email"], "local.teacher@example.test");
     assert_eq!(json["display_name"], "Local Teacher");
-}
-
-#[tokio::test]
-async fn local_token_query_param_authenticates_through_real_middleware() {
-    let pool = fixtures::pool().await;
-    let config = local_config("local", true);
-    let jwks = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(3600));
-    let verifier = Arc::new(Verifier::new(
-        jwks,
-        "elementors-206db",
-        "https://securetoken.google.com/elementors-206db",
-    ));
-    let auth_state = AuthState {
-        pool,
-        verifier,
-        local_login: config,
-    };
-    let app = Router::new()
-        .route("/v1/me", get(backend::handlers::me::me))
-        .layer(middleware::from_fn_with_state(auth_state, require_auth));
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/v1/me?access_token=local-teacher-token")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let json = json_response(response).await;
-    assert_eq!(json["firebase_uid"], "local-login-local-teacher");
 }

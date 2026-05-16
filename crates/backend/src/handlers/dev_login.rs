@@ -1,5 +1,5 @@
 use axum::extract::State;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -14,73 +14,52 @@ pub struct DevLoginState {
     pub config: LocalLoginConfig,
 }
 
-#[derive(Serialize)]
-struct DevLoginConfigResponse {
-    enabled: bool,
-    profiles: Vec<DevLoginProfileResponse>,
-}
-
-#[derive(Serialize)]
-struct DevLoginProfileResponse {
-    name: String,
-    email: String,
-    display_name: String,
-}
-
 #[derive(Deserialize)]
-struct DevLoginRequest {
-    profile: Option<String>,
+struct LocalLoginRequest {
+    email: Option<String>,
+    password: Option<String>,
 }
 
 #[derive(Serialize)]
-struct DevLoginResponse {
+struct LocalLoginResponse {
     id_token: String,
 }
 
 pub fn routes(state: DevLoginState) -> Router {
     Router::new()
-        .route("/v1/dev/login/config", get(config))
-        .route("/v1/dev/login", post(login))
+        .route("/v1/auth/local-login", post(local_login))
         .with_state(state)
 }
 
-async fn config(State(state): State<DevLoginState>) -> Json<DevLoginConfigResponse> {
-    let enabled = state.config.is_enabled();
-    Json(DevLoginConfigResponse {
-        enabled,
-        profiles: state
-            .config
-            .public_profiles()
-            .into_iter()
-            .map(|profile| DevLoginProfileResponse {
-                name: profile.name,
-                email: profile.email,
-                display_name: profile.display_name,
-            })
-            .collect(),
-    })
-}
-
-async fn login(
+async fn local_login(
     State(state): State<DevLoginState>,
-    body: Option<Json<DevLoginRequest>>,
-) -> Result<Json<DevLoginResponse>, ApiError> {
+    Json(body): Json<LocalLoginRequest>,
+) -> Result<Json<LocalLoginResponse>, ApiError> {
     if !state.config.is_enabled() {
         return Err(ApiError::Forbidden);
     }
-
-    let requested_profile = body.and_then(|Json(body)| body.profile);
-    let profile = requested_profile
+    let email = body
+        .email
         .as_deref()
-        .and_then(|name| state.config.profile(name))
-        .or_else(|| state.config.default_profile())
-        .ok_or(ApiError::Forbidden)?;
-    let claims = profile.claims();
-    let token = profile.token.clone();
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::BadRequest("email is required".into()))?;
+    let password = body
+        .password
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::BadRequest("password is required".into()))?;
 
-    ensure_user(&state.pool, &claims)
+    let profile = state
+        .config
+        .profile_for_email_password(email, password)
+        .ok_or_else(|| ApiError::Unauthorized("invalid credentials".into()))?;
+
+    ensure_user(&state.pool, &profile.claims())
         .await
         .map_err(|err| ApiError::Internal(format!("local user provisioning failed: {err}")))?;
 
-    Ok(Json(DevLoginResponse { id_token: token }))
+    Ok(Json(LocalLoginResponse {
+        id_token: profile.token.clone(),
+    }))
 }
