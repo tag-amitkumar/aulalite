@@ -2,6 +2,7 @@
 //! Design system primitives. Real components added in Section F.
 
 pub mod badge;
+pub mod brand;
 pub mod button;
 pub mod card;
 pub mod checkbox;
@@ -9,6 +10,7 @@ pub mod datetime_picker;
 pub mod empty_state;
 pub mod file_card;
 pub mod form_error;
+pub mod icon;
 pub mod input;
 pub mod markdown_editor;
 pub mod modal;
@@ -20,6 +22,7 @@ pub mod toggle;
 pub mod tokens;
 
 pub use badge::{Badge, BadgeTone};
+pub use brand::{AulaLogo, AulaLogoProps};
 pub use button::{Button, ButtonProps, ButtonVariant};
 pub use card::{Card, CardProps};
 pub use checkbox::Checkbox;
@@ -27,6 +30,7 @@ pub use datetime_picker::DateTimePicker;
 pub use empty_state::EmptyState;
 pub use file_card::FileCard;
 pub use form_error::{FormError, FormErrorProps};
+pub use icon::{UiIcon, UiIconProps, UiIconView};
 pub use input::{Input, InputProps};
 pub use markdown_editor::MarkdownEditor;
 pub use modal::Modal;
