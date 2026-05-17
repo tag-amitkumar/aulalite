@@ -36,7 +36,7 @@ pub use markdown_editor::MarkdownEditor;
 pub use modal::{Modal, ModalSize};
 pub use progress_bar::ProgressBar;
 pub use select::{Select, SelectOption};
-pub use spinner::Spinner;
+pub use spinner::{Spinner, SpinnerSize};
 pub use switch::{Switch, SwitchProps};
 // Toggle is the deprecated name; kept as an alias to Switch for backward compat.
 pub use switch::Switch as Toggle;
