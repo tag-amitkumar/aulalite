@@ -9,6 +9,18 @@ pub enum SheetSide {
     Bottom,
 }
 
+/// Side drawer (Sheet) primitive.
+///
+/// The caller owns:
+/// - **Toggle**: attach a click handler to the trigger that flips `open`.
+/// - **Initial focus**: v1 does NOT auto-focus the panel on open. Escape-to-close
+///   only fires once the panel has keyboard focus (click into it, or `Tab` to a
+///   child input). If you need auto-focus, set focus from a `use_effect` keyed
+///   to the open state.
+/// - **Focus trap**: v1 does NOT trap Tab inside the panel. Keyboard users can
+///   Tab through to elements rendered behind the backdrop.
+///
+/// The Sheet itself handles backdrop-click and Escape-on-panel close.
 #[derive(Props, Clone, PartialEq)]
 pub struct SheetProps {
     pub open: Signal<bool>,
