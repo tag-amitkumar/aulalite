@@ -32,12 +32,12 @@ pub fn MarkdownEditor(props: MarkdownEditorProps) -> Element {
         div { class: "ds-md-editor",
             div { class: "ds-md-tabs",
                 button {
-                    class: if matches!(*mode.read(), Mode::Edit) { "tab tab-active" } else { "tab" },
+                    class: if matches!(*mode.read(), Mode::Edit) { "ds-tab ds-tab--active" } else { "ds-tab" },
                     onclick: move |_| mode.set(Mode::Edit),
                     "Edit"
                 }
                 button {
-                    class: if matches!(*mode.read(), Mode::Preview) { "tab tab-active" } else { "tab" },
+                    class: if matches!(*mode.read(), Mode::Preview) { "ds-tab ds-tab--active" } else { "ds-tab" },
                     onclick: move |_| mode.set(Mode::Preview),
                     "Preview"
                 }
