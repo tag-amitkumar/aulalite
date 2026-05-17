@@ -1142,6 +1142,25 @@ select:disabled {
   margin-top: var(--space-2);
 }
 
+/* ---- StartNowButton split ---- */
+.start-now-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.start-now-split > .ds-button + .ds-button {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+}
+
+.start-now-split > .ds-button:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
