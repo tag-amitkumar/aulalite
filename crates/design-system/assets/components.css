@@ -2378,3 +2378,59 @@ select:disabled {
 .ds-loading-text {
   display: inline-block;
 }
+
+/* === Dropdown Menu (v1, new) === */
+.ds-dropdown { position: relative; display: inline-block; }
+.ds-dropdown-content {
+  position: absolute;
+  top: calc(100% + 4px);
+  min-width: 180px;
+  padding: var(--space-1);
+  background: var(--surface-popover);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-shadcn-md);
+  box-shadow: var(--shadow-lg);
+  z-index: 50;
+  animation: ds-fade-in var(--duration-enter) var(--ease-content);
+}
+.ds-dropdown-content[data-state="open"]   { animation: ds-slide-in-top  var(--duration-enter) var(--ease-content), ds-fade-in var(--duration-enter) var(--ease-content); }
+.ds-dropdown-content[data-state="closed"] { animation: ds-slide-out-top var(--duration-exit)  var(--ease-content), ds-fade-out var(--duration-exit)  var(--ease-content); }
+.ds-dropdown-content--start { left: 0; }
+.ds-dropdown-content--end   { right: 0; }
+
+.ds-dropdown-item {
+  display: flex; align-items: center; gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background: transparent;
+  border: 0;
+  text-align: left;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  border-radius: var(--radius-shadcn-sm);
+  cursor: pointer;
+}
+.ds-dropdown-item:hover:not(:disabled),
+.ds-dropdown-item:focus-visible {
+  background: var(--surface-muted);
+  outline: none;
+}
+.ds-dropdown-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.ds-dropdown-item--danger { color: var(--color-danger-700); }
+.ds-dropdown-item--danger:hover:not(:disabled) { background: var(--color-danger-50); }
+
+.ds-dropdown-label {
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+.ds-dropdown-separator {
+  border: 0;
+  border-top: 1px solid var(--color-rule);
+  margin: var(--space-1) 0;
+}
+.ds-dropdown-item-icon { display: inline-flex; }
+/* === End Dropdown Menu === */

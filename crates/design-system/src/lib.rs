@@ -9,6 +9,7 @@ pub mod card;
 pub mod card_list;
 pub mod checkbox;
 pub mod datetime_picker;
+pub mod dropdown_menu;
 pub mod empty_state;
 pub mod field;
 pub mod file_card;
@@ -38,6 +39,10 @@ pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardP
 pub use card_list::{CardList, CardListProps};
 pub use checkbox::{Checkbox, Radio};
 pub use datetime_picker::DateTimePicker;
+pub use dropdown_menu::{
+    DropdownAlign, DropdownItemTone, DropdownMenu, DropdownMenuItem,
+    DropdownMenuLabel, DropdownMenuSeparator,
+};
 pub use empty_state::{EmptyState, EmptyStateVariant};
 pub use field::{Field, FieldProps};
 pub use file_card::FileCard;
