@@ -241,3 +241,50 @@ test("teacher starts an instant session from the course page", async ({ page, re
 
   expect(consoleErrors, consoleErrors.join("\n")).toEqual([]);
 });
+
+test("student sees Live now banner within ~20s of teacher starting", async ({ browser, request }) => {
+  const { course, seed } = seedCtx;
+  const tokenResp = await request.post(`${apiBase}/v1/auth/local-login`, {
+    data: { email: teacherEmail, password: teacherPassword },
+  });
+  const { id_token: teacherToken } = await tokenResp.json();
+
+  // Reset to a known state: end any in-progress session.
+  const cur = await apiJson(
+    request,
+    `${apiBase}/v1/courses/${course.id}/active-session`,
+    { Authorization: `Bearer ${teacherToken}` },
+  );
+  if (cur && cur.active) {
+    await request.post(`${apiBase}/v1/sessions/${cur.active.session_id}/end-class`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    });
+  }
+
+  // Student context: open the course page first, before the teacher starts.
+  const studentCtx = await browser.newContext();
+  const studentPage = await studentCtx.newPage();
+  await studentPage.goto(`${baseURL}/login`, { waitUntil: "domcontentloaded" });
+  await studentPage.locator("input[type=email]").fill(studentEmail);
+  await studentPage.locator("input[type=password]").fill(studentPassword);
+  await studentPage.getByRole("button", { name: "Sign in" }).click();
+  await studentPage.waitForURL(/\/$/);
+  await studentPage.goto(`${baseURL}/courses/${seed.course_slug}`);
+
+  // Confirm banner is NOT visible at first.
+  await expect(studentPage.locator(".live-now-banner")).toHaveCount(0);
+
+  // Teacher triggers start-now via API (faster than driving the UI).
+  const startResp = await request.post(
+    `${apiBase}/v1/courses/${course.id}/sessions/start-now`,
+    { headers: { Authorization: `Bearer ${teacherToken}` }, data: {} },
+  );
+  expect(startResp.ok(), await startResp.text()).toBeTruthy();
+
+  // Banner should appear within ~20s (15s poll + slack).
+  await expect(studentPage.locator(".live-now-banner")).toBeVisible({ timeout: 25_000 });
+  await expect(studentPage.getByText("Live now")).toBeVisible();
+  await screenshot(studentPage, "live-now-banner");
+
+  await studentCtx.close();
+});
