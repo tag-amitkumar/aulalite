@@ -367,7 +367,95 @@
   transform: none;
 }
 
-.ds-input,
+/* === Input (v1) === */
+.ds-input {
+  display: block;
+  width: 100%;
+  height: var(--control-h-md);
+  padding-inline: var(--control-px-md);
+  background: var(--surface-card);
+  color: var(--color-text);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-shadcn-md);
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  line-height: 1;
+  transition:
+    border-color var(--duration-fast) var(--ease-snappy),
+    box-shadow var(--duration-fast) var(--ease-snappy);
+}
+.ds-input::placeholder { color: var(--color-text-muted); }
+.ds-input:focus-visible,
+.ds-input:focus {
+  outline: none;
+  border-color: var(--brand-primary);
+  box-shadow: var(--ring);
+}
+.ds-input--error,
+.ds-input[aria-invalid="true"] {
+  border-color: var(--accent-live);
+}
+.ds-input--error:focus-visible,
+.ds-input--error:focus,
+.ds-input[aria-invalid="true"]:focus-visible {
+  box-shadow: var(--ring-danger);
+}
+.ds-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Slot-wrapper layout */
+.ds-input-wrap {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+.ds-input-shell {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+}
+.ds-input-shell .ds-input { padding-inline: var(--control-px-md); }
+.ds-input--has-leading  { padding-left: 32px; }
+.ds-input--has-trailing { padding-right: 32px; }
+.ds-input-slot {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+.ds-input-slot--leading  { left: 10px; }
+.ds-input-slot--trailing { right: 10px; }
+
+.ds-input-addon {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: var(--control-px-md);
+  background: var(--surface-muted);
+  border: 1px solid var(--color-rule);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.ds-input-addon--left {
+  border-right: 0;
+  border-top-left-radius: var(--radius-shadcn-md);
+  border-bottom-left-radius: var(--radius-shadcn-md);
+}
+.ds-input-addon--right {
+  border-left: 0;
+  border-top-right-radius: var(--radius-shadcn-md);
+  border-bottom-right-radius: var(--radius-shadcn-md);
+}
+.ds-input-wrap > .ds-input-addon--left + .ds-input-shell .ds-input  { border-top-left-radius: 0;  border-bottom-left-radius: 0;  }
+.ds-input-wrap > .ds-input-shell:has(+ .ds-input-addon--right) .ds-input { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+/* === End Input === */
+
+/* Legacy aliases — kept for back-compat with older input/select consumers */
 .ds-select,
 .ds-datetime,
 textarea,
@@ -395,13 +483,11 @@ textarea {
   resize: vertical;
 }
 
-.ds-input:hover:not(:disabled):not(:focus),
 .ds-select:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus) {
   border-color: var(--color-neutral-400);
 }
 
-.ds-input:focus-visible,
 .ds-select:focus-visible,
 .ds-datetime:focus-visible,
 textarea:focus-visible,
@@ -411,21 +497,12 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
-.ds-input:disabled,
 .ds-select:disabled,
 textarea:disabled,
 select:disabled {
   background: var(--color-neutral-100);
   color: var(--color-text-muted);
   cursor: not-allowed;
-}
-
-.ds-input--error {
-  border-color: var(--color-danger-500);
-}
-.ds-input--error:focus-visible {
-  outline: 2px solid var(--color-danger-400);
-  outline-offset: 2px;
 }
 
 .ds-select {
@@ -557,7 +634,20 @@ select:disabled {
   line-height: 1.1;
 }
 
-.ds-form-error,
+/* === Form error (v1) === */
+.ds-form-error {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--color-state-error-bg);
+  border: 1px solid var(--color-state-error-border);
+  border-radius: var(--radius-shadcn-md);
+  color: var(--color-danger-700);
+  font-size: var(--text-sm);
+  animation: ds-slide-in-top var(--duration-enter) var(--ease-content);
+}
+/* === End form error === */
+
+/* Legacy aliases — kept for back-compat with older form error consumers */
 .form-error,
 .error {
   margin: var(--space-2) 0 0;
@@ -1976,29 +2066,24 @@ select:disabled {
   height: 100%;
 }
 
-.ds-field {
-  display: grid;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-}
-
+/* === Field (v1) === */
+.ds-field { display: flex; flex-direction: column; gap: var(--space-2); }
 .ds-field-label {
-  color: var(--color-ink);
   font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  font-weight: 800;
+  font-weight: 500;
+  color: var(--color-text);
 }
-
 .ds-field-helper {
   margin: 0;
-  color: var(--color-text-muted);
   font-size: var(--text-xs);
+  color: var(--color-text-muted);
   line-height: var(--leading-xs);
 }
-
 .ds-field-helper--error {
-  color: var(--color-danger-700);
+  color: var(--accent-live);
+  animation: ds-slide-in-top var(--duration-enter) var(--ease-content);
 }
+/* === End Field === */
 
 /* Table */
 .ds-table {
