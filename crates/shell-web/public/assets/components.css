@@ -472,7 +472,64 @@ select:disabled {
   margin-top: var(--space-4);
 }
 
-.ds-card,
+/* === Card (v1) === */
+.ds-card {
+  background: var(--surface-card);
+  border-radius: var(--radius-shadcn-lg);
+  box-shadow: var(--shadow-flat);
+  color: var(--color-text);
+  padding: var(--space-5);
+  transition:
+    box-shadow var(--duration-medium) var(--ease-snappy),
+    border-color var(--duration-medium) var(--ease-snappy);
+}
+.ds-card--accent  { box-shadow: var(--shadow-flat), 0 0 0 2px var(--accent-info); }
+.ds-card--danger  { box-shadow: var(--shadow-flat), 0 0 0 2px var(--accent-live); }
+.ds-card--premium {
+  box-shadow:
+    var(--shadow-flat),
+    inset 0 0 0 1px var(--accent-premium);
+}
+.ds-card--interactive:hover {
+  box-shadow: var(--shadow-warm-hover);
+  cursor: default;
+}
+.ds-card--clickable {
+  cursor: pointer;
+}
+.ds-card--clickable:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.ds-card-header {
+  display: flex; flex-direction: column; gap: var(--space-1);
+  margin-bottom: var(--space-4);
+}
+.ds-card-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  font-weight: 600;
+  color: var(--color-text);
+}
+.ds-card-description {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.ds-card-content { /* default: no margin reset, caller controls flow */ }
+.ds-card-footer {
+  display: flex; align-items: center; gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-rule);
+}
+/* === End Card === */
+
+/* Legacy aliases — kept for back-compat with older class consumers */
 .card {
   padding: var(--space-5);
   background: var(--color-surface);
@@ -483,32 +540,6 @@ select:disabled {
     box-shadow var(--duration-medium) var(--ease-snappy),
     border-color var(--duration-fast) var(--ease-snappy),
     transform var(--duration-fast) var(--ease-snappy);
-}
-
-.ds-card--clickable {
-  cursor: pointer;
-}
-.ds-card--clickable:hover {
-  box-shadow: var(--shadow-md);
-  border-color: var(--color-neutral-300);
-  transform: translateY(-1px);
-}
-.ds-card--clickable:active {
-  transform: translateY(0);
-  box-shadow: var(--shadow-sm);
-}
-.ds-card--clickable:focus-visible {
-  outline: 2px solid var(--color-gold-400);
-  outline-offset: 2px;
-}
-
-.ds-card--accent {
-  background: linear-gradient(135deg, var(--color-gold-50), var(--color-surface));
-  border-color: var(--color-gold-200);
-}
-.ds-card--danger {
-  background: var(--color-danger-50);
-  border-color: var(--color-danger-200);
 }
 
 .card-header {
