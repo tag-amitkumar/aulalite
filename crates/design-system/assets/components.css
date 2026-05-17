@@ -152,7 +152,12 @@ select {
   border: 1px solid var(--color-rule-strong);
   border-radius: var(--radius-md);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  transition:
+    border-color var(--duration-fast) var(--ease-snappy),
+    box-shadow var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy);
 }
 
 textarea {
@@ -161,13 +166,35 @@ textarea {
   resize: vertical;
 }
 
-.ds-input:focus,
-.ds-select:focus,
-.ds-datetime:focus,
-textarea:focus,
-select:focus {
+.ds-input:hover:not(:disabled):not(:focus),
+.ds-select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus) {
+  border-color: var(--color-neutral-400);
+}
+
+.ds-input:focus-visible,
+.ds-select:focus-visible,
+.ds-datetime:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
   border-color: var(--color-accent);
   outline: 3px solid var(--color-focus);
+}
+
+.ds-input:disabled,
+.ds-select:disabled,
+textarea:disabled,
+select:disabled {
+  background: var(--color-neutral-100);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.ds-input--error {
+  border-color: var(--color-danger-500);
+}
+.ds-input--error:focus-visible {
+  outline-color: rgba(163, 58, 54, 0.32);
 }
 
 .field {
