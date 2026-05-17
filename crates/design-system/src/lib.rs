@@ -17,8 +17,8 @@ pub mod modal;
 pub mod progress_bar;
 pub mod select;
 pub mod spinner;
+pub mod switch;
 pub mod tabs;
-pub mod toggle;
 pub mod tokens;
 
 pub use badge::{Badge, BadgeTone};
@@ -37,5 +37,7 @@ pub use modal::Modal;
 pub use progress_bar::ProgressBar;
 pub use select::{Select, SelectOption};
 pub use spinner::Spinner;
+pub use switch::{Switch, SwitchProps};
+// Toggle is the deprecated name; kept as an alias to Switch for backward compat.
+pub use switch::Switch as Toggle;
 pub use tabs::{Tab, Tabs};
-pub use toggle::Toggle;
