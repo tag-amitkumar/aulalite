@@ -1,5 +1,7 @@
 // crates/backend/src/handlers/live_sessions.rs
 use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::{routing, Json, Router};
 use chrono::Weekday;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,39 @@ use crate::db;
 use crate::error::ApiError;
 use crate::services::recurrence::{EndKind, ExpandError, Frequency, SeriesSpec};
 use crate::AppState;
+
+/// Internal trait so `start_now_inner` and `active_session_inner` can be
+/// called from both the production and test routers without duplicating
+/// the handler body.
+trait AppStateOrTest {
+    fn pool(&self) -> &PgPool;
+    fn mediamtx(&self) -> &dyn crate::services::mediamtx::MediaMtxClient;
+    fn public_webrtc_url(&self) -> &str;
+}
+
+impl AppStateOrTest for AppState {
+    fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+    fn mediamtx(&self) -> &dyn crate::services::mediamtx::MediaMtxClient {
+        self.mediamtx.as_ref()
+    }
+    fn public_webrtc_url(&self) -> &str {
+        &self.mediamtx_public_webrtc_url
+    }
+}
+
+impl AppStateOrTest for LiveRoomTestState {
+    fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+    fn mediamtx(&self) -> &dyn crate::services::mediamtx::MediaMtxClient {
+        self.mediamtx.as_ref()
+    }
+    fn public_webrtc_url(&self) -> &str {
+        &self.public_webrtc_url
+    }
+}
 
 #[derive(Deserialize)]
 pub struct CreateSeries {
@@ -386,6 +421,173 @@ async fn create_series_inner(
     }))
 }
 
+async fn start_now_inner(
+    state: &impl AppStateOrTest,
+    ctx: &RequestContext,
+    course_id: Uuid,
+    body: CreateStartNow,
+) -> Result<Response, ApiError> {
+    let pool = state.pool();
+    let mediamtx = state.mediamtx();
+    let _public_webrtc_url = state.public_webrtc_url();
+
+    // 1. Auth: must be able to admin this course.
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+
+    // 2. Fast-path conflict check (clean error before any inserts).
+    if let Some(active) = db::live_sessions::find_live_for_course(pool, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Ok(conflict_response(&active));
+    }
+
+    // 3. Resolve defaults.
+    let now = chrono::Utc::now();
+    let title = body.title.unwrap_or_else(|| {
+        format!("Quick session — {}", now.format("%b %-d, %Y %-I:%M %p UTC"))
+    });
+    let duration_minutes = body.duration_minutes.unwrap_or(60);
+    if !(5..=480).contains(&duration_minutes) {
+        return Err(ApiError::BadRequest(format!(
+            "duration_minutes must be between 5 and 480, got {duration_minutes}"
+        )));
+    }
+
+    // 4. Reuse the existing series-create handler with an ad-hoc preset.
+    //    This commits its own transaction; on return we have a `scheduled`
+    //    occurrence and need to transition it to `live`.
+    let series = CreateSeries {
+        title: title.clone(),
+        starts_at: now,
+        duration_minutes,
+        frequency: "none".to_string(),
+        byweekday: None,
+        end_kind: "count".to_string(),
+        occurrence_count: Some(1),
+        end_until: None,
+        primary_teacher_id: None,
+        recording_enabled: body.recording_enabled,
+        transport_mode: "webrtc".to_string(),
+    };
+    let created = create_series_inner(pool, ctx, course_id, series).await?;
+    let occurrence = created.0.occurrences.into_iter().next().ok_or_else(|| {
+        ApiError::Internal("create_series_inner returned no occurrences".into())
+    })?;
+    let series_dto = created.0.series;
+
+    // 5. Transition the new row to `live`. The /go-live broadcast view
+    //    POST is idempotent (db::go_live's WHERE accepts both 'scheduled'
+    //    and 'live'), so we can do this here.
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let main_path = crate::services::mediamtx::path_for_session(
+        tenant_id,
+        course_id,
+        occurrence.id,
+    );
+    let screen_path = crate::services::mediamtx::screen_path_for_session(
+        tenant_id,
+        course_id,
+        occurrence.id,
+    );
+    let nonce_plain = mint_publish_nonce();
+    let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
+    let nonce_expires_at =
+        now + chrono::Duration::from_std(PUBLISH_NONCE_TTL).unwrap();
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let live_row = match db::live_sessions::go_live(
+        &mut tx,
+        occurrence.id,
+        &main_path,
+        Some(&screen_path),
+        &nonce_hash,
+        nonce_expires_at,
+    )
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return Err(ApiError::SessionStateInvalid(
+                "session not in scheduled/live state immediately after creation".into(),
+            ));
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("live_sessions_one_live_per_course") {
+                // Race lost to a concurrent start-now. Re-read the now-visible
+                // active session and return 409.
+                drop(tx);
+                if let Some(active) =
+                    db::live_sessions::find_live_for_course(pool, course_id)
+                        .await
+                        .map_err(|e| ApiError::Internal(e.to_string()))?
+                {
+                    return Ok(conflict_response(&active));
+                }
+                return Err(ApiError::Internal(msg));
+            }
+            return Err(ApiError::Internal(msg));
+        }
+    };
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "live_session.start_now",
+        "live_session",
+        live_row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // 6. Best-effort mediamtx notify.
+    if let Err(e) = mediamtx.publish_started(&main_path).await {
+        tracing::warn!(?e, %main_path, "publish_started best-effort failed");
+    }
+
+    let response = StartNowResponse {
+        session_id: live_row.id,
+        series_id: series_dto.id,
+        title,
+        starts_at: now,
+        duration_minutes,
+        recording_enabled: live_row.recording_enabled,
+        transport_mode: live_row.transport_mode,
+        status: live_row.status,
+    };
+    Ok((StatusCode::OK, axum::Json(response)).into_response())
+}
+
+fn conflict_response(active: &db::live_sessions::ActiveSessionRow) -> Response {
+    let body = StartNowConflictBody {
+        error: "a session is already live in this course".into(),
+        active_session_id: active.id,
+        title: active.title.clone(),
+        starts_at: active.actual_started_at.unwrap_or(active.starts_at),
+    };
+    (StatusCode::CONFLICT, axum::Json(body)).into_response()
+}
+
 async fn get_series_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -684,6 +886,24 @@ async fn go_live_t(
         session_id,
     )
     .await
+}
+
+async fn start_now(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+    Json(body): Json<CreateStartNow>,
+) -> Result<Response, ApiError> {
+    start_now_inner(&s, &ctx, cid, body).await
+}
+
+async fn start_now_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+    Json(body): Json<CreateStartNow>,
+) -> Result<Response, ApiError> {
+    start_now_inner(&s, &ctx, cid, body).await
 }
 
 async fn go_live(
@@ -1043,6 +1263,10 @@ async fn refresh_token_t(
 
 pub fn live_room_routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/v1/courses/:cid/sessions/start-now",
+            routing::post(start_now),
+        )
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
@@ -1077,6 +1301,10 @@ pub fn live_room_router_for_tests(
     let s3_client: Arc<dyn crate::storage::S3Client> =
         Arc::new(crate::storage::mock::MockS3Client::new());
     Router::new()
+        .route(
+            "/v1/courses/:cid/sessions/start-now",
+            routing::post(start_now_t),
+        )
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
@@ -1122,6 +1350,10 @@ pub fn live_room_router_for_tests_with_broker(
     let s3_client: Arc<dyn crate::storage::S3Client> =
         Arc::new(crate::storage::mock::MockS3Client::new());
     Router::new()
+        .route(
+            "/v1/courses/:cid/sessions/start-now",
+            routing::post(start_now_t),
+        )
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
         .route("/v1/sessions/:id/join", routing::post(join_t))
@@ -1442,7 +1674,6 @@ async fn messages_t(
 // ============================================================================
 
 use axum::extract::ws::{WebSocket, WebSocketUpgrade};
-use axum::response::IntoResponse;
 
 /// Run all auth and kick gate checks. Returns Ok(()) if the caller is allowed
 /// to open the socket, or the appropriate ApiError otherwise.
