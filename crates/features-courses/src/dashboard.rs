@@ -1,5 +1,7 @@
 // crates/features-courses/src/dashboard.rs
-use design_system::{Card, EmptyState};
+use design_system::{
+    Card, CardVariant, EmptyState, EmptyStateVariant, PageHeader, PageHeaderVariant,
+};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -23,12 +25,11 @@ pub struct DashboardProps {
 pub fn Dashboard(props: DashboardProps) -> Element {
     rsx! {
         div { class: "dashboard page-stack motion-page",
-            header { class: "page-header dashboard-hero",
-                div {
-                    p { class: "page-kicker", "Command center" }
-                    h1 { "Welcome back, {props.display_name}" }
-                    p { class: "page-subtitle", "Courses, live sessions, assignments, and academy activity in one view." }
-                }
+            PageHeader {
+                kicker: "Command center".to_string(),
+                title: format!("Welcome back, {}", props.display_name),
+                subtitle: "Courses, live sessions, assignments, and academy activity in one view.".to_string(),
+                variant: PageHeaderVariant::Hero,
             }
             div { class: "dashboard-stats",
                 div { class: "dashboard-stat",
@@ -42,6 +43,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             }
             div { class: "dashboard-grid",
                 Card {
+                    variant: CardVariant::Default,
                     div { class: "card-header",
                         h2 { "Your Courses" }
                     }
@@ -49,6 +51,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                         EmptyState {
                             title: "No courses yet".to_string(),
                             description: "Create one or redeem an enrollment code to get started.".to_string(),
+                            variant: EmptyStateVariant::Accent,
                             cta: None,
                         }
                     } else {
@@ -74,6 +77,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                     }
                 }
                 Card {
+                    variant: CardVariant::Default,
                     div { class: "card-header",
                         h2 { "Upcoming" }
                     }
@@ -104,6 +108,10 @@ mod ssr_tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("No courses yet"));
+        assert!(
+            html.contains("empty-state--accent"),
+            "accent empty-state class missing: {html}"
+        );
     }
 
     #[test]
@@ -129,5 +137,27 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Calc 1"));
         assert!(html.contains("/courses/calc-1"));
+    }
+
+    #[test]
+    fn hero_page_header_renders_kicker_and_title() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 0usize,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("ds-page-header--hero"),
+            "hero variant class missing: {html}"
+        );
+        assert!(html.contains("Command center"), "kicker missing: {html}");
+        assert!(html.contains("Welcome back, Tee"), "title missing: {html}");
     }
 }

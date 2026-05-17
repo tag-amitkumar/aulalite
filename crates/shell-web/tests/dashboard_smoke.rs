@@ -38,7 +38,7 @@ fn renders_role_aware_dashboard_for_teacher() {
         "expected app shell wrapper in SSR output: {html}"
     );
     assert!(
-        html.contains("page-header"),
+        html.contains("ds-page-header"),
         "expected editorial page header in SSR output: {html}"
     );
     assert!(
@@ -46,8 +46,8 @@ fn renders_role_aware_dashboard_for_teacher() {
         "expected dashboard stat cards in SSR output: {html}"
     );
     assert!(
-        html.contains("dashboard-hero"),
-        "expected dashboard hero: {html}"
+        html.contains("ds-page-header--hero"),
+        "expected dashboard hero variant: {html}"
     );
     assert!(
         html.contains("motion-page"),
