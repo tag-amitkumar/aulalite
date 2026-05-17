@@ -7,8 +7,8 @@ mod inner {
         CardDescription, CardFooter, CardHeader, CardTitle, CardVariant, DropdownAlign,
         DropdownItemTone, DropdownMenu, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
         Field, Input, Sheet, SheetBody, SheetClose, SheetFooter, SheetHeader, SheetSide, SheetTitle,
-        SkeletonCard, SkeletonCircle, SkeletonLine, SortDir, Tab, Table, TableHeaderCell, Tabs,
-        TabsVariant,
+        SkeletonCard, SkeletonCircle, SkeletonLine, SkeletonTableRow, SortDir, Tab, Table,
+        TableHeaderCell, Tabs, TabsVariant, ToastLevel, use_toast_sender,
     };
     use dioxus::prelude::*;
 
@@ -229,6 +229,47 @@ mod inner {
                             SkeletonLine { width: "40%".to_string() }
                         }
                         SkeletonCard {}
+                    }
+                    table { style: "width: 100%; margin-top: 16px;",
+                        SkeletonTableRow { cells: 3 }
+                        SkeletonTableRow { cells: 3 }
+                    }
+                }
+
+                // --- Toast
+                section { "data-stagger": "11",
+                    h2 { "Toast" }
+                    {
+                        let mut toast = use_toast_sender();
+                        rsx! {
+                            div { style: "display: flex; gap: 8px; flex-wrap: wrap;",
+                                Button {
+                                    label: "Fire info".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    on_click: move |_| { toast.push(ToastLevel::Info, "Info", "Heads up — informational toast.".to_string()); },
+                                }
+                                Button {
+                                    label: "Fire success".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    on_click: move |_| { toast.push(ToastLevel::Success, "Success", "Saved successfully.".to_string()); },
+                                }
+                                Button {
+                                    label: "Fire warning".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    on_click: move |_| { toast.push(ToastLevel::Warning, "Warning", "Look both ways before crossing.".to_string()); },
+                                }
+                                Button {
+                                    label: "Fire danger".to_string(),
+                                    variant: ButtonVariant::Destructive,
+                                    on_click: move |_| { toast.push(ToastLevel::Danger, "Danger", "Something went wrong.".to_string()); },
+                                }
+                                Button {
+                                    label: "Fire premium".to_string(),
+                                    variant: ButtonVariant::Premium,
+                                    on_click: move |_| { toast.push(ToastLevel::Premium, "Premium unlocked", "Welcome to the premium tier.".to_string()); },
+                                }
+                            }
+                        }
                     }
                 }
             }

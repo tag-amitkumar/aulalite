@@ -56,7 +56,9 @@ pub fn use_api() -> ApiContext {
     use_context::<Signal<ApiContext>>().read().clone()
 }
 
+#[cfg(debug_assertions)]
 pub mod dev_components;
+#[cfg(debug_assertions)]
 pub use dev_components::DevComponents;
 
 // All Phase 1.5 routes (Tasks 7-17) are now wired above.

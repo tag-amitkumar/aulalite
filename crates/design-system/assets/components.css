@@ -97,8 +97,13 @@
 .ds-page-enter > [data-stagger="2"] { animation-delay: 60ms;  }
 .ds-page-enter > [data-stagger="3"] { animation-delay: 120ms; }
 .ds-page-enter > [data-stagger="4"] { animation-delay: 180ms; }
-.ds-page-enter > [data-stagger="5"] { animation-delay: 240ms; }
-.ds-page-enter > [data-stagger="6"] { animation-delay: 300ms; }
+.ds-page-enter > [data-stagger="5"]  { animation-delay: 240ms; }
+.ds-page-enter > [data-stagger="6"]  { animation-delay: 300ms; }
+.ds-page-enter > [data-stagger="7"]  { animation-delay: 360ms; }
+.ds-page-enter > [data-stagger="8"]  { animation-delay: 420ms; }
+.ds-page-enter > [data-stagger="9"]  { animation-delay: 480ms; }
+.ds-page-enter > [data-stagger="10"] { animation-delay: 540ms; }
+.ds-page-enter > [data-stagger="11"] { animation-delay: 600ms; }
 
 /* ============================================================
  * Reduced motion — global fallback at end of file (also added here
