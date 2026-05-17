@@ -1,6 +1,8 @@
 // crates/features-courses/src/course_detail.rs
 use crate::file_asset_image::FileAssetImage;
-use design_system::{Badge, BadgeTone, Tab, Tabs};
+use design_system::{
+    Badge, BadgeTone, Button, ButtonVariant, PageHeader, PageHeaderVariant, Tab, Tabs,
+};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
@@ -47,6 +49,30 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
     }
     let on_change = props.on_tab_change.clone();
 
+    let status_tone = match props.course_status.as_str() {
+        "draft" => BadgeTone::Neutral,
+        "published" => BadgeTone::Success,
+        "archived" => BadgeTone::Warning,
+        _ => BadgeTone::Neutral,
+    };
+    let status_label = props.course_status.clone();
+    let actions: Option<Element> = if props.can_admin {
+        let on_change_edit = props.on_tab_change.clone();
+        Some(rsx! {
+            Badge { label: status_label, tone: status_tone }
+            Button {
+                label: "Edit".to_string(),
+                variant: ButtonVariant::Ghost,
+                button_type: "button".to_string(),
+                on_click: move |_| on_change_edit.call("edit".to_string()),
+            }
+        })
+    } else {
+        Some(rsx! {
+            Badge { label: status_label, tone: status_tone }
+        })
+    };
+
     rsx! {
         div { class: "course-detail motion-page",
             if let Some(asset_id) = &props.course_cover_asset_id {
@@ -58,33 +84,11 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
                     }
                 }
             }
-            header { class: "course-detail-header course-detail-hero",
-                div { class: "course-title-row",
-                    h1 { "{props.course_title}" }
-                    if props.can_admin {
-                        {
-                            let on_change = props.on_tab_change.clone();
-                            rsx! {
-                                button {
-                                    class: "linkish course-title-edit",
-                                    r#type: "button",
-                                    title: "Edit course settings",
-                                    onclick: move |_| on_change.call("edit".to_string()),
-                                    "Edit"
-                                }
-                            }
-                        }
-                    }
-                }
-                Badge {
-                    label: props.course_status.clone(),
-                    tone: match props.course_status.as_str() {
-                        "draft" => BadgeTone::Neutral,
-                        "published" => BadgeTone::Success,
-                        "archived" => BadgeTone::Warning,
-                        _ => BadgeTone::Neutral,
-                    },
-                }
+            PageHeader {
+                kicker: "Course".to_string(),
+                title: props.course_title.clone(),
+                variant: PageHeaderVariant::Hero,
+                actions: actions,
             }
             Tabs { tabs: tabs, active: props.active_tab.clone(),
                 on_change: move |k| on_change.call(k) }

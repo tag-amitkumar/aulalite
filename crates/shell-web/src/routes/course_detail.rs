@@ -797,8 +797,12 @@ mod tests {
         let _ = vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
-            html.contains("course-title-edit"),
-            "expected edit affordance class for admin: {html}"
+            html.contains("ds-page-header-actions"),
+            "expected page-header actions slot for admin: {html}"
+        );
+        assert!(
+            html.contains(">Edit</button>"),
+            "expected admin Edit button: {html}"
         );
     }
 
@@ -821,8 +825,8 @@ mod tests {
         let _ = vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
-            !html.contains("course-title-edit"),
-            "non-admin should not see edit affordance: {html}"
+            !html.contains(">Edit</button>"),
+            "non-admin should not see edit button: {html}"
         );
     }
 }

@@ -1270,16 +1270,6 @@ select:disabled {
   max-width: 420px;
 }
 
-.course-title-row {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-}
-
-.course-title-edit {
-  font-size: 14px;
-}
-
 .ds-checkbox,
 .ds-radio {
   appearance: none;
