@@ -1,4 +1,5 @@
 // crates/shell-web/src/routes/my_schedule.rs
+use design_system::PageHeader;
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -89,6 +90,10 @@ pub fn MySchedule() -> Element {
                 }
                 nav.push(Route::Login {});
             },
+            PageHeader {
+                title: "Schedule".to_string(),
+                kicker: "Live sessions".to_string(),
+            }
             ScheduleView {
                 entries: entries,
                 on_cancel: move |_id: String| {},

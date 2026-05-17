@@ -1,7 +1,7 @@
 // crates/features-courses/src/series_scheduler.rs
 use design_system::{
-    Button, ButtonVariant, Card, DateTimePicker, FormError, Input, Select, SelectOption, Spinner,
-    Toggle,
+    Button, ButtonVariant, Card, DateTimePicker, Field, FormError, Input, Select, SelectOption,
+    Spinner, Toggle,
 };
 use dioxus::prelude::*;
 
@@ -46,8 +46,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
     rsx! {
         Card {
             h2 { "Schedule a live session" }
-            div { class: "field",
-                label { "Title" }
+            Field { label: "Title".to_string(),
                 Input {
                     value: draft.read().title.clone(),
                     placeholder: "e.g. Weekly Calc Class".to_string(),
@@ -61,8 +60,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                     },
                 }
             }
-            div { class: "field",
-                label { "Starts at" }
+            Field { label: "Starts at".to_string(),
                 DateTimePicker {
                     value: draft.read().starts_at_iso.clone(),
                     disabled: props.submitting,
@@ -74,8 +72,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                     },
                 }
             }
-            div { class: "field",
-                label { "Duration (minutes)" }
+            Field { label: "Duration (minutes)".to_string(),
                 Input {
                     value: draft.read().duration_minutes.to_string(),
                     placeholder: "60".to_string(),
@@ -91,8 +88,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                     },
                 }
             }
-            div { class: "field",
-                label { "Frequency" }
+            Field { label: "Frequency".to_string(),
                 Select {
                     value: draft.read().frequency.clone(),
                     options: vec![
@@ -114,8 +110,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                 }
             }
             if matches!(draft.read().frequency.as_str(), "weekly" | "biweekly") {
-                div { class: "field",
-                    label { "On these days" }
+                Field { label: "On these days".to_string(),
                     div { class: "weekday-chips",
                         for (key, label) in &weekday_options {
                             {
@@ -145,8 +140,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                     }
                 }
             }
-            div { class: "field",
-                label { "Ends" }
+            Field { label: "Ends".to_string(),
                 Select {
                     value: draft.read().end_kind.clone(),
                     options: vec![
@@ -165,8 +159,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                 }
             }
             if draft.read().end_kind == "count" {
-                div { class: "field",
-                    label { "Occurrence count" }
+                Field { label: "Occurrence count".to_string(),
                     Input {
                         value: draft.read().occurrence_count.map(|n| n.to_string()).unwrap_or_default(),
                         placeholder: "12".to_string(),
@@ -182,8 +175,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                 }
             }
             if draft.read().end_kind == "until" {
-                div { class: "field",
-                    label { "End date/time" }
+                Field { label: "End date/time".to_string(),
                     DateTimePicker {
                         value: draft.read().end_until_iso.clone().unwrap_or_default(),
                         disabled: props.submitting,
@@ -196,7 +188,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                     }
                 }
             }
-            div { class: "field",
+            div { class: "ds-field",
                 Toggle {
                     checked: draft.read().recording_enabled.unwrap_or(true),
                     label: "Record sessions".to_string(),
@@ -224,6 +216,7 @@ pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
                     Button {
                         label: "Schedule".to_string(),
                         variant: ButtonVariant::Primary,
+                        button_type: "submit".to_string(),
                         on_click: move |_| props.on_submit.call(draft.read().clone()),
                     }
                 }
