@@ -50,6 +50,184 @@ fn derive_start_now_state(poll: &PollState, submitting: bool) -> StartNowState {
     }
 }
 
+#[derive(Props, Clone, PartialEq)]
+struct StartNowSlotsProps {
+    course_id: String,
+    slug: String,
+    can_admin: bool,
+}
+
+#[component]
+fn StartNowSlots(props: StartNowSlotsProps) -> Element {
+    // All hooks at top level — required by dioxus rules of hooks.
+    let nav = use_navigator();
+    let api = use_api();
+    let poll_signal = use_active_session_poll(props.course_id.clone());
+    let mut submitting = use_signal(|| false);
+    let mut show_modal = use_signal(|| false);
+    let mut toast = use_toast_sender();
+
+    let course_id = props.course_id.clone();
+    let slug = props.slug.clone();
+    let can_admin = props.can_admin;
+
+    let on_quick_start = {
+        let api = api.clone();
+        let course_id = course_id.clone();
+        let slug = slug.clone();
+        move |_: ()| {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            let slug = slug.clone();
+            spawn(async move {
+                submitting.set(true);
+                let outcome = api::start_session_now(
+                    &api,
+                    &course_id,
+                    &StartNowBody::default(),
+                )
+                .await;
+                match outcome {
+                    StartNowOutcome::Created(dto) => {
+                        nav.push(Route::LiveSession {
+                            slug: slug.clone(),
+                            session_id: dto.session_id,
+                        });
+                    }
+                    StartNowOutcome::Conflict(conflict) => {
+                        toast.push(
+                            ToastLevel::Warning,
+                            "Already live",
+                            "A session is already live in this course.",
+                        );
+                        nav.push(Route::LiveSession {
+                            slug: slug.clone(),
+                            session_id: conflict.active_session_id,
+                        });
+                    }
+                    StartNowOutcome::Failed(e) => {
+                        let (title_text, body_text) = match &e {
+                            api::ApiError::Status(403, _) => (
+                                "You no longer have permission",
+                                "Refresh the page and sign in again.".to_string(),
+                            ),
+                            _ => ("Couldn't start the session", format!("{e}")),
+                        };
+                        toast.push(ToastLevel::Danger, title_text, body_text);
+                    }
+                }
+                submitting.set(false);
+            });
+        }
+    };
+
+    let on_customize = move |_: ()| show_modal.set(true);
+    let on_modal_cancel = move |_: ()| show_modal.set(false);
+
+    let on_modal_submit = {
+        let api = api.clone();
+        let course_id = course_id.clone();
+        let slug = slug.clone();
+        move |d: StartNowDraft| {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            let slug = slug.clone();
+            spawn(async move {
+                submitting.set(true);
+                let body = StartNowBody {
+                    title: Some(d.title),
+                    duration_minutes: Some(d.duration_minutes),
+                    recording_enabled: Some(d.recording_enabled),
+                };
+                let outcome = api::start_session_now(&api, &course_id, &body).await;
+                match outcome {
+                    StartNowOutcome::Created(dto) => {
+                        show_modal.set(false);
+                        nav.push(Route::LiveSession {
+                            slug,
+                            session_id: dto.session_id,
+                        });
+                    }
+                    StartNowOutcome::Conflict(conflict) => {
+                        show_modal.set(false);
+                        toast.push(
+                            ToastLevel::Warning,
+                            "Already live",
+                            "A session is already live in this course.",
+                        );
+                        nav.push(Route::LiveSession {
+                            slug,
+                            session_id: conflict.active_session_id,
+                        });
+                    }
+                    StartNowOutcome::Failed(e) => {
+                        let (title_text, body_text) = match &e {
+                            api::ApiError::Status(403, _) => (
+                                "You no longer have permission",
+                                "Refresh the page and sign in again.".to_string(),
+                            ),
+                            _ => ("Couldn't start the session", format!("{e}")),
+                        };
+                        toast.push(ToastLevel::Danger, title_text, body_text);
+                    }
+                }
+                submitting.set(false);
+            });
+        }
+    };
+
+    let on_join_active = {
+        let slug = slug.clone();
+        move |session_id: String| {
+            nav.push(Route::LiveSession {
+                slug: slug.clone(),
+                session_id,
+            });
+        }
+    };
+
+    let poll_snapshot = poll_signal.read().clone();
+    let start_state = derive_start_now_state(&poll_snapshot, *submitting.read());
+
+    if can_admin {
+        let modal_open = *show_modal.read();
+        rsx! {
+            StartNowButton {
+                state: start_state,
+                on_quick_start: on_quick_start,
+                on_customize: on_customize,
+                on_join_active: on_join_active.clone(),
+            }
+            if modal_open {
+                StartNowModal {
+                    initial: StartNowDraft {
+                        title: default_quick_session_title(),
+                        duration_minutes: 60,
+                        recording_enabled: true,
+                    },
+                    submitting: *submitting.read(),
+                    on_submit: on_modal_submit,
+                    on_cancel: on_modal_cancel,
+                }
+            }
+        }
+    } else {
+        match &poll_snapshot {
+            PollState::Active(info) => {
+                let active_id = info.session_id.clone();
+                let title = info.title.clone();
+                rsx! {
+                    LiveNowBanner {
+                        title,
+                        on_join: move |_| on_join_active(active_id.clone()),
+                    }
+                }
+            }
+            _ => rsx! {},
+        }
+    }
+}
+
 fn map_modules(modules: Vec<api::ModuleWithLessonsDto>) -> Vec<ModuleNode> {
     modules
         .into_iter()
@@ -168,156 +346,12 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             let can_admin = can_admin_course(&user, c);
             let course_id = c.id.clone();
 
-            let course_id_for_now = course_id.clone();
-            let slug_for_now = slug.clone();
-            let poll_signal = use_active_session_poll(course_id.clone());
-            let mut submitting = use_signal(|| false);
-            let mut show_modal = use_signal(|| false);
-            let mut toast = use_toast_sender();
-            let api_clone = api.clone();
-
-            let on_quick_start = {
-                let api = api_clone.clone();
-                let course_id = course_id_for_now.clone();
-                let slug = slug_for_now.clone();
-                let nav = nav;
-                move |_: ()| {
-                    let api = api.clone();
-                    let course_id = course_id.clone();
-                    let slug = slug.clone();
-                    spawn(async move {
-                        submitting.set(true);
-                        let outcome = api::start_session_now(
-                            &api,
-                            &course_id,
-                            &StartNowBody::default(),
-                        )
-                        .await;
-                        match outcome {
-                            StartNowOutcome::Created(dto) => {
-                                nav.push(Route::LiveSession {
-                                    slug: slug.clone(),
-                                    session_id: dto.session_id,
-                                });
-                            }
-                            StartNowOutcome::Conflict(conflict) => {
-                                toast.push(
-                                    ToastLevel::Warning,
-                                    "Already live",
-                                    "A session is already live in this course.",
-                                );
-                                nav.push(Route::LiveSession {
-                                    slug: slug.clone(),
-                                    session_id: conflict.active_session_id,
-                                });
-                            }
-                            StartNowOutcome::Failed(e) => {
-                                let (title_text, body_text) = match &e {
-                                    api::ApiError::Status(403, _) => (
-                                        "You no longer have permission",
-                                        "Refresh the page and sign in again.".to_string(),
-                                    ),
-                                    _ => ("Couldn't start the session", format!("{e}")),
-                                };
-                                toast.push(ToastLevel::Danger, title_text, body_text);
-                            }
-                        }
-                        submitting.set(false);
-                    });
-                }
-            };
-
-            let on_customize = move |_: ()| show_modal.set(true);
-
-            let on_modal_cancel = move |_: ()| show_modal.set(false);
-
-            let on_modal_submit = {
-                let api = api_clone.clone();
-                let course_id = course_id_for_now.clone();
-                let slug = slug_for_now.clone();
-                let nav = nav;
-                move |d: StartNowDraft| {
-                    let api = api.clone();
-                    let course_id = course_id.clone();
-                    let slug = slug.clone();
-                    spawn(async move {
-                        submitting.set(true);
-                        let body = StartNowBody {
-                            title: Some(d.title),
-                            duration_minutes: Some(d.duration_minutes),
-                            recording_enabled: Some(d.recording_enabled),
-                        };
-                        let outcome = api::start_session_now(&api, &course_id, &body).await;
-                        match outcome {
-                            StartNowOutcome::Created(dto) => {
-                                show_modal.set(false);
-                                nav.push(Route::LiveSession {
-                                    slug,
-                                    session_id: dto.session_id,
-                                });
-                            }
-                            StartNowOutcome::Conflict(conflict) => {
-                                show_modal.set(false);
-                                toast.push(
-                                    ToastLevel::Warning,
-                                    "Already live",
-                                    "A session is already live in this course.",
-                                );
-                                nav.push(Route::LiveSession {
-                                    slug,
-                                    session_id: conflict.active_session_id,
-                                });
-                            }
-                            StartNowOutcome::Failed(e) => {
-                                let (title_text, body_text) = match &e {
-                                    api::ApiError::Status(403, _) => (
-                                        "You no longer have permission",
-                                        "Refresh the page and sign in again.".to_string(),
-                                    ),
-                                    _ => ("Couldn't start the session", format!("{e}")),
-                                };
-                                toast.push(ToastLevel::Danger, title_text, body_text);
-                            }
-                        }
-                        submitting.set(false);
-                    });
-                }
-            };
-
-            let on_join_active = {
-                let slug = slug_for_now.clone();
-                let nav = nav;
-                move |session_id: String| {
-                    nav.push(Route::LiveSession {
-                        slug: slug.clone(),
-                        session_id,
-                    });
-                }
-            };
-
-            let poll_snapshot = poll_signal.read().clone();
-            let start_state = derive_start_now_state(&poll_snapshot, *submitting.read());
-
             let extra_actions: Option<Element> = if can_admin {
-                let modal_open = *show_modal.read();
                 Some(rsx! {
-                    StartNowButton {
-                        state: start_state,
-                        on_quick_start: on_quick_start,
-                        on_customize: on_customize,
-                        on_join_active: on_join_active.clone(),
-                    }
-                    if modal_open {
-                        StartNowModal {
-                            initial: StartNowDraft {
-                                title: default_quick_session_title(),
-                                duration_minutes: 60,
-                                recording_enabled: true,
-                            },
-                            submitting: *submitting.read(),
-                            on_submit: on_modal_submit,
-                            on_cancel: on_modal_cancel,
-                        }
+                    StartNowSlots {
+                        course_id: course_id.clone(),
+                        slug: slug.clone(),
+                        can_admin: true,
                     }
                 })
             } else {
@@ -325,20 +359,13 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             };
 
             let banner: Option<Element> = if !can_admin {
-                match &poll_snapshot {
-                    PollState::Active(info) => {
-                        let on_join = on_join_active.clone();
-                        let active_id = info.session_id.clone();
-                        let title = info.title.clone();
-                        Some(rsx! {
-                            LiveNowBanner {
-                                title,
-                                on_join: move |_| on_join(active_id.clone()),
-                            }
-                        })
+                Some(rsx! {
+                    StartNowSlots {
+                        course_id: course_id.clone(),
+                        slug: slug.clone(),
+                        can_admin: false,
                     }
-                    _ => None,
-                }
+                })
             } else {
                 None
             };
