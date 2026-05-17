@@ -56,4 +56,7 @@ pub fn use_api() -> ApiContext {
     use_context::<Signal<ApiContext>>().read().clone()
 }
 
+pub mod dev_components;
+pub use dev_components::DevComponents;
+
 // All Phase 1.5 routes (Tasks 7-17) are now wired above.

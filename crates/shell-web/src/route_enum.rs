@@ -10,6 +10,8 @@ use crate::routes::{
     CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople, CourseSchedule, Dashboard,
     Forgot, LiveSession, Login, MySchedule, Redeem, Signup,
 };
+#[cfg(debug_assertions)]
+use crate::routes::DevComponents;
 
 #[rustfmt::skip]
 #[derive(Routable, Clone, PartialEq, Eq)]
@@ -52,4 +54,7 @@ pub enum Route {
     Redeem {},
     #[route("/schedule")]
     MySchedule {},
+    #[cfg(debug_assertions)]
+    #[route("/dev/components")]
+    DevComponents {},
 }
