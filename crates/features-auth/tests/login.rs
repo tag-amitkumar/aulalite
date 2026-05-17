@@ -43,10 +43,11 @@ fn login_renders_email_password_and_submit_controls() {
     assert!(html.contains("type=\"password\""));
     assert!(html.contains("Sign in"));
     assert!(html.contains("auth-login-card"));
-    assert!(html.contains("auth-title"));
+    // PageHeader (Hero) renders the title under the design-system class.
+    assert!(html.contains("ds-page-header"));
+    assert!(html.contains("ds-page-header--hero"));
     assert!(html.contains("auth-form"));
-    assert!(html.contains("field-label"));
+    // Field composite renders labels via ds-field-label.
+    assert!(html.contains("ds-field-label"));
     assert!(html.contains("AulaLite"));
-    assert!(html.contains("auth-heading-block"));
-    assert!(html.contains("auth-kicker"));
 }

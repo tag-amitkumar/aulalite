@@ -16,6 +16,7 @@ fn forgot_password_renders_email_and_reset_control() {
     assert!(html.contains("placeholder=\"you@example.com\""));
     assert!(html.contains("Send reset link"));
     assert!(html.contains("auth-screen"));
-    assert!(html.contains("auth-heading-block"));
+    // PageHeader (Hero) replaces the ad-hoc heading block.
+    assert!(html.contains("ds-page-header"));
     assert!(html.contains("AulaLite"));
 }

@@ -1,4 +1,6 @@
-use design_system::{Button, ButtonVariant, Card, FormError, Input, Spinner};
+use design_system::{
+    Button, ButtonVariant, Card, Field, FormError, Input, Loading, PageHeader, PageHeaderVariant,
+};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
@@ -14,17 +16,18 @@ pub fn Signup(props: SignupProps) -> Element {
     let error = use_signal(|| None::<String>);
     let submitting = use_signal(|| false);
     let form_success = props.on_success.clone();
-    let button_success = props.on_success.clone();
 
     rsx! {
         div { class: "auth-screen auth-signup-card",
             Card {
-                div { class: "auth-heading-block",
-                    p { class: "auth-kicker", "AulaLite Academy" }
-                    h1 { class: "auth-title", "Create your AulaLite account" }
-                    p { class: "auth-subtitle", "Join your courses and live sessions with a secure academy profile." }
+                PageHeader {
+                    kicker: "AulaLite Academy".to_string(),
+                    title: "Create your AulaLite account".to_string(),
+                    subtitle: "Join your courses and live sessions with a secure academy profile.".to_string(),
+                    variant: PageHeaderVariant::Hero,
                 }
                 form {
+                    class: "auth-form",
                     onsubmit: move |event| {
                         event.prevent_default();
                         submit_signup(
@@ -36,8 +39,8 @@ pub fn Signup(props: SignupProps) -> Element {
                             form_success.clone(),
                         );
                     },
-                    div { class: "field",
-                        label { "Email" }
+                    Field {
+                        label: "Email".to_string(),
                         Input {
                             value: email.read().clone(),
                             placeholder: "you@example.com".to_string(),
@@ -46,8 +49,8 @@ pub fn Signup(props: SignupProps) -> Element {
                             on_input: move |value| email.set(value),
                         }
                     }
-                    div { class: "field",
-                        label { "Password" }
+                    Field {
+                        label: "Password".to_string(),
                         Input {
                             value: password.read().clone(),
                             placeholder: "At least 8 characters".to_string(),
@@ -56,8 +59,8 @@ pub fn Signup(props: SignupProps) -> Element {
                             on_input: move |value| password.set(value),
                         }
                     }
-                    div { class: "field",
-                        label { "Confirm password" }
+                    Field {
+                        label: "Confirm password".to_string(),
                         Input {
                             value: confirm.read().clone(),
                             placeholder: "Repeat your password".to_string(),
@@ -71,21 +74,14 @@ pub fn Signup(props: SignupProps) -> Element {
                     }
                     div { class: "actions",
                         if *submitting.read() {
-                            Spinner {}
+                            Loading { message: "Creating account…".to_string() }
                         } else {
                             Button {
                                 label: "Create account".to_string(),
                                 variant: ButtonVariant::Primary,
-                                on_click: move |_| {
-                                    submit_signup(
-                                        email,
-                                        password,
-                                        confirm,
-                                        error,
-                                        submitting,
-                                        button_success.clone(),
-                                    );
-                                },
+                                button_type: "submit".to_string(),
+                                disabled: *submitting.read(),
+                                on_click: move |_| {},
                             }
                         }
                     }

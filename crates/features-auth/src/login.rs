@@ -1,4 +1,6 @@
-use design_system::{Button, ButtonVariant, Card, FormError, Input, Spinner};
+use design_system::{
+    Button, ButtonVariant, Card, Field, FormError, Input, Loading, PageHeader, PageHeaderVariant,
+};
 use dioxus::prelude::*;
 #[allow(unused_imports)]
 use features_courses::api::{self, ApiContext};
@@ -41,7 +43,6 @@ pub fn Login(props: LoginProps) -> Element {
     let error = use_signal(|| None::<String>);
     let submitting = use_signal(|| false);
     let form_success = props.on_success.clone();
-    let button_success = props.on_success.clone();
 
     // Read the ApiContext from the Signal at component-render time.
     // Hooks (use_api) must run during render, not inside async blocks.
@@ -56,10 +57,11 @@ pub fn Login(props: LoginProps) -> Element {
     rsx! {
         div { class: "auth-screen auth-login-card",
             Card {
-                div { class: "auth-heading-block",
-                    p { class: "auth-kicker", "AulaLite Academy" }
-                    h1 { class: "auth-title", "Sign in to the academy" }
-                    p { class: "auth-subtitle", "Live classes, assignments, schedules, and course operations in one polished workspace." }
+                PageHeader {
+                    kicker: "AulaLite Academy".to_string(),
+                    title: "Sign in to the academy".to_string(),
+                    subtitle: "Live classes, assignments, schedules, and course operations in one polished workspace.".to_string(),
+                    variant: PageHeaderVariant::Hero,
                 }
                 form {
                     class: "auth-form",
@@ -70,8 +72,8 @@ pub fn Login(props: LoginProps) -> Element {
                             submit_login(email, password, error, submitting, form_success.clone(), api_ctx.clone());
                         }
                     },
-                    div { class: "field",
-                        label { class: "field-label", "Email" }
+                    Field {
+                        label: "Email".to_string(),
                         Input {
                             value: email.read().clone(),
                             placeholder: "you@example.com".to_string(),
@@ -80,8 +82,8 @@ pub fn Login(props: LoginProps) -> Element {
                             on_input: move |value| email.set(value),
                         }
                     }
-                    div { class: "field",
-                        label { class: "field-label", "Password" }
+                    Field {
+                        label: "Password".to_string(),
                         Input {
                             value: password.read().clone(),
                             placeholder: "Your password".to_string(),
@@ -93,17 +95,14 @@ pub fn Login(props: LoginProps) -> Element {
                     FormError { message: error.read().clone() }
                     div { class: "actions",
                         if *submitting.read() {
-                            Spinner {}
+                            Loading { message: "Signing in…".to_string() }
                         } else {
                             Button {
                                 label: "Sign in".to_string(),
                                 variant: ButtonVariant::Primary,
-                                on_click: {
-                                    let api_ctx = api_ctx.clone();
-                                    move |_| {
-                                        submit_login(email, password, error, submitting, button_success.clone(), api_ctx.clone());
-                                    }
-                                },
+                                button_type: "submit".to_string(),
+                                disabled: *submitting.read(),
+                                on_click: move |_| {},
                             }
                         }
                     }

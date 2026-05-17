@@ -1,4 +1,6 @@
-use design_system::{Button, ButtonVariant, Card, FormError, Input, Spinner};
+use design_system::{
+    Button, ButtonVariant, Card, Field, FormError, Input, Loading, PageHeader, PageHeaderVariant,
+};
 use dioxus::prelude::*;
 
 #[component]
@@ -11,21 +13,23 @@ pub fn ForgotPassword() -> Element {
     rsx! {
         div { class: "auth-screen auth-forgot-card",
             Card {
-                div { class: "auth-heading-block",
-                    p { class: "auth-kicker", "AulaLite Academy" }
-                    h1 { class: "auth-title", "Reset your password" }
-                    p { class: "auth-subtitle", "We will send a reset link when your account can receive one." }
+                PageHeader {
+                    kicker: "AulaLite Academy".to_string(),
+                    title: "Reset your password".to_string(),
+                    subtitle: "We will send a reset link when your account can receive one.".to_string(),
+                    variant: PageHeaderVariant::Hero,
                 }
                 if *sent.read() {
                     p { "If an account exists for that email, a reset link has been sent." }
                 } else {
                     form {
+                        class: "auth-form",
                         onsubmit: move |event| {
                             event.prevent_default();
                             submit_password_reset(email, sent, error, submitting);
                         },
-                        div { class: "field",
-                            label { "Email" }
+                        Field {
+                            label: "Email".to_string(),
                             Input {
                                 value: email.read().clone(),
                                 placeholder: "you@example.com".to_string(),
@@ -39,12 +43,14 @@ pub fn ForgotPassword() -> Element {
                         }
                         div { class: "actions",
                             if *submitting.read() {
-                                Spinner {}
+                                Loading { message: "Sending reset link…".to_string() }
                             } else {
                                 Button {
                                     label: "Send reset link".to_string(),
                                     variant: ButtonVariant::Primary,
-                                    on_click: move |_| submit_password_reset(email, sent, error, submitting),
+                                    button_type: "submit".to_string(),
+                                    disabled: *submitting.read(),
+                                    on_click: move |_| {},
                                 }
                             }
                         }

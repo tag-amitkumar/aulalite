@@ -20,6 +20,7 @@ fn signup_renders_account_fields_and_submit_control() {
     assert!(html.contains("placeholder=\"Repeat your password\""));
     assert!(html.contains("Create account"));
     assert!(html.contains("auth-screen"));
-    assert!(html.contains("auth-heading-block"));
+    // PageHeader (Hero) replaces the ad-hoc heading block.
+    assert!(html.contains("ds-page-header"));
     assert!(html.contains("AulaLite"));
 }

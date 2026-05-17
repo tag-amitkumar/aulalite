@@ -1,5 +1,5 @@
 // crates/features-courses/src/accept_invite.rs
-use design_system::{Card, Spinner};
+use design_system::{Card, EmptyState, EmptyStateVariant, Loading};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
@@ -26,18 +26,27 @@ pub fn AcceptInvite(props: AcceptInviteProps) -> Element {
             Card {
                 match &props.state {
                     AcceptState::Loading => rsx! {
-                        h2 { "Accepting your invitation…" }
-                        Spinner {}
+                        Loading { message: "Accepting your invitation…".to_string() }
                     },
                     AcceptState::Success { course_title, course_slug } => rsx! {
-                        h2 { "Welcome to {course_title}" }
-                        p { "You're now enrolled." }
-                        a { class: "primary-link", href: "/courses/{course_slug}", "Go to course →" }
+                        EmptyState {
+                            variant: EmptyStateVariant::Accent,
+                            title: format!("Welcome to {course_title}"),
+                            description: "You're now enrolled.".to_string(),
+                            cta: rsx! {
+                                a { class: "ds-button ds-button--primary", href: "/courses/{course_slug}", "Go to course →" }
+                            },
+                        }
                     },
                     AcceptState::Failure { reason } => rsx! {
-                        h2 { "We couldn't accept this invite" }
-                        p { "{reason}" }
-                        a { href: "/", "Back to dashboard" }
+                        EmptyState {
+                            variant: EmptyStateVariant::Default,
+                            title: "We couldn't accept this invite".to_string(),
+                            description: reason.clone(),
+                            cta: rsx! {
+                                a { class: "ds-button ds-button--secondary", href: "/", "Back to dashboard" }
+                            },
+                        }
                     },
                 }
             }
