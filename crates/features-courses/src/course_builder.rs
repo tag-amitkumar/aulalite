@@ -1,5 +1,5 @@
 // crates/features-courses/src/course_builder.rs
-use design_system::{Button, ButtonVariant, Card, EmptyState};
+use design_system::{Button, ButtonVariant, Card, EmptyState, EmptyStateVariant};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
@@ -120,6 +120,7 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                 EmptyState {
                     title: "No modules yet".to_string(),
                     description: "Start by adding the first module — for example 'Week 1'.".to_string(),
+                    variant: EmptyStateVariant::Accent,
                     cta: Some(rsx! {
                         Button {
                             label: "Add module".to_string(),
@@ -220,10 +221,10 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                             }
                                         }
                                     }
-                                    button {
-                                        class: "linkish",
-                                        onclick: move |_| on_add_lesson.call(module_id_for_drop.clone()),
-                                        "+ Add lesson"
+                                    Button {
+                                        label: "+ Add lesson".to_string(),
+                                        variant: ButtonVariant::Ghost,
+                                        on_click: move |_| on_add_lesson.call(module_id_for_drop.clone()),
                                     }
                                 }
                             }
