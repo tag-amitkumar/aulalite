@@ -1142,3 +1142,76 @@ select:disabled {
 .course-title-edit {
   font-size: 14px;
 }
+
+.ds-checkbox,
+.ds-radio {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--color-rule-strong);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy);
+}
+.ds-checkbox { border-radius: var(--radius-xs); }
+.ds-radio { border-radius: var(--radius-full); }
+
+.ds-checkbox:checked,
+.ds-radio:checked,
+.ds-checkbox[data-indeterminate="true"] {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.ds-checkbox:checked::after {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 8px;
+  margin: 2px auto;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.ds-radio:checked::after {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: 5px auto;
+  background: #fff;
+  border-radius: var(--radius-full);
+}
+
+.ds-checkbox[data-indeterminate="true"]::after {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 2px;
+  margin: 7px auto;
+  background: #fff;
+}
+
+.ds-checkbox:focus-visible,
+.ds-radio:focus-visible {
+  outline: 2px solid var(--color-gold-400);
+  outline-offset: 2px;
+}
+
+.ds-checkbox:disabled,
+.ds-radio:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ds-checkbox--error {
+  border-color: var(--color-danger-500);
+}
+.ds-checkbox--error:focus-visible {
+  outline-color: rgba(163, 58, 54, 0.32);
+}
