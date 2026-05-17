@@ -51,6 +51,50 @@ pub struct OccurrenceDto {
     pub duration_minutes: i32,
     pub diverged: bool,
 }
+
+#[derive(Deserialize, Default, Debug)]
+pub struct CreateStartNow {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub duration_minutes: Option<i32>,
+    #[serde(default)]
+    pub recording_enabled: Option<bool>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct StartNowResponse {
+    pub session_id: Uuid,
+    pub series_id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub duration_minutes: i32,
+    pub recording_enabled: bool,
+    pub transport_mode: String,
+    pub status: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct ActiveSessionInfo {
+    pub session_id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub transport_mode: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct ActiveSessionResponse {
+    pub active: Option<ActiveSessionInfo>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct StartNowConflictBody {
+    pub error: String,
+    pub active_session_id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+}
+
 #[derive(Serialize)]
 pub struct SeriesCreatedDto {
     pub series: SeriesDto,
