@@ -199,9 +199,9 @@ test("teacher starts an instant session from the course page", async ({ page, re
 
   // Sign in as teacher via the existing local-login UI.
   await page.goto(`${baseURL}/login`, { waitUntil: "domcontentloaded" });
-  await page.fill('input[name="email"]', teacherEmail);
-  await page.fill('input[name="password"]', teacherPassword);
-  await page.click('button[type="submit"]');
+  await page.locator("input[type=email]").fill(teacherEmail);
+  await page.locator("input[type=password]").fill(teacherPassword);
+  await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/\/$/);
 
   // End any in-progress session from earlier tests so the conflict
