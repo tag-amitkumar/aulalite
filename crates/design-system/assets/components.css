@@ -1667,6 +1667,12 @@ select:disabled {
   100% { transform: translateX(100%); }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .ds-skeleton::after {
+    animation: none;
+  }
+}
+
 .ds-toast-viewport {
   position: fixed;
   top: var(--space-4);

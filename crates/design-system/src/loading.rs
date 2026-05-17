@@ -26,7 +26,7 @@ pub fn Loading(props: LoadingProps) -> Element {
     };
     rsx! {
         div { class: "{layout_class}", role: "status",
-            Spinner { size: props.size, aria_label: Some(props.message.clone()) }
+            Spinner { size: props.size, aria_label: None::<String> }
             span { class: "ds-loading-text", "{props.message}" }
         }
     }
