@@ -735,15 +735,57 @@ select:disabled {
   50% { box-shadow: 0 0 0 6px rgba(143, 36, 61, 0); }
 }
 
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--color-rule);
+/* === Tabs (v1) === */
+.ds-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  gap: var(--space-1);
+  position: relative;
 }
+.ds-tabs--underline { border-bottom: 1px solid var(--color-rule); }
+.ds-tab {
+  display: inline-flex; align-items: center;
+  height: 36px;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: 0;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  position: relative;
+  transition: color var(--duration-fast) var(--ease-snappy), background-color var(--duration-fast) var(--ease-snappy);
+}
+.ds-tab:hover:not(:disabled) { color: var(--color-text); }
+.ds-tab:disabled { color: var(--color-text-muted); opacity: 0.5; cursor: not-allowed; }
+.ds-tab:focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-shadcn-md); }
 
-.tab,
+/* Underline variant — gold 1px slider drawn via ::after on active */
+.ds-tabs--underline .ds-tab::after {
+  content: "";
+  position: absolute;
+  left: var(--space-3); right: var(--space-3); bottom: -1px;
+  height: 1px;
+  background: var(--accent-premium);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--duration-medium) var(--ease-content);
+}
+.ds-tabs--underline .ds-tab--active { color: var(--color-text); }
+.ds-tabs--underline .ds-tab--active::after { transform: scaleX(1); }
+
+/* Pill variant — rounded background under active */
+.ds-tabs--pill { padding: var(--space-1); background: var(--surface-muted); border-radius: var(--radius-shadcn-md); }
+.ds-tabs--pill .ds-tab { border-radius: var(--radius-shadcn-sm); }
+.ds-tabs--pill .ds-tab--active {
+  background: var(--surface-card);
+  color: var(--color-text);
+  box-shadow: var(--shadow-flat);
+}
+/* === End Tabs === */
+
+/* Legacy aliases — kept for back-compat with chip consumers (course_list, series_scheduler) */
 .chip {
   min-height: 36px;
   padding: 0 var(--space-4);
@@ -761,26 +803,22 @@ select:disabled {
     border-color var(--duration-fast) var(--ease-snappy);
 }
 
-.tab:hover:not(:disabled),
 .chip:hover:not(:disabled) {
   color: var(--color-ink);
   background: var(--color-neutral-100);
 }
 
-.tab-active,
 .chip-active {
   color: #fff;
   background: var(--color-accent-strong);
   border-color: var(--color-accent-strong);
 }
 
-.tab:focus-visible,
 .chip:focus-visible {
   outline: 2px solid var(--color-gold-400);
   outline-offset: 2px;
 }
 
-.tab:disabled,
 .chip:disabled {
   cursor: not-allowed;
   opacity: 0.55;
