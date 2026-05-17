@@ -116,10 +116,13 @@ Request body, all optional:
 **Schema prerequisite.** Add a partial unique index in a new migration:
 
 ```sql
-CREATE UNIQUE INDEX session_occurrences_one_live_per_course
-  ON session_occurrences (course_id)
+CREATE UNIQUE INDEX live_sessions_one_live_per_course
+  ON live_sessions (course_id)
   WHERE status = 'live';
 ```
+
+(The occurrence table is named `live_sessions`; rows represent individual
+session occurrences. The series header is in `live_session_series`.)
 
 This makes "at most one live session per course" a declarative
 constraint instead of an application-level check, closing the race
@@ -131,7 +134,7 @@ auto-start-on-schedule worker).
 Handler logic, all in one transaction:
 
 1. `caller_can_admin_course` check — 403 if not allowed.
-2. `SELECT id, title, starts_at FROM session_occurrences
+2. `SELECT id, title, starts_at FROM live_sessions
    WHERE course_id = $1 AND status = 'live' LIMIT 1` — if a row
    exists, return **409 Conflict** with body
    `{ active_session_id, title, starts_at }` before doing any
@@ -189,7 +192,7 @@ adjust.)
   - `{ "active": null }` when no live session.
   - `{ "active": { "session_id": "...", "title": "...",
     "starts_at": "...", "transport_mode": "..." } }` otherwise.
-- Single indexed query: `SELECT … FROM session_occurrences
+- Single indexed query: `SELECT … FROM live_sessions
   WHERE course_id = $1 AND status = 'live' LIMIT 1`.
 
 ### Routing
@@ -268,7 +271,7 @@ auth-refresh path resume on next user interaction.
 ### Backend (`crates/backend`)
 
 - `start_now_creates_one_off_occurrence` — happy path; verify
-  `frequency=none`, one row in `session_occurrences`, and that the
+  `frequency=none`, one row in `live_sessions`, and that the
   row is born with `status='live'` (not `'scheduled'`).
 - `start_now_returns_409_when_live_session_exists` — seed a `live`
   occurrence; second call returns 409 with the active id.
