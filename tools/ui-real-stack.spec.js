@@ -63,13 +63,13 @@ test("teacher walks the workspace via email+password login", async ({ page }) =>
   await page.locator("input[type=password]").fill(teacherPassword);
   await page.getByRole("button", { name: "Sign in" }).click();
 
-  await expect(page.locator(".dashboard-hero")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator(".ds-page-header--hero")).toBeVisible({ timeout: 15000 });
   await assertStyleHealth(page, "teacher-dashboard");
   await screenshot(page, "teacher-dashboard");
 
   const routes = [
     { name: "courses", path: "/courses", selector: ".course-list-page", text: "Audit Course" },
-    { name: "course-detail", path: `/courses/${seed.course_slug}`, selector: ".course-detail-hero", text: "Audit Course" },
+    { name: "course-detail", path: `/courses/${seed.course_slug}`, selector: ".course-detail", text: "Audit Course" },
     { name: "course-people", path: `/courses/${seed.course_slug}/people`, selector: ".course-people", text: "Members" },
     { name: "course-schedule", path: `/courses/${seed.course_slug}/schedule`, selector: ".schedule-agenda", text: "Audit Live Class" },
     { name: "assignments", path: `/courses/${seed.course_slug}/assignments`, selector: ".assignment-shell", text: assignment.title },
@@ -105,12 +105,12 @@ test("student walks the visible subset", async ({ page }) => {
   await page.locator("input[type=email]").fill(studentEmail);
   await page.locator("input[type=password]").fill(studentPassword);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.locator(".dashboard-hero")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator(".ds-page-header--hero")).toBeVisible({ timeout: 15000 });
   await screenshot(page, "student-dashboard");
 
   const routes = [
     { name: "courses", path: "/courses", selector: ".course-list-page", text: "Audit Course" },
-    { name: "course-detail", path: `/courses/${seed.course_slug}`, selector: ".course-detail-hero", text: "Audit Course" },
+    { name: "course-detail", path: `/courses/${seed.course_slug}`, selector: ".course-detail", text: "Audit Course" },
     { name: "assignments", path: `/courses/${seed.course_slug}/assignments`, selector: ".assignment-shell", text: assignment.title },
     { name: "assignment-detail", path: `/courses/${seed.course_slug}/assignments/${assignment.id}`, selector: ".assignment-shell", text: assignment.title },
     { name: "redeem", path: "/redeem", selector: ".workflow-page", text: "Redeem an enrollment code" },
