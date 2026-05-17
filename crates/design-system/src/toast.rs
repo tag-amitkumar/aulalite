@@ -6,6 +6,16 @@ pub enum ToastLevel {
     Success,
     Warning,
     Danger,
+    Premium,
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub enum ToastPosition {
+    #[default]
+    BottomRight,
+    TopRight,
+    BottomCenter,
+    TopCenter,
 }
 
 #[derive(Clone, PartialEq)]
@@ -14,7 +24,6 @@ pub struct ToastEntry {
     pub level: ToastLevel,
     pub title: String,
     pub message: String,
-    /// Auto-dismiss timeout in ms. None = sticky.
     pub duration_ms: Option<u32>,
 }
 
@@ -78,16 +87,25 @@ pub fn use_toast_sender() -> ToastSender {
 pub fn ToastViewport() -> Element {
     let queue = use_context::<Signal<ToastQueue>>();
     let entries = queue.read().clone();
+    // Try to read a position from context; default to BottomRight if absent.
+    let position = try_consume_context::<ToastPosition>().unwrap_or_default();
+    let position_class = match position {
+        ToastPosition::BottomRight  => "ds-toast-viewport--bottom-right",
+        ToastPosition::TopRight     => "ds-toast-viewport--top-right",
+        ToastPosition::BottomCenter => "ds-toast-viewport--bottom-center",
+        ToastPosition::TopCenter    => "ds-toast-viewport--top-center",
+    };
     rsx! {
-        div { class: "ds-toast-viewport",
+        div { class: "ds-toast-viewport {position_class}",
             for entry in entries.iter() {
                 {
                     let id = entry.id;
                     let level_class = match entry.level {
-                        ToastLevel::Info => "ds-toast--info",
-                        ToastLevel::Success => "ds-toast--success",
-                        ToastLevel::Warning => "ds-toast--warning",
-                        ToastLevel::Danger => "ds-toast--danger",
+                        ToastLevel::Info     => "ds-toast--info",
+                        ToastLevel::Success  => "ds-toast--success",
+                        ToastLevel::Warning  => "ds-toast--warning",
+                        ToastLevel::Danger   => "ds-toast--danger",
+                        ToastLevel::Premium  => "ds-toast--premium",
                     };
                     let title = entry.title.clone();
                     let message = entry.message.clone();
@@ -109,12 +127,15 @@ pub fn ToastViewport() -> Element {
 #[derive(Props, Clone, PartialEq)]
 pub struct ToastProviderProps {
     pub children: Element,
+    #[props(default)]
+    pub position: ToastPosition,
 }
 
 /// App-root provider. Call once near the top of the component tree.
 #[component]
 pub fn ToastProvider(props: ToastProviderProps) -> Element {
     use_context_provider(|| Signal::new(ToastQueue::new()));
+    use_context_provider(|| props.position.clone());
     rsx! {
         {props.children}
         ToastViewport {}
@@ -187,5 +208,40 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ok"));
+    }
+
+    #[test]
+    fn viewport_renders_premium_level_class() {
+        fn app() -> Element {
+            let _ = use_context_provider(|| {
+                Signal::new(vec![ToastEntry {
+                    id: 1,
+                    level: ToastLevel::Premium,
+                    title: "Pro unlocked".to_string(),
+                    message: "Enjoy 30 days free".to_string(),
+                    duration_ms: None,
+                }])
+            });
+            rsx! { ToastViewport {} }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ds-toast--premium"), "premium class missing: {html}");
+    }
+
+    #[test]
+    fn viewport_has_position_class_top_right_when_provider_set() {
+        fn app() -> Element {
+            rsx! {
+                ToastProvider { position: ToastPosition::TopRight,
+                    div { "child" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ds-toast-viewport--top-right"), "top-right class missing: {html}");
     }
 }

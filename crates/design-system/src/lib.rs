@@ -67,6 +67,7 @@ pub use switch::Switch as Toggle;
 pub use table::{SortDir, Table, TableHeaderCell, TableHeaderCellProps, TableProps};
 pub use tabs::{Tab, Tabs, TabsVariant};
 pub use toast::{
-    use_toast_sender, ToastEntry, ToastLevel, ToastProvider, ToastQueue, ToastSender, ToastViewport,
+    use_toast_sender, ToastEntry, ToastLevel, ToastPosition, ToastProvider, ToastQueue,
+    ToastSender, ToastViewport,
 };
 pub use tooltip::{Tooltip, TooltipSide};
