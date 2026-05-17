@@ -895,6 +895,85 @@ pub async fn redeem_enrollment_code(ctx: &ApiContext, code: &str) -> Result<Rede
     fetch_json(ctx, "POST", "/v1/enrollments/redeem", Some(&Body { code })).await
 }
 
+// --- Instant-Start Session: start-now + active-session ---
+
+#[derive(Clone, Debug, serde::Serialize, Default, PartialEq)]
+pub struct StartNowBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_minutes: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct StartNowResponseDto {
+    pub session_id: String,
+    pub series_id: String,
+    pub title: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub recording_enabled: bool,
+    pub transport_mode: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct StartNowConflictDto {
+    pub error: String,
+    pub active_session_id: String,
+    pub title: String,
+    pub starts_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct ActiveSessionInfoDto {
+    pub session_id: String,
+    pub title: String,
+    pub starts_at: String,
+    pub transport_mode: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct ActiveSessionResponseDto {
+    pub active: Option<ActiveSessionInfoDto>,
+}
+
+/// Result type for start-now: distinguishes 409-conflict (carries the
+/// active session info) from other API errors.
+pub enum StartNowOutcome {
+    Created(StartNowResponseDto),
+    Conflict(StartNowConflictDto),
+    Failed(ApiError),
+}
+
+pub async fn start_session_now(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &StartNowBody,
+) -> StartNowOutcome {
+    let path = format!("/v1/courses/{course_id}/sessions/start-now");
+    match fetch_json::<StartNowResponseDto>(ctx, "POST", &path, Some(body)).await {
+        Ok(dto) => StartNowOutcome::Created(dto),
+        Err(ApiError::Status(409, body_str)) => {
+            match serde_json::from_str::<StartNowConflictDto>(&body_str) {
+                Ok(conflict) => StartNowOutcome::Conflict(conflict),
+                Err(_) => StartNowOutcome::Failed(ApiError::Status(409, body_str)),
+            }
+        }
+        Err(e) => StartNowOutcome::Failed(e),
+    }
+}
+
+pub async fn get_active_session(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<ActiveSessionResponseDto, ApiError> {
+    let path = format!("/v1/courses/{course_id}/active-session");
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
