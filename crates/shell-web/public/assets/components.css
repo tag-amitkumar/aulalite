@@ -1373,3 +1373,43 @@ select:disabled {
   font-family: var(--font-body);
   font-size: var(--text-base);
 }
+
+/* ---- Progress bar ---- */
+.ds-progress-bar {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  background: var(--color-neutral-200);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+.ds-progress-bar-fill {
+  height: 100%;
+  background: var(--color-primary);
+  border-radius: inherit;
+  transition: width var(--duration-medium) var(--ease-decelerate);
+}
+.ds-progress-bar--success .ds-progress-bar-fill { background: var(--color-success-500); }
+.ds-progress-bar--warning .ds-progress-bar-fill { background: var(--color-warning-500); }
+.ds-progress-bar--danger  .ds-progress-bar-fill { background: var(--color-danger-500); }
+
+.ds-progress-bar--indeterminate .ds-progress-bar-fill {
+  width: 40%;
+  animation: ds-progress-indeterminate 1.4s var(--ease-page-in) infinite;
+}
+@keyframes ds-progress-indeterminate {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+
+.ds-progress-bar-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary, inherit);
+  pointer-events: none;
+}
