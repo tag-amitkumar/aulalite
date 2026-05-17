@@ -10,7 +10,7 @@ const BASE = process.env.DS_KITCHEN_URL || "http://localhost:8080";
 
 test.describe("design system kitchen sink", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto(`${BASE}/dev/components`, { waitUntil: "networkidle" });
+    await page.goto(`${BASE}/dev/components`, { waitUntil: "load" });
   });
 
   test("page renders all primitive sections", async ({ page }) => {
@@ -55,6 +55,7 @@ test.describe("design system kitchen sink", () => {
     await open.click();
     const panel = page.locator(".ds-sheet").first();
     await expect(panel).toBeVisible();
+    await panel.focus();
     await page.keyboard.press("Escape");
     await expect(panel).toBeHidden();
   });
@@ -62,7 +63,7 @@ test.describe("design system kitchen sink", () => {
   test("reduced motion honoured", async ({ browser }) => {
     const context = await browser.newContext({ reducedMotion: "reduce" });
     const page = await context.newPage();
-    await page.goto(`${BASE}/dev/components`, { waitUntil: "networkidle" });
+    await page.goto(`${BASE}/dev/components`, { waitUntil: "load" });
     const dur = await page.locator(".ds-button--primary").first().evaluate(
       (el) => getComputedStyle(el).animationDuration,
     );
@@ -73,6 +74,10 @@ test.describe("design system kitchen sink", () => {
 
   test("kitchen sink screenshot", async ({ page }) => {
     await page.locator("h1").first().waitFor();
+    await page.waitForFunction(() => {
+      const els = document.querySelectorAll(".ds-page-enter > [data-stagger]");
+      return Array.from(els).every((el) => getComputedStyle(el).opacity === "1");
+    }, null, { timeout: 5000 });
     expect(await page.screenshot({ fullPage: true })).toMatchSnapshot("design-system-kitchen-sink.png", {
       maxDiffPixelRatio: 0.02,
     });
