@@ -13,6 +13,15 @@ pub struct CourseDetailProps {
     pub can_admin: bool,
     pub active_tab: String,
     pub on_tab_change: EventHandler<String>,
+    /// Additional actions to render in the PageHeader actions slot
+    /// (e.g., StartNowButton for admins). Rendered between the status
+    /// badge and the existing Edit button.
+    #[props(default)]
+    pub extra_actions: Option<Element>,
+    /// Banner rendered below the PageHeader and above the tabs.
+    /// Used for the student-facing LiveNowBanner.
+    #[props(default)]
+    pub banner: Option<Element>,
     pub children: Element,
 }
 
@@ -58,8 +67,10 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
     let status_label = props.course_status.clone();
     let actions: Option<Element> = if props.can_admin {
         let on_change_edit = props.on_tab_change.clone();
+        let extras = props.extra_actions.clone();
         Some(rsx! {
             Badge { label: status_label, tone: status_tone }
+            { extras }
             Button {
                 label: "Edit".to_string(),
                 variant: ButtonVariant::Ghost,
@@ -68,8 +79,10 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
             }
         })
     } else {
+        let extras = props.extra_actions.clone();
         Some(rsx! {
             Badge { label: status_label, tone: status_tone }
+            { extras }
         })
     };
 
@@ -90,6 +103,7 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
                 variant: PageHeaderVariant::Hero,
                 actions: actions,
             }
+            { props.banner.clone() }
             Tabs { tabs: tabs, active: props.active_tab.clone(),
                 on_change: move |k| on_change.call(k) }
             div { class: "course-detail-body", {props.children} }
