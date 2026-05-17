@@ -66,6 +66,7 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
     let mut submitting = use_signal(|| false);
     let mut show_modal = use_signal(|| false);
     let mut toast = use_toast_sender();
+    let mut optimistic_conflict = use_signal(|| None::<api::StartNowConflictDto>);
 
     let course_id = props.course_id.clone();
     let slug = props.slug.clone();
@@ -98,12 +99,10 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
                         toast.push(
                             ToastLevel::Warning,
                             "Already live",
-                            "A session is already live in this course.",
+                            "A session is already live in this course. Click 'Join active session' to enter it.",
                         );
-                        nav.push(Route::LiveSession {
-                            slug: slug.clone(),
-                            session_id: conflict.active_session_id,
-                        });
+                        optimistic_conflict.set(Some(conflict));
+                        show_modal.set(false);
                     }
                     StartNowOutcome::Failed(e) => {
                         let (title_text, body_text) = match &e {
@@ -149,16 +148,13 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
                         });
                     }
                     StartNowOutcome::Conflict(conflict) => {
-                        show_modal.set(false);
                         toast.push(
                             ToastLevel::Warning,
                             "Already live",
-                            "A session is already live in this course.",
+                            "A session is already live in this course. Click 'Join active session' to enter it.",
                         );
-                        nav.push(Route::LiveSession {
-                            slug,
-                            session_id: conflict.active_session_id,
-                        });
+                        optimistic_conflict.set(Some(conflict));
+                        show_modal.set(false);
                     }
                     StartNowOutcome::Failed(e) => {
                         let (title_text, body_text) = match &e {
@@ -187,7 +183,14 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
     };
 
     let poll_snapshot = poll_signal.read().clone();
-    let start_state = derive_start_now_state(&poll_snapshot, *submitting.read());
+    let optimistic = optimistic_conflict.read().clone();
+    let start_state = if *submitting.read() {
+        StartNowState::Submitting
+    } else if let Some(conflict) = optimistic {
+        StartNowState::Conflict { active_session_id: conflict.active_session_id }
+    } else {
+        derive_start_now_state(&poll_snapshot, false)
+    };
 
     if can_admin {
         let modal_open = *show_modal.read();
