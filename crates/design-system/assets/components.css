@@ -1584,25 +1584,6 @@ select:disabled {
   outline-offset: 2px;
 }
 
-.members-table,
-.submissions-grading-table table {
-  width: 100%;
-  border-collapse: collapse;
-  background: var(--color-surface);
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-
-.members-table th,
-.members-table td,
-.submissions-grading-table th,
-.submissions-grading-table td {
-  padding: var(--space-3);
-  border-bottom: 1px solid var(--color-rule);
-  text-align: left;
-}
-
 @media (max-width: 900px) {
   .auth-composite,
   .app-shell-layout,
@@ -2094,46 +2075,84 @@ select:disabled {
 }
 /* === End Field === */
 
-/* Table */
+/* === Table (v1) === */
+.ds-table-shell {
+  background: var(--surface-card);
+  border-radius: var(--radius-shadcn-lg);
+  box-shadow: var(--shadow-flat);
+  overflow: hidden;
+}
+.ds-table-toolbar {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--surface-muted);
+}
 .ds-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+}
+.ds-table thead th {
+  position: relative;
+  text-align: left;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  height: 40px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--surface-card);
+  white-space: nowrap;
+}
+.ds-table--sticky-head thead th { position: sticky; top: 0; z-index: 1; }
+.ds-table tbody td {
+  height: 40px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--color-rule);
+  color: var(--color-text);
+}
+.ds-table tbody tr:last-child td { border-bottom: 0; }
+.ds-table tbody tr:hover td { background: var(--surface-card-hover); }
+.ds-table--striped tbody tr:nth-child(odd) td { background: var(--surface-muted); }
+.ds-table--compact thead th,
+.ds-table--compact tbody td { height: 32px; padding: 0 var(--space-3); }
+
+.ds-table-th--sortable { padding: 0; }
+.ds-table-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-4);
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ds-table-sort-btn:hover { background: var(--surface-card-hover); }
+.ds-table-sort-chevron {
+  display: inline-block;
+  transition: transform var(--duration-medium) var(--ease-snappy);
+  font-size: 10px;
+}
+.ds-table-sort-chevron--desc { transform: rotate(180deg); }
+/* === End Table === */
+
+/* Legacy aliases — kept for back-compat with older table consumers */
+.members-table,
+.submissions-grading-table table,
+.aula-table,
+.data-table {
   width: 100%;
   border-collapse: collapse;
   background: var(--color-surface);
   border: 1px solid var(--color-rule);
   border-radius: var(--radius-md);
   overflow: hidden;
-  font-size: var(--text-sm);
-}
-
-.ds-table thead th {
-  text-align: left;
-  padding: var(--space-3);
-  background: var(--color-neutral-100);
-  color: var(--color-text-muted);
-  font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  font-weight: 800;
-  border-bottom: 1px solid var(--color-rule);
-}
-
-.ds-table tbody td {
-  padding: var(--space-3);
-  border-bottom: 1px solid var(--color-rule);
-  color: var(--color-text);
-}
-
-.ds-table tbody tr:hover {
-  background: var(--color-neutral-50);
-}
-
-.ds-table--compact thead th,
-.ds-table--compact tbody td { padding: var(--space-2); }
-
-.ds-table--sticky-head thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
 }
 
 /* Card list */

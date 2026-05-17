@@ -55,7 +55,7 @@ pub use spinner::{Spinner, SpinnerSize};
 pub use switch::{Switch, SwitchProps};
 // Toggle is the deprecated name; kept as an alias to Switch for backward compat.
 pub use switch::Switch as Toggle;
-pub use table::{Table, TableProps};
+pub use table::{SortDir, Table, TableHeaderCell, TableHeaderCellProps, TableProps};
 pub use tabs::{Tab, Tabs};
 pub use toast::{
     use_toast_sender, ToastEntry, ToastLevel, ToastProvider, ToastQueue, ToastSender, ToastViewport,
