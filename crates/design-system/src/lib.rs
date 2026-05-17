@@ -24,7 +24,7 @@ pub mod tokens;
 pub use badge::{Badge, BadgeTone};
 pub use brand::{AulaLogo, AulaLogoProps};
 pub use button::{Button, ButtonProps, ButtonVariant};
-pub use card::{Card, CardProps};
+pub use card::{Card, CardProps, CardVariant};
 pub use checkbox::{Checkbox, Radio};
 pub use datetime_picker::DateTimePicker;
 pub use empty_state::EmptyState;
