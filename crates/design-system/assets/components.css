@@ -2155,6 +2155,16 @@ select:disabled {
   overflow: hidden;
 }
 
+/* Restored cell styling for legacy table aliases that consumers still depend on. */
+.members-table th,
+.members-table td,
+.submissions-grading-table th,
+.submissions-grading-table td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--color-rule);
+  text-align: left;
+}
+
 /* Card list */
 .ds-card-list {
   list-style: none;
