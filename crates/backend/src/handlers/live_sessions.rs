@@ -597,6 +597,54 @@ fn conflict_response(active: &db::live_sessions::ActiveSessionRow) -> Response {
     (StatusCode::CONFLICT, axum::Json(body)).into_response()
 }
 
+async fn active_session_inner(
+    state: &impl AppStateOrTest,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<Json<ActiveSessionResponse>, ApiError> {
+    let pool = state.pool();
+    // Any course member (teacher, co-teacher, or enrolled student) may read.
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::NotFound);
+    }
+
+    let active = db::live_sessions::find_live_for_course(pool, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map(|row| ActiveSessionInfo {
+            session_id: row.id,
+            title: row.title,
+            starts_at: row.actual_started_at.unwrap_or(row.starts_at),
+            transport_mode: row.transport_mode,
+        });
+
+    Ok(Json(ActiveSessionResponse { active }))
+}
+
+async fn active_session(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<ActiveSessionResponse>, ApiError> {
+    active_session_inner(&s, &ctx, cid).await
+}
+
+async fn active_session_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<ActiveSessionResponse>, ApiError> {
+    active_session_inner(&s, &ctx, cid).await
+}
+
 async fn get_series_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -1276,6 +1324,10 @@ pub fn live_room_routes() -> Router<AppState> {
             "/v1/courses/:cid/sessions/start-now",
             routing::post(start_now),
         )
+        .route(
+            "/v1/courses/:cid/active-session",
+            routing::get(active_session),
+        )
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
@@ -1313,6 +1365,10 @@ pub fn live_room_router_for_tests(
         .route(
             "/v1/courses/:cid/sessions/start-now",
             routing::post(start_now_t),
+        )
+        .route(
+            "/v1/courses/:cid/active-session",
+            routing::get(active_session_t),
         )
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
@@ -1362,6 +1418,10 @@ pub fn live_room_router_for_tests_with_broker(
         .route(
             "/v1/courses/:cid/sessions/start-now",
             routing::post(start_now_t),
+        )
+        .route(
+            "/v1/courses/:cid/active-session",
+            routing::get(active_session_t),
         )
         .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
         .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
