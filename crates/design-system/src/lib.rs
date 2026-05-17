@@ -1,6 +1,7 @@
 // crates/design-system/src/lib.rs
 //! Design system primitives. Real components added in Section F.
 
+pub mod avatar;
 pub mod badge;
 pub mod brand;
 pub mod button;
@@ -22,6 +23,7 @@ pub mod tabs;
 pub mod tokens;
 pub mod tooltip;
 
+pub use avatar::{Avatar, AvatarSize};
 pub use badge::{Badge, BadgeTone};
 pub use brand::{AulaLogo, AulaLogoProps};
 pub use button::{Button, ButtonProps, ButtonVariant};

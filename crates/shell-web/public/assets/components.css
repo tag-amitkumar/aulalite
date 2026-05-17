@@ -1480,3 +1480,34 @@ select:disabled {
 .ds-tooltip-wrap:focus-within .ds-tooltip--right {
   transform: translate(0, -50%);
 }
+
+.ds-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-gold-100);
+  color: var(--color-gold-800);
+  font-family: var(--font-body);
+  font-weight: 800;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  user-select: none;
+}
+.ds-avatar--xs { width: 20px; height: 20px; font-size: var(--text-xs); }
+.ds-avatar--sm { width: 28px; height: 28px; font-size: var(--text-sm); }
+.ds-avatar--md { width: 36px; height: 36px; font-size: var(--text-base); }
+.ds-avatar--lg { width: 56px; height: 56px; font-size: var(--text-xl); }
+
+.ds-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ds-avatar-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
