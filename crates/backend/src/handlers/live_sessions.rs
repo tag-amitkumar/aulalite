@@ -20,7 +20,6 @@ use crate::AppState;
 trait AppStateOrTest {
     fn pool(&self) -> &PgPool;
     fn mediamtx(&self) -> &dyn crate::services::mediamtx::MediaMtxClient;
-    fn public_webrtc_url(&self) -> &str;
 }
 
 impl AppStateOrTest for AppState {
@@ -30,9 +29,6 @@ impl AppStateOrTest for AppState {
     fn mediamtx(&self) -> &dyn crate::services::mediamtx::MediaMtxClient {
         self.mediamtx.as_ref()
     }
-    fn public_webrtc_url(&self) -> &str {
-        &self.mediamtx_public_webrtc_url
-    }
 }
 
 impl AppStateOrTest for LiveRoomTestState {
@@ -41,9 +37,6 @@ impl AppStateOrTest for LiveRoomTestState {
     }
     fn mediamtx(&self) -> &dyn crate::services::mediamtx::MediaMtxClient {
         self.mediamtx.as_ref()
-    }
-    fn public_webrtc_url(&self) -> &str {
-        &self.public_webrtc_url
     }
 }
 
@@ -429,8 +422,12 @@ async fn start_now_inner(
 ) -> Result<Response, ApiError> {
     let pool = state.pool();
     let mediamtx = state.mediamtx();
-    let _public_webrtc_url = state.public_webrtc_url();
 
+    // Admin check up front so a non-admin caller can't probe whether a
+    // live session exists for the course (the fast-path conflict check
+    // below would leak that). `create_series_inner` re-checks this
+    // internally — one extra DB round-trip in the happy path, acceptable
+    // because start-now is not a hot path.
     // 1. Auth: must be able to admin this course.
     let allowed = db::courses::caller_can_admin_course(
         pool,
@@ -486,9 +483,6 @@ async fn start_now_inner(
     })?;
     let series_dto = created.0.series;
 
-    // 5. Transition the new row to `live`. The /go-live broadcast view
-    //    POST is idempotent (db::go_live's WHERE accepts both 'scheduled'
-    //    and 'live'), so we can do this here.
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -502,11 +496,24 @@ async fn start_now_inner(
         course_id,
         occurrence.id,
     );
+    // Mint a nonce now so the row is born with paths + hash. The plaintext
+    // is intentionally discarded: the broadcast view re-POSTs /go-live on
+    // mount, which re-mints a fresh nonce that's actually handed to the
+    // client. The hash stored here gets overwritten on that call. Wasted
+    // work is acceptable; the alternative (storing NULL nonce) would
+    // require schema changes.
     let nonce_plain = mint_publish_nonce();
     let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
     let nonce_expires_at =
         now + chrono::Duration::from_std(PUBLISH_NONCE_TTL).unwrap();
 
+    // 5. Transition the new row to 'live'. Race safety: this is a SECOND
+    //    transaction (create_series_inner already committed). Two
+    //    concurrent start-now calls can both pass the fast-path check and
+    //    both reach this point with their own `scheduled` rows; the partial
+    //    unique index `live_sessions_one_live_per_course` (created in
+    //    Task 1's migration) is what serialises them at the `go_live`
+    //    UPDATE. The unique-violation branch below catches the loser.
     let mut tx = pool
         .begin()
         .await
@@ -528,21 +535,23 @@ async fn start_now_inner(
             ));
         }
         Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("live_sessions_one_live_per_course") {
-                // Race lost to a concurrent start-now. Re-read the now-visible
-                // active session and return 409.
-                drop(tx);
-                if let Some(active) =
-                    db::live_sessions::find_live_for_course(pool, course_id)
-                        .await
-                        .map_err(|e| ApiError::Internal(e.to_string()))?
+            if let sqlx::Error::Database(dbe) = &e {
+                if dbe.is_unique_violation()
+                    && dbe.constraint() == Some("live_sessions_one_live_per_course")
                 {
-                    return Ok(conflict_response(&active));
+                    // Race lost to a concurrent start-now. Re-read the now-visible
+                    // active session and return 409.
+                    drop(tx);
+                    if let Some(active) =
+                        db::live_sessions::find_live_for_course(pool, course_id)
+                            .await
+                            .map_err(|e| ApiError::Internal(e.to_string()))?
+                    {
+                        return Ok(conflict_response(&active));
+                    }
                 }
-                return Err(ApiError::Internal(msg));
             }
-            return Err(ApiError::Internal(msg));
+            return Err(ApiError::Internal(e.to_string()));
         }
     };
     db::audit::emit_audit_event(
