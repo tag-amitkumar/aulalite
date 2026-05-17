@@ -46,7 +46,13 @@ pub fn use_active_session_poll(course_id: String) -> Signal<PollState> {
                         state.set(PollState::Stopped);
                         return;
                     }
-                    Err(_) => 30_000_u32,
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "active_session poll failed; backing off 30s"
+                        );
+                        30_000_u32
+                    }
                 };
                 #[cfg(target_arch = "wasm32")]
                 gloo_timers::future::TimeoutFuture::new(delay_ms).await;
