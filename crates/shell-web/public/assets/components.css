@@ -1768,3 +1768,24 @@ select:disabled {
     align-items: flex-start;
   }
 }
+
+.ds-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+
+.ds-loading--block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+}
+
+.ds-loading-text {
+  display: inline-block;
+}
