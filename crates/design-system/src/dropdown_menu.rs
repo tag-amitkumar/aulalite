@@ -9,6 +9,16 @@ pub enum DropdownAlign {
     End,   // right edge aligns
 }
 
+/// Composition-style dropdown menu.
+///
+/// The caller owns:
+/// - **Toggle**: attach a click handler to the trigger that flips `open`.
+/// - **Outside-click dismissal**: detect clicks outside the dropdown and set `open` to false.
+/// - **Escape-to-close**: handle the Escape key at the consumer level if desired.
+/// - **Focus management**: focus return / arrow-key navigation between items.
+///
+/// v1 intentionally renders content only while `*open.read() == true` and has no
+/// internal focus trap or keyboard navigation between items.
 #[derive(Props, Clone, PartialEq)]
 pub struct DropdownMenuProps {
     /// Open state. Caller owns it (e.g. `let open = use_signal(|| false);`).
@@ -90,12 +100,12 @@ pub fn DropdownMenuItem(props: DropdownMenuItemProps) -> Element {
 pub struct DropdownMenuLabelProps { pub children: Element }
 #[component]
 pub fn DropdownMenuLabel(props: DropdownMenuLabelProps) -> Element {
-    rsx! { div { class: "ds-dropdown-label", {props.children} } }
+    rsx! { div { class: "ds-dropdown-label", role: "presentation", {props.children} } }
 }
 
 #[component]
 pub fn DropdownMenuSeparator() -> Element {
-    rsx! { hr { class: "ds-dropdown-separator" } }
+    rsx! { hr { class: "ds-dropdown-separator", role: "separator" } }
 }
 
 #[cfg(test)]
