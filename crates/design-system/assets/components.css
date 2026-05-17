@@ -1075,6 +1075,39 @@ select:disabled {
   font-weight: 800;
 }
 
+.live-now-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-banner-warm-border);
+  background: var(--color-banner-warm);
+  color: var(--color-warning);
+  font-weight: 800;
+}
+
+.live-now-banner-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-live);
+  animation: badge-pulse 2s var(--ease-snappy) infinite;
+}
+
+.live-now-banner-label {
+  font-weight: 800;
+  text-transform: uppercase;
+  font-size: 12px;
+}
+
+.live-now-banner-title {
+  flex: 1;
+  min-width: 0;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

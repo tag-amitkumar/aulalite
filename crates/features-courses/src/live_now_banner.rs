@@ -16,6 +16,9 @@ pub struct LiveNowBannerProps {
 pub fn LiveNowBanner(props: LiveNowBannerProps) -> Element {
     rsx! {
         div { class: "live-now-banner motion-page",
+            role: "status",
+            aria_live: "polite",
+            aria_label: "Live session notification",
             span { class: "live-now-banner-dot", aria_hidden: "true" }
             span { class: "live-now-banner-label", "Live now" }
             span { class: "live-now-banner-title", "{props.title}" }
