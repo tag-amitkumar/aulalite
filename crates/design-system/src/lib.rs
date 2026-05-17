@@ -34,7 +34,7 @@ pub use card::{Card, CardProps, CardVariant};
 pub use card_list::{CardList, CardListProps};
 pub use checkbox::{Checkbox, Radio};
 pub use datetime_picker::DateTimePicker;
-pub use empty_state::EmptyState;
+pub use empty_state::{EmptyState, EmptyStateVariant};
 pub use field::{Field, FieldProps};
 pub use file_card::FileCard;
 pub use form_error::{FormError, FormErrorProps};
