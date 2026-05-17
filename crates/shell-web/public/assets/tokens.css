@@ -140,6 +140,17 @@
   --color-rule-strong: rgba(18, 22, 20, 0.25);
   --color-focus: rgba(201, 164, 92, 0.32);
 
+  /* Surface ink / stage tokens (Plan E) — anchors for dark-mode flipping */
+  --color-ink-sidebar: #162822;
+  --color-ink-stage: #101815;
+  --color-ink-stage-deep: #050706;
+  --color-on-ink-strong: rgba(255, 255, 255, 0.78);
+  --color-on-ink-subtle: rgba(255, 255, 255, 0.08);
+  --color-banner-warm: #f4ead6;
+  --color-banner-warm-border: rgba(155, 106, 30, 0.24);
+  --color-state-error-bg: #fbebe8;
+  --color-state-error-border: rgba(163, 58, 54, 0.28);
+
   /* ---- Spacing: 4px base, extended ---- */
   --space-0: 0;
   --space-px: 1px;

@@ -149,6 +149,23 @@ fn tokens_define_modern_academy_theme_contract() {
         );
     }
 
+    for expected in [
+        "--color-ink-sidebar",
+        "--color-ink-stage",
+        "--color-ink-stage-deep",
+        "--color-on-ink-strong",
+        "--color-on-ink-subtle",
+        "--color-banner-warm",
+        "--color-banner-warm-border",
+        "--color-state-error-bg",
+        "--color-state-error-border",
+    ] {
+        assert!(
+            css.contains(expected),
+            "tokens.css missing expected token `{expected}`"
+        );
+    }
+
     // Font-family tokens lead with the self-hosted faces.
     assert!(
         css.contains("\"Source Serif 4\""),
