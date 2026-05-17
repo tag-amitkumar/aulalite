@@ -2,6 +2,7 @@
 //! Real screens added in subsequent tasks.
 
 pub mod accept_invite;
+pub mod active_session;
 pub mod api;
 pub mod app_shell;
 pub mod code_modal;
