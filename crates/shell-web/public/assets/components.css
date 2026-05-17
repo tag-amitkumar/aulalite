@@ -1413,3 +1413,70 @@ select:disabled {
   color: var(--color-text-secondary, inherit);
   pointer-events: none;
 }
+
+.ds-tooltip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.ds-tooltip {
+  position: absolute;
+  z-index: 1100;
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-neutral-900);
+  color: var(--color-surface);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) var(--ease-snappy),
+    transform var(--duration-fast) var(--ease-snappy);
+}
+
+.ds-tooltip-wrap:hover .ds-tooltip,
+.ds-tooltip-wrap:focus-within .ds-tooltip {
+  opacity: 1;
+}
+
+.ds-tooltip--top {
+  bottom: calc(100% + var(--space-1));
+  left: 50%;
+  transform: translate(-50%, -2px);
+}
+.ds-tooltip-wrap:hover .ds-tooltip--top,
+.ds-tooltip-wrap:focus-within .ds-tooltip--top {
+  transform: translate(-50%, 0);
+}
+
+.ds-tooltip--bottom {
+  top: calc(100% + var(--space-1));
+  left: 50%;
+  transform: translate(-50%, 2px);
+}
+.ds-tooltip-wrap:hover .ds-tooltip--bottom,
+.ds-tooltip-wrap:focus-within .ds-tooltip--bottom {
+  transform: translate(-50%, 0);
+}
+
+.ds-tooltip--left {
+  right: calc(100% + var(--space-1));
+  top: 50%;
+  transform: translate(-2px, -50%);
+}
+.ds-tooltip-wrap:hover .ds-tooltip--left,
+.ds-tooltip-wrap:focus-within .ds-tooltip--left {
+  transform: translate(0, -50%);
+}
+
+.ds-tooltip--right {
+  left: calc(100% + var(--space-1));
+  top: 50%;
+  transform: translate(2px, -50%);
+}
+.ds-tooltip-wrap:hover .ds-tooltip--right,
+.ds-tooltip-wrap:focus-within .ds-tooltip--right {
+  transform: translate(0, -50%);
+}

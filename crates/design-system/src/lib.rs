@@ -20,6 +20,7 @@ pub mod spinner;
 pub mod switch;
 pub mod tabs;
 pub mod tokens;
+pub mod tooltip;
 
 pub use badge::{Badge, BadgeTone};
 pub use brand::{AulaLogo, AulaLogoProps};
@@ -41,3 +42,4 @@ pub use switch::{Switch, SwitchProps};
 // Toggle is the deprecated name; kept as an alias to Switch for backward compat.
 pub use switch::Switch as Toggle;
 pub use tabs::{Tab, Tabs};
+pub use tooltip::{Tooltip, TooltipSide};
