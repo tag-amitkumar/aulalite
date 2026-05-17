@@ -2433,4 +2433,69 @@ select:disabled {
   margin: var(--space-1) 0;
 }
 .ds-dropdown-item-icon { display: inline-flex; }
+
+/* === Sheet (v1, new) === */
+.ds-sheet-backdrop {
+  position: fixed; inset: 0;
+  background: var(--surface-overlay);
+  display: flex;
+  z-index: 60;
+  animation: ds-fade-in var(--duration-medium) var(--ease-content);
+}
+.ds-sheet {
+  position: relative;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-2xl);
+  display: flex;
+  flex-direction: column;
+}
+.ds-sheet--right  { margin-left: auto; height: 100%; animation: ds-sheet-in-right  var(--duration-slow) var(--ease-content); }
+.ds-sheet--left   { margin-right: auto; height: 100%; animation: ds-sheet-in-left  var(--duration-slow) var(--ease-content); }
+.ds-sheet--top    { margin-bottom: auto; width: 100%; animation: ds-slide-in-top   var(--duration-slow) var(--ease-content); }
+.ds-sheet--bottom { margin-top: auto;    width: 100%; animation: ds-slide-in-bottom var(--duration-slow) var(--ease-content); }
+
+.ds-sheet-header {
+  padding: var(--space-5);
+  border-bottom: 1px solid var(--color-rule);
+  display: flex; flex-direction: column; gap: var(--space-1);
+}
+.ds-sheet-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  line-height: var(--leading-2xl);
+  font-weight: 600;
+  color: var(--color-text);
+}
+.ds-sheet-description {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.ds-sheet-body {
+  flex: 1 1 auto;
+  padding: var(--space-5);
+  overflow-y: auto;
+}
+.ds-sheet-footer {
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--color-rule);
+  display: flex; justify-content: flex-end; gap: var(--space-3);
+}
+.ds-sheet-close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  width: 28px; height: 28px;
+  border: 0;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  border-radius: var(--radius-shadcn-sm);
+}
+.ds-sheet-close:hover { background: var(--surface-muted); color: var(--color-text); }
+.ds-sheet-close:focus-visible { outline: none; box-shadow: var(--ring); }
+/* === End Sheet === */
 /* === End Dropdown Menu === */

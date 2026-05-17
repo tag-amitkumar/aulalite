@@ -22,6 +22,7 @@ pub mod modal;
 pub mod page_header;
 pub mod progress_bar;
 pub mod select;
+pub mod sheet;
 pub mod skeleton;
 pub mod spinner;
 pub mod switch;
@@ -55,6 +56,9 @@ pub use modal::{Modal, ModalSize};
 pub use page_header::{HeadingLevel, PageHeader, PageHeaderProps, PageHeaderVariant};
 pub use progress_bar::{ProgressBar, ProgressVariant};
 pub use select::{Select, SelectOption};
+pub use sheet::{
+    Sheet, SheetBody, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetSide, SheetTitle,
+};
 pub use skeleton::{SkeletonCard, SkeletonCircle, SkeletonLine, SkeletonTableRow};
 pub use spinner::{Spinner, SpinnerSize};
 pub use switch::{Switch, SwitchProps};
