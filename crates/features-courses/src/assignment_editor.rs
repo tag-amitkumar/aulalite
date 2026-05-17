@@ -4,7 +4,8 @@
 use crate::api::{self, ApiContext, AssignmentDto, CreateAssignmentBody, PatchAssignmentBody};
 use crate::file_picker::{validation, FilePicker};
 use design_system::{
-    Button, ButtonVariant, Field, FormError, Input, Radio, Select, SelectOption, Switch,
+    use_toast_sender, Button, ButtonVariant, Field, FormError, Input, Radio, Select, SelectOption,
+    Switch, ToastLevel,
 };
 use dioxus::prelude::*;
 
@@ -58,6 +59,7 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     });
     let mut error: Signal<Option<String>> = use_signal(|| None);
     let mut saving = use_signal(|| false);
+    let mut toast = use_toast_sender();
 
     let api = props.api.clone();
     let course_id = props.course_id.clone();
@@ -95,6 +97,11 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             };
             match api::create_assignment(&api, &course_id, &body).await {
                 Ok(a) => {
+                    toast.push(
+                        ToastLevel::Success,
+                        "Assignment saved",
+                        "Draft created. Opening the assignment…",
+                    );
                     #[cfg(target_arch = "wasm32")]
                     if let Some(win) = web_sys::window() {
                         let _ = win
@@ -104,7 +111,11 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     #[cfg(not(target_arch = "wasm32"))]
                     let _ = (a, course_slug);
                 }
-                Err(e) => error.set(Some(format!("{e}"))),
+                Err(e) => {
+                    let msg = format!("{e}");
+                    toast.push(ToastLevel::Danger, "Save failed", msg.clone());
+                    error.set(Some(msg));
+                }
             }
             saving.set(false);
         });
@@ -308,9 +319,12 @@ mod tests {
     }
 
     fn render_with_api_context(initial: Option<AssignmentDto>) -> String {
+        use design_system::ToastQueue;
+
         let mut dom = VirtualDom::new_with_props(
             move |props: AssignmentEditorProps| {
                 use_context_provider::<Signal<ApiContext>>(|| Signal::new(fake_api()));
+                use_context_provider::<Signal<ToastQueue>>(|| Signal::new(ToastQueue::new()));
                 rsx! { AssignmentEditor {
                     api: props.api.clone(),
                     course_slug: props.course_slug.clone(),

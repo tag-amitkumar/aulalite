@@ -27,7 +27,10 @@ fn both_failing_yields_error_with_firebase_message() {
 
 #[test]
 fn login_renders_email_password_and_submit_controls() {
+    use design_system::ToastQueue;
+
     fn app() -> Element {
+        use_context_provider::<Signal<ToastQueue>>(|| Signal::new(ToastQueue::new()));
         rsx! {
             features_auth::Login {
                 on_success: |_| {},

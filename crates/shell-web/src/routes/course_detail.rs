@@ -1,5 +1,6 @@
 // crates/shell-web/src/routes/course_detail.rs
 use core_types::TenantRole;
+use design_system::{use_toast_sender, ToastLevel};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -221,6 +222,7 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut saving = use_signal(|| false);
     let mut error: Signal<Option<String>> = use_signal(|| None);
     let mut saved = use_signal(|| false);
+    let mut toast = use_toast_sender();
     let course_id = course.id.clone();
 
     let on_submit = move |event: FormEvent| {
@@ -244,8 +246,15 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
             };
 
             match api::patch_course(&api, &course_id, &body).await {
-                Ok(_) => saved.set(true),
-                Err(e) => error.set(Some(format!("{e}"))),
+                Ok(_) => {
+                    saved.set(true);
+                    toast.push(ToastLevel::Success, "Saved", "Course settings updated.");
+                }
+                Err(e) => {
+                    let msg = format!("{e}");
+                    toast.push(ToastLevel::Danger, "Save failed", msg.clone());
+                    error.set(Some(msg));
+                }
             }
 
             saving.set(false);
@@ -672,11 +681,14 @@ mod tests {
 
     #[component]
     fn CourseEditTabHarness(course: api::CourseDto) -> Element {
+        use design_system::ToastQueue;
+
         let api_signal = use_signal(|| api::ApiContext {
             base_url: "http://localhost:8080".to_string(),
             id_token: String::new(),
         });
         use_context_provider::<Signal<api::ApiContext>>(|| api_signal);
+        use_context_provider::<Signal<ToastQueue>>(|| Signal::new(ToastQueue::new()));
 
         rsx! {
             CourseEditTab {

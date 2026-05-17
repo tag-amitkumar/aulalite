@@ -1,5 +1,7 @@
+#[allow(unused_imports)]
 use design_system::{
-    Button, ButtonVariant, Card, Field, FormError, Input, Loading, PageHeader, PageHeaderVariant,
+    use_toast_sender, Button, ButtonVariant, Card, Field, FormError, Input, Loading, PageHeader,
+    PageHeaderVariant, ToastLevel, ToastSender,
 };
 use dioxus::prelude::*;
 #[allow(unused_imports)]
@@ -43,6 +45,7 @@ pub fn Login(props: LoginProps) -> Element {
     let error = use_signal(|| None::<String>);
     let submitting = use_signal(|| false);
     let form_success = props.on_success.clone();
+    let toast = use_toast_sender();
 
     // Read the ApiContext from the Signal at component-render time.
     // Hooks (use_api) must run during render, not inside async blocks.
@@ -69,7 +72,7 @@ pub fn Login(props: LoginProps) -> Element {
                         let api_ctx = api_ctx.clone();
                         move |event| {
                             event.prevent_default();
-                            submit_login(email, password, error, submitting, form_success.clone(), api_ctx.clone());
+                            submit_login(email, password, error, submitting, form_success.clone(), api_ctx.clone(), toast);
                         }
                     },
                     Field {
@@ -119,6 +122,7 @@ fn submit_login(
     mut submitting: Signal<bool>,
     on_success: EventHandler<String>,
     api_ctx: ApiContext,
+    #[allow(unused_mut)] mut toast: ToastSender,
 ) {
     let email_value = email.read().clone();
     let password_value = password.read().clone();
@@ -150,7 +154,13 @@ fn submit_login(
             };
             match decide_outcome(local, firebase) {
                 LoginOutcome::Token(token) => on_success.call(token),
-                LoginOutcome::Err(msg) => error.set(Some(msg)),
+                LoginOutcome::Err(msg) => {
+                    // Surface server-side signin failures as a transient toast in
+                    // addition to the inline FormError. Client-side field validation
+                    // (e.g. empty inputs) is handled by FormError only.
+                    toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
+                    error.set(Some(msg));
+                }
             }
             submitting.set(false);
         });
@@ -158,7 +168,7 @@ fn submit_login(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (email_value, password_value, on_success, api_ctx);
+        let _ = (email_value, password_value, on_success, api_ctx, toast);
         error.set(Some("Sign-in only available on web in Phase 0".into()));
         submitting.set(false);
     }

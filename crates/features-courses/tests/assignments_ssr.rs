@@ -1,5 +1,6 @@
 //! Phase 1c: SSR smokes — assignment + submission components mount without panic.
 
+use design_system::ToastQueue;
 use dioxus::prelude::*;
 use features_courses::api::{ApiContext, SubmissionDto};
 
@@ -29,9 +30,18 @@ fn assignment_list_renders() {
 
 #[test]
 fn assignment_editor_renders() {
+    use features_courses::assignment_editor::{AssignmentEditor, AssignmentEditorProps};
     let mut vdom = VirtualDom::new_with_props(
-        features_courses::assignment_editor::AssignmentEditor,
-        features_courses::assignment_editor::AssignmentEditorProps {
+        |props: AssignmentEditorProps| {
+            use_context_provider::<Signal<ToastQueue>>(|| Signal::new(ToastQueue::new()));
+            rsx! { AssignmentEditor {
+                api: props.api.clone(),
+                course_slug: props.course_slug.clone(),
+                course_id: props.course_id.clone(),
+                initial: props.initial.clone(),
+            } }
+        },
+        AssignmentEditorProps {
             api: fake_api(),
             course_slug: "math".into(),
             course_id: "00000000-0000-0000-0000-000000000002".into(),

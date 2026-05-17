@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use design_system::ToastProvider;
 use dioxus::prelude::*;
 use dioxus_router::Router;
 use dioxus_ssr::render;
@@ -60,7 +61,9 @@ fn Harness(props: HarnessProps) -> Element {
     use_context_provider(|| api_signal.read().clone());
 
     rsx! {
-        Router::<Route> {}
+        ToastProvider {
+            Router::<Route> {}
+        }
     }
 }
 
