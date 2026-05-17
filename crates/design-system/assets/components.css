@@ -914,16 +914,31 @@ select:disabled {
   padding: var(--space-5);
   background: rgba(23, 26, 23, 0.48);
   z-index: 1000;
+  animation: modal-backdrop-in var(--duration-medium) var(--ease-decelerate) both;
+}
+
+@keyframes modal-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .modal {
-  width: min(640px, 100%);
   max-height: calc(100vh - 48px);
   overflow: auto;
-  padding: var(--space-5);
+  padding: var(--space-6);
   background: var(--color-surface);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-xl);
+  animation: modal-pop-in var(--duration-slow) var(--ease-spring) both;
+}
+
+.modal--small  { width: min(420px, 100%); }
+.modal--medium { width: min(640px, 100%); }
+.modal--large  { width: min(880px, 100%); }
+
+@keyframes modal-pop-in {
+  from { opacity: 0; transform: scale(.96) translateY(8px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
 }
 
 .modal-header {
@@ -937,13 +952,22 @@ select:disabled {
 .modal-title {
   margin: 0;
   font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  line-height: var(--leading-2xl);
 }
 
 .modal-close {
   border: 0;
   background: transparent;
   cursor: pointer;
-  font-size: 24px;
+  font-size: var(--text-2xl);
+  color: var(--color-text-muted);
+  transition: color var(--duration-fast) var(--ease-snappy);
+}
+.modal-close:hover { color: var(--color-ink); }
+.modal-close:focus-visible {
+  outline: 2px solid var(--color-gold-400);
+  outline-offset: 2px;
 }
 
 .members-table,

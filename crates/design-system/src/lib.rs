@@ -33,7 +33,7 @@ pub use form_error::{FormError, FormErrorProps};
 pub use icon::{UiIcon, UiIconProps, UiIconView};
 pub use input::{Input, InputProps};
 pub use markdown_editor::MarkdownEditor;
-pub use modal::Modal;
+pub use modal::{Modal, ModalSize};
 pub use progress_bar::ProgressBar;
 pub use select::{Select, SelectOption};
 pub use spinner::Spinner;
