@@ -19,6 +19,7 @@ pub mod markdown_editor;
 pub mod modal;
 pub mod progress_bar;
 pub mod select;
+pub mod skeleton;
 pub mod spinner;
 pub mod switch;
 pub mod table;
@@ -44,6 +45,7 @@ pub use markdown_editor::MarkdownEditor;
 pub use modal::{Modal, ModalSize};
 pub use progress_bar::{ProgressBar, ProgressVariant};
 pub use select::{Select, SelectOption};
+pub use skeleton::{SkeletonCard, SkeletonCircle, SkeletonLine, SkeletonTableRow};
 pub use spinner::{Spinner, SpinnerSize};
 pub use switch::{Switch, SwitchProps};
 // Toggle is the deprecated name; kept as an alias to Switch for backward compat.

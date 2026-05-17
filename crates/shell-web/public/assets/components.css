@@ -1632,3 +1632,37 @@ select:disabled {
     minmax(260px, 1fr)
   );
 }
+
+.ds-skeleton {
+  display: inline-block;
+  position: relative;
+  overflow: hidden;
+  background: var(--color-neutral-200);
+  border-radius: var(--radius-sm);
+}
+
+.ds-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.5),
+    transparent
+  );
+  animation: ds-skeleton-shimmer 1.4s var(--ease-page-in) infinite;
+}
+
+.ds-skeleton-line { display: block; }
+.ds-skeleton-circle { border-radius: var(--radius-full); }
+.ds-skeleton-card { display: block; width: 100%; border-radius: var(--radius-lg); }
+
+.ds-skeleton-table-row td {
+  padding: var(--space-3);
+}
+
+@keyframes ds-skeleton-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
