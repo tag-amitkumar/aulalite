@@ -1,6 +1,8 @@
 // crates/features-courses/src/course_create.rs
 use crate::error_messages::humanize_error;
-use design_system::{Button, ButtonVariant, Card, FormError, Input, Spinner};
+use design_system::{
+    Button, ButtonVariant, Card, FormError, Input, PageHeader, PageHeaderVariant, Spinner,
+};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
@@ -47,7 +49,11 @@ pub fn CourseCreate(props: CourseCreateProps) -> Element {
     rsx! {
         div { class: "course-create-page motion-page",
             Card {
-                h1 { "New Course" }
+                PageHeader {
+                    kicker: "Catalog".to_string(),
+                    title: "New Course".to_string(),
+                    variant: PageHeaderVariant::Hero,
+                }
                 form { onsubmit: move |e| { e.prevent_default(); do_submit_btn(); },
                     div { class: "field",
                         label { "Title" }

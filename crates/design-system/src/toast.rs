@@ -167,4 +167,25 @@ mod tests {
         assert!(html.contains("Saved"));
         assert!(html.contains("Course updated"));
     }
+
+    #[test]
+    fn push_stamps_4000ms_duration() {
+        // Mount a provider-equivalent context so use_toast_sender can find the signal.
+        fn app() -> Element {
+            use_context_provider(|| Signal::new(ToastQueue::new()));
+            // Use a side effect within the component to push and assert.
+            let signal = use_context::<Signal<ToastQueue>>();
+            let mut sender = ToastSender(signal);
+            sender.push(ToastLevel::Info, "title", "message");
+            let queue = use_context::<Signal<ToastQueue>>();
+            let entries = queue.read();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].duration_ms, Some(4000));
+            rsx! { div { "ok" } }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ok"));
+    }
 }
