@@ -334,6 +334,38 @@ pub async fn load_for_join(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<LiveS
     .await
 }
 
+/// Returns the currently-live session for a course, if any. Used by the
+/// start-now conflict check and the active-session read endpoint.
+///
+/// Returned fields are the minimum needed for the 409 / banner UI:
+/// `id`, `title`, `starts_at` (the scheduled start), `actual_started_at`
+/// (when it went live — may equal starts_at for ad-hoc sessions), and
+/// `transport_mode`.
+#[derive(Debug, sqlx::FromRow, Clone)]
+pub struct ActiveSessionRow {
+    pub id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub actual_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub transport_mode: String,
+}
+
+pub async fn find_live_for_course(
+    pool: &PgPool,
+    course_id: Uuid,
+) -> sqlx::Result<Option<ActiveSessionRow>> {
+    sqlx::query_as::<_, ActiveSessionRow>(
+        "SELECT id, title, starts_at, actual_started_at, transport_mode
+           FROM live_sessions
+          WHERE course_id = $1
+            AND status = 'live'
+          LIMIT 1",
+    )
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Atomically validates and consumes a publish nonce. Returns `Some(row)`
 /// if the candidate matches the stored hash AND has not expired AND the
 /// session is in a publishable state. The nonce is NULL'd in the same
