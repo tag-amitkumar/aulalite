@@ -37,13 +37,30 @@ impl ToastSender {
         message: impl Into<String>,
     ) {
         let id = next_toast_id();
+        let duration_ms = 4000u32;
         self.0.write().push(ToastEntry {
             id,
             level,
             title: title.into(),
             message: message.into(),
-            duration_ms: Some(4000),
+            duration_ms: Some(duration_ms),
         });
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::closure::Closure;
+            use wasm_bindgen::JsCast;
+            let mut sender = *self;
+            let closure = Closure::once_into_js(move || {
+                sender.dismiss(id);
+            });
+            if let Some(window) = web_sys::window() {
+                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    closure.as_ref().unchecked_ref(),
+                    duration_ms as i32,
+                );
+            }
+        }
     }
     pub fn dismiss(&mut self, id: u64) {
         self.0.write().retain(|e| e.id != id);

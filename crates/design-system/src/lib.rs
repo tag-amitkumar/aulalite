@@ -47,7 +47,7 @@ pub use input::{Input, InputProps};
 pub use loading::{Loading, LoadingLayout};
 pub use markdown_editor::MarkdownEditor;
 pub use modal::{Modal, ModalSize};
-pub use page_header::{PageHeader, PageHeaderProps, PageHeaderVariant};
+pub use page_header::{HeadingLevel, PageHeader, PageHeaderProps, PageHeaderVariant};
 pub use progress_bar::{ProgressBar, ProgressVariant};
 pub use select::{Select, SelectOption};
 pub use skeleton::{SkeletonCard, SkeletonCircle, SkeletonLine, SkeletonTableRow};

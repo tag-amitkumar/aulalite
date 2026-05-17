@@ -390,11 +390,11 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
                                     let body = api::PatchModuleBody {
                                         title: Some(new_title.as_str()),
                                     };
-                                    if api::patch_module(&api, &course_id, &module_id, &body)
+                                    match api::patch_module(&api, &course_id, &module_id, &body)
                                         .await
-                                        .is_ok()
                                     {
-                                        outline.restart();
+                                        Ok(_) => outline.restart(),
+                                        Err(e) => tracing::warn!("rename module failed: {e}"),
                                     }
                                 });
                             }
@@ -410,11 +410,11 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
                                     let body = api::PatchLessonBody {
                                         title: Some(new_title.as_str()),
                                     };
-                                    if api::patch_lesson(&api, &course_id, &module_id, &lesson_id, &body)
+                                    match api::patch_lesson(&api, &course_id, &module_id, &lesson_id, &body)
                                         .await
-                                        .is_ok()
                                     {
-                                        outline.restart();
+                                        Ok(_) => outline.restart(),
+                                        Err(e) => tracing::warn!("rename lesson failed: {e}"),
                                     }
                                 });
                             }

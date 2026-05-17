@@ -1628,7 +1628,7 @@ select:disabled {
   display: grid;
   gap: var(--space-5);
   grid-template-columns: repeat(
-    var(--card-list-columns, auto-fit),
+    var(--ds-card-list-columns, auto-fit),
     minmax(260px, 1fr)
   );
 }
@@ -1731,7 +1731,7 @@ select:disabled {
 
 .ds-page-header-kicker {
   margin: 0;
-  color: var(--color-accent);
+  color: var(--color-gold-700);
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   font-weight: 900;

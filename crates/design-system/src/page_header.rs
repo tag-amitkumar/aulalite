@@ -12,6 +12,8 @@ pub struct PageHeaderProps {
     pub actions: Option<Element>,
     #[props(default)]
     pub variant: PageHeaderVariant,
+    #[props(default)]
+    pub as_tag: HeadingLevel,
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -21,11 +23,24 @@ pub enum PageHeaderVariant {
     Hero,
 }
 
+#[derive(Clone, PartialEq, Default)]
+pub enum HeadingLevel {
+    #[default]
+    H1,
+    H2,
+}
+
 #[component]
 pub fn PageHeader(props: PageHeaderProps) -> Element {
     let class = match props.variant {
         PageHeaderVariant::Default => "ds-page-header",
         PageHeaderVariant::Hero => "ds-page-header ds-page-header--hero",
+    };
+    let title = rsx! {
+        match props.as_tag {
+            HeadingLevel::H1 => rsx! { h1 { class: "ds-page-header-title", "{props.title}" } },
+            HeadingLevel::H2 => rsx! { h2 { class: "ds-page-header-title", "{props.title}" } },
+        }
     };
     rsx! {
         header { class: "{class}",
@@ -33,7 +48,7 @@ pub fn PageHeader(props: PageHeaderProps) -> Element {
                 if let Some(k) = &props.kicker {
                     p { class: "ds-page-header-kicker", "{k}" }
                 }
-                h1 { class: "ds-page-header-title", "{props.title}" }
+                {title}
                 if let Some(s) = &props.subtitle {
                     p { class: "ds-page-header-subtitle", "{s}" }
                 }
@@ -103,5 +118,16 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ds-page-header--hero"));
+    }
+
+    #[test]
+    fn page_header_as_h2_renders_h2() {
+        fn app() -> Element {
+            rsx! { PageHeader { title: "Sub".to_string(), as_tag: HeadingLevel::H2 } }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("<h2"), "h2 missing: {html}");
     }
 }

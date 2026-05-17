@@ -11,7 +11,7 @@ pub struct CardListProps {
 #[component]
 pub fn CardList(props: CardListProps) -> Element {
     let style = if let Some(cols) = props.columns {
-        format!("--card-list-columns: {};", cols)
+        format!("--ds-card-list-columns: {};", cols)
     } else {
         String::new()
     };
@@ -58,7 +58,7 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
-            html.contains("--card-list-columns: 3"),
+            html.contains("--ds-card-list-columns: 3"),
             "missing css var: {html}"
         );
     }

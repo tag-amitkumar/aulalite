@@ -11,5 +11,9 @@ dioxus = { workspace = true }
 dioxus-free-icons = { workspace = true }
 pulldown-cmark = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window"] }
+
 [dev-dependencies]
 dioxus-ssr = "=0.7.4"
