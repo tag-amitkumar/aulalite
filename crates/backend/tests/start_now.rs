@@ -37,57 +37,56 @@ async fn course_for(pool: &sqlx::PgPool, tenant: uuid::Uuid, owner: uuid::Uuid) 
     id
 }
 
-#[tokio::test]
-async fn start_now_creates_one_off_occurrence() {
-    let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
+// ---------------------------------------------------------------------------
+// Setup helpers
+// ---------------------------------------------------------------------------
 
-    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
-    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
-    let app = build_test_app(
-        backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(),
-            mediamtx.clone(),
-            signer,
-            "http://localhost:8889".into(),
-            "http://localhost:8888".into(),
-        ),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: fb,
-            email: em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
-    );
+/// Build a fresh tenant + teacher + course for a test. Returns
+/// `(tenant_id, teacher_user_id, firebase_uid, email, course_id)`.
+async fn setup_teacher_course(
+    pool: &sqlx::PgPool,
+) -> (uuid::Uuid, uuid::Uuid, String, String, uuid::Uuid) {
+    let tenant = create_tenant(pool).await;
+    let (teacher, fb, em) = create_user(pool).await;
+    attach_membership(pool, tenant, teacher, "teacher").await;
+    let course = course_for(pool, tenant, teacher).await;
+    (tenant, teacher, fb, em, course)
+}
 
-    let (status, body) = fire(
-        &app,
-        "POST",
-        &format!("/v1/courses/{course}/sessions/start-now"),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, 200, "body: {body}");
-    assert_eq!(body["status"], "live");
-    assert_eq!(body["transport_mode"], "webrtc");
-    assert_eq!(body["duration_minutes"], 60);
+/// Build a StubAuth for a teacher caller (course owner / tenant admin).
+fn teacher_auth(
+    pool: sqlx::PgPool,
+    user_id: uuid::Uuid,
+    firebase_uid: String,
+    email: String,
+    tenant: uuid::Uuid,
+) -> StubAuth {
+    StubAuth {
+        pool,
+        user_id,
+        firebase_uid,
+        email,
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    }
+}
 
-    let session_id_str = body["session_id"].as_str().expect("session_id present");
-    let session_id = uuid::Uuid::parse_str(session_id_str).unwrap();
-    let row: (String, String) = sqlx::query_as(
-        "SELECT status, transport_mode FROM live_sessions WHERE id = $1",
-    )
-    .bind(session_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(row.0, "live");
-    assert_eq!(row.1, "webrtc");
+/// Build a StubAuth for a student caller.
+fn student_auth(
+    pool: sqlx::PgPool,
+    user_id: uuid::Uuid,
+    firebase_uid: String,
+    email: String,
+    tenant: uuid::Uuid,
+) -> StubAuth {
+    StubAuth {
+        pool,
+        user_id,
+        firebase_uid,
+        email,
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -148,28 +147,49 @@ fn make_app(pool: sqlx::PgPool, stub: StubAuth) -> axum::Router {
 }
 
 // ---------------------------------------------------------------------------
+// Test 0: start-now creates a one-off live session.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn start_now_creates_one_off_occurrence() {
+    let pool = pool().await;
+    let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
+    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/sessions/start-now"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["status"], "live");
+    assert_eq!(body["transport_mode"], "webrtc");
+    assert_eq!(body["duration_minutes"], 60);
+
+    let session_id_str = body["session_id"].as_str().expect("session_id present");
+    let session_id = uuid::Uuid::parse_str(session_id_str).unwrap();
+    let row: (String, String) = sqlx::query_as(
+        "SELECT status, transport_mode FROM live_sessions WHERE id = $1",
+    )
+    .bind(session_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "live");
+    assert_eq!(row.1, "webrtc");
+}
+
+// ---------------------------------------------------------------------------
 // Test 1: second call to start-now returns 409 with the first session's id.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn start_now_returns_409_when_live_session_exists() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
-
-    let app = make_app(
-        pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: fb,
-            email: em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
-    );
+    let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
+    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
 
     let path = format!("/v1/courses/{course}/sessions/start-now");
 
@@ -203,30 +223,8 @@ async fn start_now_returns_409_when_live_session_exists() {
 #[tokio::test]
 async fn start_now_conflict_check_is_atomic() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
-
-    let mediamtx = std::sync::Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
-    let signer = std::sync::Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
-    let app = build_test_app(
-        backend::handlers::live_sessions::live_room_router_for_tests(
-            pool.clone(),
-            mediamtx.clone(),
-            signer,
-            "http://localhost:8889".into(),
-            "http://localhost:8888".into(),
-        ),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: fb,
-            email: em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
-    );
+    let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
+    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
 
     let app1 = app.clone();
     let app2 = app.clone();
@@ -264,25 +262,14 @@ async fn start_now_conflict_check_is_atomic() {
 #[tokio::test]
 async fn start_now_requires_can_admin() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, teacher_fb, teacher_em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (tenant, teacher, _teacher_fb, _teacher_em, _) = setup_teacher_course(&pool).await;
     let (course, student, student_fb, student_em) =
         course_with_student(&pool, tenant, teacher).await;
 
     let app = make_app(
         pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: student,
-            firebase_uid: student_fb,
-            email: student_em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Student),
-        },
+        student_auth(pool.clone(), student, student_fb, student_em, tenant),
     );
-    // Keep teacher vars referenced so no unused-variable warning.
-    let _ = (teacher_fb, teacher_em);
 
     let path = format!("/v1/courses/{course}/sessions/start-now");
     let (status, _body) = fire(&app, "POST", &path, Some(json!({}))).await;
@@ -296,10 +283,7 @@ async fn start_now_requires_can_admin() {
 #[tokio::test]
 async fn start_now_defaults_recording_to_tenant_setting() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
+    let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
 
     let tenant_default: bool =
         sqlx::query_scalar("SELECT recording_default FROM tenants WHERE id = $1")
@@ -308,17 +292,7 @@ async fn start_now_defaults_recording_to_tenant_setting() {
             .await
             .unwrap();
 
-    let app = make_app(
-        pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: fb,
-            email: em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
-    );
+    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
 
     let path = format!("/v1/courses/{course}/sessions/start-now");
     let (status, body) = fire(&app, "POST", &path, Some(json!({}))).await;
@@ -338,22 +312,8 @@ async fn start_now_defaults_recording_to_tenant_setting() {
 #[tokio::test]
 async fn active_session_returns_none_when_no_live() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
-
-    let app = make_app(
-        pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: fb,
-            email: em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
-    );
+    let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
+    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
 
     let path = format!("/v1/courses/{course}/active-session");
     let (status, body) = fire(&app, "GET", &path, None).await;
@@ -367,22 +327,8 @@ async fn active_session_returns_none_when_no_live() {
 #[tokio::test]
 async fn active_session_returns_the_live_one() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
-
-    let app = make_app(
-        pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: fb.clone(),
-            email: em.clone(),
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
-    );
+    let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
+    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
 
     // Start a session first.
     let start_path = format!("/v1/courses/{course}/sessions/start-now");
@@ -413,23 +359,14 @@ async fn active_session_returns_the_live_one() {
 #[tokio::test]
 async fn active_session_allows_enrolled_student() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, teacher_fb, teacher_em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (tenant, teacher, teacher_fb, teacher_em, _) = setup_teacher_course(&pool).await;
     let (course, student, student_fb, student_em) =
         course_with_student(&pool, tenant, teacher).await;
 
     // Teacher starts a session so there is something live.
     let teacher_app = make_app(
         pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: teacher,
-            firebase_uid: teacher_fb,
-            email: teacher_em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Teacher),
-        },
+        teacher_auth(pool.clone(), teacher, teacher_fb, teacher_em, tenant),
     );
     let (start_status, start_body) = fire(
         &teacher_app,
@@ -443,14 +380,7 @@ async fn active_session_allows_enrolled_student() {
     // Student reads active-session.
     let student_app = make_app(
         pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: student,
-            firebase_uid: student_fb,
-            email: student_em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Student),
-        },
+        student_auth(pool.clone(), student, student_fb, student_em, tenant),
     );
 
     let (status, body) = fire(
@@ -470,27 +400,15 @@ async fn active_session_allows_enrolled_student() {
 #[tokio::test]
 async fn active_session_forbids_non_member() {
     let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, teacher_fb, teacher_em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let course = course_for(&pool, tenant, teacher).await;
+    let (tenant, _teacher, _teacher_fb, _teacher_em, course) = setup_teacher_course(&pool).await;
 
     // Outsider: has a tenant membership but NO course_memberships row.
     let (outsider, outsider_fb, outsider_em) = user_in_same_tenant(&pool, tenant).await;
 
     let outsider_app = make_app(
         pool.clone(),
-        StubAuth {
-            pool: pool.clone(),
-            user_id: outsider,
-            firebase_uid: outsider_fb,
-            email: outsider_em,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::Student),
-        },
+        student_auth(pool.clone(), outsider, outsider_fb, outsider_em, tenant),
     );
-    // Suppress unused warning for teacher identity (only needed for course creation).
-    let _ = (teacher_fb, teacher_em);
 
     let (status, _body) = fire(
         &outsider_app,
