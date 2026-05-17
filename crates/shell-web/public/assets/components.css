@@ -904,19 +904,105 @@ select:disabled {
 }
 
 .live-room-view > .live-pill,
-.live-room-broadcast > h2 {
+.live-room-view > .live-room-status-row,
+.live-room-broadcast > h2,
+.live-room-broadcast > .ds-page-header,
+.live-room-broadcast > header.ds-page-header {
   grid-column: 1 / -1;
+}
+
+.live-room-status-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.live-panel-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.live-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.live-panel-header .live-panel-title {
+  margin: 0;
+}
+
+.lobby-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.lobby-status-row {
+  display: flex;
+  align-items: center;
+}
+
+.hand-raise-cta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.hand-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.participant {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.chat-input .ds-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-input .ds-field-label {
+  /* Keep accessible but visually compact in the sidebar */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .live-room-video-area,
 .live-room-broadcast-controls,
-.live-room-lobby,
 .replay-video-pane {
   padding: var(--space-5);
   background: #101815;
   color: #fff;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
+}
+
+.live-room-lobby {
+  padding: var(--space-5);
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
 }
 
 .live-video-main,

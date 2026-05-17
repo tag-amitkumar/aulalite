@@ -1,6 +1,7 @@
 // crates/features-courses/src/live_room_presence.rs
 //! Presence indicator. Asymmetric: teachers see full list; students see count.
 
+use design_system::{Avatar, AvatarSize, Badge, BadgeTone};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -21,18 +22,36 @@ pub fn LiveRoomPresence(props: LiveRoomPresenceProps) -> Element {
     rsx! {
         div { class: "live-room-presence live-panel",
             div { class: "presence-count",
-                span { class: "presence-pulse", "●" }
-                "{props.count} watching"
+                Badge {
+                    label: format!("{} watching", props.count),
+                    tone: BadgeTone::Live,
+                }
             }
             if props.is_teacher {
                 if let Some(list) = &props.participants {
                     div { class: "presence-list",
-                        h4 { "Participants" }
+                        h4 { class: "live-panel-title", "Participants" }
                         ul { class: "participant-list",
                             for p in list.iter() {
-                                li { key: "{p.user_id}", class: "participant",
-                                    span { class: "participant-name", "{p.display_name}" }
-                                    span { class: "participant-role", "{p.role}" }
+                                {
+                                    let role_tone = if p.role.eq_ignore_ascii_case("teacher") {
+                                        BadgeTone::Success
+                                    } else {
+                                        BadgeTone::Neutral
+                                    };
+                                    rsx! {
+                                        li { key: "{p.user_id}", class: "participant",
+                                            Avatar {
+                                                name: p.display_name.clone(),
+                                                size: AvatarSize::Sm,
+                                            }
+                                            span { class: "participant-name", "{p.display_name}" }
+                                            Badge {
+                                                label: p.role.clone(),
+                                                tone: role_tone,
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

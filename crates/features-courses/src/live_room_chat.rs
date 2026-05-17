@@ -1,7 +1,7 @@
 // crates/features-courses/src/live_room_chat.rs
 //! Chat sidebar component for the live room.
 
-use design_system::Button;
+use design_system::{Button, ButtonVariant, EmptyState, EmptyStateVariant, Field, Input};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -35,10 +35,15 @@ pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
 
     rsx! {
         div { class: "live-room-chat live-panel",
-            h3 { "Chat" }
+            h3 { class: "live-panel-title", "Chat" }
             div { class: "chat-messages",
                 if props.messages.is_empty() {
-                    p { class: "muted", "No messages yet." }
+                    EmptyState {
+                        title: "No messages yet".to_string(),
+                        description: "Be the first to say hello.".to_string(),
+                        variant: EmptyStateVariant::Subtle,
+                        cta: None,
+                    }
                 } else {
                     ul { class: "chat-list",
                         for msg in props.messages.iter() {
@@ -58,10 +63,10 @@ pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
                                             span { class: "chat-body", "{body}" }
                                         }
                                         if is_teacher && !deleted {
-                                            button {
-                                                class: "chat-delete-btn",
-                                                onclick: move |_| on_delete.call(id.clone()),
-                                                "×"
+                                            Button {
+                                                label: "\u{00d7}".to_string(),
+                                                variant: ButtonVariant::Ghost,
+                                                on_click: move |_| on_delete.call(id.clone()),
                                             }
                                         }
                                     }
@@ -72,15 +77,17 @@ pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
                 }
             }
             div { class: "chat-input",
-                input {
-                    r#type: "text",
-                    value: "{input.read()}",
-                    placeholder: "Type a message…",
-                    oninput: move |e| input.set(e.value()),
+                Field {
+                    label: "Send a message".to_string(),
+                    Input {
+                        value: input.read().clone(),
+                        placeholder: "Type a message\u{2026}".to_string(),
+                        on_input: move |val: String| input.set(val),
+                    }
                 }
                 Button {
                     label: "Send".to_string(),
-                    variant: design_system::ButtonVariant::Primary,
+                    variant: ButtonVariant::Primary,
                     on_click: send,
                 }
             }

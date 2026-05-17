@@ -1,4 +1,5 @@
 // crates/features-courses/src/live_room_lobby.rs
+use design_system::{Badge, BadgeTone, HeadingLevel, Loading, PageHeader, PageHeaderVariant};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
@@ -14,20 +15,28 @@ pub fn LiveRoomLobby(props: LiveRoomLobbyProps) -> Element {
         .clone()
         .unwrap_or_else(|| "Your instructor".into());
     rsx! {
-        div { class: "live-room-lobby",
-            h2 { "{props.course_title}" }
-            p { class: "lobby-subtitle",
-                "Class will begin shortly."
+        div { class: "live-room-lobby motion-page",
+            PageHeader {
+                kicker: "Joining".to_string(),
+                title: props.course_title.clone(),
+                subtitle: "Class will begin shortly.".to_string(),
+                variant: PageHeaderVariant::Hero,
+                as_tag: HeadingLevel::H2,
             }
-            p { class: "lobby-meta",
-                "Instructor: " strong { "{instructor}" }
+            div { class: "lobby-meta-row",
+                Badge {
+                    label: format!("Instructor · {instructor}"),
+                    tone: BadgeTone::Neutral,
+                }
+                Badge {
+                    label: format!("Starts {}", props.scheduled_starts_at_iso),
+                    tone: BadgeTone::Info,
+                }
             }
-            p { class: "lobby-meta",
-                "Scheduled start: " strong { "{props.scheduled_starts_at_iso}" }
-            }
-            div { class: "lobby-spinner-row",
-                span { class: "lobby-pulse", "●" }
-                span { "Waiting for the instructor to start the class…" }
+            div { class: "lobby-status-row",
+                Loading {
+                    message: "Waiting for the instructor to start the class\u{2026}".to_string(),
+                }
             }
         }
     }

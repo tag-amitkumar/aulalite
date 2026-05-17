@@ -8,6 +8,7 @@
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
+use design_system::{Badge, BadgeTone};
 use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -146,7 +147,12 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 
     rsx! {
         div { class: "live-room-view",
-            h2 { class: "live-pill", "● LIVE" }
+            div { class: "live-room-status-row",
+                Badge {
+                    label: "\u{25cf} LIVE".to_string(),
+                    tone: BadgeTone::Live,
+                }
+            }
 
             {banner_body}
 

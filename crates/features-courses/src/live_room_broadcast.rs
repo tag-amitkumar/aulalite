@@ -7,7 +7,9 @@ use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
 use crate::live_room_shell::SessionStatus;
-use design_system::{Button, ButtonVariant};
+use design_system::{
+    Badge, BadgeTone, Button, ButtonVariant, FormError, HeadingLevel, Loading, PageHeader,
+};
 use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -227,13 +229,18 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     let current = state.read().clone();
     rsx! {
         div { class: "live-room-broadcast",
-            h2 { "Broadcast" }
+            PageHeader {
+                kicker: "Live session".to_string(),
+                title: "Broadcast".to_string(),
+                subtitle: "Go live when you're ready. Students join automatically.".to_string(),
+                as_tag: HeadingLevel::H2,
+            }
 
             // Publish controls
             div { class: "live-room-broadcast-controls live-room-stage",
                 match current {
                     PublishState::Idle => rsx! {
-                        p { "Click 'Go Live' to start streaming." }
+                        p { class: "broadcast-copy", "Click 'Go Live' to start streaming." }
                         Button {
                             label: "Go Live".to_string(),
                             variant: ButtonVariant::Primary,
@@ -241,23 +248,38 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         }
                     },
                     PublishState::GoingLive => rsx! {
-                        p { "Going live… requesting camera + mic permissions." }
+                        Loading {
+                            message: "Going live\u{2026} requesting camera + mic permissions.".to_string(),
+                        }
                     },
                     PublishState::Live { main_active, screen_active } => rsx! {
                         div { class: "broadcast-status",
-                            span { class: "live-pill", "● LIVE" }
-                            if main_active { span { class: "track-active", "camera+mic" } }
-                            if screen_active { span { class: "track-active", "screen" } }
+                            Badge {
+                                label: "\u{25cf} LIVE".to_string(),
+                                tone: BadgeTone::Live,
+                            }
+                            if main_active {
+                                Badge {
+                                    label: "camera+mic".to_string(),
+                                    tone: BadgeTone::Success,
+                                }
+                            }
+                            if screen_active {
+                                Badge {
+                                    label: "screen".to_string(),
+                                    tone: BadgeTone::Info,
+                                }
+                            }
                         }
                         p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
                         Button {
                             label: "End Class".to_string(),
-                            variant: ButtonVariant::Secondary,
+                            variant: ButtonVariant::Danger,
                             on_click: on_end,
                         }
                     },
                     PublishState::Error(msg) => rsx! {
-                        div { class: "form-error", "{msg}" }
+                        FormError { message: Some(msg) }
                         Button {
                             label: "Try again".to_string(),
                             variant: ButtonVariant::Secondary,

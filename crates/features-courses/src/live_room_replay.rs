@@ -3,7 +3,10 @@
 
 use crate::api::{self, fetch_json, ApiError};
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
-use design_system::Button;
+use design_system::{
+    Button, ButtonVariant, EmptyState, EmptyStateVariant, HeadingLevel, Loading, PageHeader,
+    PageHeaderVariant,
+};
 use dioxus::prelude::*;
 use serde::Deserialize;
 
@@ -63,15 +66,32 @@ pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
     match &*recording.read_unchecked() {
         Some(Ok(rec)) => render_with_recording(&props, rec),
         Some(Err(ApiError::Status(404, _))) => rsx! {
-            div { class: "live-room-replay-empty",
-                h2 { "Class has ended" }
-                p { "No recording is available for this session." }
+            div { class: "live-room-replay-empty live-room-replay motion-page",
+                EmptyState {
+                    title: "Class has ended".to_string(),
+                    description: "No recording is available for this session.".to_string(),
+                    variant: EmptyStateVariant::Subtle,
+                    cta: rsx! {
+                        a { class: "ds-button ds-button--secondary", href: "/", "Back to dashboard" }
+                    },
+                }
             }
         },
         Some(Err(_)) => rsx! {
-            div { class: "form-error", "Couldn't load recording. Please refresh." }
+            div { class: "live-room-replay motion-page",
+                EmptyState {
+                    title: "Couldn't load recording".to_string(),
+                    description: "Please refresh the page and try again.".to_string(),
+                    variant: EmptyStateVariant::Subtle,
+                    cta: None,
+                }
+            }
         },
-        None => rsx! { div { "Loading recording\u{2026}" } },
+        None => rsx! {
+            div { class: "live-room-replay motion-page",
+                Loading { message: "Loading recording\u{2026}".to_string() }
+            }
+        },
     }
 }
 
@@ -79,15 +99,27 @@ fn render_with_recording(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Ele
     match rec.processing_status.as_str() {
         "available" => render_available(props, rec),
         "pending" | "remuxing" | "uploading" => rsx! {
-            div { class: "live-room-replay-processing",
-                h2 { "{props.course_title}" }
-                p { "Recording is being processed (usually 5-15 min after class ends)." }
+            div { class: "live-room-replay-processing live-room-replay motion-page",
+                PageHeader {
+                    kicker: "Replay".to_string(),
+                    title: props.course_title.clone(),
+                    subtitle: "Recording is being processed (usually 5-15 min after class ends).".to_string(),
+                    variant: PageHeaderVariant::Hero,
+                    as_tag: HeadingLevel::H2,
+                }
                 p { class: "muted", "Refresh this page to check again." }
             }
         },
         "failed" => render_failed(props, rec),
         other => rsx! {
-            div { class: "form-error", "Unknown recording status: {other}" }
+            div { class: "live-room-replay motion-page",
+                EmptyState {
+                    title: "Unknown recording status".to_string(),
+                    description: format!("Status: {other}"),
+                    variant: EmptyStateVariant::Subtle,
+                    cta: None,
+                }
+            }
         },
     }
 }
@@ -169,23 +201,35 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     let url = rec.playback_url.clone().unwrap_or_default();
 
     rsx! {
-        div { class: "live-room-replay",
-            div { class: "replay-video-pane live-room-stage",
-                h2 { "{props.course_title}" }
-                video {
-                    id: "live-room-replay-video",
-                    src: "{url}",
-                    controls: true,
-                    playsinline: true,
-                    class: "replay-video",
-                }
+        div { class: "live-room-replay motion-page",
+            PageHeader {
+                kicker: "Replay".to_string(),
+                title: props.course_title.clone(),
+                subtitle: props
+                    .instructor_name
+                    .clone()
+                    .map(|n| format!("Recorded session · {n}"))
+                    .unwrap_or_else(|| "Recorded session".to_string()),
+                variant: PageHeaderVariant::Hero,
+                as_tag: HeadingLevel::H2,
             }
-            div { class: "replay-chat-pane",
-                LiveRoomChat {
-                    messages: chat_window.read().clone(),
-                    is_teacher: false,
-                    on_send: move |_b: String| {},
-                    on_delete: move |_id: String| {},
+            div { class: "live-room-replay-grid",
+                div { class: "replay-video-pane live-room-stage",
+                    video {
+                        id: "live-room-replay-video",
+                        src: "{url}",
+                        controls: true,
+                        playsinline: true,
+                        class: "replay-video",
+                    }
+                }
+                div { class: "replay-chat-pane",
+                    LiveRoomChat {
+                        messages: chat_window.read().clone(),
+                        is_teacher: false,
+                        on_send: move |_b: String| {},
+                        on_delete: move |_id: String| {},
+                    }
                 }
             }
         }
@@ -221,17 +265,31 @@ fn render_failed(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
     };
     let err_text = rec.processing_error.clone().unwrap_or_default();
     rsx! {
-        div { class: "live-room-replay-failed",
-            h2 { "Recording failed to process" }
+        div { class: "live-room-replay-failed live-room-replay motion-page",
             if is_teacher {
-                p { class: "muted", "{err_text}" }
-                Button {
-                    label: "Retry processing".to_string(),
-                    variant: design_system::ButtonVariant::Primary,
-                    on_click: on_retry,
+                EmptyState {
+                    title: "Recording failed to process".to_string(),
+                    description: if err_text.is_empty() {
+                        "Try processing again to recover the recording.".to_string()
+                    } else {
+                        err_text.clone()
+                    },
+                    variant: EmptyStateVariant::Subtle,
+                    cta: rsx! {
+                        Button {
+                            label: "Retry processing".to_string(),
+                            variant: ButtonVariant::Primary,
+                            on_click: on_retry,
+                        }
+                    },
                 }
             } else {
-                p { "Please ask your instructor to retry the recording." }
+                EmptyState {
+                    title: "Recording failed to process".to_string(),
+                    description: "Please ask your instructor to retry the recording.".to_string(),
+                    variant: EmptyStateVariant::Subtle,
+                    cta: None,
+                }
             }
         }
     }

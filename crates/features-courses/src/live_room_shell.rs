@@ -2,6 +2,7 @@
 //! State-machine wrapper that picks Lobby / Broadcast / View based on
 //! (caller_role, session_status).
 
+use design_system::{EmptyState, EmptyStateVariant};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -102,15 +103,33 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                 }
             } else {
                 rsx! {
-                    div { class: "live-room-shell",
-                        div { class: "live-room-ended", "Class has ended." }
+                    div { class: "live-room-shell motion-page",
+                        div { class: "live-room-ended",
+                            EmptyState {
+                                title: "Class has ended".to_string(),
+                                description: "No recording is available for this session.".to_string(),
+                                variant: EmptyStateVariant::Subtle,
+                                cta: rsx! {
+                                    a { class: "ds-button ds-button--secondary", href: "/", "Back to dashboard" }
+                                },
+                            }
+                        }
                     }
                 }
             }
         }
         Branch::Cancelled => rsx! {
-            div { class: "live-room-shell",
-                div { class: "live-room-cancelled", "Class was cancelled." }
+            div { class: "live-room-shell motion-page",
+                div { class: "live-room-cancelled",
+                    EmptyState {
+                        title: "Class was cancelled".to_string(),
+                        description: "This session won't be held. Check the schedule for upcoming classes.".to_string(),
+                        variant: EmptyStateVariant::Subtle,
+                        cta: rsx! {
+                            a { class: "ds-button ds-button--secondary", href: "/schedule", "View schedule" }
+                        },
+                    }
+                }
             }
         },
     }
