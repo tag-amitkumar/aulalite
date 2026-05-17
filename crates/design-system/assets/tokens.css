@@ -220,6 +220,63 @@
   --motion-fast: var(--duration-fast) var(--ease-snappy);
   --motion-medium: var(--duration-medium) var(--ease-snappy);
   --motion-page: var(--duration-page-in) var(--ease-page-in);
+
+  /* ===========================================================
+   * Design System v1 — shadcn-feel-on-warm-cream (2026-05-17)
+   * Additive only. Existing tokens above are unchanged.
+   * =========================================================== */
+
+  /* Control sizing (tight density) */
+  --control-h-sm: 28px;
+  --control-h-md: 36px;
+  --control-h-lg: 44px;
+  --control-px-sm: 8px;
+  --control-px-md: 12px;
+  --control-px-lg: 16px;
+  --control-gap: 6px;
+
+  /* Radius (unified, shadcn-style). Legacy --radius-* aliases retained above. */
+  --radius: 8px;
+  --radius-shadcn-sm: calc(var(--radius) - 4px); /* 4px  */
+  --radius-shadcn-md: calc(var(--radius) - 2px); /* 6px  */
+  --radius-shadcn-lg: var(--radius);             /* 8px  */
+  --radius-shadcn-xl: calc(var(--radius) + 4px); /* 12px */
+
+  /* Ring (focus) — gold-tinted custom touch */
+  --ring:        0 0 0 2px var(--color-surface),
+                 0 0 0 4px rgba(201, 164, 92, 0.55);
+  --ring-danger: 0 0 0 2px var(--color-surface),
+                 0 0 0 4px rgba(163, 58, 54, 0.55);
+  --ring-offset: var(--color-surface);
+
+  /* Shadows — flatter shadcn-leaning defaults + warm hover + paper-press */
+  --shadow-flat:       0 1px 0 rgba(18, 22, 20, 0.04),
+                       0 0 0 1px var(--color-rule);
+  --shadow-press:      inset 0 1px 2px rgba(18, 22, 20, 0.10);
+  --shadow-warm-hover: 0 6px 18px rgba(201, 164, 92, 0.10),
+                       0 1px 0 rgba(18, 22, 20, 0.04),
+                       0 0 0 1px var(--color-rule);
+
+  /* Motion timing — entrance/exit pair (shadcn / Radix style) */
+  --duration-enter: 180ms;
+  --duration-exit:  140ms;
+  --ease-content:   cubic-bezier(0.32, 0.72, 0, 1);
+  --press-y:        1px;
+
+  /* Surface tokens for new components */
+  --surface-card:       var(--color-surface);
+  --surface-card-hover: #fffaf0;
+  --surface-muted:      var(--color-surface-subtle);
+  --surface-overlay:    rgba(15, 17, 14, 0.45);
+  --surface-popover:    #fffdf7;
+
+  /* Brand / accent semantic remap (alias-only; values unchanged) */
+  --brand-primary:        var(--color-green-600);
+  --brand-primary-hover:  var(--color-green-700);
+  --brand-primary-active: var(--color-green-800);
+  --accent-premium:       var(--color-gold-500);
+  --accent-info:          var(--color-navy-600);
+  --accent-live:          var(--color-oxblood-500);
 }
 
 * {
