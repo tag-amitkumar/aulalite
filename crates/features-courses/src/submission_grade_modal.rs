@@ -3,6 +3,7 @@
 //! radio (per assignment.grading_mode). Buttons: Save, Save & Release, Save & Return.
 
 use crate::api::{self, ApiContext, AssignmentDto, GradeBody, SubmissionDto};
+use design_system::{Button, ButtonVariant, Field, FormError, Input, Modal, ModalSize, Radio};
 use dioxus::prelude::*;
 
 #[derive(Props, Clone, PartialEq)]
@@ -115,60 +116,90 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
     };
 
     let on_close_cancel = props.on_close.clone();
-    let on_close_backdrop = props.on_close.clone();
+    let on_close_modal = props.on_close.clone();
 
     rsx! {
-        div { class: "modal-backdrop", onclick: move |_| on_close_backdrop.call(()),
-            div { class: "modal", onclick: move |e| e.stop_propagation(),
-                h3 { "Grade submission" }
-                if mode == "numeric" {
-                    label { "Numeric grade (max {max_points})" }
-                    input {
-                        r#type: "number",
-                        value: "{numeric.read().unwrap_or(0.0)}",
-                        oninput: move |e| {
-                            if let Ok(v) = e.value().parse::<f64>() { numeric.set(Some(v)); }
-                        }
-                    }
-                    label { "Letter grade (optional)" }
-                    input {
-                        value: "{letter}",
-                        oninput: move |e| letter.set(e.value()),
-                    }
-                } else {
-                    fieldset {
-                        legend { "Pass/fail" }
-                        label {
-                            input {
-                                r#type: "radio", name: "passed", value: "true",
-                                checked: matches!(*passed.read(), Some(true)),
-                                oninput: move |_| passed.set(Some(true)),
-                            }
-                            "Pass"
-                        }
-                        label {
-                            input {
-                                r#type: "radio", name: "passed", value: "false",
-                                checked: matches!(*passed.read(), Some(false)),
-                                oninput: move |_| passed.set(Some(false)),
-                            }
-                            "Fail"
-                        }
+        Modal {
+            open: true,
+            size: ModalSize::Medium,
+            title: "Grade submission".to_string(),
+            on_close: move |_| on_close_modal.call(()),
+            if mode == "numeric" {
+                Field {
+                    label: format!("Numeric grade (max {max_points})"),
+                    Input {
+                        value: format!("{}", numeric.read().unwrap_or(0.0)),
+                        input_type: "number".to_string(),
+                        on_input: move |v: String| {
+                            if let Ok(n) = v.parse::<f64>() { numeric.set(Some(n)); }
+                        },
                     }
                 }
-                label { "Feedback (visible to student after release)" }
-                textarea { rows: 4, value: "{feedback}",
-                    oninput: move |e| feedback.set(e.value()) }
-
-                if let Some(e) = error.read().as_ref() { p { class: "error", "{e}" } }
-                div { class: "modal-actions",
-                    button { onclick: on_save, "Save grade" }
-                    if release_mode == "manual" {
-                        button { class: "btn-primary", onclick: on_save_release,
-                            "Release grade" }
+                Field {
+                    label: "Letter grade (optional)".to_string(),
+                    Input {
+                        value: letter.read().clone(),
+                        input_type: "text".to_string(),
+                        on_input: move |v| letter.set(v),
                     }
-                    button { onclick: on_return, "Return for resubmit" }
-                    button { onclick: move |_| on_close_cancel.call(()), "Cancel" }
+                }
+            } else {
+                fieldset { class: "submission-grade-modal__fieldset",
+                    legend { "Pass/fail" }
+                    label { class: "submission-grade-modal__radio",
+                        Radio {
+                            checked: matches!(*passed.read(), Some(true)),
+                            name: "passed".to_string(),
+                            value: "true".to_string(),
+                            on_change: move |_| passed.set(Some(true)),
+                        }
+                        span { "Pass" }
+                    }
+                    label { class: "submission-grade-modal__radio",
+                        Radio {
+                            checked: matches!(*passed.read(), Some(false)),
+                            name: "passed".to_string(),
+                            value: "false".to_string(),
+                            on_change: move |_| passed.set(Some(false)),
+                        }
+                        span { "Fail" }
+                    }
+                }
+            }
+            Field {
+                label: "Feedback (visible to student after release)".to_string(),
+                textarea {
+                    class: "ds-input",
+                    rows: 4,
+                    value: "{feedback}",
+                    oninput: move |e| feedback.set(e.value()),
+                }
+            }
+
+            FormError { message: error.read().clone() }
+
+            div { class: "modal-actions",
+                Button {
+                    label: "Save grade".to_string(),
+                    variant: ButtonVariant::Primary,
+                    on_click: on_save,
+                }
+                if release_mode == "manual" {
+                    Button {
+                        label: "Release grade".to_string(),
+                        variant: ButtonVariant::Primary,
+                        on_click: on_save_release,
+                    }
+                }
+                Button {
+                    label: "Return for resubmit".to_string(),
+                    variant: ButtonVariant::Secondary,
+                    on_click: on_return,
+                }
+                Button {
+                    label: "Cancel".to_string(),
+                    variant: ButtonVariant::Ghost,
+                    on_click: move |_| on_close_cancel.call(()),
                 }
             }
         }

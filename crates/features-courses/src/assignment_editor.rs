@@ -3,6 +3,9 @@
 
 use crate::api::{self, ApiContext, AssignmentDto, CreateAssignmentBody, PatchAssignmentBody};
 use crate::file_picker::{validation, FilePicker};
+use design_system::{
+    Button, ButtonVariant, Field, FormError, Input, Radio, Select, SelectOption, Switch,
+};
 use dioxus::prelude::*;
 
 #[derive(Clone, Props, PartialEq)]
@@ -107,97 +110,109 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
         });
     };
 
+    let grading_mode_options = vec![
+        SelectOption {
+            value: "numeric".into(),
+            label: "Numeric".into(),
+        },
+        SelectOption {
+            value: "pass_fail".into(),
+            label: "Pass/fail".into(),
+        },
+    ];
+
     rsx! {
         form { class: "assignment-editor", onsubmit: move |e| e.prevent_default(),
-            label { "Title" }
-            input { value: "{title}", oninput: move |e| title.set(e.value()) }
-
-            label { "Instructions (markdown)" }
-            textarea { rows: 6, value: "{instructions}",
-                oninput: move |e| instructions.set(e.value()) }
-
-            fieldset {
-                legend { "Grading" }
-                label {
-                    input {
-                        r#type: "radio", name: "grading_mode", value: "numeric",
-                        checked: grading_mode.read().as_str() == "numeric",
-                        oninput: move |_| grading_mode.set("numeric".into()),
-                    }
-                    "Numeric"
+            Field { label: "Title".to_string(),
+                Input {
+                    value: title.read().clone(),
+                    input_type: "text".to_string(),
+                    on_input: move |v| title.set(v),
                 }
-                label {
-                    input {
-                        r#type: "radio", name: "grading_mode", value: "pass_fail",
-                        checked: grading_mode.read().as_str() == "pass_fail",
-                        oninput: move |_| grading_mode.set("pass_fail".into()),
+            }
+
+            Field {
+                label: "Instructions (markdown)".to_string(),
+                helper: "Use plain markdown for headings, lists, and links.".to_string(),
+                textarea {
+                    class: "ds-input",
+                    rows: 6,
+                    value: "{instructions}",
+                    oninput: move |e| instructions.set(e.value()),
+                }
+            }
+
+            fieldset { class: "assignment-editor__fieldset",
+                legend { "Grading" }
+                Field { label: "Mode".to_string(),
+                    Select {
+                        value: grading_mode.read().clone(),
+                        options: grading_mode_options.clone(),
+                        on_change: move |v| grading_mode.set(v),
                     }
-                    "Pass/fail"
                 }
                 if grading_mode.read().as_str() == "numeric" {
-                    label { "Max points" }
-                    input {
-                        r#type: "number", min: "1", value: "{max_points}",
-                        oninput: move |e| {
-                            if let Ok(v) = e.value().parse() { max_points.set(v); }
+                    Field { label: "Max points".to_string(),
+                        Input {
+                            value: format!("{}", max_points.read()),
+                            input_type: "number".to_string(),
+                            on_input: move |v: String| {
+                                if let Ok(n) = v.parse() { max_points.set(n); }
+                            },
                         }
                     }
                 }
             }
 
-            fieldset {
+            fieldset { class: "assignment-editor__fieldset",
                 legend { "Submission types" }
-                label {
-                    input {
-                        r#type: "checkbox", checked: *accepts_text.read(),
-                        oninput: move |e| accepts_text.set(e.value() == "true"),
-                    }
-                    "Text"
+                Switch {
+                    checked: *accepts_text.read(),
+                    label: "Text".to_string(),
+                    on_change: move |v| accepts_text.set(v),
                 }
-                label {
-                    input {
-                        r#type: "checkbox", checked: *accepts_files.read(),
-                        oninput: move |e| accepts_files.set(e.value() == "true"),
-                    }
-                    "Files"
+                Switch {
+                    checked: *accepts_files.read(),
+                    label: "Files".to_string(),
+                    on_change: move |v| accepts_files.set(v),
                 }
             }
 
-            fieldset {
+            fieldset { class: "assignment-editor__fieldset",
                 legend { "Policies" }
-                label {
-                    input {
-                        r#type: "checkbox", checked: *allow_late.read(),
-                        oninput: move |e| allow_late.set(e.value() == "true"),
-                    }
-                    "Allow late submissions"
+                Switch {
+                    checked: *allow_late.read(),
+                    label: "Allow late submissions".to_string(),
+                    on_change: move |v| allow_late.set(v),
                 }
-                label {
-                    input {
-                        r#type: "checkbox", checked: *lock_on_submit.read(),
-                        oninput: move |e| lock_on_submit.set(e.value() == "true"),
-                    }
-                    "Lock submission once submitted"
+                Switch {
+                    checked: *lock_on_submit.read(),
+                    label: "Lock submission once submitted".to_string(),
+                    on_change: move |v| lock_on_submit.set(v),
                 }
-                label {
-                    input {
-                        r#type: "radio", name: "release_mode", value: "instant",
-                        checked: release_mode.read().as_str() == "instant",
-                        oninput: move |_| release_mode.set("instant".into()),
+                div { class: "assignment-editor__radio-group",
+                    label { class: "assignment-editor__radio",
+                        Radio {
+                            checked: release_mode.read().as_str() == "instant",
+                            name: "release_mode".to_string(),
+                            value: "instant".to_string(),
+                            on_change: move |v| release_mode.set(v),
+                        }
+                        span { "Release grades instantly" }
                     }
-                    "Release grades instantly"
-                }
-                label {
-                    input {
-                        r#type: "radio", name: "release_mode", value: "manual",
-                        checked: release_mode.read().as_str() == "manual",
-                        oninput: move |_| release_mode.set("manual".into()),
+                    label { class: "assignment-editor__radio",
+                        Radio {
+                            checked: release_mode.read().as_str() == "manual",
+                            name: "release_mode".to_string(),
+                            value: "manual".to_string(),
+                            on_change: move |v| release_mode.set(v),
+                        }
+                        span { "Hold grades for manual release" }
                     }
-                    "Hold grades for manual release"
                 }
             }
 
-            fieldset {
+            fieldset { class: "assignment-editor__fieldset",
                 legend { "Reference attachments" }
                 if let Some(assignment_id) = existing_assignment_id.clone() {
                     FilePicker {
@@ -236,7 +251,7 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     p { class: "muted", "Save the assignment draft before attaching reference files." }
                 }
                 if !attachment_asset_ids.read().is_empty() {
-                    ul {
+                    ul { class: "assignment-editor__attachments",
                         for asset_id in attachment_asset_ids.read().iter() {
                             li { key: "{asset_id}", "{asset_id}" }
                         }
@@ -244,9 +259,16 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                 }
             }
 
-            if let Some(err) = error.read().as_ref() { p { class: "error", "{err}" } }
-            button { disabled: *saving.read(), onclick: on_save,
-                if *saving.read() { "Saving..." } else { "Save draft" } }
+            FormError { message: error.read().clone() }
+
+            div { class: "assignment-editor__actions",
+                Button {
+                    label: if *saving.read() { "Saving…".to_string() } else { "Save draft".to_string() },
+                    variant: ButtonVariant::Primary,
+                    disabled: *saving.read(),
+                    on_click: on_save,
+                }
+            }
         }
     }
 }
