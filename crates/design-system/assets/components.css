@@ -372,11 +372,23 @@ select:disabled {
   min-height: 36px;
   padding: 0 var(--space-4);
   color: var(--color-text-muted);
-  background: rgba(255, 253, 248, 0.7);
-  border: 1px solid var(--color-rule);
-  border-radius: 999px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
   cursor: pointer;
-  font-weight: 800;
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  font-weight: 700;
+  transition:
+    color var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy);
+}
+
+.tab:hover:not(:disabled),
+.chip:hover:not(:disabled) {
+  color: var(--color-ink);
+  background: var(--color-neutral-100);
 }
 
 .tab-active,
@@ -384,6 +396,18 @@ select:disabled {
   color: #fff;
   background: var(--color-accent-strong);
   border-color: var(--color-accent-strong);
+}
+
+.tab:focus-visible,
+.chip:focus-visible {
+  outline: 2px solid var(--color-gold-400);
+  outline-offset: 2px;
+}
+
+.tab:disabled,
+.chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .empty-state {

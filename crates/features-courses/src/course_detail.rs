@@ -20,24 +20,29 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
         Tab {
             key: "outline".to_string(),
             label: "Outline".to_string(),
+            disabled: false,
         },
         Tab {
             key: "assignments".to_string(),
             label: "Assignments".to_string(),
+            disabled: false,
         },
         Tab {
             key: "schedule".to_string(),
             label: "Schedule".to_string(),
+            disabled: false,
         },
     ];
     if props.can_admin {
         tabs.push(Tab {
             key: "people".to_string(),
             label: "People".to_string(),
+            disabled: false,
         });
         tabs.push(Tab {
             key: "edit".to_string(),
             label: "Edit".to_string(),
+            disabled: false,
         });
     }
     let on_change = props.on_tab_change.clone();
