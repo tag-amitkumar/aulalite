@@ -197,6 +197,27 @@ select:disabled {
   outline-color: rgba(163, 58, 54, 0.32);
 }
 
+.ds-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) calc(50% - 2px),
+    calc(100% - 12px) calc(50% - 2px);
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+  padding-right: var(--space-7);
+}
+
+.ds-select--error {
+  border-color: var(--color-danger-500);
+}
+.ds-select--error:focus-visible {
+  outline-color: rgba(163, 58, 54, 0.32);
+}
+
 .field {
   display: grid;
   gap: var(--space-2);
