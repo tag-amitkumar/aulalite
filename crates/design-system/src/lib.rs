@@ -31,7 +31,7 @@ pub mod tokens;
 pub mod tooltip;
 
 pub use avatar::{Avatar, AvatarSize};
-pub use badge::{Badge, BadgeTone};
+pub use badge::{Badge, BadgeSize, BadgeTone};
 pub use brand::{AulaLogo, AulaLogoProps};
 pub use button::{Button, ButtonProps, ButtonVariant};
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardProps, CardTitle, CardVariant};
