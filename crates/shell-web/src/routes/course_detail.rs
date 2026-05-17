@@ -3,15 +3,20 @@ use core_types::TenantRole;
 use design_system::{use_toast_sender, ToastLevel};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
+use features_courses::active_session::{use_active_session_poll, PollState};
 use features_courses::api;
+use features_courses::api::{StartNowBody, StartNowOutcome};
 use features_courses::app_shell::{AppShell, ShellUser};
 use features_courses::course_builder::{CourseBuilder, LessonNode, ModuleNode};
 use features_courses::course_detail::CourseDetail as CourseDetailView;
 use features_courses::course_people::{
     ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
 };
+use features_courses::live_now_banner::LiveNowBanner;
 use features_courses::schedule_view::{ScheduleEntry, ScheduleView};
 use features_courses::series_scheduler::{SeriesDraft, SeriesScheduler};
+use features_courses::start_now_button::{StartNowButton, StartNowState};
+use features_courses::start_now_modal::{StartNowDraft, StartNowModal};
 
 use crate::contexts::UserContext;
 use crate::route_enum::Route;
@@ -19,10 +24,30 @@ use crate::routes::{use_api, use_user_context};
 
 const DEFAULT_LESSON_TYPE: &str = "rich_text";
 
+fn default_quick_session_title() -> String {
+    let now = chrono::Utc::now();
+    format!(
+        "Quick session — {}",
+        now.format("%b %-d, %Y %-I:%M %p UTC")
+    )
+}
+
 fn can_admin_course(user: &UserContext, course: &api::CourseDto) -> bool {
     user.is_platform_admin
         || matches!(user.tenant_role, Some(TenantRole::OrgAdmin))
         || course.owner_user_id == user.user_id
+}
+
+fn derive_start_now_state(poll: &PollState, submitting: bool) -> StartNowState {
+    if submitting {
+        return StartNowState::Submitting;
+    }
+    match poll {
+        PollState::Active(info) => StartNowState::Conflict {
+            active_session_id: info.session_id.clone(),
+        },
+        _ => StartNowState::Idle,
+    }
 }
 
 fn map_modules(modules: Vec<api::ModuleWithLessonsDto>) -> Vec<ModuleNode> {
@@ -142,6 +167,182 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             let cover = c.cover_asset_id.clone();
             let can_admin = can_admin_course(&user, c);
             let course_id = c.id.clone();
+
+            let course_id_for_now = course_id.clone();
+            let slug_for_now = slug.clone();
+            let poll_signal = use_active_session_poll(course_id.clone());
+            let mut submitting = use_signal(|| false);
+            let mut show_modal = use_signal(|| false);
+            let mut toast = use_toast_sender();
+            let api_clone = api.clone();
+
+            let on_quick_start = {
+                let api = api_clone.clone();
+                let course_id = course_id_for_now.clone();
+                let slug = slug_for_now.clone();
+                let nav = nav;
+                move |_: ()| {
+                    let api = api.clone();
+                    let course_id = course_id.clone();
+                    let slug = slug.clone();
+                    spawn(async move {
+                        submitting.set(true);
+                        let outcome = api::start_session_now(
+                            &api,
+                            &course_id,
+                            &StartNowBody::default(),
+                        )
+                        .await;
+                        match outcome {
+                            StartNowOutcome::Created(dto) => {
+                                nav.push(Route::LiveSession {
+                                    slug: slug.clone(),
+                                    session_id: dto.session_id,
+                                });
+                            }
+                            StartNowOutcome::Conflict(conflict) => {
+                                toast.push(
+                                    ToastLevel::Warning,
+                                    "Already live",
+                                    "A session is already live in this course.",
+                                );
+                                nav.push(Route::LiveSession {
+                                    slug: slug.clone(),
+                                    session_id: conflict.active_session_id,
+                                });
+                            }
+                            StartNowOutcome::Failed(e) => {
+                                let (title_text, body_text) = match &e {
+                                    api::ApiError::Status(403, _) => (
+                                        "You no longer have permission",
+                                        "Refresh the page and sign in again.".to_string(),
+                                    ),
+                                    _ => ("Couldn't start the session", format!("{e}")),
+                                };
+                                toast.push(ToastLevel::Danger, title_text, body_text);
+                            }
+                        }
+                        submitting.set(false);
+                    });
+                }
+            };
+
+            let on_customize = move |_: ()| show_modal.set(true);
+
+            let on_modal_cancel = move |_: ()| show_modal.set(false);
+
+            let on_modal_submit = {
+                let api = api_clone.clone();
+                let course_id = course_id_for_now.clone();
+                let slug = slug_for_now.clone();
+                let nav = nav;
+                move |d: StartNowDraft| {
+                    let api = api.clone();
+                    let course_id = course_id.clone();
+                    let slug = slug.clone();
+                    spawn(async move {
+                        submitting.set(true);
+                        let body = StartNowBody {
+                            title: Some(d.title),
+                            duration_minutes: Some(d.duration_minutes),
+                            recording_enabled: Some(d.recording_enabled),
+                        };
+                        let outcome = api::start_session_now(&api, &course_id, &body).await;
+                        match outcome {
+                            StartNowOutcome::Created(dto) => {
+                                show_modal.set(false);
+                                nav.push(Route::LiveSession {
+                                    slug,
+                                    session_id: dto.session_id,
+                                });
+                            }
+                            StartNowOutcome::Conflict(conflict) => {
+                                show_modal.set(false);
+                                toast.push(
+                                    ToastLevel::Warning,
+                                    "Already live",
+                                    "A session is already live in this course.",
+                                );
+                                nav.push(Route::LiveSession {
+                                    slug,
+                                    session_id: conflict.active_session_id,
+                                });
+                            }
+                            StartNowOutcome::Failed(e) => {
+                                let (title_text, body_text) = match &e {
+                                    api::ApiError::Status(403, _) => (
+                                        "You no longer have permission",
+                                        "Refresh the page and sign in again.".to_string(),
+                                    ),
+                                    _ => ("Couldn't start the session", format!("{e}")),
+                                };
+                                toast.push(ToastLevel::Danger, title_text, body_text);
+                            }
+                        }
+                        submitting.set(false);
+                    });
+                }
+            };
+
+            let on_join_active = {
+                let slug = slug_for_now.clone();
+                let nav = nav;
+                move |session_id: String| {
+                    nav.push(Route::LiveSession {
+                        slug: slug.clone(),
+                        session_id,
+                    });
+                }
+            };
+
+            let poll_snapshot = poll_signal.read().clone();
+            let start_state = derive_start_now_state(&poll_snapshot, *submitting.read());
+
+            let extra_actions: Option<Element> = if can_admin {
+                let modal_open = *show_modal.read();
+                Some(rsx! {
+                    StartNowButton {
+                        state: start_state,
+                        on_quick_start: on_quick_start,
+                        on_customize: on_customize,
+                        on_join_active: on_join_active.clone(),
+                    }
+                    if modal_open {
+                        StartNowModal {
+                            initial: StartNowDraft {
+                                title: default_quick_session_title(),
+                                duration_minutes: 60,
+                                recording_enabled: true,
+                            },
+                            submitting: *submitting.read(),
+                            on_submit: on_modal_submit,
+                            on_cancel: on_modal_cancel,
+                        }
+                    }
+                })
+            } else {
+                None
+            };
+
+            let banner: Option<Element> = if !can_admin {
+                match &poll_snapshot {
+                    PollState::Active(info) => {
+                        let on_join = on_join_active.clone();
+                        let active_id = info.session_id.clone();
+                        let title = info.title.clone();
+                        Some(rsx! {
+                            LiveNowBanner {
+                                title,
+                                on_join: move |_| on_join(active_id.clone()),
+                            }
+                        })
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
             let slug_for_tab = slug.clone();
             let tab_body = match active_tab {
                 "outline" => rsx! {
@@ -188,6 +389,8 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             _ => {}
                         };
                     },
+                    extra_actions: extra_actions,
+                    banner: banner,
                     { tab_body }
                 }
             }

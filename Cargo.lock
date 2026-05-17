@@ -2699,6 +2699,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "tracing",
  "urlencoding",
  "uuid",
  "wasm-bindgen",
@@ -6453,6 +6454,7 @@ dependencies = [
 name = "shell-web"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-types",
  "design-system",
  "dioxus",
