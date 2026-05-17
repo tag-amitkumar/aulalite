@@ -47,6 +47,7 @@ pub mod live_room_presence;
 pub mod live_room_replay;
 pub mod live_room_whep;
 pub mod live_room_whip;
+pub mod start_now_modal;
 pub mod submission_form;
 pub mod submission_grade_modal;
 pub mod submission_view;
