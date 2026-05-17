@@ -45,7 +45,7 @@ pub fn CourseCreate(props: CourseCreateProps) -> Element {
     let mut do_submit_btn = do_submit.clone();
 
     rsx! {
-        div { class: "course-create-page",
+        div { class: "course-create-page motion-page",
             Card {
                 h1 { "New Course" }
                 form { onsubmit: move |e| { e.prevent_default(); do_submit_btn(); },

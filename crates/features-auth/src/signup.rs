@@ -18,7 +18,7 @@ pub fn Signup(props: SignupProps) -> Element {
     let form_success = props.on_success.clone();
 
     rsx! {
-        div { class: "auth-screen auth-signup-card",
+        div { class: "auth-screen auth-signup-card motion-page",
             Card {
                 PageHeader {
                     kicker: "AulaLite Academy".to_string(),

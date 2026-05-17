@@ -11,7 +11,7 @@ pub fn ForgotPassword() -> Element {
     let submitting = use_signal(|| false);
 
     rsx! {
-        div { class: "auth-screen auth-forgot-card",
+        div { class: "auth-screen auth-forgot-card motion-page",
             Card {
                 PageHeader {
                     kicker: "AulaLite Academy".to_string(),

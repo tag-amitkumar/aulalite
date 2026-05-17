@@ -90,14 +90,16 @@ pub fn MySchedule() -> Element {
                 }
                 nav.push(Route::Login {});
             },
-            PageHeader {
-                title: "Schedule".to_string(),
-                kicker: "Live sessions".to_string(),
-            }
-            ScheduleView {
-                entries: entries,
-                on_cancel: move |_id: String| {},
-                on_reschedule: move |_id: String| {},
+            div { class: "my-schedule-page motion-page",
+                PageHeader {
+                    title: "Schedule".to_string(),
+                    kicker: "Live sessions".to_string(),
+                }
+                ScheduleView {
+                    entries: entries,
+                    on_cancel: move |_id: String| {},
+                    on_reschedule: move |_id: String| {},
+                }
             }
         }
     }

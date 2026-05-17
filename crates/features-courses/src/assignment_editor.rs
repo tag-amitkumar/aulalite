@@ -122,7 +122,7 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     ];
 
     rsx! {
-        form { class: "assignment-editor", onsubmit: move |e| e.prevent_default(),
+        form { class: "assignment-editor motion-page", onsubmit: move |e| e.prevent_default(),
             Field { label: "Title".to_string(),
                 Input {
                     value: title.read().clone(),

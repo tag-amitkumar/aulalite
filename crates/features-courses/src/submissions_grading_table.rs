@@ -23,7 +23,7 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
     let mut selected: Signal<Option<SubmissionDto>> = use_signal(|| None);
 
     rsx! {
-        div { class: "submissions-grading-table",
+        div { class: "submissions-grading-table motion-page",
             h2 { "Submissions: {props.assignment.title}" }
             match &*submissions.read_unchecked() {
                 Some(Ok(rows)) => {
