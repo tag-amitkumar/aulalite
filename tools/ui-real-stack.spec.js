@@ -192,3 +192,52 @@ function collectConsoleErrors(page) {
 function isIgnorableConsoleError(message) {
   return /favicon|Firebase auth initialization failed|ERR_ABORTED|ResizeObserver loop limit exceeded|WebSocket connection to.*failed|HTTP Authentication failed|^unreachable$/i.test(message);
 }
+
+test("teacher starts an instant session from the course page", async ({ page, request }) => {
+  const { course, seed } = seedCtx;
+  const consoleErrors = collectConsoleErrors(page);
+
+  // Sign in as teacher via the existing local-login UI.
+  await page.goto(`${baseURL}/login`, { waitUntil: "domcontentloaded" });
+  await page.fill('input[name="email"]', teacherEmail);
+  await page.fill('input[name="password"]', teacherPassword);
+  await page.click('button[type="submit"]');
+  await page.waitForURL(/\/$/);
+
+  // End any in-progress session from earlier tests so the conflict
+  // check doesn't trip. Best-effort.
+  const tokenResp = await request.post(`${apiBase}/v1/auth/local-login`, {
+    data: { email: teacherEmail, password: teacherPassword },
+  });
+  const { id_token: teacherToken } = await tokenResp.json();
+  const active = await apiJson(
+    request,
+    `${apiBase}/v1/courses/${course.id}/active-session`,
+    { Authorization: `Bearer ${teacherToken}` },
+  );
+  if (active && active.active) {
+    await request.post(`${apiBase}/v1/sessions/${active.active.session_id}/end-class`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    });
+  }
+
+  await page.goto(`${baseURL}/courses/${seed.course_slug}`);
+  await expect(page.getByRole("button", { name: "Start session now" })).toBeVisible();
+  await screenshot(page, "instant-session-button");
+
+  // Click the primary; expect navigation to /courses/{slug}/sessions/{id}.
+  await page.getByRole("button", { name: "Start session now" }).click();
+  await page.waitForURL(new RegExp(`/courses/${seed.course_slug}/sessions/[0-9a-f-]+`));
+  await screenshot(page, "instant-session-broadcast");
+
+  // Verify a `live` row exists for this course.
+  const verify = await apiJson(
+    request,
+    `${apiBase}/v1/courses/${course.id}/active-session`,
+    { Authorization: `Bearer ${teacherToken}` },
+  );
+  expect(verify.active).not.toBeNull();
+  expect(verify.active.title).toContain("Quick session");
+
+  expect(consoleErrors, consoleErrors.join("\n")).toEqual([]);
+});
