@@ -1,3 +1,120 @@
+/* ============================================================
+ * Motion catalog (Design System v1)
+ * Single source of truth for keyframes, enter/exit pairs,
+ * page-in choreography, and reduced-motion fallbacks.
+ * ============================================================ */
+
+@keyframes ds-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes ds-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes ds-zoom-in-95 {
+  from { opacity: 0; transform: scale(0.95); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes ds-zoom-out-95 {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.95); }
+}
+@keyframes ds-slide-in-right {
+  from { opacity: 0; transform: translateX(8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes ds-slide-out-right {
+  from { opacity: 1; transform: translateX(0); }
+  to   { opacity: 0; transform: translateX(8px); }
+}
+@keyframes ds-slide-in-left {
+  from { opacity: 0; transform: translateX(-8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes ds-slide-out-left {
+  from { opacity: 1; transform: translateX(0); }
+  to   { opacity: 0; transform: translateX(-8px); }
+}
+@keyframes ds-slide-in-top {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes ds-slide-out-top {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(-8px); }
+}
+@keyframes ds-slide-in-bottom {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes ds-slide-out-bottom {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(8px); }
+}
+
+/* Sheet panel slides at full edge (440px right by default) */
+@keyframes ds-sheet-in-right {
+  from { transform: translateX(100%); }
+  to   { transform: translateX(0); }
+}
+@keyframes ds-sheet-out-right {
+  from { transform: translateX(0); }
+  to   { transform: translateX(100%); }
+}
+@keyframes ds-sheet-in-left {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(0); }
+}
+@keyframes ds-sheet-out-left {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-100%); }
+}
+
+/* Skeleton shimmer */
+@keyframes ds-shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position: 200% 0; }
+}
+
+/* Live badge pulse */
+@keyframes ds-pulse {
+  0%, 100% { opacity: 1;   transform: scale(1); }
+  50%      { opacity: 0.6; transform: scale(0.85); }
+}
+
+/* Page-in choreography (one-shot on route mount) */
+@keyframes ds-page-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.ds-page-enter > [data-stagger] {
+  opacity: 0;
+  animation: ds-page-in 400ms var(--ease-page-in) forwards;
+}
+.ds-page-enter > [data-stagger="1"] { animation-delay: 0ms;   }
+.ds-page-enter > [data-stagger="2"] { animation-delay: 60ms;  }
+.ds-page-enter > [data-stagger="3"] { animation-delay: 120ms; }
+.ds-page-enter > [data-stagger="4"] { animation-delay: 180ms; }
+.ds-page-enter > [data-stagger="5"] { animation-delay: 240ms; }
+.ds-page-enter > [data-stagger="6"] { animation-delay: 300ms; }
+
+/* ============================================================
+ * Reduced motion — global fallback at end of file (also added here
+ * so adopters of just this block honour the user preference)
+ * ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-property: background-color, color, border-color, box-shadow !important;
+  }
+}
+/* === End motion catalog === */
+
 /* ---- Self-hosted variable fonts ---- */
 @font-face {
   font-family: "Source Serif 4";
@@ -1073,6 +1190,92 @@ select:disabled {
   background: var(--color-banner-warm);
   color: var(--color-warning);
   font-weight: 800;
+}
+
+.live-now-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-banner-warm-border);
+  background: var(--color-banner-warm);
+  color: var(--color-warning);
+  font-weight: 800;
+}
+
+.live-now-banner-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-live);
+  animation: badge-pulse 2s var(--ease-snappy) infinite;
+}
+
+.live-now-banner-label {
+  font-weight: 800;
+  text-transform: uppercase;
+  font-size: 12px;
+}
+
+.live-now-banner-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---- StartNowModal ---- */
+.start-now-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 1000;
+}
+
+.start-now-modal {
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  padding: var(--space-5);
+  width: min(420px, calc(100vw - var(--space-5)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  box-shadow: var(--shadow-lg);
+}
+
+.start-now-modal h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.start-now-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* ---- StartNowButton split ---- */
+.start-now-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.start-now-split > .ds-button + .ds-button {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+}
+
+.start-now-split > .ds-button:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
 .modal-backdrop {
