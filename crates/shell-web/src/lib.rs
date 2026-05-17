@@ -6,6 +6,7 @@ pub mod contexts;
 pub mod route_enum;
 pub mod routes;
 
+use design_system::ToastProvider;
 use dioxus::prelude::*;
 use dioxus_router::Router;
 #[cfg(target_arch = "wasm32")]
@@ -104,6 +105,8 @@ pub fn App() -> Element {
     use_context_provider::<UserContextSignal>(|| user_ctx_signal);
 
     rsx! {
-        Router::<route_enum::Route> {}
+        ToastProvider {
+            Router::<route_enum::Route> {}
+        }
     }
 }
