@@ -137,7 +137,7 @@ impl LocalLoginConfig {
         self.profiles.iter().find(|p| {
             is_complete_profile(p)
                 && p.email.trim().to_ascii_lowercase() == email_lc
-                && p.password == password
+                && constant_time_eq(p.password.as_bytes(), password.as_bytes())
         })
     }
 
@@ -207,6 +207,20 @@ fn env_first_non_empty(names: &[&str]) -> String {
                 .filter(|value| !value.trim().is_empty())
         })
         .unwrap_or_default()
+}
+
+/// Constant-time byte-slice comparison. Returns true iff the two slices have
+/// identical length and identical contents. Branches on length only — the
+/// inner loop reads every byte regardless of mismatch.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn firebase_uid_for_email(email: &str) -> String {

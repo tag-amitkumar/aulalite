@@ -17,6 +17,10 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = backend::db::pool_from_env().await?;
     backend::db::run_migrations(&pool).await?;
+    // Surface the long-standing RLS-bypass risk early so operators see it in
+    // first-boot logs. The migration `20260517000020_app_role.sql` provides
+    // the non-bypass role; switching DATABASE_URL is operator action.
+    let _ = backend::db::warn_if_bypassing_rls(&pool).await;
 
     let project_id = std::env::var("FIREBASE_PROJECT_ID")?;
     let issuer = std::env::var("FIREBASE_TOKEN_ISSUER")?;
@@ -57,15 +61,67 @@ async fn main() -> anyhow::Result<()> {
     let mediamtx: Arc<dyn backend::services::mediamtx::MediaMtxClient> = Arc::new(
         backend::services::mediamtx::HttpMediaMtxClient::new(mediamtx_http_url),
     );
+    let app_env = std::env::var("APP_ENV").unwrap_or_else(|_| "production".into());
+    let is_production = matches!(
+        app_env.trim().to_ascii_lowercase().as_str(),
+        "production" | "prod"
+    );
+
     let jwt_signer = match std::env::var("JWT_RS256_PRIVATE_KEY_PEM") {
         Ok(pem) if !pem.trim().is_empty() => {
             Arc::new(backend::services::mediamtx::JwtSigner::from_pem(&pem)?)
         }
+        _ if is_production => {
+            anyhow::bail!(
+                "JWT_RS256_PRIVATE_KEY_PEM must be set in production; refusing to start with ephemeral viewer-JWT keypair"
+            );
+        }
         _ => {
             tracing::warn!(
-                "JWT_RS256_PRIVATE_KEY_PEM unset; generating ephemeral keypair (15-min TTL viewer JWTs survive only until next restart)"
+                "JWT_RS256_PRIVATE_KEY_PEM unset; generating ephemeral keypair. \
+                 Viewer JWTs (live + recorded video) become invalid on next restart, \
+                 so any in-flight playback session will fail. NON-PRODUCTION ONLY — \
+                 set a persistent PEM in any environment that needs token continuity \
+                 across restarts."
             );
             Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral())
+        }
+    };
+
+    // MediaMTX → backend shared-secret. The auth-publish callback always
+    // requires the header `X-MediaMTX-Auth-Shared` or query `?shared=` to
+    // match this secret. Reject the well-known default `changeme-…` value.
+    //
+    // - In production: missing/default secret is a hard error.
+    // - Outside production: missing/default secret triggers an in-process
+    //   random secret. The auth check is then enforced as in prod, but
+    //   the secret rotates on every restart, so operators must keep
+    //   MediaMTX's `serverApiKey` in sync (or set MEDIAMTX_AUTH_SHARED_HEADER
+    //   explicitly for stable local runs).
+    let mediamtx_auth_shared_secret: Option<String> = match std::env::var("MEDIAMTX_AUTH_SHARED_HEADER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "changeme-mediamtx-auth-shared-secret")
+    {
+        Some(s) => Some(s),
+        None if is_production => {
+            anyhow::bail!(
+                "MEDIAMTX_AUTH_SHARED_HEADER must be set to a non-default value in production"
+            );
+        }
+        None => {
+            use base64::Engine;
+            use rand::RngCore;
+            let mut buf = [0u8; 24];
+            rand::thread_rng().fill_bytes(&mut buf);
+            let generated = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
+            tracing::warn!(
+                "MEDIAMTX_AUTH_SHARED_HEADER unset/default; generated an ephemeral \
+                 random secret for this process. MediaMTX must be configured with \
+                 the same value (set MEDIAMTX_AUTH_SHARED_HEADER for a stable secret). \
+                 NON-PRODUCTION ONLY."
+            );
+            Some(generated)
         }
     };
 
@@ -141,6 +197,10 @@ async fn main() -> anyhow::Result<()> {
 
     // Recording sweep: every 60s, find ended sessions needing recording,
     // process up to 1 per tick (avoids long-running ffmpeg blocking the next tick).
+    // Also reset rows that have been stuck in `remuxing`/`uploading` past the
+    // grace period — process_one_session never reaches its terminal state
+    // when killed mid-pipeline (OOM/restart), and without this they'd sit
+    // forever.
     let pool_for_recording = pool.clone();
     let storage_for_recording = storage.clone();
     let bucket_for_recording = bucket_name.clone();
@@ -151,6 +211,41 @@ async fn main() -> anyhow::Result<()> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+
+            // Reclaim orphaned in-flight rows (stuck > 15 min). These get
+            // marked `failed` so the operator/UI can see them — manually
+            // retried via POST /v1/sessions/:id/recording/retry.
+            let stuck_after = chrono::Duration::minutes(15);
+            match backend::db::recordings::list_orphaned_in_progress(
+                &pool_for_recording,
+                stuck_after,
+                10,
+            )
+            .await
+            {
+                Ok(orphans) if !orphans.is_empty() => {
+                    tracing::warn!(
+                        count = orphans.len(),
+                        "reclaiming stuck recordings"
+                    );
+                    for row in orphans {
+                        backend::services::recording::mark_orphan_failed(
+                            &pool_for_recording,
+                            row.id,
+                            row.tenant_id,
+                            &format!(
+                                "stuck in {} for > {} min; reclaimed by sweep",
+                                row.processing_status,
+                                stuck_after.num_minutes()
+                            ),
+                        )
+                        .await;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(?e, "list_orphaned_in_progress failed"),
+            }
+
             match backend::db::recordings::list_ended_sessions_needing_recording(
                 &pool_for_recording,
                 1,
@@ -233,6 +328,7 @@ async fn main() -> anyhow::Result<()> {
         recorder,
         recordings_dir,
         local_login,
+        mediamtx_auth_shared_secret,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

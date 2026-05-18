@@ -107,13 +107,23 @@ pub fn ToastViewport() -> Element {
                         ToastLevel::Danger   => "ds-toast--danger",
                         ToastLevel::Premium  => "ds-toast--premium",
                     };
+                    // Warning/Danger toasts use `role="alert"` + assertive
+                    // live region so screen readers announce them
+                    // immediately. Lower-priority toasts stay polite to
+                    // avoid interrupting the user's current task.
+                    let (role, aria_live) = match entry.level {
+                        ToastLevel::Danger | ToastLevel::Warning => ("alert", "assertive"),
+                        _ => ("status", "polite"),
+                    };
                     let title = entry.title.clone();
                     let message = entry.message.clone();
                     rsx! {
                         div {
                             key: "{id}",
                             class: "ds-toast {level_class}",
-                            role: "status",
+                            role: "{role}",
+                            "aria-live": "{aria_live}",
+                            "aria-atomic": "true",
                             div { class: "ds-toast-title", "{title}" }
                             div { class: "ds-toast-message", "{message}" }
                         }

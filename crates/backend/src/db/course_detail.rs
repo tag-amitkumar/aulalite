@@ -1,4 +1,3 @@
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -53,7 +52,10 @@ pub struct SessionRow {
     pub diverged: bool,
 }
 
-pub async fn outline(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<ModuleWithLessonsRow>> {
+pub async fn outline(
+    conn: &mut sqlx::PgConnection,
+    course_id: Uuid,
+) -> sqlx::Result<Vec<ModuleWithLessonsRow>> {
     let modules = sqlx::query_as::<_, ModuleRow>(
         "SELECT id, course_id, title, sort_order
            FROM modules
@@ -61,7 +63,7 @@ pub async fn outline(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<ModuleW
           ORDER BY sort_order, title",
     )
     .bind(course_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     let lessons = sqlx::query_as::<_, LessonRow>(
@@ -72,7 +74,7 @@ pub async fn outline(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<ModuleW
           ORDER BY module_id, sort_order, title",
     )
     .bind(course_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     Ok(modules
@@ -104,7 +106,10 @@ pub async fn outline(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<ModuleW
         .collect())
 }
 
-pub async fn members(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<MemberRow>> {
+pub async fn members<'e, E>(executor: E, course_id: Uuid) -> sqlx::Result<Vec<MemberRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, MemberRow>(
         "SELECT cm.user_id,
                 u.display_name,
@@ -118,11 +123,14 @@ pub async fn members(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<MemberR
           ORDER BY cm.role, u.display_name NULLS LAST, u.email::text, cm.user_id",
     )
     .bind(course_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
-pub async fn sessions(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<SessionRow>> {
+pub async fn sessions<'e, E>(executor: E, course_id: Uuid) -> sqlx::Result<Vec<SessionRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, SessionRow>(
         "SELECT s.id AS session_id,
                 s.course_id,
@@ -139,6 +147,6 @@ pub async fn sessions(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<Sessio
           ORDER BY s.starts_at, s.occurrence_index",
     )
     .bind(course_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }

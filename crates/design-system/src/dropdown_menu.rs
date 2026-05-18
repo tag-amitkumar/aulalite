@@ -14,11 +14,10 @@ pub enum DropdownAlign {
 /// The caller owns:
 /// - **Toggle**: attach a click handler to the trigger that flips `open`.
 /// - **Outside-click dismissal**: detect clicks outside the dropdown and set `open` to false.
-/// - **Escape-to-close**: handle the Escape key at the consumer level if desired.
-/// - **Focus management**: focus return / arrow-key navigation between items.
 ///
-/// v1 intentionally renders content only while `*open.read() == true` and has no
-/// internal focus trap or keyboard navigation between items.
+/// This component handles Escape-to-close, auto-focus on first item when
+/// opened, and ArrowUp/ArrowDown/Home/End cycling between `role="menuitem"`
+/// children — matching WAI-ARIA Authoring Practices for menus.
 #[derive(Props, Clone, PartialEq)]
 pub struct DropdownMenuProps {
     /// Open state. Caller owns it (e.g. `let open = use_signal(|| false);`).
@@ -34,6 +33,7 @@ pub struct DropdownMenuProps {
 #[component]
 pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
     let is_open = *props.open.read();
+    let mut open_signal = props.open;
     let align_class = match props.align {
         DropdownAlign::Start => "ds-dropdown-content--start",
         DropdownAlign::End => "ds-dropdown-content--end",
@@ -47,9 +47,91 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
                     role: "menu",
                     class: "ds-dropdown-content {align_class}",
                     "data-state": "{state}",
+                    tabindex: "-1",
+                    onkeydown: move |evt: KeyboardEvent| {
+                        let key = evt.key().to_string();
+                        if key == "Escape" {
+                            evt.prevent_default();
+                            open_signal.set(false);
+                            return;
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            move_menu_focus(&evt, &key);
+                        }
+                    },
+                    onmounted: |evt| {
+                        spawn(async move {
+                            let _ = evt.set_focus(true).await;
+                            // Move focus from the menu container to the
+                            // first enabled item once it has rendered.
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                focus_first_menuitem();
+                            }
+                        });
+                    },
                     {props.children}
                 }
             }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_first_menuitem() {
+    use wasm_bindgen::JsCast;
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if let Ok(Some(first)) =
+            doc.query_selector(".ds-dropdown-content [role='menuitem']:not([disabled])")
+        {
+            if let Some(el) = first.dyn_ref::<web_sys::HtmlElement>() {
+                let _ = el.focus();
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn move_menu_focus(_evt: &KeyboardEvent, key: &str) {
+    use wasm_bindgen::JsCast;
+    let doc = match web_sys::window().and_then(|w| w.document()) {
+        Some(d) => d,
+        None => return,
+    };
+    let nodes = match doc.query_selector_all(".ds-dropdown-content [role='menuitem']:not([disabled])")
+    {
+        Ok(n) => n,
+        Err(_) => return,
+    };
+    let len = nodes.length() as i32;
+    if len == 0 {
+        return;
+    }
+    let mut items: Vec<web_sys::HtmlElement> = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        if let Some(node) = nodes.item(i as u32) {
+            if let Some(el) = node.dyn_ref::<web_sys::HtmlElement>() {
+                items.push(el.clone());
+            }
+        }
+    }
+    let active = doc.active_element();
+    let current = active
+        .as_ref()
+        .and_then(|el| items.iter().position(|it| it.is_same_node(Some(el.as_ref()))))
+        .map(|p| p as i32)
+        .unwrap_or(-1);
+    let next = match key {
+        "ArrowDown" => Some(if current < 0 { 0 } else { (current + 1) % len }),
+        "ArrowUp" => Some(if current <= 0 { len - 1 } else { current - 1 }),
+        "Home" => Some(0),
+        "End" => Some(len - 1),
+        _ => None,
+    };
+    if let Some(idx) = next {
+        if let Some(el) = items.get(idx as usize) {
+            let _ = el.focus();
         }
     }
 }

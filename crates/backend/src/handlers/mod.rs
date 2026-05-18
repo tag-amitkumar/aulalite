@@ -1,4 +1,5 @@
 // crates/backend/src/handlers/mod.rs
+pub mod admin;
 pub mod assignments;
 pub mod courses;
 pub mod dev_login;

@@ -10,8 +10,11 @@ pub mod trace_scrub;
 
 use std::sync::Arc;
 
+use axum::http::{header, HeaderValue, Method};
 use axum::{middleware, routing::get, Router};
 use sqlx::PgPool;
+use tower_http::cors::CorsLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::local_login::LocalLoginConfig;
 use crate::auth::middleware::{require_auth, AuthState};
@@ -33,6 +36,12 @@ pub struct AppState {
     pub recorder: Arc<dyn crate::services::recording::RecorderTool>,
     pub recordings_dir: String,
     pub local_login: LocalLoginConfig,
+    /// Shared-secret required on the MediaMTX → backend auth callback.
+    /// Set via `MEDIAMTX_AUTH_SHARED_HEADER` env. When `Some`, the
+    /// `/v1/mediamtx/auth/publish` handler requires either an
+    /// `X-MediaMTX-Auth-Shared` header or `?shared=` query param matching
+    /// this value. When `None`, the check is skipped (dev/test mode).
+    pub mediamtx_auth_shared_secret: Option<String>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -42,21 +51,29 @@ pub fn router(state: AppState) -> Router {
         local_login: state.local_login.clone(),
     };
 
-    let public = Router::new()
-        .route("/healthz", get(handlers::health::healthz))
-        .merge(handlers::dev_login::routes(
+    let mut public = Router::new().route("/healthz", get(handlers::health::healthz));
+
+    // Dev-only routes — registered ONLY when their gating flag is true at
+    // startup. The handlers also have runtime guards (defence-in-depth), but
+    // not registering them keeps the routes invisible to scanners in prod.
+    if state.local_login.is_enabled() {
+        public = public.merge(handlers::dev_login::routes(
             handlers::dev_login::DevLoginState {
                 pool: state.pool.clone(),
                 config: state.local_login.clone(),
             },
-        ))
-        .merge(handlers::dev_seed::routes(
+        ));
+    }
+    let audit_seed_enabled = env_bool("LOCAL_AUDIT_SEED_ENABLED");
+    if audit_seed_enabled && state.local_login.is_enabled() {
+        public = public.merge(handlers::dev_seed::routes(
             handlers::dev_seed::DevSeedState {
                 pool: state.pool.clone(),
                 config: state.local_login.clone(),
-                enabled: env_bool("LOCAL_AUDIT_SEED_ENABLED"),
+                enabled: audit_seed_enabled,
             },
         ));
+    }
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
         .route(
@@ -66,6 +83,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/me/schedule",
             axum::routing::get(handlers::me::my_schedule),
+        )
+        .route(
+            "/v1/me/active-session",
+            axum::routing::get(handlers::me::my_active_session),
         )
         .merge(handlers::courses::routes())
         .merge(handlers::modules::routes())
@@ -78,6 +99,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::live_sessions::live_room_routes())
         .merge(handlers::uploads::routes())
         .merge(handlers::file_assets::routes())
+        .merge(handlers::admin::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
@@ -92,10 +114,67 @@ pub fn router(state: AppState) -> Router {
         )
         .with_state(state.clone());
 
+    // CORS: lock to `app_origin`. Browsers will only attach credentials and
+    // perform same-origin reads when origin matches. Methods are restricted
+    // to what the API actually uses; headers allowed are minimal.
+    let cors = match HeaderValue::from_str(state.app_origin.as_str()) {
+        Ok(origin) => CorsLayer::new()
+            .allow_origin(origin)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PATCH,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+            ])
+            .allow_credentials(true),
+        Err(_) => {
+            tracing::warn!(
+                origin = %state.app_origin,
+                "APP_ORIGIN is not a valid header value; CORS layer is permissive (any). Fix in non-dev environments."
+            );
+            CorsLayer::permissive()
+        }
+    };
+
+    // Security headers (set on every response). HSTS is only meaningful over
+    // HTTPS; behind a TLS-terminating proxy the browser still sees these.
+    let security_headers = tower::ServiceBuilder::new()
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ))
+        // CSP intentionally minimal — the API never serves HTML. If a future
+        // change starts returning HTML, tighten this with a per-route layer.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+        ));
+
     Router::new()
         .merge(public)
         .merge(authed)
         .merge(mediamtx_callbacks)
+        .layer(cors)
+        .layer(security_headers)
 }
 
 pub fn router_for_tests() -> Router {

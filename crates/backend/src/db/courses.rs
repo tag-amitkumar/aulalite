@@ -60,7 +60,10 @@ pub async fn insert_owner_membership(
     .map(|_| ())
 }
 
-pub async fn fetch_course(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<CourseRow>> {
+pub async fn fetch_course<'e, E>(executor: E, id: Uuid) -> sqlx::Result<Option<CourseRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, CourseRow>(
         "SELECT id, tenant_id, slug, title, description, status, visibility,
                 cover_asset_id, owner_user_id, created_at, updated_at
@@ -68,7 +71,7 @@ pub async fn fetch_course(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Course
           WHERE id = $1",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 
@@ -77,11 +80,23 @@ pub async fn list_for_caller(
     user_id: Uuid,
     is_org_admin: bool,
 ) -> sqlx::Result<Vec<CourseRow>> {
-    let Some(tenant_id) = active_tenant_for_user(pool, user_id).await? else {
+    // Runs the membership lookup + main query inside a single tx so the
+    // RLS GUCs we set apply to both. Required when the backend connects as
+    // a non-superuser role (see migration 20260517000020).
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let Some(tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
         return Ok(Vec::new());
     };
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
 
-    if is_org_admin {
+    let rows = if is_org_admin {
         sqlx::query_as::<_, CourseRow>(
             "SELECT id, tenant_id, slug, title, description, status, visibility,
                     cover_asset_id, owner_user_id, created_at, updated_at
@@ -90,8 +105,8 @@ pub async fn list_for_caller(
               ORDER BY created_at DESC",
         )
         .bind(tenant_id)
-        .fetch_all(pool)
-        .await
+        .fetch_all(&mut *tx)
+        .await?
     } else {
         sqlx::query_as::<_, CourseRow>(
             "SELECT c.id, c.tenant_id, c.slug, c.title, c.description, c.status,
@@ -107,9 +122,10 @@ pub async fn list_for_caller(
         )
         .bind(user_id)
         .bind(tenant_id)
-        .fetch_all(pool)
-        .await
-    }
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    Ok(rows)
 }
 
 pub async fn update_course(
@@ -180,13 +196,23 @@ pub async fn caller_can_admin_course(
     user_id: Uuid,
     is_org_admin: bool,
 ) -> sqlx::Result<bool> {
-    let Some(active_tenant_id) = active_tenant_for_user(pool, user_id).await? else {
+    // Single tx so RLS GUCs apply to both lookups.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let Some(active_tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
         return Ok(false);
     };
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(active_tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
     let course: Option<(Uuid, Uuid)> =
         sqlx::query_as("SELECT tenant_id, owner_user_id FROM courses WHERE id = $1")
             .bind(course_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
     let Some((course_tenant_id, owner_user_id)) = course else {
         return Ok(false);
@@ -209,9 +235,18 @@ pub async fn caller_can_read_course(
     if caller_can_admin_course(pool, course_id, user_id, is_org_admin).await? {
         return Ok(true);
     }
-    let Some(active_tenant_id) = active_tenant_for_user(pool, user_id).await? else {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let Some(active_tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
         return Ok(false);
     };
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(active_tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM course_memberships
           WHERE course_id = $1
@@ -222,12 +257,19 @@ pub async fn caller_can_read_course(
     .bind(course_id)
     .bind(user_id)
     .bind(active_tenant_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
     Ok(count > 0)
 }
 
-async fn active_tenant_for_user(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+/// Tx-bound variant. Callers running inside a transaction (with
+/// `app.user_id` already set on the same connection) reuse the connection
+/// so the GUC applies; this is the only variant now that all callers run
+/// inside a tx for RLS coherence.
+async fn active_tenant_for_user_tx(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT tenant_id
            FROM tenant_memberships
@@ -236,7 +278,7 @@ async fn active_tenant_for_user(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Op
           LIMIT 1",
     )
     .bind(user_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
 }
 

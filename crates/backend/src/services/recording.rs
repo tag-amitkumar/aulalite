@@ -90,6 +90,10 @@ pub enum RecorderCall {
     },
 }
 
+/// Test-only stub for `RecorderTool`. `#[doc(hidden)]` so it does not
+/// surface in generated rustdoc and so production callers do not stumble
+/// onto it via tab-completion.
+#[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct MockRecorderTool {
     pub calls: Arc<Mutex<Vec<RecorderCall>>>,
@@ -264,14 +268,12 @@ pub async fn process_one_session(
         None => return Ok(None),
     };
 
-    // Step 2: status → remuxing.
-    if let Ok(mut tx) = pool.begin().await {
-        let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(&tenant_id_str)
-            .execute(&mut *tx)
-            .await;
-        let _ = db_rec::set_status(&mut tx, row.id, "remuxing", None).await;
-        let _ = tx.commit().await;
+    // Step 2: status → remuxing. If the transition fails the recording row
+    // would be stuck in 'pending'; fail-fast and let the sweep retry rather
+    // than silently continue with stale state.
+    if let Err(e) = transition_status(pool, &tenant_id_str, row.id, "remuxing").await {
+        mark_failed(pool, row.id, tenant_id, &format!("set status remuxing: {e}")).await;
+        return Err(RecorderError::Io(e));
     }
 
     // Step 3: enumerate segments.
@@ -304,14 +306,10 @@ pub async fn process_one_session(
         }
     };
 
-    // Step 6: status → uploading.
-    if let Ok(mut tx) = pool.begin().await {
-        let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(&tenant_id_str)
-            .execute(&mut *tx)
-            .await;
-        let _ = db_rec::set_status(&mut tx, row.id, "uploading", None).await;
-        let _ = tx.commit().await;
+    // Step 6: status → uploading. Same rationale as Step 2.
+    if let Err(e) = transition_status(pool, &tenant_id_str, row.id, "uploading").await {
+        mark_failed(pool, row.id, tenant_id, &format!("set status uploading: {e}")).await;
+        return Err(RecorderError::Io(e));
     }
 
     // Step 7: read MP4 + upload.
@@ -367,7 +365,12 @@ pub async fn process_one_session(
     .execute(&mut *tx)
     .await
     .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
-    let _ = db_rec::mark_available(&mut tx, row.id, asset_id, duration).await;
+    // The recording must transition to 'available' atomically with the
+    // file_asset insert; if this fails the tx is rolled back so the next
+    // sweep can retry from a consistent state.
+    db_rec::mark_available(&mut tx, row.id, asset_id, duration)
+        .await
+        .map_err(|e| RecorderError::Io(format!("mark_available: {e}")))?;
     tx.commit()
         .await
         .map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
@@ -378,20 +381,73 @@ pub async fn process_one_session(
     Ok(Some(row.id))
 }
 
+/// Transitions a recording row to `new_status` inside its own short tx, with
+/// `app.tenant_id` set first so RLS policies on `recordings` apply. Returns
+/// a stringified error on failure so callers can wrap into RecorderError.
+async fn transition_status(
+    pool: &sqlx::PgPool,
+    tenant_id_str: &str,
+    id: uuid::Uuid,
+    new_status: &str,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| format!("tx begin: {e}"))?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id_str)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("set_config: {e}"))?;
+    db_rec::set_status(&mut tx, id, new_status, None)
+        .await
+        .map_err(|e| format!("set_status({new_status}): {e}"))?;
+    tx.commit().await.map_err(|e| format!("tx commit: {e}"))?;
+    Ok(())
+}
+
+/// Public counterpart of `mark_failed` for use by the background sweep when
+/// reclaiming stuck rows. Same semantics — best-effort, logs on error.
+pub async fn mark_orphan_failed(
+    pool: &sqlx::PgPool,
+    id: uuid::Uuid,
+    tenant_id: uuid::Uuid,
+    reason: &str,
+) {
+    mark_failed(pool, id, tenant_id, reason).await;
+}
+
 async fn mark_failed(pool: &sqlx::PgPool, id: uuid::Uuid, tenant_id: uuid::Uuid, reason: &str) {
+    // Truncate at a UTF-8 char boundary so we never panic on non-ASCII paths
+    // (ffmpeg can emit them).
     let truncated = if reason.len() > 1000 {
-        let start = reason.len() - 1000;
+        let mut start = reason.len() - 1000;
+        while start < reason.len() && !reason.is_char_boundary(start) {
+            start += 1;
+        }
         &reason[start..]
     } else {
         reason
     };
-    if let Ok(mut tx) = pool.begin().await {
-        let _ = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-            .bind(tenant_id.to_string())
-            .execute(&mut *tx)
-            .await;
-        let _ = db_rec::set_status(&mut tx, id, "failed", Some(truncated)).await;
-        let _ = tx.commit().await;
+    let tx = pool.begin().await;
+    match tx {
+        Ok(mut tx) => {
+            if let Err(e) = sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+                .bind(tenant_id.to_string())
+                .execute(&mut *tx)
+                .await
+            {
+                tracing::warn!(?e, ?id, "mark_failed: set_config failed");
+                return;
+            }
+            if let Err(e) = db_rec::set_status(&mut tx, id, "failed", Some(truncated)).await {
+                tracing::warn!(?e, ?id, "mark_failed: set_status failed");
+                return;
+            }
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(?e, ?id, "mark_failed: tx commit failed");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(?e, ?id, "mark_failed: tx begin failed");
+        }
     }
 }
 

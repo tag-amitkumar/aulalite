@@ -46,10 +46,13 @@ pub fn Dashboard() -> Element {
 
     let display_name = user.display_name.clone();
 
-    let enrolled: Vec<EnrolledCourse> = {
+    // Tri-state for both resources: loading | error | data. Errors must be
+    // user-visible — silently rendering an empty dashboard would mask
+    // outages.
+    let courses_state: Result<Vec<EnrolledCourse>, Option<String>> = {
         let snap = courses_resource.read_unchecked();
         match snap.as_ref() {
-            Some(Ok(cs)) => cs
+            Some(Ok(cs)) => Ok(cs
                 .iter()
                 .map(|c| EnrolledCourse {
                     course_id: c.course_id.clone(),
@@ -59,16 +62,35 @@ pub fn Dashboard() -> Element {
                     role: c.role.clone(),
                     next_session_at: c.next_session_at.clone(),
                 })
-                .collect(),
-            _ => vec![],
+                .collect()),
+            Some(Err(e)) => Err(Some(format!("{e}"))),
+            None => Err(None),
         }
     };
-    let upcoming_count = {
+    let schedule_state: Result<usize, Option<String>> = {
         let snap = schedule_resource.read_unchecked();
         match snap.as_ref() {
-            Some(Ok(s)) => s.len(),
-            _ => 0,
+            Some(Ok(s)) => Ok(s.len()),
+            Some(Err(e)) => Err(Some(format!("{e}"))),
+            None => Err(None),
         }
+    };
+
+    let dashboard_body: Element = match (&courses_state, &schedule_state) {
+        (Ok(enrolled), Ok(upcoming_count)) => rsx! {
+            DashboardView {
+                display_name: display_name.clone(),
+                courses: enrolled.clone(),
+                upcoming_count: *upcoming_count,
+            }
+        },
+        (Err(Some(e)), _) => rsx! { p { class: "error",
+            "Could not load your courses: {e}"
+        } },
+        (_, Err(Some(e))) => rsx! { p { class: "error",
+            "Could not load your schedule: {e}"
+        } },
+        _ => rsx! { p { "Loading dashboard…" } },
     };
 
     rsx! {
@@ -84,11 +106,7 @@ pub fn Dashboard() -> Element {
                 }
                 nav.push(Route::Login {});
             },
-            DashboardView {
-                display_name: display_name,
-                courses: enrolled,
-                upcoming_count: upcoming_count,
-            }
+            { dashboard_body }
         }
     }
 }

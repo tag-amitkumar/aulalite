@@ -33,8 +33,8 @@ pub fn CourseList() -> Element {
     });
 
     let snap = courses.read_unchecked();
-    let items: Vec<CourseListItem> = match snap.as_ref() {
-        Some(Ok(rows)) => rows
+    let courses_state: Result<Vec<CourseListItem>, Option<String>> = match snap.as_ref() {
+        Some(Ok(rows)) => Ok(rows
             .iter()
             .map(|c| CourseListItem {
                 id: c.id.clone(),
@@ -45,8 +45,9 @@ pub fn CourseList() -> Element {
                 owner_user_id: c.owner_user_id.clone(),
                 cover_asset_id: c.cover_asset_id.clone(),
             })
-            .collect(),
-        _ => vec![],
+            .collect()),
+        Some(Err(e)) => Err(Some(format!("{e}"))),
+        None => Err(None),
     };
     drop(snap);
 
@@ -55,6 +56,18 @@ pub fn CourseList() -> Element {
         email: user.email.clone(),
         tenant_role: user.tenant_role.clone(),
         is_platform_admin: user.is_platform_admin,
+    };
+
+    let list_body: Element = match courses_state {
+        Ok(items) => rsx! {
+            CourseListView {
+                courses: items,
+                can_create: can_create,
+                on_create_clicked: move |_| { nav.push(Route::CourseNew {}); },
+            }
+        },
+        Err(Some(e)) => rsx! { p { class: "error", "Could not load courses: {e}" } },
+        Err(None) => rsx! { p { "Loading courses…" } },
     };
 
     rsx! {
@@ -70,11 +83,7 @@ pub fn CourseList() -> Element {
                 }
                 nav.push(Route::Login {});
             },
-            CourseListView {
-                courses: items,
-                can_create: can_create,
-                on_create_clicked: move |_| { nav.push(Route::CourseNew {}); },
-            }
+            { list_body }
         }
     }
 }

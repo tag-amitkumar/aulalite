@@ -279,6 +279,93 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     disabled: *saving.read(),
                     on_click: on_save,
                 }
+                if let Some(aid) = existing_assignment_id.as_ref() {
+                    {
+                        let aid = aid.clone();
+                        let aid_unpublish = aid.clone();
+                        let delete_api = api.clone();
+                        let unpublish_api = api.clone();
+                        let course_slug_for_delete = props.course_slug.clone();
+                        let is_published = initial
+                            .as_ref()
+                            .map(|a| a.status == "published")
+                            .unwrap_or(false);
+                        rsx! {
+                            if is_published {
+                                Button {
+                                    label: "Unpublish".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    disabled: *saving.read(),
+                                    on_click: move |_| {
+                                        let aid = aid_unpublish.clone();
+                                        let unpublish_api = unpublish_api.clone();
+                                        spawn(async move {
+                                            saving.set(true);
+                                            match api::unpublish_assignment(&unpublish_api, &aid).await {
+                                                Ok(_) => {
+                                                    toast.push(
+                                                        ToastLevel::Success,
+                                                        "Assignment unpublished",
+                                                        "Students can no longer see this assignment.",
+                                                    );
+                                                    // Reload the editor with the new
+                                                    // status by navigating back to the
+                                                    // detail page (which re-fetches).
+                                                    #[cfg(target_arch = "wasm32")]
+                                                    if let Some(win) = web_sys::window() {
+                                                        let _ = win.location().reload();
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    let msg = format!("{e}");
+                                                    toast.push(ToastLevel::Danger, "Unpublish failed", msg.clone());
+                                                    error.set(Some(msg));
+                                                }
+                                            }
+                                            saving.set(false);
+                                        });
+                                    },
+                                }
+                            }
+                            Button {
+                                label: "Delete".to_string(),
+                                variant: ButtonVariant::Danger,
+                                disabled: *saving.read(),
+                                on_click: move |_| {
+                                    let aid = aid.clone();
+                                    let delete_api = delete_api.clone();
+                                    let course_slug = course_slug_for_delete.clone();
+                                    spawn(async move {
+                                        saving.set(true);
+                                        match api::delete_assignment(&delete_api, &aid).await {
+                                            Ok(_) => {
+                                                toast.push(
+                                                    ToastLevel::Success,
+                                                    "Assignment deleted",
+                                                    "The assignment was removed.",
+                                                );
+                                                #[cfg(target_arch = "wasm32")]
+                                                if let Some(win) = web_sys::window() {
+                                                    let _ = win.location().set_href(
+                                                        &format!("/courses/{course_slug}/assignments"),
+                                                    );
+                                                }
+                                                #[cfg(not(target_arch = "wasm32"))]
+                                                let _ = course_slug;
+                                            }
+                                            Err(e) => {
+                                                let msg = format!("{e}");
+                                                toast.push(ToastLevel::Danger, "Delete failed", msg.clone());
+                                                error.set(Some(msg));
+                                            }
+                                        }
+                                        saving.set(false);
+                                    });
+                                },
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -73,8 +73,8 @@ pub async fn lookup_code_bypass_rls(
     ))
 }
 
-pub async fn list_codes_for_course(
-    pool: &PgPool,
+pub async fn list_codes_for_course<'e, E>(
+    executor: E,
     course_id: Uuid,
 ) -> sqlx::Result<
     Vec<(
@@ -84,7 +84,10 @@ pub async fn list_codes_for_course(
         i32,
         Option<chrono::DateTime<chrono::Utc>>,
     )>,
-> {
+>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as(
         "SELECT id, code, max_uses, uses, expires_at
            FROM enrollment_codes
@@ -92,7 +95,7 @@ pub async fn list_codes_for_course(
           ORDER BY created_at DESC",
     )
     .bind(course_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
@@ -219,10 +222,13 @@ pub async fn insert_invitation(
     .await
 }
 
-pub async fn list_invitations_for_course(
-    pool: &PgPool,
+pub async fn list_invitations_for_course<'e, E>(
+    executor: E,
     course_id: Uuid,
-) -> sqlx::Result<Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>)>> {
+) -> sqlx::Result<Vec<(Uuid, String, String, String, chrono::DateTime<chrono::Utc>)>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as(
         "SELECT id, email::text, role, status, expires_at
            FROM course_invitations
@@ -230,7 +236,7 @@ pub async fn list_invitations_for_course(
           ORDER BY created_at DESC",
     )
     .bind(course_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 

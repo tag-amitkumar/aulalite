@@ -37,12 +37,15 @@ pub async fn insert_message(
     .await
 }
 
-pub async fn fetch_paginated(
-    pool: &PgPool,
+pub async fn fetch_paginated<'e, E>(
+    executor: E,
     session_id: Uuid,
     before: Option<Uuid>,
     limit: i64,
-) -> sqlx::Result<Vec<ChatMessageRow>> {
+) -> sqlx::Result<Vec<ChatMessageRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let limit = limit.clamp(1, 200);
     if let Some(cursor) = before {
         sqlx::query_as::<_, ChatMessageRow>(
@@ -57,7 +60,7 @@ pub async fn fetch_paginated(
         .bind(session_id)
         .bind(cursor)
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await
     } else {
         sqlx::query_as::<_, ChatMessageRow>(
@@ -70,7 +73,7 @@ pub async fn fetch_paginated(
         )
         .bind(session_id)
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await
     }
 }
@@ -126,12 +129,19 @@ pub async fn insert_kick(
     Ok(())
 }
 
-pub async fn kick_exists(pool: &PgPool, session_id: Uuid, user_id: Uuid) -> sqlx::Result<bool> {
+pub async fn kick_exists<'e, E>(
+    executor: E,
+    session_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<bool>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let row: Option<(Uuid,)> =
         sqlx::query_as("SELECT id FROM live_room_kicks WHERE session_id = $1 AND user_id = $2")
             .bind(session_id)
             .bind(user_id)
-            .fetch_optional(pool)
+            .fetch_optional(executor)
             .await?;
     Ok(row.is_some())
 }
@@ -231,11 +241,14 @@ pub async fn clear_student_publish_nonce(
 /// `users.display_name` is null, and to an empty string if the user does
 /// not exist. Never errors on missing rows — callers want a best-effort
 /// label for events.
-pub async fn lookup_display_name(pool: &PgPool, user_id: Uuid) -> sqlx::Result<String> {
+pub async fn lookup_display_name<'e, E>(executor: E, user_id: Uuid) -> sqlx::Result<String>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let row: Option<(Option<String>, String)> =
         sqlx::query_as("SELECT display_name, email FROM users WHERE id = $1")
             .bind(user_id)
-            .fetch_optional(pool)
+            .fetch_optional(executor)
             .await?;
     Ok(match row {
         Some((Some(name), _)) if !name.trim().is_empty() => name,

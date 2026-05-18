@@ -588,10 +588,16 @@ pub struct PatchModuleBody<'a> {
     pub title: Option<&'a str>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Default)]
 pub struct PatchLessonBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_md: Option<&'a str>,
+    /// Double-Option so callers can distinguish "leave alone" (None) from
+    /// "set to NULL" (Some(None)) — matches the backend's PatchLesson DTO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_session_id: Option<Option<&'a str>>,
 }
 
 #[derive(serde::Serialize)]
@@ -769,6 +775,64 @@ pub async fn patch_assignment(
     .await
 }
 
+// --- Destructive operations + assignment-unpublish ---
+
+pub async fn delete_course(ctx: &ApiContext, course_id: &str) -> Result<(), ApiError> {
+    fetch_json(ctx, "DELETE", &format!("/v1/courses/{course_id}"), None::<&()>).await
+}
+
+pub async fn delete_module(
+    ctx: &ApiContext,
+    course_id: &str,
+    module_id: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/modules/{module_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn delete_lesson(
+    ctx: &ApiContext,
+    course_id: &str,
+    module_id: &str,
+    lesson_id: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/modules/{module_id}/lessons/{lesson_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn delete_assignment(ctx: &ApiContext, assignment_id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/assignments/{assignment_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn unpublish_assignment(
+    ctx: &ApiContext,
+    assignment_id: &str,
+) -> Result<AssignmentDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/assignments/{assignment_id}/unpublish"),
+        Some(&serde_json::json!({})),
+    )
+    .await
+}
+
 // --- Phase 1.5: invitations + redeem ---
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
@@ -892,7 +956,356 @@ pub async fn redeem_enrollment_code(ctx: &ApiContext, code: &str) -> Result<Rede
     struct Body<'a> {
         code: &'a str,
     }
-    fetch_json(ctx, "POST", "/v1/enrollments/redeem", Some(&Body { code })).await
+    fetch_json(ctx, "POST", "/v1/codes/redeem", Some(&Body { code })).await
+}
+
+// --- File uploads (begin + complete + get-url) ---
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct UploadBeginBody<'a> {
+    pub filename: &'a str,
+    pub content_type: &'a str,
+    pub size_bytes: i64,
+    pub linked_entity_type: &'a str,
+    pub linked_entity_id: String,
+    pub purpose: &'a str,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct UploadBeginResponse {
+    pub asset_id: String,
+    pub presigned_put_url: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct UploadCompleteResponse {
+    pub asset_id: String,
+    pub status: String,
+    pub size_bytes: i64,
+    pub content_type: String,
+}
+
+pub async fn upload_begin(
+    ctx: &ApiContext,
+    body: &UploadBeginBody<'_>,
+) -> Result<UploadBeginResponse, ApiError> {
+    fetch_json(ctx, "POST", "/v1/uploads/begin", Some(body)).await
+}
+
+pub async fn upload_complete(
+    ctx: &ApiContext,
+    asset_id: &str,
+) -> Result<UploadCompleteResponse, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/uploads/{asset_id}/complete"),
+        Some(&serde_json::json!({})),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct FileAssetUrlResponse {
+    pub url: String,
+}
+
+pub async fn file_asset_get_url(
+    ctx: &ApiContext,
+    asset_id: &str,
+) -> Result<FileAssetUrlResponse, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/file-assets/{asset_id}/url"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn delete_file_asset(ctx: &ApiContext, asset_id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/file-assets/{asset_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Admin: audit events ---
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AuditEventDto {
+    pub id: String,
+    pub actor_user_id: String,
+    pub actor_email: Option<String>,
+    pub actor_display_name: Option<String>,
+    pub action: String,
+    pub resource_type: String,
+    pub resource_id: String,
+    pub metadata: Option<serde_json::Value>,
+    pub occurred_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AuditListResponseDto {
+    pub events: Vec<AuditEventDto>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct TenantDto {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub status: String,
+    pub recording_default: bool,
+    pub recording_retention_days: i32,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct MembershipDto {
+    pub user_id: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub role: String,
+    pub status: String,
+    pub joined_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct MembershipListResponseDto {
+    pub memberships: Vec<MembershipDto>,
+}
+
+pub async fn get_my_tenant(ctx: &ApiContext) -> Result<TenantDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/tenant", None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Serialize, Default, PartialEq)]
+pub struct PatchTenantBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_default: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_retention_days: Option<i32>,
+}
+
+pub async fn patch_my_tenant(
+    ctx: &ApiContext,
+    body: &PatchTenantBody,
+) -> Result<TenantDto, ApiError> {
+    fetch_json(ctx, "PATCH", "/v1/admin/tenant", Some(body)).await
+}
+
+#[derive(Clone, Debug, serde::Serialize, Default, PartialEq)]
+pub struct PatchMembershipBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+pub async fn patch_tenant_membership(
+    ctx: &ApiContext,
+    user_id: &str,
+    body: &PatchMembershipBody,
+) -> Result<MembershipDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/admin/tenant/memberships/{user_id}"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn list_tenant_memberships(
+    ctx: &ApiContext,
+) -> Result<MembershipListResponseDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/tenant/memberships", None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct FileAssetSummaryDto {
+    pub asset_id: String,
+    pub owner_user_id: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub linked_entity_type: Option<String>,
+    pub linked_entity_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct FileAssetListResponseDto {
+    pub assets: Vec<FileAssetSummaryDto>,
+}
+
+pub async fn list_tenant_file_assets(
+    ctx: &ApiContext,
+) -> Result<FileAssetListResponseDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/file-assets", None::<&()>).await
+}
+
+pub async fn list_audit_events(
+    ctx: &ApiContext,
+    limit: Option<i64>,
+    before: Option<&str>,
+) -> Result<AuditListResponseDto, ApiError> {
+    let mut path = String::from("/v1/admin/audit");
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(l) = limit {
+        parts.push(format!("limit={l}"));
+    }
+    if let Some(b) = before {
+        parts.push(format!("before={}", urlencode(b)));
+    }
+    if !parts.is_empty() {
+        path.push('?');
+        path.push_str(&parts.join("&"));
+    }
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+fn urlencode(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
+            other => {
+                let mut buf = [0u8; 4];
+                let bytes = other.encode_utf8(&mut buf).as_bytes();
+                let mut out = String::with_capacity(bytes.len() * 3);
+                for b in bytes {
+                    out.push_str(&format!("%{:02X}", b));
+                }
+                out
+            }
+        })
+        .collect()
+}
+
+// --- Course recordings list ---
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct CourseRecordingListItemDto {
+    pub recording_id: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub starts_at: String,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_seconds: i32,
+    pub processing_status: String,
+    pub has_playback: bool,
+}
+
+pub async fn list_course_recordings(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<CourseRecordingListItemDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/recordings"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Live session series (recurring) ---
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct CreateSeriesBody {
+    pub title: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub frequency: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byweekday: Option<Vec<String>>,
+    pub end_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_teacher_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_enabled: Option<bool>,
+    pub transport_mode: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct SeriesDto {
+    pub id: String,
+    pub course_id: String,
+    pub title: String,
+    pub frequency: String,
+    pub end_kind: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct OccurrenceDto {
+    pub id: String,
+    pub series_id: String,
+    pub occurrence_index: i32,
+    pub title: String,
+    pub status: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub diverged: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct SeriesCreatedDto {
+    pub series: SeriesDto,
+    pub occurrences: Vec<OccurrenceDto>,
+}
+
+pub async fn create_series(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &CreateSeriesBody,
+) -> Result<SeriesCreatedDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/sessions"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn delete_series(ctx: &ApiContext, series_id: &str) -> Result<(), ApiError> {
+    fetch_json(ctx, "DELETE", &format!("/v1/series/{series_id}"), None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Serialize, Default, PartialEq)]
+pub struct PatchOccurrenceBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_minutes: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+pub async fn patch_occurrence(
+    ctx: &ApiContext,
+    session_id: &str,
+    body: &PatchOccurrenceBody,
+) -> Result<OccurrenceDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/sessions/{session_id}"),
+        Some(body),
+    )
+    .await
 }
 
 // --- Instant-Start Session: start-now + active-session ---
@@ -1022,7 +1435,7 @@ mod tests {
 
     #[test]
     fn patch_lesson_body_omits_unset_fields() {
-        let omitted = PatchLessonBody { title: None };
+        let omitted = PatchLessonBody::default();
         assert_eq!(
             serde_json::to_value(&omitted).unwrap(),
             serde_json::json!({})
@@ -1030,10 +1443,30 @@ mod tests {
 
         let with_title = PatchLessonBody {
             title: Some("Renamed lesson"),
+            ..Default::default()
         };
         assert_eq!(
             serde_json::to_value(&with_title).unwrap(),
             serde_json::json!({ "title": "Renamed lesson" })
+        );
+
+        // body_md and live_session_id round-trip when set.
+        let with_body = PatchLessonBody {
+            body_md: Some("# Hi"),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&with_body).unwrap(),
+            serde_json::json!({ "body_md": "# Hi" })
+        );
+
+        let with_session = PatchLessonBody {
+            live_session_id: Some(Some("abc")),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&with_session).unwrap(),
+            serde_json::json!({ "live_session_id": "abc" })
         );
     }
 }

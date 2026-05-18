@@ -1,6 +1,6 @@
 // crates/backend/src/db/file_assets.rs
 use serde::Serialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -51,7 +51,10 @@ pub async fn insert_pending(
     .await
 }
 
-pub async fn fetch(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<FileAssetRow>> {
+pub async fn fetch<'e, E>(executor: E, id: Uuid) -> sqlx::Result<Option<FileAssetRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, FileAssetRow>(
         "SELECT id, tenant_id, owner_user_id, bucket, object_key, content_type,
                 size_bytes, status, visibility, linked_entity_type, linked_entity_id,
@@ -59,7 +62,7 @@ pub async fn fetch(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<FileAssetRow>
            FROM file_assets WHERE id = $1",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 
@@ -100,11 +103,14 @@ pub async fn mark_pruned(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::
     )
 }
 
-pub async fn list_for_entity(
-    pool: &PgPool,
+pub async fn list_for_entity<'e, E>(
+    executor: E,
     linked_entity_type: &str,
     linked_entity_id: Uuid,
-) -> sqlx::Result<Vec<FileAssetRow>> {
+) -> sqlx::Result<Vec<FileAssetRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, FileAssetRow>(
         "SELECT id, tenant_id, owner_user_id, bucket, object_key, content_type,
                 size_bytes, status, visibility, linked_entity_type, linked_entity_id,
@@ -117,6 +123,30 @@ pub async fn list_for_entity(
     )
     .bind(linked_entity_type)
     .bind(linked_entity_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
+    .await
+}
+
+pub async fn list_for_tenant<'e, E>(
+    executor: E,
+    tenant_id: Uuid,
+    limit: i64,
+) -> sqlx::Result<Vec<FileAssetRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    sqlx::query_as::<_, FileAssetRow>(
+        "SELECT id, tenant_id, owner_user_id, bucket, object_key, content_type,
+                size_bytes, status, visibility, linked_entity_type, linked_entity_id,
+                created_at
+           FROM file_assets
+          WHERE tenant_id = $1
+            AND status = 'available'
+          ORDER BY created_at DESC
+          LIMIT $2",
+    )
+    .bind(tenant_id)
+    .bind(limit)
+    .fetch_all(executor)
     .await
 }

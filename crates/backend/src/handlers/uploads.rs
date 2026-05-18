@@ -124,21 +124,36 @@ async fn begin_inner(
     ctx: &RequestContext,
     b: BeginUpload,
 ) -> Result<Json<BeginUploadDto>, ApiError> {
+    // Wrap the validation lookups in a tx with RLS GUCs so they work under
+    // the non-superuser `aulalite_app` role. `require_admin_for_course`
+    // self-manages its own tx so it's fine to call with `pool` after we
+    // commit this validation tx.
+    let mut val_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     match (b.linked_entity_type.as_str(), b.purpose.as_str()) {
         ("course", "cover") => {
+            val_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
             require_admin_for_course(pool, ctx, b.linked_entity_id).await?;
         }
         ("lesson", "video") => {
             let course_id: Option<Uuid> =
                 sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")
                     .bind(b.linked_entity_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *val_tx)
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
             let course_id = course_id.ok_or(ApiError::NotFound)?;
             let lesson_type: String = sqlx::query_scalar("SELECT type FROM lessons WHERE id = $1")
                 .bind(b.linked_entity_id)
-                .fetch_one(pool)
+                .fetch_one(&mut *val_tx)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            val_tx
+                .commit()
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             if lesson_type != "video" {
@@ -150,9 +165,13 @@ async fn begin_inner(
             let row: Option<(Uuid, String)> =
                 sqlx::query_as("SELECT course_id, type FROM lessons WHERE id = $1")
                     .bind(b.linked_entity_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *val_tx)
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
+            val_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
             let (course_id, lesson_type) = row.ok_or(ApiError::NotFound)?;
             if lesson_type != "file_bundle" {
                 return Err(ApiError::BadRequest(
@@ -165,9 +184,13 @@ async fn begin_inner(
             let course_id: Option<Uuid> =
                 sqlx::query_scalar("SELECT course_id FROM assignments WHERE id = $1")
                     .bind(b.linked_entity_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *val_tx)
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
+            val_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
             let course_id = course_id.ok_or(ApiError::NotFound)?;
             require_admin_for_course(pool, ctx, course_id).await?;
         }
@@ -175,9 +198,13 @@ async fn begin_inner(
             let row: Option<(Uuid, Uuid)> =
                 sqlx::query_as("SELECT student_user_id, course_id FROM submissions WHERE id = $1")
                     .bind(b.linked_entity_id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *val_tx)
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
+            val_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
             let (student_user_id, course_id) = row.ok_or(ApiError::NotFound)?;
             // Owner can upload to their submission OR a teacher/admin can upload (e.g., teacher annotations).
             if ctx.user_id != student_user_id {
@@ -205,6 +232,9 @@ async fn begin_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -263,10 +293,17 @@ async fn complete_inner(
     ctx: &RequestContext,
     asset_id: Uuid,
 ) -> Result<Json<AssetCompletedDto>, ApiError> {
-    let asset = db::file_assets::fetch(pool, asset_id)
+    let mut prefetch_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let asset = db::file_assets::fetch(&mut *prefetch_tx, asset_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::FileAssetNotFound)?;
+    prefetch_tx
+        .commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     if asset.owner_user_id != ctx.user_id {
         return Err(ApiError::Forbidden);
@@ -289,9 +326,13 @@ async fn complete_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(asset.tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     match head {
-        Ok(h) if h.size_bytes == asset.size_bytes => {
+        Ok(h) if h.size_bytes == asset.size_bytes && content_type_matches(&h, &asset.content_type) =>
+        {
             let updated = db::file_assets::mark_available(&mut tx, asset_id)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -326,5 +367,19 @@ async fn complete_inner(
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             Err(ApiError::UploadObjectMissing)
         }
+    }
+}
+
+/// Returns true when the server-observed content-type for the uploaded
+/// object matches what the client declared at `begin`. S3-compatible servers
+/// may omit the header from HEAD responses; in that case we trust the
+/// presigned-URL signature (which already binds the content-type) and
+/// accept the upload. When the header is present we require a strict
+/// case-insensitive match — clients cannot upload `application/x-sh` while
+/// claiming `image/jpeg`.
+fn content_type_matches(head: &crate::storage::ObjectHead, expected: &str) -> bool {
+    match &head.content_type {
+        Some(observed) => observed.eq_ignore_ascii_case(expected),
+        None => true,
     }
 }

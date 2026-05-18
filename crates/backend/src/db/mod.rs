@@ -13,6 +13,8 @@ pub mod recordings;
 pub mod submissions;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
 
 pub async fn pool_from_env() -> anyhow::Result<PgPool> {
     let url = std::env::var("DATABASE_URL")?;
@@ -25,5 +27,67 @@ pub async fn pool_from_env() -> anyhow::Result<PgPool> {
 
 pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::migrate!("../../migrations").run(pool).await?;
+    Ok(())
+}
+
+/// Set the transaction-local Postgres GUCs that the RLS policies depend on.
+/// Call this at the start of any handler tx that reads from or writes to a
+/// tenant-scoped table when the backend is connected as a non-superuser
+/// role (see `migrations/20260517000020_app_role.sql`).
+///
+/// `set_config(name, value, true)` only persists for the current
+/// transaction, so this helper must be called inside the same tx that
+/// runs subsequent queries.
+pub async fn set_request_guc(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    tenant_id: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+    if let Some(tid) = tenant_id {
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tid.to_string())
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Convenience wrapper: open a fresh transaction and immediately set the
+/// RLS GUCs (`app.user_id` + `app.tenant_id`). Use this in handlers that
+/// only need a tx to scope reads under RLS — drop-in for `pool.begin()`.
+pub async fn begin_with_context(
+    pool: &PgPool,
+    user_id: Uuid,
+    tenant_id: Option<Uuid>,
+) -> sqlx::Result<Transaction<'_, Postgres>> {
+    let mut tx = pool.begin().await?;
+    set_request_guc(&mut tx, user_id, tenant_id).await?;
+    Ok(tx)
+}
+
+/// At startup, log loudly if the backend is connecting to Postgres as a
+/// SUPERUSER or a role with the BYPASSRLS attribute — in either case the
+/// FORCE ROW LEVEL SECURITY policies defined in the migrations do nothing
+/// in practice. The migration `20260517000020_app_role.sql` creates
+/// `aulalite_app` for this purpose; operators must update `DATABASE_URL`
+/// to use it before RLS is actually enforced.
+pub async fn warn_if_bypassing_rls(pool: &PgPool) -> sqlx::Result<()> {
+    let (rolname, is_super, bypassrls): (String, bool, bool) = sqlx::query_as(
+        "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(pool)
+    .await?;
+    if is_super || bypassrls {
+        tracing::warn!(
+            role = %rolname,
+            is_super,
+            bypassrls,
+            "Postgres connection role bypasses Row Level Security. RLS policies in migrations are effectively no-ops. To enforce RLS, run migration 20260517000020_app_role.sql and switch DATABASE_URL to use the `aulalite_app` role."
+        );
+    }
     Ok(())
 }

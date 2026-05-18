@@ -54,23 +54,7 @@ pub mod validation {
 use design_system::{ProgressBar, Spinner};
 use dioxus::prelude::*;
 
-use crate::api::{self, fetch_json, ApiError};
-
-#[derive(serde::Serialize)]
-struct BeginBody<'a> {
-    filename: &'a str,
-    content_type: &'a str,
-    size_bytes: i64,
-    linked_entity_type: &'a str,
-    linked_entity_id: String,
-    purpose: &'a str,
-}
-
-#[derive(serde::Deserialize)]
-struct BeginResponse {
-    asset_id: String,
-    presigned_put_url: String,
-}
+use crate::api::{self, ApiError};
 
 #[derive(Props, Clone, PartialEq)]
 pub struct FilePickerProps {
@@ -158,7 +142,7 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
 
                 wasm_bindgen_futures::spawn_local(async move {
                     state_for_async.set(PickerState::Beginning);
-                    let begin_body = BeginBody {
+                    let begin_body = api::UploadBeginBody {
                         filename: &filename,
                         content_type: &content_type,
                         size_bytes,
@@ -166,14 +150,7 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                         linked_entity_id: entity_id.clone(),
                         purpose: &purpose,
                     };
-                    let begin_resp = match fetch_json::<BeginResponse>(
-                        &cx,
-                        "POST",
-                        "/v1/uploads/begin",
-                        Some(&begin_body),
-                    )
-                    .await
-                    {
+                    let begin_resp = match api::upload_begin(&cx, &begin_body).await {
                         Ok(r) => r,
                         Err(ApiError::Status(_, body)) => {
                             state_for_async.set(PickerState::Error(body));
@@ -199,17 +176,10 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                     }
 
                     state_for_async.set(PickerState::Completing);
-                    let complete_path = format!("/v1/uploads/{}/complete", begin_resp.asset_id);
-                    let _: serde_json::Value =
-                        match fetch_json(&cx, "POST", &complete_path, Some(&serde_json::json!({})))
-                            .await
-                        {
-                            Ok(v) => v,
-                            Err(e) => {
-                                state_for_async.set(PickerState::Error(e.to_string()));
-                                return;
-                            }
-                        };
+                    if let Err(e) = api::upload_complete(&cx, &begin_resp.asset_id).await {
+                        state_for_async.set(PickerState::Error(e.to_string()));
+                        return;
+                    }
 
                     on_uploaded.call(begin_resp.asset_id);
                     state_for_async.set(PickerState::Idle);

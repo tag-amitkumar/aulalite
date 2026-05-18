@@ -162,6 +162,9 @@ async fn create_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let so = db::modules::next_sort_order(&mut tx, course_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -202,6 +205,9 @@ async fn reorder_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::modules::reorder(&mut tx, course_id, &body.module_ids)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -232,6 +238,9 @@ async fn patch_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::modules::update_title(&mut tx, module_id, &title)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -257,6 +266,9 @@ async fn delete_inner(
     }
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let deleted = db::modules::delete_module(&mut tx, module_id)

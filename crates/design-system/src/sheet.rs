@@ -13,14 +13,16 @@ pub enum SheetSide {
 ///
 /// The caller owns:
 /// - **Toggle**: attach a click handler to the trigger that flips `open`.
-/// - **Initial focus**: v1 does NOT auto-focus the panel on open. Escape-to-close
-///   only fires once the panel has keyboard focus (click into it, or `Tab` to a
-///   child input). If you need auto-focus, set focus from a `use_effect` keyed
-///   to the open state.
-/// - **Focus trap**: v1 does NOT trap Tab inside the panel. Keyboard users can
-///   Tab through to elements rendered behind the backdrop.
 ///
-/// The Sheet itself handles backdrop-click and Escape-on-panel close.
+/// The Sheet itself handles backdrop-click, Escape close, and auto-focuses
+/// the panel on open so screen-reader users and keyboard-only users are
+/// inside the dialog from the first tick.
+///
+/// **Tab containment** is best-effort: the panel has `tabindex=-1` so
+/// programmatic focus works, but cycling Tab/Shift+Tab back to the start of
+/// the dialog requires JS that walks the panel's focusable descendants.
+/// Add a focus-trap layer (e.g. via the `focus-trap` crate or a small
+/// wasm-bindgen helper) if your dialog has many interactive controls.
 #[derive(Props, Clone, PartialEq)]
 pub struct SheetProps {
     pub open: Signal<bool>,
@@ -68,6 +70,15 @@ pub fn Sheet(props: SheetProps) -> Element {
                     if evt.key().to_string() == "Escape" {
                         open_signal.set(false);
                     }
+                },
+                // Auto-focus the panel on mount so the dialog receives
+                // keyboard events immediately. `tabindex=-1` lets us focus
+                // it programmatically without inserting a tab stop in the
+                // natural keyboard order.
+                onmounted: move |evt| {
+                    spawn(async move {
+                        let _ = evt.set_focus(true).await;
+                    });
                 },
                 tabindex: "-1",
                 {props.children}

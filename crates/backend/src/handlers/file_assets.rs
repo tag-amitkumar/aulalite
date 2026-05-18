@@ -63,12 +63,21 @@ async fn caller_can_read_linked_entity(
     let course_id = match (asset.linked_entity_type.as_deref(), asset.linked_entity_id) {
         (Some("course"), Some(id)) => id,
         (Some("lesson"), Some(id)) => {
-            sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
+            let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
                 .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-                .ok_or(ApiError::FileAssetNotFound)?
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT course_id FROM lessons WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::FileAssetNotFound)?;
+            tx.commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            course_id
         }
         _ => return Ok(false),
     };
@@ -85,12 +94,21 @@ async fn caller_can_admin_linked_entity(
     let course_id = match (asset.linked_entity_type.as_deref(), asset.linked_entity_id) {
         (Some("course"), Some(id)) => id,
         (Some("lesson"), Some(id)) => {
-            sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
-                .bind(id)
-                .fetch_optional(pool)
+            let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
                 .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-                .ok_or(ApiError::FileAssetNotFound)?
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT course_id FROM lessons WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::FileAssetNotFound)?;
+            tx.commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            course_id
         }
         _ => return Ok(false),
     };
@@ -149,10 +167,16 @@ async fn get_url_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<Json<UrlDto>, ApiError> {
-    let asset = db::file_assets::fetch(pool, id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let asset = db::file_assets::fetch(&mut *tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::FileAssetNotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -179,10 +203,17 @@ async fn delete_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let asset = db::file_assets::fetch(pool, id)
+    let mut prefetch_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let asset = db::file_assets::fetch(&mut *prefetch_tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::FileAssetNotFound)?;
+    prefetch_tx
+        .commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -195,6 +226,9 @@ async fn delete_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::file_assets::mark_pruned(&mut tx, id)
@@ -227,9 +261,18 @@ async fn list_lesson_files_inner(
     ctx: &RequestContext,
     lid: Uuid,
 ) -> Result<Json<Vec<LessonFileDto>>, ApiError> {
-    let course_id: Option<Uuid> = sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")
-        .bind(lid)
-        .fetch_optional(pool)
+    let mut lesson_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let course_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT course_id FROM lessons WHERE id = $1",
+    )
+    .bind(lid)
+    .fetch_optional(&mut *lesson_tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    lesson_tx
+        .commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let course_id = course_id.ok_or(ApiError::NotFound)?;
@@ -241,7 +284,13 @@ async fn list_lesson_files_inner(
         return Err(ApiError::Forbidden);
     }
 
-    let rows = db::file_assets::list_for_entity(pool, "lesson", lid)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::file_assets::list_for_entity(&mut *tx, "lesson", lid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(

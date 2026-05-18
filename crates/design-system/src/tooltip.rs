@@ -25,11 +25,21 @@ pub fn Tooltip(props: TooltipProps) -> Element {
         TooltipSide::Left => "ds-tooltip ds-tooltip--left",
         TooltipSide::Right => "ds-tooltip ds-tooltip--right",
     };
+    // Stable monotonic id so screen readers can associate the wrap (and any
+    // focusable descendant inheriting it) with the tooltip text via
+    // `aria-describedby`. Without this link the `role="tooltip"` span is
+    // announced only by keyboard focus heuristics in some assistive tech.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let id = format!("ds-tt-{}", N.fetch_add(1, Ordering::Relaxed));
     rsx! {
-        span { class: "ds-tooltip-wrap",
+        span {
+            class: "ds-tooltip-wrap",
+            "aria-describedby": "{id}",
             {props.children}
             span {
                 class: side_class,
+                id: "{id}",
                 role: "tooltip",
                 "{props.label}"
             }

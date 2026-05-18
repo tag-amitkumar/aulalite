@@ -88,10 +88,13 @@ pub async fn mark_available(
     .await
 }
 
-pub async fn fetch_by_session(
-    pool: &PgPool,
+pub async fn fetch_by_session<'e, E>(
+    executor: E,
     session_id: Uuid,
-) -> sqlx::Result<Option<RecordingRow>> {
+) -> sqlx::Result<Option<RecordingRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, RecordingRow>(
         "SELECT id, tenant_id, session_id, file_asset_id, started_at, ended_at,
                 duration_seconds, processing_status, processing_error, created_at
@@ -99,7 +102,7 @@ pub async fn fetch_by_session(
           WHERE session_id = $1",
     )
     .bind(session_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 
@@ -174,6 +177,49 @@ pub async fn list_for_retention_prune(
     .bind(retention_days as i32)
     .bind(limit)
     .fetch_all(pool)
+    .await
+}
+
+/// Row returned by the course-recordings list endpoint. Joins `recordings`
+/// with `live_sessions` so the UI has title + scheduled time without a
+/// second round-trip.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct CourseRecordingRow {
+    pub recording_id: Uuid,
+    pub session_id: Uuid,
+    pub session_title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub ended_at: chrono::DateTime<chrono::Utc>,
+    pub duration_seconds: i32,
+    pub processing_status: String,
+    pub file_asset_id: Option<Uuid>,
+}
+
+pub async fn list_for_course<'e, E>(
+    executor: E,
+    course_id: Uuid,
+) -> sqlx::Result<Vec<CourseRecordingRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    sqlx::query_as::<_, CourseRecordingRow>(
+        "SELECT r.id AS recording_id,
+                r.session_id,
+                s.title AS session_title,
+                s.starts_at,
+                r.started_at,
+                r.ended_at,
+                r.duration_seconds,
+                r.processing_status,
+                r.file_asset_id
+           FROM recordings r
+           JOIN live_sessions s ON s.id = r.session_id
+          WHERE s.course_id = $1
+          ORDER BY r.started_at DESC",
+    )
+    .bind(course_id)
+    .fetch_all(executor)
     .await
 }
 

@@ -202,6 +202,9 @@ async fn create_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let so = db::lessons::next_sort_order(&mut tx, module_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -253,6 +256,9 @@ async fn reorder_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::lessons::reorder(&mut tx, module_id, &b.lesson_ids)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -282,10 +288,17 @@ async fn patch_inner(
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
     if let Some(Some(asset_id)) = b.video_asset_id {
-        let asset = db::file_assets::fetch(pool, asset_id)
+        let mut asset_tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let asset = db::file_assets::fetch(&mut *asset_tx, asset_id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
             .ok_or(ApiError::FileAssetNotFound)?;
+        asset_tx
+            .commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         if asset.tenant_id != tenant_id {
             return Err(ApiError::FileAssetNotFound);
         }
@@ -306,6 +319,9 @@ async fn patch_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::lessons::update_lesson(
@@ -341,6 +357,9 @@ async fn delete_inner(
     }
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let deleted = db::lessons::delete_lesson(&mut tx, lesson_id)

@@ -50,10 +50,17 @@ async fn local_login(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::BadRequest("password is required".into()))?;
 
-    let profile = state
-        .config
-        .profile_for_email_password(email, password)
-        .ok_or_else(|| ApiError::Unauthorized("invalid credentials".into()))?;
+    let profile = match state.config.profile_for_email_password(email, password) {
+        Some(p) => p,
+        None => {
+            // Brief delay on failure. The local-login bypass is dev-only and
+            // does not have a per-IP brute-force tracker; the 250ms penalty
+            // makes naive credential-stuffing impractical without blocking
+            // legitimate retries for a noticeable period.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            return Err(ApiError::Unauthorized("invalid credentials".into()));
+        }
+    };
 
     ensure_user(&state.pool, &profile.claims())
         .await

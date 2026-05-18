@@ -121,6 +121,11 @@ pub struct StartNowConflictBody {
     pub active_session_id: Uuid,
     pub title: String,
     pub starts_at: chrono::DateTime<chrono::Utc>,
+    /// Set on per-user conflicts so the UI can deep-link back to the
+    /// course where the user already has a live session. Omitted on
+    /// per-course conflicts because the caller already knows the course.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_course_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -320,16 +325,29 @@ async fn create_series_inner(
     let recording_enabled_resolved = match b.recording_enabled {
         Some(v) => v,
         None => {
-            sqlx::query_scalar::<_, bool>("SELECT recording_default FROM tenants WHERE id = $1")
-                .bind(tenant_id)
-                .fetch_one(pool)
+            let mut tenant_tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
                 .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let v: bool = sqlx::query_scalar(
+                "SELECT recording_default FROM tenants WHERE id = $1",
+            )
+            .bind(tenant_id)
+            .fetch_one(&mut *tenant_tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            tenant_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            v
         }
     };
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !matches!(b.transport_mode.as_str(), "webrtc" | "hls") {
@@ -442,11 +460,31 @@ async fn start_now_inner(
     }
 
     // 2. Fast-path conflict check (clean error before any inserts).
-    if let Some(active) = db::live_sessions::find_live_for_course(pool, course_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    //    (a) per-course: someone else in the course is already live.
+    if let Some(active) = db::live_sessions::find_live_for_course_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        course_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Ok(conflict_response(&active));
+    }
+    //    (b) per-user: this caller already has a live session somewhere
+    //        (different course in the same tenant). Cross-tenant hits
+    //        are caught by the DB constraint below — the friendly
+    //        409 here only covers the in-tenant case under RLS.
+    if let Some(active) = db::live_sessions::find_live_for_user_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Ok(user_conflict_response(&active));
     }
 
     // 3. Resolve defaults.
@@ -518,6 +556,9 @@ async fn start_now_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let live_row = match db::live_sessions::go_live(
         &mut tx,
         occurrence.id,
@@ -536,18 +577,59 @@ async fn start_now_inner(
         }
         Err(e) => {
             if let sqlx::Error::Database(dbe) = &e {
-                if dbe.is_unique_violation()
-                    && dbe.constraint() == Some("live_sessions_one_live_per_course")
-                {
-                    // Race lost to a concurrent start-now. Re-read the now-visible
-                    // active session and return 409.
-                    drop(tx);
-                    if let Some(active) =
-                        db::live_sessions::find_live_for_course(pool, course_id)
-                            .await
-                            .map_err(|e| ApiError::Internal(e.to_string()))?
-                    {
-                        return Ok(conflict_response(&active));
+                if dbe.is_unique_violation() {
+                    match dbe.constraint() {
+                        Some("live_sessions_one_live_per_course") => {
+                            // Race lost to a concurrent start-now. Re-read the
+                            // now-visible active session and return 409.
+                            drop(tx);
+                            if let Some(active) =
+                                db::live_sessions::find_live_for_course_with_context(
+                                    pool,
+                                    ctx.user_id,
+                                    ctx.tenant_id,
+                                    course_id,
+                                )
+                                .await
+                                .map_err(|e| ApiError::Internal(e.to_string()))?
+                            {
+                                return Ok(conflict_response(&active));
+                            }
+                        }
+                        Some("live_sessions_one_live_per_user") => {
+                            // Caller already has a live session — either
+                            // a same-tenant race we missed at the preflight
+                            // or a cross-tenant session invisible under
+                            // RLS. Either way, surface a 409.
+                            drop(tx);
+                            if let Some(active) =
+                                db::live_sessions::find_live_for_user_with_context(
+                                    pool,
+                                    ctx.user_id,
+                                    ctx.tenant_id,
+                                )
+                                .await
+                                .map_err(|e| ApiError::Internal(e.to_string()))?
+                            {
+                                return Ok(user_conflict_response(&active));
+                            }
+                            // Cross-tenant: details are intentionally not
+                            // surfaced (different tenant). Return a generic
+                            // 409 so the UI can prompt the user to end
+                            // their other session.
+                            return Ok((
+                                StatusCode::CONFLICT,
+                                axum::Json(StartNowConflictBody {
+                                    error: "you already have a live session in another workspace; end it before starting a new one".into(),
+                                    active_session_id: Uuid::nil(),
+                                    title: String::new(),
+                                    starts_at: chrono::Utc::now(),
+                                    active_course_id: None,
+                                }),
+                            )
+                                .into_response());
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -593,6 +675,18 @@ fn conflict_response(active: &db::live_sessions::ActiveSessionRow) -> Response {
         active_session_id: active.id,
         title: active.title.clone(),
         starts_at: active.actual_started_at.unwrap_or(active.starts_at),
+        active_course_id: None,
+    };
+    (StatusCode::CONFLICT, axum::Json(body)).into_response()
+}
+
+fn user_conflict_response(active: &db::live_sessions::UserActiveSessionRow) -> Response {
+    let body = StartNowConflictBody {
+        error: "you already have a live session running; end it before starting a new one".into(),
+        active_session_id: active.id,
+        title: active.title.clone(),
+        starts_at: active.actual_started_at.unwrap_or(active.starts_at),
+        active_course_id: Some(active.course_id),
     };
     (StatusCode::CONFLICT, axum::Json(body)).into_response()
 }
@@ -616,15 +710,20 @@ async fn active_session_inner(
         return Err(ApiError::NotFound);
     }
 
-    let active = db::live_sessions::find_live_for_course(pool, course_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map(|row| ActiveSessionInfo {
-            session_id: row.id,
-            title: row.title,
-            starts_at: row.actual_started_at.unwrap_or(row.starts_at),
-            transport_mode: row.transport_mode,
-        });
+    let active = db::live_sessions::find_live_for_course_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        course_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map(|row| ActiveSessionInfo {
+        session_id: row.id,
+        title: row.title,
+        starts_at: row.actual_started_at.unwrap_or(row.starts_at),
+        transport_mode: row.transport_mode,
+    });
 
     Ok(Json(ActiveSessionResponse { active }))
 }
@@ -650,10 +749,19 @@ async fn get_series_inner(
     ctx: &RequestContext,
     sid: Uuid,
 ) -> Result<Json<SeriesCreatedDto>, ApiError> {
-    let series = db::live_sessions::fetch_series(pool, sid)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let series = db::live_sessions::fetch_series(&mut *tx, sid)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
+    let occs = db::live_sessions::list_occurrences_for_series(&mut *tx, sid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let allowed =
         db::courses::caller_can_read_course(pool, series.course_id, ctx.user_id, is_org_admin(ctx))
             .await
@@ -661,9 +769,6 @@ async fn get_series_inner(
     if !allowed {
         return Err(ApiError::NotFound);
     }
-    let occs = db::live_sessions::list_occurrences_for_series(pool, sid)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(SeriesCreatedDto {
         series: SeriesDto {
             id: series.id,
@@ -693,10 +798,17 @@ async fn delete_series_inner(
     ctx: &RequestContext,
     sid: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let series = db::live_sessions::fetch_series(pool, sid)
+    let mut prefetch_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let series = db::live_sessions::fetch_series(&mut *prefetch_tx, sid)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
+    prefetch_tx
+        .commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let allowed = db::courses::caller_can_admin_course(
         pool,
         series.course_id,
@@ -710,6 +822,9 @@ async fn delete_series_inner(
     }
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::live_sessions::delete_series(&mut tx, sid)
@@ -727,12 +842,21 @@ async fn patch_occurrence_inner(
     id: Uuid,
     b: PatchOccurrence,
 ) -> Result<Json<OccurrenceDto>, ApiError> {
-    let course_id: Uuid = sqlx::query_scalar("SELECT course_id FROM live_sessions WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let course_id: Uuid = {
+        let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let row: Option<Uuid> =
+            sqlx::query_scalar("SELECT course_id FROM live_sessions WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        row.ok_or(ApiError::NotFound)?
+    };
     let allowed =
         db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
             .await
@@ -753,6 +877,9 @@ async fn patch_occurrence_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::live_sessions::patch_occurrence(
@@ -834,10 +961,15 @@ async fn go_live_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<GoLiveResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
 
     let tenant_id = ctx
         .tenant_id
@@ -876,6 +1008,9 @@ async fn go_live_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let _row = db::live_sessions::go_live(
@@ -990,10 +1125,15 @@ async fn end_class_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<EndClassResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1004,6 +1144,9 @@ async fn end_class_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::live_sessions::end_class(&mut tx, session_id)
@@ -1084,10 +1227,15 @@ async fn join_inner(
 ) -> Result<Json<JoinResponse>, ApiError> {
     use crate::services::mediamtx::{MediaMtxPermission, ViewerClaims};
 
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1179,17 +1327,27 @@ async fn join_inner(
         (None, None, None)
     };
 
-    let has_recording: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM recordings
-             WHERE session_id = $1
-               AND processing_status IN ('pending','remuxing','uploading','available')
-        )",
-    )
-    .bind(session_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let has_recording: bool = {
+        let mut rec_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let v = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM recordings
+                 WHERE session_id = $1
+                   AND processing_status IN ('pending','remuxing','uploading','available')
+            )",
+        )
+        .bind(session_id)
+        .fetch_one(&mut *rec_tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        rec_tx
+            .commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        v
+    };
 
     Ok(Json(JoinResponse {
         state: state_str.to_string(),
@@ -1250,10 +1408,15 @@ async fn refresh_token_inner(
 ) -> Result<Json<RefreshTokenResponse>, ApiError> {
     use crate::services::mediamtx::{MediaMtxPermission, ViewerClaims};
 
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1328,6 +1491,10 @@ pub fn live_room_routes() -> Router<AppState> {
             "/v1/courses/:cid/active-session",
             routing::get(active_session),
         )
+        .route(
+            "/v1/courses/:cid/recordings",
+            routing::get(list_course_recordings),
+        )
         .route("/v1/sessions/:id/go-live", routing::post(go_live))
         .route("/v1/sessions/:id/end-class", routing::post(end_class))
         .route("/v1/sessions/:id/join", routing::post(join))
@@ -1347,6 +1514,66 @@ pub fn live_room_routes() -> Router<AppState> {
             "/v1/sessions/:id/recording/retry",
             routing::post(recording_retry),
         )
+}
+
+#[derive(serde::Serialize)]
+pub struct CourseRecordingListItem {
+    pub recording_id: Uuid,
+    pub session_id: Uuid,
+    pub session_title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub ended_at: chrono::DateTime<chrono::Utc>,
+    pub duration_seconds: i32,
+    pub processing_status: String,
+    pub has_playback: bool,
+}
+
+async fn list_course_recordings_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<Json<Vec<CourseRecordingListItem>>, ApiError> {
+    // Enforce read-access. Same gate as recording_inner.
+    let allowed =
+        db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::recordings::list_for_course(&mut *tx, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let items = rows
+        .into_iter()
+        .map(|r| CourseRecordingListItem {
+            recording_id: r.recording_id,
+            session_id: r.session_id,
+            session_title: r.session_title,
+            starts_at: r.starts_at,
+            started_at: r.started_at,
+            ended_at: r.ended_at,
+            duration_seconds: r.duration_seconds,
+            processing_status: r.processing_status,
+            has_playback: r.file_asset_id.is_some(),
+        })
+        .collect();
+    Ok(Json(items))
+}
+
+async fn list_course_recordings(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(course_id): Path<Uuid>,
+) -> Result<Json<Vec<CourseRecordingListItem>>, ApiError> {
+    list_course_recordings_inner(&s.pool, &ctx, course_id).await
 }
 
 #[doc(hidden)]
@@ -1594,8 +1821,45 @@ async fn mediamtx_auth_publish_inner(
 
 pub async fn mediamtx_auth_publish_pub(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<MediaMtxAuthRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
+    // Require MediaMTX to present the shared secret via either the
+    // `X-MediaMTX-Auth-Shared` header or the `shared` query parameter on
+    // the request line. Reject otherwise. `main.rs` guarantees the
+    // secret is `Some` for production and auto-generates an ephemeral
+    // one outside production, so the `None` branch only triggers when
+    // AppState is constructed without a secret (tests).
+    if let Some(expected) = s.mediamtx_auth_shared_secret.as_deref() {
+        let header_secret = headers
+            .get("x-mediamtx-auth-shared")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let query_secret = body
+            .query
+            .as_deref()
+            .and_then(|q| {
+                q.split('&').find_map(|pair| {
+                    let mut it = pair.splitn(2, '=');
+                    match (it.next(), it.next()) {
+                        (Some("shared"), Some(v)) if !v.is_empty() => Some(v.trim()),
+                        _ => None,
+                    }
+                })
+            });
+        let provided = header_secret.or(query_secret).unwrap_or("");
+        // Length-prefixed simple comparison. The secret is high-entropy; a
+        // constant-time comparator can be added if a timing-attack threat
+        // model emerges.
+        if provided.is_empty() || provided != expected {
+            tracing::warn!(
+                action = %body.action,
+                "mediamtx auth callback rejected: shared-secret mismatch"
+            );
+            return Err(ApiError::Forbidden);
+        }
+    }
     mediamtx_auth_publish_inner(&s.pool, s.jwt_signer.as_ref(), body).await
 }
 
@@ -1665,10 +1929,15 @@ async fn messages_inner(
     session_id: Uuid,
     q: MessagesQuery,
 ) -> Result<Json<MessagesResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1690,7 +1959,13 @@ async fn messages_inner(
     // Clamp the per-request page size; defends against attackers passing
     // `limit=1000000` and against accidental zero/negative values.
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let rows = db::live_room::fetch_paginated(pool, session_id, q.before, limit)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::live_room::fetch_paginated(&mut *tx, session_id, q.before, limit)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let is_admin = is_org_admin(ctx);
@@ -1753,10 +2028,15 @@ async fn socket_gate(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<(), ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1778,11 +2058,19 @@ async fn socket_gate(
     }
 
     // Kick gate (DB is durable source of truth).
-    if db::live_room::kick_exists(pool, session_id, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
     {
-        return Err(ApiError::Forbidden);
+        let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let kicked = db::live_room::kick_exists(&mut *tx, session_id, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if kicked {
+            return Err(ApiError::Forbidden);
+        }
     }
 
     // Session must be scheduled or live.
@@ -1883,7 +2171,8 @@ async fn run_socket(
                 match evt {
                     Some(BrokerEvent::SessionEnded) => {
                         let _ = sender.send(axum::extract::ws::Message::Text(
-                            serde_json::to_string(&BrokerEvent::SessionEnded).unwrap()
+                            serde_json::to_string(&BrokerEvent::SessionEnded)
+                                .expect("BrokerEvent::SessionEnded must serialize")
                         )).await;
                         break;
                     }
@@ -1891,13 +2180,15 @@ async fn run_socket(
                     Some(BrokerEvent::Promoted { user_id: target, .. }) if target != user_id => continue,
                     Some(BrokerEvent::Kicked { user_id: target }) if target == user_id => {
                         let _ = sender.send(axum::extract::ws::Message::Text(
-                            serde_json::to_string(&BrokerEvent::Kicked { user_id: target }).unwrap()
+                            serde_json::to_string(&BrokerEvent::Kicked { user_id: target })
+                                .expect("BrokerEvent::Kicked must serialize")
                         )).await;
                         break;
                     }
                     Some(evt) => {
                         let _ = sender.send(axum::extract::ws::Message::Text(
-                            serde_json::to_string(&evt).unwrap()
+                            serde_json::to_string(&evt)
+                                .expect("BrokerEvent must serialize")
                         )).await;
                     }
                     None => break,
@@ -1962,7 +2253,7 @@ async fn handle_client_envelope(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 2000,
                         })
-                        .unwrap(),
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -1984,6 +2275,12 @@ async fn handle_client_envelope(
                     return;
                 }
             };
+            if let Err(e) = db::set_request_guc(&mut tx, user_id, Some(tenant_id)).await {
+                tracing::warn!(error = %e, command = "chat", "set_request_guc failed");
+                send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing())
+                    .await;
+                return;
+            }
             let row =
                 match db::live_room::insert_message(&mut tx, tenant_id, session_id, user_id, &body)
                     .await
@@ -2042,6 +2339,16 @@ async fn handle_client_envelope(
                     return;
                 }
             };
+            if let Err(e) = db::set_request_guc(&mut tx, user_id, Some(tenant_id)).await {
+                tracing::warn!(error = %e, command = "delete_message", "set_request_guc failed");
+                send_command_failed(
+                    sender,
+                    "delete_message",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
+                return;
+            }
             let row = match db::live_room::soft_delete(&mut tx, message_id, user_id).await {
                 Ok(Some(r)) => r,
                 Ok(None) => {
@@ -2089,7 +2396,7 @@ async fn handle_client_envelope(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 12000,
                         })
-                        .unwrap(),
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -2138,6 +2445,16 @@ async fn handle_client_envelope(
                     return;
                 }
             };
+            if let Err(e) = db::set_request_guc(&mut tx, user_id, Some(tenant_id)).await {
+                tracing::warn!(error = %e, command = "accept_hand", "set_request_guc failed");
+                send_command_failed(
+                    sender,
+                    "accept_hand",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
+                return;
+            }
             if let Err(e) = db::live_room::set_student_publish_nonce(
                 &mut tx,
                 session_id,
@@ -2225,6 +2542,16 @@ async fn handle_client_envelope(
                     return;
                 }
             };
+            if let Err(e) = db::set_request_guc(&mut tx, user_id, Some(tenant_id)).await {
+                tracing::warn!(error = %e, command = "demote_hand", "set_request_guc failed");
+                send_command_failed(
+                    sender,
+                    "demote_hand",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
+                return;
+            }
             if let Err(e) =
                 db::live_room::clear_student_publish_nonce(&mut tx, session_id, target_user_id)
                     .await
@@ -2290,6 +2617,16 @@ async fn handle_client_envelope(
                     return;
                 }
             };
+            if let Err(e) = db::set_request_guc(&mut tx, user_id, Some(tenant_id)).await {
+                tracing::warn!(error = %e, command = "kick", "set_request_guc failed");
+                send_command_failed(
+                    sender,
+                    "kick",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
+                return;
+            }
             if let Err(e) =
                 db::live_room::insert_kick(&mut tx, tenant_id, session_id, target_user_id, user_id)
                     .await
@@ -2472,10 +2809,15 @@ async fn recording_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -2494,14 +2836,17 @@ async fn recording_inner(
         return Err(ApiError::Forbidden);
     }
 
-    let row = db::recordings::fetch_by_session(pool, session_id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::recordings::fetch_by_session(&mut *tx, session_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
     let playback_url = if row.processing_status == "available" {
         if let Some(file_asset_id) = row.file_asset_id {
-            let asset = db::file_assets::fetch(pool, file_asset_id)
+            let asset = db::file_assets::fetch(&mut *tx, file_asset_id)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?
                 .ok_or_else(|| ApiError::Internal("recording file_asset missing".into()))?;
@@ -2527,6 +2872,9 @@ async fn recording_inner(
     } else {
         None
     };
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(RecordingDto {
         session_id,
@@ -2587,10 +2935,15 @@ async fn recording_chat_inner(
     session_id: Uuid,
     q: RecordingChatQuery,
 ) -> Result<Json<RecordingChatWindowResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -2609,10 +2962,17 @@ async fn recording_chat_inner(
         return Err(ApiError::Forbidden);
     }
 
-    let recording = db::recordings::fetch_by_session(pool, session_id)
+    let mut prefetch_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let recording = db::recordings::fetch_by_session(&mut *prefetch_tx, session_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
+    prefetch_tx
+        .commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let from_secs = q.from_seconds.unwrap_or(0.0).max(0.0);
     let to_secs = q.to_seconds.unwrap_or(f64::MAX);
@@ -2634,21 +2994,30 @@ async fn recording_chat_inner(
             .await
             .unwrap_or(false);
 
-    let rows = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
-        "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
-                deleted_at, deleted_by_user_id
-           FROM live_room_messages
-          WHERE session_id = $1
-            AND created_at >= $2
-            AND created_at <= $3
-          ORDER BY created_at ASC",
-    )
-    .bind(session_id)
-    .bind(from_ts)
-    .bind(to_ts)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = {
+        let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let r = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
+            "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
+                    deleted_at, deleted_by_user_id
+               FROM live_room_messages
+              WHERE session_id = $1
+                AND created_at >= $2
+                AND created_at <= $3
+              ORDER BY created_at ASC",
+        )
+        .bind(session_id)
+        .bind(from_ts)
+        .bind(to_ts)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        r
+    };
 
     use std::collections::HashMap;
     let unique_ids: Vec<Uuid> = {
@@ -2723,10 +3092,15 @@ async fn recording_retry_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    let session = db::live_sessions::load_for_join(pool, session_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -2735,14 +3109,24 @@ async fn recording_retry_inner(
     }
     require_admin_for_session_course(pool, ctx, session.course_id).await?;
 
-    let row = db::recordings::fetch_by_session(pool, session_id)
+    let mut prefetch_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::recordings::fetch_by_session(&mut *prefetch_tx, session_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
+    prefetch_tx
+        .commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let updated = if row.processing_status == "failed" {
         let mut tx = pool
             .begin()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
         let r = db::recordings::set_status(&mut tx, row.id, "pending", None)

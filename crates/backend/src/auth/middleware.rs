@@ -44,6 +44,17 @@ pub async fn require_auth(
         .await
         .map_err(|err| ApiError::Internal(format!("transaction begin failed: {err}")))?;
 
+    // NOTE: `set_config(name, value, true)` is transaction-LOCAL. The GUC is
+    // discarded when this tx commits below. It is set here only so the
+    // `tenant_memberships` lookup that follows can satisfy its RLS policy
+    // (`user_id = current_setting('app.user_id', true)::uuid`). Handlers
+    // that need RLS context (`app.tenant_id`, `app.user_id`) on subsequent
+    // queries MUST re-issue `set_config` at the start of their own
+    // transactions — use `crate::db::set_request_guc(tx, user_id, tenant_id)`
+    // for the standard call. This is unconditional once `aulalite_app`
+    // (migration `20260517000020_app_role.sql`) is the connecting role;
+    // until then the existing superuser connection bypasses RLS anyway and
+    // the call is defence-in-depth.
     sqlx::query("SELECT set_config('app.user_id', $1, true)")
         .bind(user.user_id.to_string())
         .execute(&mut *tx)

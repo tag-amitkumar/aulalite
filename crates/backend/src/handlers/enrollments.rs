@@ -222,7 +222,13 @@ async fn list_codes_inner(
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let rows = db::enrollments::list_codes_for_course(pool, course_id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::enrollments::list_codes_for_course(&mut *tx, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let dtos = rows
@@ -612,7 +618,13 @@ async fn list_invitations_inner(
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let rows = db::enrollments::list_invitations_for_course(pool, course_id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::enrollments::list_invitations_for_course(&mut *tx, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(

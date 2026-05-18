@@ -98,6 +98,11 @@ services:
       MEDIAMTX_HTTP_URL: ${MEDIAMTX_HTTP_URL:-http://mediamtx:9997}
       MEDIAMTX_PUBLIC_WEBRTC_URL: ${MEDIAMTX_PUBLIC_WEBRTC_URL:-http://localhost:8889}
       MEDIAMTX_PUBLIC_HLS_URL: ${MEDIAMTX_PUBLIC_HLS_URL:-http://localhost:8888}
+      # Shared secret required on MediaMTX → backend auth callback. The
+      # backend rejects calls that don't present this via the
+      # `X-MediaMTX-Auth-Shared` header or `?shared=` query parameter. Set
+      # to anything other than the well-known default in production.
+      MEDIAMTX_AUTH_SHARED_HEADER: ${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
       RECORDINGS_DIR: ${RECORDINGS_DIR:-/recordings}
       LIVE_ROOM_CHAT_RETENTION_DAYS: ${LIVE_ROOM_CHAT_RETENTION_DAYS:-90}
       LIVE_ROOM_RECORDING_RETENTION_DAYS: ${LIVE_ROOM_RECORDING_RETENTION_DAYS:-365}
@@ -126,6 +131,12 @@ services:
     # Production Dokploy should use network_mode: host for WebRTC UDP/TCP.
     environment:
       MEDIAMTX_AUTH_SHARED_HEADER: ${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
+      # MediaMTX honours MTX_<UPPER> env-vars as overrides for config keys.
+      # Inject the shared secret into the auth-callback URL so the backend
+      # can validate the caller via the `?shared=` query param. This is the
+      # only mechanism that survives MediaMTX's HTTP-auth design (custom
+      # headers are not forwarded from yaml to the auth callback).
+      MTX_AUTHHTTPADDRESS: http://backend:8080/v1/mediamtx/auth/publish?shared=${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
     ports:
       - "8888:8888"
       - "8889:8889/tcp"

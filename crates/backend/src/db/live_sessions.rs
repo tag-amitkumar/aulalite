@@ -43,6 +43,7 @@ pub struct SeriesRow {
     pub end_until: Option<chrono::DateTime<chrono::Utc>>,
     pub primary_teacher_id: Uuid,
     pub recording_enabled: Option<bool>,
+    pub transport_mode: String,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -134,22 +135,28 @@ pub async fn insert_occurrence(
     .await
 }
 
-pub async fn fetch_series(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<SeriesRow>> {
+pub async fn fetch_series<'e, E>(executor: E, id: Uuid) -> sqlx::Result<Option<SeriesRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, SeriesRow>(
         "SELECT id, tenant_id, course_id, title, starts_at, duration_minutes,
                 frequency, byweekday, end_kind, occurrence_count, end_until,
-                primary_teacher_id, recording_enabled
+                primary_teacher_id, recording_enabled, transport_mode
            FROM live_session_series WHERE id = $1",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 
-pub async fn list_occurrences_for_series(
-    pool: &PgPool,
+pub async fn list_occurrences_for_series<'e, E>(
+    executor: E,
     series_id: Uuid,
-) -> sqlx::Result<Vec<OccurrenceRow>> {
+) -> sqlx::Result<Vec<OccurrenceRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, OccurrenceRow>(
         "SELECT id, series_id, course_id, occurrence_index, title, status,
                 starts_at, duration_minutes, primary_teacher_id, recording_enabled,
@@ -157,7 +164,7 @@ pub async fn list_occurrences_for_series(
            FROM live_sessions WHERE series_id = $1 ORDER BY occurrence_index",
     )
     .bind(series_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
@@ -318,7 +325,25 @@ pub struct LiveSessionForJoin {
     pub course_title: String,
 }
 
-pub async fn load_for_join(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<LiveSessionForJoin>> {
+/// Convenience wrapper: load a live session for join under a fresh tx with
+/// `app.user_id` + `app.tenant_id` set, then commit. Use this from handlers
+/// that just need the session row for tenancy/permission validation.
+pub async fn load_for_join_with_context(
+    pool: &PgPool,
+    user_id: Uuid,
+    tenant_id: Option<Uuid>,
+    id: Uuid,
+) -> sqlx::Result<Option<LiveSessionForJoin>> {
+    let mut tx = crate::db::begin_with_context(pool, user_id, tenant_id).await?;
+    let row = load_for_join(&mut *tx, id).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn load_for_join<'e, E>(executor: E, id: Uuid) -> sqlx::Result<Option<LiveSessionForJoin>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, LiveSessionForJoin>(
         "SELECT s.id, s.tenant_id, s.course_id, s.status, s.starts_at,
                 s.duration_minutes, s.actual_started_at, s.actual_ended_at,
@@ -330,7 +355,7 @@ pub async fn load_for_join(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<LiveS
           WHERE s.id = $1",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 
@@ -350,10 +375,26 @@ pub struct ActiveSessionRow {
     pub transport_mode: String,
 }
 
-pub async fn find_live_for_course(
+/// Convenience wrapper of `find_live_for_course` with RLS GUCs preset.
+pub async fn find_live_for_course_with_context(
     pool: &PgPool,
+    user_id: Uuid,
+    tenant_id: Option<Uuid>,
     course_id: Uuid,
 ) -> sqlx::Result<Option<ActiveSessionRow>> {
+    let mut tx = crate::db::begin_with_context(pool, user_id, tenant_id).await?;
+    let row = find_live_for_course(&mut *tx, course_id).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn find_live_for_course<'e, E>(
+    executor: E,
+    course_id: Uuid,
+) -> sqlx::Result<Option<ActiveSessionRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_as::<_, ActiveSessionRow>(
         "SELECT id, title, starts_at, actual_started_at, transport_mode
            FROM live_sessions
@@ -362,8 +403,48 @@ pub async fn find_live_for_course(
           LIMIT 1",
     )
     .bind(course_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
+}
+
+/// Row shape for the "what is this user already running?" lookup. Carries
+/// enough fields to build a self-service banner ("you have a live session
+/// in course X — end it before starting another").
+#[derive(Debug, sqlx::FromRow, Clone, Serialize)]
+pub struct UserActiveSessionRow {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub course_id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub actual_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub transport_mode: String,
+}
+
+/// Returns the user's currently-live session within the caller's tenant
+/// context, if any. Used by the start-now preflight to surface a friendly
+/// 409 ("you already have a session live in course X"). Cross-tenant
+/// hits are caught by the `live_sessions_one_live_per_user` partial
+/// unique index — see the constraint-violation branch in
+/// `handlers/live_sessions.rs::start_now_inner`.
+pub async fn find_live_for_user_with_context(
+    pool: &PgPool,
+    user_id: Uuid,
+    tenant_id: Option<Uuid>,
+) -> sqlx::Result<Option<UserActiveSessionRow>> {
+    let mut tx = crate::db::begin_with_context(pool, user_id, tenant_id).await?;
+    let row = sqlx::query_as::<_, UserActiveSessionRow>(
+        "SELECT id, tenant_id, course_id, title, starts_at, actual_started_at, transport_mode
+           FROM live_sessions
+          WHERE primary_teacher_id = $1
+            AND status = 'live'
+          LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// Atomically validates and consumes a publish nonce. Returns `Some(row)`

@@ -99,6 +99,12 @@ pub struct CourseBuilderProps {
     pub on_module_renamed: EventHandler<(String, String)>,
     /// (module_id, lesson_id, new_title)
     pub on_lesson_renamed: EventHandler<(String, String, String)>,
+    /// (module_id)
+    #[props(default)]
+    pub on_module_deleted: EventHandler<String>,
+    /// (module_id, lesson_id)
+    #[props(default)]
+    pub on_lesson_deleted: EventHandler<(String, String)>,
 }
 
 /// Pure-function reorder helper.
@@ -173,15 +179,29 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                 Card {
                                     {
                                         let module_id_for_rename = m.id.clone();
+                                        let module_id_for_delete = m.id.clone();
                                         let on_module_renamed = props.on_module_renamed.clone();
+                                        let on_module_deleted = props.on_module_deleted.clone();
                                         rsx! {
-                                            h3 {
-                                                class: "builder-module-title",
-                                                RenamableTitle {
-                                                    value: m.title.clone(),
-                                                    on_commit: move |new_title: String| {
-                                                        on_module_renamed.call((module_id_for_rename.clone(), new_title));
+                                            div { class: "builder-module-header",
+                                                h3 {
+                                                    class: "builder-module-title",
+                                                    RenamableTitle {
+                                                        value: m.title.clone(),
+                                                        on_commit: move |new_title: String| {
+                                                            on_module_renamed.call((module_id_for_rename.clone(), new_title));
+                                                        },
+                                                    }
+                                                }
+                                                button {
+                                                    class: "module-delete",
+                                                    r#type: "button",
+                                                    "aria-label": "Delete module",
+                                                    title: "Delete module",
+                                                    onclick: move |_| {
+                                                        on_module_deleted.call(module_id_for_delete.clone());
                                                     },
+                                                    "Delete"
                                                 }
                                             }
                                         }
@@ -196,6 +216,9 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                                 let on_lesson_renamed = props.on_lesson_renamed.clone();
                                                 let lesson_title = l.title.clone();
                                                 let lesson_type = l.r#type.clone();
+                                                let lesson_id_for_delete = l.id.clone();
+                                                let module_id_for_lesson_delete = m.id.clone();
+                                                let on_lesson_deleted = props.on_lesson_deleted.clone();
                                                 rsx! {
                                                     li {
                                                         key: "{l.id}",
@@ -215,6 +238,20 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                                                     ));
                                                                 },
                                                             }
+                                                        }
+                                                        button {
+                                                            class: "lesson-delete",
+                                                            r#type: "button",
+                                                            "aria-label": "Delete lesson",
+                                                            title: "Delete lesson",
+                                                            onclick: move |evt: dioxus::events::MouseEvent| {
+                                                                evt.stop_propagation();
+                                                                on_lesson_deleted.call((
+                                                                    module_id_for_lesson_delete.clone(),
+                                                                    lesson_id_for_delete.clone(),
+                                                                ));
+                                                            },
+                                                            "\u{00d7}"
                                                         }
                                                     }
                                                 }

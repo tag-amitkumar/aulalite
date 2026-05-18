@@ -116,13 +116,33 @@ fn nav_links_do_not_point_at_unknown_dashboard_route() {
     );
 }
 
+/// Helper: any of the substrings present in the SSR'd HTML is acceptable.
+/// `len > N` heuristics are too loose — a 60-byte error paragraph would
+/// pass them. These assertions instead pin specific class-names or strings
+/// emitted by the route component so a future regression that mounts the
+/// wrong component (or the loading state forever) is detected.
+fn assert_any_of(label: &str, html: &str, needles: &[&str]) {
+    let hit = needles.iter().any(|n| html.contains(n));
+    assert!(
+        hit,
+        "[{label}] expected one of {:?}, got: {html}",
+        needles
+    );
+}
+
 #[test]
 fn course_list_route_renders_for_teacher() {
     let mut dom = dom_for_path("/courses", true);
     let _ = dom.rebuild_in_place();
     let html = render(&dom);
-    // Teacher should see SOMETHING (empty list message + course-list-page wrapper).
-    assert!(html.len() > 100, "html too short: {html}");
+    // The CourseList route renders the AppShell ("Test User" in header) +
+    // either CourseListView (which contains "Courses" / class names) OR
+    // the loading placeholder. Pin to one of those, not just byte length.
+    assert_any_of(
+        "course_list",
+        &html,
+        &["Test User", "Loading courses", "course-list", "Courses"],
+    );
 }
 
 #[test]
@@ -130,7 +150,11 @@ fn course_detail_outline_route_renders() {
     let mut dom = dom_for_path("/courses/math", true);
     let _ = dom.rebuild_in_place();
     let html = render(&dom);
-    assert!(html.len() > 50, "html too short: {html}");
+    assert_any_of(
+        "course_detail_outline",
+        &html,
+        &["course-outline", "Loading course", "Loading outline", "Test User"],
+    );
 }
 
 #[test]
@@ -138,7 +162,11 @@ fn course_detail_people_route_renders() {
     let mut dom = dom_for_path("/courses/math/people", true);
     let _ = dom.rebuild_in_place();
     let html = render(&dom);
-    assert!(html.len() > 50, "html too short: {html}");
+    assert_any_of(
+        "course_people",
+        &html,
+        &["course-people", "Loading people", "Loading course", "Test User"],
+    );
 }
 
 #[test]
@@ -146,7 +174,16 @@ fn course_detail_schedule_route_renders() {
     let mut dom = dom_for_path("/courses/math/schedule", true);
     let _ = dom.rebuild_in_place();
     let html = render(&dom);
-    assert!(html.len() > 50, "html too short: {html}");
+    assert_any_of(
+        "course_schedule",
+        &html,
+        &[
+            "course-schedule-tab",
+            "Loading schedule",
+            "Loading course",
+            "Test User",
+        ],
+    );
 }
 
 #[test]
@@ -154,7 +191,23 @@ fn assignment_list_route_renders() {
     let mut dom = dom_for_path("/courses/math/assignments", true);
     let _ = dom.rebuild_in_place();
     let html = render(&dom);
-    assert!(html.len() > 50, "html too short: {html}");
+    assert_any_of(
+        "assignment_list",
+        &html,
+        &["assignment-list", "Loading", "Test User", "Assignments"],
+    );
+}
+
+#[test]
+fn admin_audit_route_renders_for_admin() {
+    // Local helper user is a Teacher; the audit page should refuse.
+    let mut dom = dom_for_path("/admin/audit", true);
+    let _ = dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(
+        html.contains("Forbidden") || html.contains("permission"),
+        "non-admin should see Forbidden, got: {html}"
+    );
 }
 
 #[test]

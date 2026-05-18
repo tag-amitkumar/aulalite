@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::context::RequestContext;
+use crate::db;
 use crate::error::ApiError;
 use crate::AppState;
 
@@ -44,6 +45,11 @@ pub async fn my_courses(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<Vec<MyCourse>>, ApiError> {
+    // Wrap reads in a tx with RLS GUCs so this works under the
+    // non-superuser `aulalite_app` role (see migration 20260517000020).
+    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let rows: Vec<(
         Uuid,
         String,
@@ -67,9 +73,12 @@ pub async fn my_courses(
             "#,
     )
     .bind(ctx.user_id)
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(
         rows.into_iter()
             .map(
@@ -84,6 +93,44 @@ pub async fn my_courses(
             )
             .collect(),
     ))
+}
+
+#[derive(Serialize)]
+pub struct MyActiveSession {
+    pub session_id: Uuid,
+    pub course_id: Uuid,
+    pub title: String,
+    pub starts_at: chrono::DateTime<chrono::Utc>,
+    pub transport_mode: String,
+}
+
+#[derive(Serialize)]
+pub struct MyActiveSessionResponse {
+    pub active: Option<MyActiveSession>,
+}
+
+/// Returns the caller's currently-live session in the active tenant, if
+/// any. Lets the UI surface a "you already have a live session in X"
+/// banner before the user hits the Start button a second time. Paired
+/// with the `live_sessions_one_live_per_user` DB partial unique index
+/// for atomic enforcement.
+pub async fn my_active_session(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MyActiveSessionResponse>, ApiError> {
+    let row =
+        db::live_sessions::find_live_for_user_with_context(&state.pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(MyActiveSessionResponse {
+        active: row.map(|r| MyActiveSession {
+            session_id: r.id,
+            course_id: r.course_id,
+            title: r.title,
+            starts_at: r.actual_started_at.unwrap_or(r.starts_at),
+            transport_mode: r.transport_mode,
+        }),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -117,6 +164,9 @@ pub async fn my_schedule(
     Query(q): Query<ScheduleQuery>,
 ) -> Result<Json<Vec<ScheduleEntry>>, ApiError> {
     let days = normalize_schedule_days(q.days)?;
+    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let rows: Vec<(
         Uuid,
         Uuid,
@@ -143,9 +193,12 @@ pub async fn my_schedule(
     )
     .bind(ctx.user_id)
     .bind(days)
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(
         rows.into_iter()
             .map(

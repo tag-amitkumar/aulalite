@@ -1,17 +1,22 @@
 // crates/shell-web/src/routes/course_detail.rs
 use core_types::TenantRole;
-use design_system::{use_toast_sender, ToastLevel};
+use design_system::{
+    use_toast_sender, Button, ButtonVariant, DateTimePicker, Field, Input, Modal, Select,
+    SelectOption, ToastLevel,
+};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::active_session::{use_active_session_poll, PollState};
 use features_courses::api;
 use features_courses::api::{StartNowBody, StartNowOutcome};
 use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::code_modal::CodeModal;
 use features_courses::course_builder::{CourseBuilder, LessonNode, ModuleNode};
 use features_courses::course_detail::CourseDetail as CourseDetailView;
 use features_courses::course_people::{
     ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
 };
+use features_courses::invite_modal::InviteModal;
 use features_courses::live_now_banner::LiveNowBanner;
 use features_courses::schedule_view::{ScheduleEntry, ScheduleView};
 use features_courses::series_scheduler::{SeriesDraft, SeriesScheduler};
@@ -378,6 +383,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                 "outline" => rsx! {
                     OutlineTab {
                         course_id: course_id.clone(),
+                        course_slug: slug.clone(),
                         can_edit: can_admin,
                     }
                 },
@@ -449,6 +455,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
 #[component]
 fn CourseEditTab(course: api::CourseDto) -> Element {
     let api = use_api();
+    let api_for_delete = api.clone();
     let mut title = use_signal(|| course.title.clone());
     let mut description = use_signal(|| course.description.clone().unwrap_or_default());
     let mut status = use_signal(|| course.status.clone());
@@ -457,6 +464,7 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut saved = use_signal(|| false);
     let mut toast = use_toast_sender();
     let course_id = course.id.clone();
+    let course_id_for_delete = course.id.clone();
 
     let on_submit = move |event: FormEvent| {
         event.prevent_default();
@@ -497,26 +505,38 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     rsx! {
         form { class: "course-edit-tab", onsubmit: on_submit,
             h2 { "Course settings" }
-            label { "Title" }
-            input {
-                value: "{title}",
-                oninput: move |e| title.set(e.value()),
+            Field { label: "Title".to_string(),
+                Input {
+                    value: title.read().clone(),
+                    input_type: "text".to_string(),
+                    disabled: *saving.read(),
+                    on_input: move |v: String| title.set(v),
+                }
             }
 
-            label { "Description" }
-            textarea {
-                rows: 5,
-                value: "{description}",
-                oninput: move |e| description.set(e.value()),
+            Field {
+                label: "Description".to_string(),
+                helper: "Plain text. Markdown rendering lands in a follow-up.".to_string(),
+                textarea {
+                    class: "ds-input",
+                    rows: 5,
+                    value: "{description}",
+                    oninput: move |e| description.set(e.value()),
+                    disabled: *saving.read(),
+                }
             }
 
-            label { "Status" }
-            select {
-                value: "{status}",
-                onchange: move |e| status.set(e.value()),
-                option { value: "draft", "Draft" }
-                option { value: "published", "Published" }
-                option { value: "archived", "Archived" }
+            Field { label: "Status".to_string(),
+                Select {
+                    value: status.read().clone(),
+                    options: vec![
+                        SelectOption { value: "draft".to_string(), label: "Draft".to_string() },
+                        SelectOption { value: "published".to_string(), label: "Published".to_string() },
+                        SelectOption { value: "archived".to_string(), label: "Archived".to_string() },
+                    ],
+                    disabled: *saving.read(),
+                    on_change: move |v: String| status.set(v),
+                }
             }
 
             if let Some(err) = error.read().as_ref() {
@@ -525,18 +545,54 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
             if *saved.read() {
                 p { class: "muted", "Course settings saved." }
             }
-            button {
-                r#type: "submit",
-                disabled: *saving.read(),
-                if *saving.read() { "Saving..." } else { "Save course" }
+            div { class: "course-edit-actions",
+                Button {
+                    label: if *saving.read() { "Saving…".to_string() } else { "Save course".to_string() },
+                    variant: ButtonVariant::Primary,
+                    button_type: "submit".to_string(),
+                    disabled: *saving.read(),
+                    on_click: move |_| {},
+                }
+                Button {
+                    label: "Delete course".to_string(),
+                    variant: ButtonVariant::Danger,
+                    disabled: *saving.read(),
+                    on_click: move |_| {
+                        let api = api_for_delete.clone();
+                        let course_id = course_id_for_delete.clone();
+                        spawn(async move {
+                            saving.set(true);
+                            match api::delete_course(&api, &course_id).await {
+                                Ok(_) => {
+                                    toast.push(
+                                        ToastLevel::Success,
+                                        "Course deleted",
+                                        "The course was removed.",
+                                    );
+                                    #[cfg(target_arch = "wasm32")]
+                                    if let Some(win) = web_sys::window() {
+                                        let _ = win.location().set_href("/courses");
+                                    }
+                                }
+                                Err(e) => {
+                                    let msg = format!("{e}");
+                                    toast.push(ToastLevel::Danger, "Delete failed", msg.clone());
+                                    error.set(Some(msg));
+                                }
+                            }
+                            saving.set(false);
+                        });
+                    },
+                }
             }
         }
     }
 }
 
 #[component]
-fn OutlineTab(course_id: String, can_edit: bool) -> Element {
+fn OutlineTab(course_id: String, course_slug: String, can_edit: bool) -> Element {
     let api = use_api();
+    let nav = use_navigator();
     let outline = use_resource({
         let api = api.clone();
         let course_id = course_id.clone();
@@ -550,6 +606,15 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
     let snap = outline.read_unchecked();
     let content = match snap.as_ref() {
         Some(Ok(modules)) => {
+            // Keep a cheap lookup of (lesson_id -> module_id) so the lesson
+            // click handler can resolve the path without re-fetching.
+            let lesson_to_module: Vec<(String, String)> = modules
+                .iter()
+                .flat_map(|m| {
+                    let mid = m.id.clone();
+                    m.lessons.iter().map(move |l| (l.id.clone(), mid.clone()))
+                })
+                .collect();
             let modules = map_modules(modules.clone());
             if can_edit {
                 rsx! {
@@ -590,7 +655,21 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
                                 });
                             }
                         },
-                        on_lesson_clicked: move |_| {},
+                        on_lesson_clicked: {
+                            let course_slug = course_slug.clone();
+                            let lesson_to_module = lesson_to_module.clone();
+                            move |lesson_id: String| {
+                                if let Some((_, module_id)) =
+                                    lesson_to_module.iter().find(|(lid, _)| *lid == lesson_id)
+                                {
+                                    nav.push(Route::LessonEdit {
+                                        slug: course_slug.clone(),
+                                        module_id: module_id.clone(),
+                                        lesson_id,
+                                    });
+                                }
+                            }
+                        },
                         on_modules_reordered: {
                             let api = api.clone();
                             let course_id = course_id.clone();
@@ -651,6 +730,7 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
                                 spawn(async move {
                                     let body = api::PatchLessonBody {
                                         title: Some(new_title.as_str()),
+                                        ..Default::default()
                                     };
                                     match api::patch_lesson(&api, &course_id, &module_id, &lesson_id, &body)
                                         .await
@@ -658,6 +738,45 @@ fn OutlineTab(course_id: String, can_edit: bool) -> Element {
                                         Ok(_) => outline.restart(),
                                         Err(e) => tracing::warn!("rename lesson failed: {e}"),
                                     }
+                                });
+                            }
+                        },
+                        on_module_deleted: {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            move |module_id: String| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    if let Err(e) =
+                                        api::delete_module(&api, &course_id, &module_id).await
+                                    {
+                                        tracing::warn!("delete module failed: {e}");
+                                    }
+                                    outline.restart();
+                                });
+                            }
+                        },
+                        on_lesson_deleted: {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            move |(module_id, lesson_id): (String, String)| {
+                                let api = api.clone();
+                                let course_id = course_id.clone();
+                                let mut outline = outline;
+                                spawn(async move {
+                                    if let Err(e) = api::delete_lesson(
+                                        &api,
+                                        &course_id,
+                                        &module_id,
+                                        &lesson_id,
+                                    )
+                                    .await
+                                    {
+                                        tracing::warn!("delete lesson failed: {e}");
+                                    }
+                                    outline.restart();
                                 });
                             }
                         },
@@ -718,7 +837,7 @@ fn ReadOnlyOutline(modules: Vec<ModuleNode>) -> Element {
 #[component]
 fn PeopleTab(course_id: String) -> Element {
     let api = use_api();
-    let members = use_resource({
+    let mut members = use_resource({
         let api = api.clone();
         let course_id = course_id.clone();
         move || {
@@ -727,7 +846,7 @@ fn PeopleTab(course_id: String) -> Element {
             async move { api::list_course_members(&api, &course_id).await }
         }
     });
-    let invites = use_resource({
+    let mut invites = use_resource({
         let api = api.clone();
         let course_id = course_id.clone();
         move || {
@@ -736,7 +855,7 @@ fn PeopleTab(course_id: String) -> Element {
             async move { api::list_course_invitations(&api, &course_id).await }
         }
     });
-    let codes = use_resource({
+    let mut codes = use_resource({
         let api = api.clone();
         let course_id = course_id.clone();
         move || {
@@ -745,6 +864,15 @@ fn PeopleTab(course_id: String) -> Element {
             async move { api::list_enrollment_codes(&api, &course_id).await }
         }
     });
+
+    let mut invite_open = use_signal(|| false);
+    let mut invite_submitting = use_signal(|| false);
+    let mut invite_error = use_signal(|| Option::<String>::None);
+    let mut code_open = use_signal(|| false);
+    let mut code_submitting = use_signal(|| false);
+    let mut code_error = use_signal(|| Option::<String>::None);
+    let mut code_generated = use_signal(|| Option::<String>::None);
+    let toast = use_toast_sender();
 
     let members_snap = members.read_unchecked();
     let invites_snap = invites.read_unchecked();
@@ -755,20 +883,26 @@ fn PeopleTab(course_id: String) -> Element {
         invites_snap.as_ref(),
         codes_snap.as_ref(),
     ) {
-        (Some(Ok(members)), Some(Ok(invites_data)), Some(Ok(codes_data))) => rsx! {
+        (Some(Ok(members_data)), Some(Ok(invites_data)), Some(Ok(codes_data))) => rsx! {
             CoursePeopleView {
-                members: map_members(members.clone()),
+                members: map_members(members_data.clone()),
                 pending_invites: map_invites(invites_data.clone()),
                 active_codes: map_codes(codes_data.clone()),
-                on_invite_clicked: move |_| {},
-                on_code_clicked: move |_| {},
+                on_invite_clicked: move |_| {
+                    invite_error.set(None);
+                    invite_open.set(true);
+                },
+                on_code_clicked: move |_| {
+                    code_error.set(None);
+                    code_generated.set(None);
+                    code_open.set(true);
+                },
                 on_revoke_invite: {
                     let api = api.clone();
                     let course_id = course_id.clone();
                     move |invitation_id: String| {
                         let api = api.clone();
                         let course_id = course_id.clone();
-                        let mut invites = invites;
                         spawn(async move {
                             if api::revoke_course_invitation(&api, &course_id, &invitation_id).await.is_ok() {
                                 invites.restart();
@@ -782,7 +916,6 @@ fn PeopleTab(course_id: String) -> Element {
                     move |code_id: String| {
                         let api = api.clone();
                         let course_id = course_id.clone();
-                        let mut codes = codes;
                         spawn(async move {
                             if api::revoke_enrollment_code(&api, &course_id, &code_id).await.is_ok() {
                                 codes.restart();
@@ -804,13 +937,122 @@ fn PeopleTab(course_id: String) -> Element {
     drop(invites_snap);
     drop(members_snap);
 
-    content
+    let invite_open_val = *invite_open.read();
+    let code_open_val = *code_open.read();
+
+    rsx! {
+        { content }
+        InviteModal {
+            open: invite_open_val,
+            on_close: move |_| {
+                invite_open.set(false);
+                invite_error.set(None);
+            },
+            on_send: {
+                let api = api.clone();
+                let course_id = course_id.clone();
+                move |(email, role): (String, String)| {
+                    let api = api.clone();
+                    let course_id = course_id.clone();
+                    let trimmed_email = email.trim().to_string();
+                    if trimmed_email.is_empty() {
+                        invite_error.set(Some("Email is required.".into()));
+                        return;
+                    }
+                    invite_error.set(None);
+                    invite_submitting.set(true);
+                    let mut toast = toast;
+                    spawn(async move {
+                        let body = api::CreateInvitationBody {
+                            email: trimmed_email.as_str(),
+                            role: role.as_str(),
+                        };
+                        match api::create_course_invitation(&api, &course_id, &body).await {
+                            Ok(_) => {
+                                toast.push(
+                                    ToastLevel::Success,
+                                    "Invitation sent",
+                                    format!("Invite emailed to {trimmed_email}."),
+                                );
+                                invite_submitting.set(false);
+                                invite_open.set(false);
+                                invites.restart();
+                                members.restart();
+                            }
+                            Err(e) => {
+                                let msg = format!("{e}");
+                                invite_error.set(Some(msg.clone()));
+                                toast.push(ToastLevel::Danger, "Invite failed", msg);
+                                invite_submitting.set(false);
+                            }
+                        }
+                    });
+                }
+            },
+            submitting: *invite_submitting.read(),
+            error: invite_error.read().clone(),
+        }
+        CodeModal {
+            open: code_open_val,
+            on_close: move |_| {
+                code_open.set(false);
+                code_error.set(None);
+                code_generated.set(None);
+                codes.restart();
+            },
+            on_generate: {
+                let api = api.clone();
+                let course_id = course_id.clone();
+                move |max_uses: Option<i32>| {
+                    let api = api.clone();
+                    let course_id = course_id.clone();
+                    code_error.set(None);
+                    code_submitting.set(true);
+                    let mut toast = toast;
+                    spawn(async move {
+                        let body = api::CreateCodeBody {
+                            max_uses,
+                            expires_at: None,
+                        };
+                        match api::create_enrollment_code(&api, &course_id, &body).await {
+                            Ok(v) => {
+                                let code = v
+                                    .get("code")
+                                    .and_then(|x| x.as_str())
+                                    .map(str::to_owned);
+                                if let Some(c) = code {
+                                    code_generated.set(Some(c));
+                                } else {
+                                    code_generated.set(Some("(code created)".into()));
+                                }
+                                toast.push(
+                                    ToastLevel::Success,
+                                    "Enrollment code created",
+                                    "Share this code with students.",
+                                );
+                                code_submitting.set(false);
+                            }
+                            Err(e) => {
+                                let msg = format!("{e}");
+                                code_error.set(Some(msg.clone()));
+                                toast.push(ToastLevel::Danger, "Code generation failed", msg);
+                                code_submitting.set(false);
+                            }
+                        }
+                    });
+                }
+            },
+            submitting: *code_submitting.read(),
+            generated_code: code_generated.read().clone(),
+            error: code_error.read().clone(),
+        }
+    }
 }
 
 #[component]
 fn ScheduleTab(course_id: String, can_edit: bool) -> Element {
     let api = use_api();
-    let sessions = use_resource({
+    let mut sessions = use_resource({
         let api = api.clone();
         let course_id = course_id.clone();
         move || {
@@ -820,13 +1062,58 @@ fn ScheduleTab(course_id: String, can_edit: bool) -> Element {
         }
     });
 
+    let mut submitting = use_signal(|| false);
+    let mut submit_error = use_signal(|| Option::<String>::None);
+    let toast = use_toast_sender();
+
+    // Reschedule modal state
+    let mut reschedule_open = use_signal(|| false);
+    let mut reschedule_session_id = use_signal(String::new);
+    let mut reschedule_starts_at = use_signal(String::new);
+    let mut reschedule_submitting = use_signal(|| false);
+    let mut reschedule_error = use_signal(|| Option::<String>::None);
+
     let snap = sessions.read_unchecked();
     let schedule = match snap.as_ref() {
-        Some(Ok(sessions)) => rsx! {
+        Some(Ok(sessions_data)) => rsx! {
             ScheduleView {
-                entries: map_sessions(sessions.clone(), can_edit),
-                on_cancel: move |_| {},
-                on_reschedule: move |_| {},
+                entries: map_sessions(sessions_data.clone(), can_edit),
+                on_cancel: {
+                    let api = api.clone();
+                    move |session_id: String| {
+                        let api = api.clone();
+                        let mut toast = toast;
+                        spawn(async move {
+                            let body = api::PatchOccurrenceBody {
+                                status: Some("cancelled".to_string()),
+                                ..Default::default()
+                            };
+                            match api::patch_occurrence(&api, &session_id, &body).await {
+                                Ok(_) => {
+                                    toast.push(
+                                        ToastLevel::Success,
+                                        "Session cancelled",
+                                        "The session was cancelled.",
+                                    );
+                                    sessions.restart();
+                                }
+                                Err(e) => {
+                                    toast.push(
+                                        ToastLevel::Danger,
+                                        "Cancel failed",
+                                        format!("{e}"),
+                                    );
+                                }
+                            }
+                        });
+                    }
+                },
+                on_reschedule: move |session_id: String| {
+                    reschedule_session_id.set(session_id);
+                    reschedule_starts_at.set(String::new());
+                    reschedule_error.set(None);
+                    reschedule_open.set(true);
+                },
             }
         },
         Some(Err(e)) => rsx! { p { class: "error", "Could not load schedule: {e}" } },
@@ -851,12 +1138,146 @@ fn ScheduleTab(course_id: String, can_edit: bool) -> Element {
                     },
                     preview: Vec::<String>::new(),
                     on_change: move |_| {},
-                    on_submit: move |_| {},
-                    submitting: false,
-                    error: None,
+                    on_submit: {
+                        let api = api.clone();
+                        let course_id = course_id.clone();
+                        move |draft: SeriesDraft| {
+                            let api = api.clone();
+                            let course_id = course_id.clone();
+                            // Validate required fields up-front so we don't
+                            // bother the server with obviously-bad data.
+                            let trimmed_title = draft.title.trim().to_string();
+                            if trimmed_title.is_empty() {
+                                submit_error.set(Some("Title is required.".into()));
+                                return;
+                            }
+                            if draft.starts_at_iso.trim().is_empty() {
+                                submit_error.set(Some("Start time is required.".into()));
+                                return;
+                            }
+                            if draft.duration_minutes <= 0 {
+                                submit_error.set(Some("Duration must be positive.".into()));
+                                return;
+                            }
+                            submit_error.set(None);
+                            submitting.set(true);
+                            let mut toast = toast;
+                            spawn(async move {
+                                let byweekday = if draft.byweekday.is_empty() {
+                                    None
+                                } else {
+                                    Some(draft.byweekday.clone())
+                                };
+                                let body = api::CreateSeriesBody {
+                                    title: trimmed_title,
+                                    starts_at: draft.starts_at_iso.clone(),
+                                    duration_minutes: draft.duration_minutes,
+                                    frequency: draft.frequency.clone(),
+                                    byweekday,
+                                    end_kind: draft.end_kind.clone(),
+                                    occurrence_count: draft.occurrence_count,
+                                    end_until: draft.end_until_iso.clone(),
+                                    primary_teacher_id: None,
+                                    recording_enabled: draft.recording_enabled,
+                                    transport_mode: "webrtc".to_string(),
+                                };
+                                match api::create_series(&api, &course_id, &body).await {
+                                    Ok(created) => {
+                                        toast.push(
+                                            ToastLevel::Success,
+                                            "Session scheduled",
+                                            format!(
+                                                "{} occurrence(s) created.",
+                                                created.occurrences.len()
+                                            ),
+                                        );
+                                        submit_error.set(None);
+                                        sessions.restart();
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("{e}");
+                                        submit_error.set(Some(msg.clone()));
+                                        toast.push(
+                                            ToastLevel::Danger,
+                                            "Schedule failed",
+                                            msg,
+                                        );
+                                    }
+                                }
+                                submitting.set(false);
+                            });
+                        }
+                    },
+                    submitting: *submitting.read(),
+                    error: submit_error.read().clone(),
                 }
             }
             { schedule }
+        }
+        Modal {
+            open: *reschedule_open.read(),
+            title: "Reschedule session".to_string(),
+            on_close: move |_| {
+                reschedule_open.set(false);
+                reschedule_error.set(None);
+            },
+            div { class: "reschedule-form",
+                p { "Pick a new start time." }
+                DateTimePicker {
+                    value: reschedule_starts_at.read().clone(),
+                    disabled: *reschedule_submitting.read(),
+                    on_change: move |v: String| reschedule_starts_at.set(v),
+                }
+                if let Some(e) = reschedule_error.read().as_ref() {
+                    div { class: "form-error", "{e}" }
+                }
+                div { class: "actions",
+                    Button {
+                        label: "Reschedule".to_string(),
+                        variant: ButtonVariant::Primary,
+                        disabled: *reschedule_submitting.read(),
+                        on_click: {
+                            let api = api.clone();
+                            move |_| {
+                                let new_starts = reschedule_starts_at.read().clone();
+                                if new_starts.trim().is_empty() {
+                                    reschedule_error.set(Some("Pick a date and time.".into()));
+                                    return;
+                                }
+                                let session_id = reschedule_session_id.read().clone();
+                                let api = api.clone();
+                                let mut toast = toast;
+                                reschedule_submitting.set(true);
+                                reschedule_error.set(None);
+                                spawn(async move {
+                                    let body = api::PatchOccurrenceBody {
+                                        starts_at: Some(new_starts),
+                                        ..Default::default()
+                                    };
+                                    match api::patch_occurrence(&api, &session_id, &body).await {
+                                        Ok(_) => {
+                                            toast.push(
+                                                ToastLevel::Success,
+                                                "Session rescheduled",
+                                                "Learners will see the new time.",
+                                            );
+                                            reschedule_submitting.set(false);
+                                            reschedule_open.set(false);
+                                            sessions.restart();
+                                        }
+                                        Err(e) => {
+                                            let msg = format!("{e}");
+                                            reschedule_error.set(Some(msg.clone()));
+                                            toast.push(ToastLevel::Danger, "Reschedule failed", msg);
+                                            reschedule_submitting.set(false);
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                    }
+                }
+            }
         }
     }
 }

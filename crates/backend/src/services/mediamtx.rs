@@ -211,6 +211,12 @@ pub trait MediaMtxClient: Send + Sync {
     async fn healthz(&self) -> Result<(), MediaMtxError>;
 }
 
+/// Test-only stub for `MediaMtxClient`. The struct is `pub` so integration
+/// tests outside this crate can construct it, but it is `#[doc(hidden)]` to
+/// keep it out of generated rustdoc and signal that production callers
+/// must never inject it. Always-success semantics make it dangerous if
+/// wired into prod — see the recording tests for the intended usage.
+#[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct MockMediaMtxClient {
     pub calls: Arc<Mutex<Vec<MediaMtxCall>>>,

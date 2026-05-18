@@ -340,10 +340,16 @@ async fn require_course_in_active_tenant(
     id: Uuid,
 ) -> Result<db::courses::CourseRow, ApiError> {
     let tenant_id = ctx.tenant_id.ok_or(ApiError::CourseNotFound)?;
-    let row = db::courses::fetch_course(pool, id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::courses::fetch_course(&mut *tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::CourseNotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     if row.tenant_id != tenant_id {
         return Err(ApiError::CourseNotFound);
     }
@@ -388,19 +394,17 @@ async fn create_inner(
     if base.is_empty() {
         return Err(ApiError::BadRequest("title produces empty slug".into()));
     }
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let existing: Vec<String> =
         sqlx::query_scalar("SELECT slug FROM courses WHERE tenant_id = $1 AND slug LIKE $2")
             .bind(tenant_id)
             .bind(format!("{base}%"))
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
     let slug = slugger::dedup(&base, &existing);
-
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let row = db::courses::insert_course(
         &mut tx,
@@ -448,10 +452,16 @@ async fn get_one_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<Json<CourseDto>, ApiError> {
-    let row = db::courses::fetch_course(pool, id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::courses::fetch_course(&mut *tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::CourseNotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     require_can_read_course(pool, ctx, id).await?;
     Ok(Json(row.into()))
 }
@@ -462,7 +472,13 @@ async fn modules_with_lessons_inner(
     id: Uuid,
 ) -> Result<Json<Vec<ModuleWithLessonsDto>>, ApiError> {
     require_can_read_course_detail(pool, ctx, id).await?;
-    let rows = db::course_detail::outline(pool, id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::course_detail::outline(&mut *tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
@@ -474,7 +490,13 @@ async fn sessions_inner(
     id: Uuid,
 ) -> Result<Json<Vec<CourseSessionDto>>, ApiError> {
     require_can_read_course_detail(pool, ctx, id).await?;
-    let rows = db::course_detail::sessions(pool, id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::course_detail::sessions(&mut *tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
@@ -486,7 +508,13 @@ async fn members_inner(
     id: Uuid,
 ) -> Result<Json<Vec<CourseMemberDto>>, ApiError> {
     require_can_admin_course_detail(pool, ctx, id).await?;
-    let rows = db::course_detail::members(pool, id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::course_detail::members(&mut *tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
@@ -506,10 +534,16 @@ async fn patch_inner(
     }
 
     if let Some(new_status) = &body.status {
-        let row = db::courses::fetch_course(pool, id)
+        let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let row = db::courses::fetch_course(&mut *tx, id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
             .ok_or(ApiError::CourseNotFound)?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         if !db::courses::is_valid_status_transition(&row.status, new_status) {
             return Err(ApiError::BadRequest(format!(
                 "invalid status transition {} -> {}",
@@ -523,10 +557,17 @@ async fn patch_inner(
         .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
 
     if let Some(Some(asset_id)) = body.cover_asset_id {
-        let asset = db::file_assets::fetch(pool, asset_id)
+        let mut asset_tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let asset = db::file_assets::fetch(&mut *asset_tx, asset_id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
             .ok_or(ApiError::FileAssetNotFound)?;
+        asset_tx
+            .commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         if asset.tenant_id != tenant_id {
             return Err(ApiError::FileAssetNotFound);
         }
@@ -547,6 +588,9 @@ async fn patch_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let updated = db::courses::update_course(
@@ -597,6 +641,9 @@ async fn delete_inner(
 
     let mut tx = pool
         .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let deleted = db::courses::delete_course(&mut tx, id)

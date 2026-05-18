@@ -46,6 +46,21 @@ pub use assignments_grade::AssignmentGrade;
 pub use assignments_list::AssignmentList;
 pub use assignments_new::AssignmentNew;
 
+pub mod lesson_edit;
+pub use lesson_edit::LessonEdit;
+
+pub mod recordings_list;
+pub use recordings_list::CourseRecordings;
+
+pub mod admin_audit;
+pub use admin_audit::AdminAudit;
+
+pub mod admin_tenant;
+pub use admin_tenant::AdminTenant;
+
+pub mod admin_files;
+pub use admin_files::AdminFiles;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()
