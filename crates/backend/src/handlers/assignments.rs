@@ -237,6 +237,17 @@ async fn create_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "assignment.create",
+        "assignment",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -387,6 +398,17 @@ async fn patch_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "assignment.update",
+        "assignment",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -413,6 +435,17 @@ async fn publish_inner(
             sqlx::Error::RowNotFound => ApiError::Conflict("not_in_draft".into()),
             other => ApiError::Internal(other.to_string()),
         })?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "assignment.publish",
+        "assignment",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -445,6 +478,17 @@ async fn unpublish_inner(
             sqlx::Error::RowNotFound => ApiError::Conflict("not_published".into()),
             other => ApiError::Internal(other.to_string()),
         })?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "assignment.unpublish",
+        "assignment",
+        row.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -477,6 +521,17 @@ async fn delete_inner(
     if n == 0 {
         return Err(ApiError::Conflict("not_in_draft_or_not_found".into()));
     }
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "assignment.delete",
+        "assignment",
+        id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;

@@ -221,6 +221,17 @@ async fn patch_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "submission.update",
+        "submission",
+        updated.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -262,6 +273,17 @@ async fn submit_inner(
     let updated = db::submissions::mark_submitted(&mut tx, id, is_late)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "submission.submit",
+        "submission",
+        updated.id,
+        Some(serde_json::json!({ "is_late": is_late })),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -395,6 +417,23 @@ async fn grade_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "submission.grade",
+        "submission",
+        updated.id,
+        Some(serde_json::json!({
+            "grading_mode": assn.grading_mode,
+            "numeric_grade": body.numeric_grade,
+            "letter_grade": body.letter_grade,
+            "passed": body.passed,
+            "released_now": release_now,
+        })),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -425,6 +464,17 @@ async fn release_inner(
             }
             other => ApiError::Internal(other.to_string()),
         })?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "submission.release",
+        "submission",
+        updated.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -453,6 +503,17 @@ async fn return_inner(
             sqlx::Error::RowNotFound => ApiError::Conflict("not_in_submitted_or_graded".into()),
             other => ApiError::Internal(other.to_string()),
         })?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "submission.return",
+        "submission",
+        updated.id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
