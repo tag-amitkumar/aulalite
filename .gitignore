@@ -11,3 +11,9 @@ node_modules/
 ios/build/
 android/build/
 *.xcuserstate
+
+# Local tool artifacts
+.claude/
+.playwright-mcp/
+playwright-report/
+test-results/
