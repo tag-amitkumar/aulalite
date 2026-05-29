@@ -86,6 +86,9 @@ pub fn Signup(props: SignupProps) -> Element {
                         }
                     }
                 }
+                nav { class: "auth-links",
+                    a { class: "auth-link", href: "/login", "Already have an account? Sign in" }
+                }
             }
         }
     }

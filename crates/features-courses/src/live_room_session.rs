@@ -203,6 +203,17 @@ impl LiveRoomSession {
         Ok(())
     }
 
+    /// The remote `MediaStream` of the main (teacher) WHEP viewer, if one
+    /// has been attached. Returned cloned because `web_sys::MediaStream`
+    /// is a JS handle — cloning bumps the JS-side ref count without
+    /// copying media. The caller (typically `LiveRoomView::render_webrtc`)
+    /// uses this to wire the stream onto the `<video>` element after the
+    /// session-owned `attach_main` completes.
+    #[cfg(target_arch = "wasm32")]
+    pub fn main_remote_stream(&self) -> Option<web_sys::MediaStream> {
+        self.viewer.as_ref().map(|v| v.remote_stream.clone())
+    }
+
     /// Teacher-side: open a WHEP subscription onto a promoted student.
     /// `path` is the publish path the server reports in `StudentPublishing`.
     #[cfg(target_arch = "wasm32")]

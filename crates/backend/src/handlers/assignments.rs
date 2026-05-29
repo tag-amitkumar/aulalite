@@ -173,6 +173,30 @@ fn is_teacher(ctx: &RequestContext) -> bool {
     ) || ctx.is_platform_admin
 }
 
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+}
+
+/// Course-scoped staff gate. `platform_admin` always bypasses; everyone else
+/// must own the course or be an active teacher/ta member (org_admin via
+/// `caller_can_staff_course`).
+async fn require_course_staff(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    if ctx.is_platform_admin {
+        return Ok(());
+    }
+    if !db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
 async fn set_tenant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: Uuid,
@@ -194,6 +218,7 @@ async fn create_inner(
 ) -> Result<(StatusCode, Json<AssignmentDto>), ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     require_teacher(ctx)?;
+    require_course_staff(pool, ctx, cid).await?;
     if body.grading_mode == "numeric" && body.max_points.is_none() {
         return Err(ApiError::Validation(
             "numeric mode requires max_points".into(),
@@ -347,6 +372,7 @@ async fn patch_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
+    require_course_staff(pool, ctx, existing.course_id).await?;
     if existing.status != "draft" {
         return Err(ApiError::Conflict("assignment_published".into()));
     }
@@ -429,6 +455,11 @@ async fn publish_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let existing = db::assignments::fetch_by_id(&mut tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    require_course_staff(pool, ctx, existing.course_id).await?;
     let row = db::assignments::publish(&mut tx, id)
         .await
         .map_err(|e| match e {
@@ -466,6 +497,11 @@ async fn unpublish_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let existing = db::assignments::fetch_by_id(&mut tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    require_course_staff(pool, ctx, existing.course_id).await?;
     let count = db::assignments::count_submissions(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -509,6 +545,11 @@ async fn delete_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let existing = db::assignments::fetch_by_id(&mut tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    require_course_staff(pool, ctx, existing.course_id).await?;
     let count = db::assignments::count_submissions(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;

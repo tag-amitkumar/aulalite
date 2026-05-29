@@ -2,6 +2,7 @@
 //! Recording playback view with time-synced chat side panel.
 
 use crate::api::{self, fetch_json, ApiError};
+use crate::attendance_panel::AttendancePanel;
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use design_system::{
     Button, ButtonVariant, EmptyState, EmptyStateVariant, HeadingLevel, Loading, PageHeader,
@@ -232,6 +233,9 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
                     }
                 }
             }
+            // Staff-only attendance report. Self-hides for students because
+            // the backend 403s non-staff viewers (handled inside the panel).
+            AttendancePanel { session_id: session_id.clone() }
         }
     }
 }

@@ -1,6 +1,8 @@
 // crates/backend/src/handlers/mod.rs
 pub mod admin;
+pub mod analytics;
 pub mod assignments;
+pub mod billing;
 pub mod courses;
 pub mod dev_login;
 pub mod dev_seed;
@@ -10,6 +12,8 @@ pub mod health;
 pub mod lessons;
 pub mod live_sessions;
 pub mod me;
+pub mod member_invitations;
 pub mod modules;
+pub mod parent;
 pub mod submissions;
 pub mod uploads;

@@ -110,6 +110,10 @@ pub fn Login(props: LoginProps) -> Element {
                         }
                     }
                 }
+                nav { class: "auth-links",
+                    a { class: "auth-link", href: "/signup", "Create an account" }
+                    a { class: "auth-link", href: "/forgot", "Forgot your password?" }
+                }
             }
         }
     }

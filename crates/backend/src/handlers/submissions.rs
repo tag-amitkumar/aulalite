@@ -131,6 +131,30 @@ fn is_teacher(ctx: &RequestContext) -> bool {
     ) || ctx.is_platform_admin
 }
 
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+}
+
+/// Course-scoped staff gate for teacher-only submission actions.
+/// `platform_admin` always bypasses; everyone else must own the course or be
+/// an active teacher/ta member of it.
+async fn require_course_staff(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    if ctx.is_platform_admin {
+        return Ok(());
+    }
+    if !db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
 async fn set_tenant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: Uuid,
@@ -306,6 +330,11 @@ async fn list_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let assn = db::assignments::fetch_by_id(&mut tx, aid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    require_course_staff(pool, ctx, assn.course_id).await?;
     let rows = db::submissions::list_for_assignment(&mut tx, aid)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -334,7 +363,18 @@ async fn get_one_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let teacher = is_teacher(ctx);
+    // Teacher visibility (grades + teacher_only_notes) is course-scoped: only
+    // course owners / active teacher-ta members / org_admin / platform_admin
+    // get the teacher view. A tenant-wide teacher who is not staff on this
+    // submission's course is treated as a non-staff viewer.
+    let teacher = is_teacher(ctx)
+        && require_course_staff(pool, ctx, row.course_id)
+            .await
+            .map(|_| true)
+            .or_else(|e| match e {
+                ApiError::Forbidden => Ok(false),
+                other => Err(other),
+            })?;
     if !teacher && row.student_user_id != ctx.user_id {
         return Err(ApiError::NotFound);
     }
@@ -365,6 +405,7 @@ async fn grade_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
+    require_course_staff(pool, ctx, row.course_id).await?;
     let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -456,6 +497,15 @@ async fn release_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // If the row exists, enforce course-scoped staff authorization. If it is
+    // absent, fall through to mark_released so the existing Conflict semantics
+    // are preserved.
+    if let Some(row) = db::submissions::fetch_by_id(&mut tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        require_course_staff(pool, ctx, row.course_id).await?;
+    }
     let updated = db::submissions::mark_released(&mut tx, id)
         .await
         .map_err(|e| match e {
@@ -497,6 +547,15 @@ async fn return_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // If the row exists, enforce course-scoped staff authorization. If it is
+    // absent, fall through to return_for_resubmit so the existing Conflict
+    // semantics are preserved.
+    if let Some(row) = db::submissions::fetch_by_id(&mut tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        require_course_staff(pool, ctx, row.course_id).await?;
+    }
     let updated = db::submissions::return_for_resubmit(&mut tx, id)
         .await
         .map_err(|e| match e {

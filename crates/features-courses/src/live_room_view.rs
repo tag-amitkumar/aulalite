@@ -249,10 +249,14 @@ fn use_persistent_socket(
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    // Allocate the Rc once per component mount — Dioxus 0.7 hooks are
-    // executed in the same order every render, so this is stable.
+    // Allocate the Rc once per component mount via `use_hook` so the SAME
+    // Rc is returned on every render. Without this, the function would
+    // re-allocate a fresh empty Rc each render — the live socket would
+    // sit inside the first-render Rc captured by `use_effect`, while the
+    // on_send / on_raise closures created on each subsequent render would
+    // close over a brand-new empty Rc and silently drop user actions.
     let socket: Rc<RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> =
-        Rc::new(RefCell::new(None));
+        use_hook(|| Rc::new(RefCell::new(None)));
 
     // Optional session — present when this view is rendered inside the
     // `LiveSessionShell` wrapper (Task 20). When present, the
@@ -261,39 +265,105 @@ fn use_persistent_socket(
     let session: Option<Signal<crate::live_room_session::LiveRoomSession>> =
         try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
 
+    // Read the current access token from the ApiContext signal so the WS URL
+    // carries `?access_token=<jwt>`. The backend auth middleware
+    // (`require_auth`) requires this query param for WebSocket upgrades —
+    // browsers cannot attach an `Authorization` header to a WS handshake,
+    // so without the query param the upgrade returns 401 and chat /
+    // presence / hand-raise events never reach the client.
+    let api_ctx_signal = use_context::<Signal<crate::api::ApiContext>>();
+
+    // Lifetime guard for the reconnect loop: set on unmount so any pending
+    // backoff/reconnect task stops instead of resurrecting a socket.
+    let closed: Rc<std::cell::Cell<bool>> = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    {
+        let closed_d = closed.clone();
+        let socket_d = socket.clone();
+        use_drop(move || {
+            closed_d.set(true);
+            if let Some(mut s) = socket_d.borrow_mut().take() {
+                s.close();
+            }
+        });
+    }
+
     let socket_for_effect = socket.clone();
+    let closed_for_effect = closed.clone();
     use_effect(move || {
-        // Guard: skip if we already connected this mount.
+        // Guard: launch the reconnecting socket only once per mount.
         if socket_for_effect.borrow().is_some() {
             return;
         }
-        if let Some(win) = web_sys::window() {
-            let origin = win
-                .location()
-                .origin()
-                .unwrap_or_else(|_| "http://localhost:8080".into());
-            let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
-            let mut state_cb = state;
-            let publisher_cb = publisher;
-            let banner_cb = banner;
-            let session_cb = session;
-            let socket_cb = socket_for_effect.clone();
-            if let Ok(s) =
-                crate::live_room_socket::conn::LiveRoomSocket::connect(&url, move |evt| {
-                    let mut current = state_cb.write();
-                    apply_event_to_state(
-                        &mut current,
-                        evt,
-                        &socket_cb,
-                        publisher_cb,
-                        banner_cb,
-                        session_cb,
-                    );
-                })
-            {
-                *socket_for_effect.borrow_mut() = Some(s);
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let origin = win
+            .location()
+            .origin()
+            .unwrap_or_else(|_| "http://localhost:8080".into());
+
+        // URL builder — re-reads the freshest ApiContext token each connect,
+        // or uses the override handed back by a 4001 token refresh.
+        let session_id_url = session_id.clone();
+        let api_ctx_for_url = api_ctx_signal;
+        let make_url: Rc<dyn Fn(Option<String>) -> String> = Rc::new(move |override_token| {
+            let token =
+                override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
+            crate::live_room_session::build_ws_url(&origin, &session_id_url, &token)
+        });
+
+        // Per-message handler (unchanged hydration of component state).
+        // Signals are `Copy`; copy into a local `mut` inside the `Fn` closure
+        // so we don't mutably borrow a captured variable.
+        let state_cb = state;
+        let publisher_cb = publisher;
+        let banner_cb = banner;
+        let session_cb = session;
+        let socket_evt = socket_for_effect.clone();
+        let on_event: Rc<dyn Fn(crate::live_room_socket::ServerEvent)> = Rc::new(move |evt| {
+            let mut state_w = state_cb;
+            let mut current = state_w.write();
+            apply_event_to_state(
+                &mut current,
+                evt,
+                &socket_evt,
+                publisher_cb,
+                banner_cb,
+                session_cb,
+            );
+        });
+
+        let refresh: Rc<
+            dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>>,
+        > = Rc::new(
+            || -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>> {
+                Box::pin(crate::api::refresh_access_token())
+            },
+        );
+
+        // Surface connection status through the banner so a dropped socket is
+        // visible instead of silent.
+        let status_banner = banner;
+        let on_status: Rc<dyn Fn(crate::live_room_socket::ConnStatus)> = Rc::new(move |st| {
+            use crate::live_room_socket::ConnStatus;
+            let mut b = status_banner;
+            match st {
+                ConnStatus::Connected => b.set(None),
+                ConnStatus::Reconnecting => b.set(Some("Reconnecting to the live room…".into())),
+                ConnStatus::Disconnected => {
+                    b.set(Some("Disconnected from the live room — reload to rejoin.".into()))
+                }
             }
-        }
+        });
+
+        crate::live_room_socket::conn::connect_reconnecting(
+            socket_for_effect.clone(),
+            closed_for_effect.clone(),
+            make_url,
+            on_event,
+            refresh,
+            on_status,
+        );
     });
 
     socket
@@ -491,11 +561,25 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
                     // inside the aggregate so route exit / Drop can close it.
                     if let Err(e) = session_sig.write().attach_main(&main_url).await {
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
+                        return;
                     }
-                    // Note: session.attach_main does not currently wire the
-                    // remote stream onto the <video> element. That bridging
-                    // is left to follow-up work; the viewer is reachable
-                    // through the session for future render passes.
+                    // Wire the remote stream onto the <video> element. Until
+                    // this was added, the session-owned path attached the
+                    // WHEP viewer for lifecycle but never rendered the feed,
+                    // so the student saw a blank black video even when
+                    // signaling and ICE succeeded.
+                    let stream = session_sig.read().main_remote_stream();
+                    if let (Some(stream), Some(doc)) = (
+                        stream,
+                        web_sys::window().and_then(|w| w.document()),
+                    ) {
+                        if let Some(el) = doc.get_element_by_id("live-room-main-video") {
+                            use wasm_bindgen::JsCast;
+                            if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                                media_el.set_src_object(Some(&stream));
+                            }
+                        }
+                    }
                     return;
                 }
                 match crate::live_room_whep::view(&main_url, &viewer_jwt).await {

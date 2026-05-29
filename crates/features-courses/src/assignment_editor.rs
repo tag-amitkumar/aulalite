@@ -1,13 +1,55 @@
 // crates/features-courses/src/assignment_editor.rs
 //! Create/edit form for assignments. Teacher only.
 
-use crate::api::{self, ApiContext, AssignmentDto, CreateAssignmentBody, PatchAssignmentBody};
+use crate::api::{
+    self, ApiContext, AssignmentDto, CreateAssignmentBody, PatchAssignmentBody,
+    UpdateAssignmentBody,
+};
 use crate::file_picker::{validation, FilePicker};
 use design_system::{
-    use_toast_sender, Button, ButtonVariant, Field, FormError, Input, Radio, Select, SelectOption,
-    Switch, ToastLevel,
+    use_toast_sender, Button, ButtonVariant, DateTimePicker, Field, FormError, Input, Radio,
+    Select, SelectOption, Switch, ToastLevel,
 };
 use dioxus::prelude::*;
+
+/// Normalize a `<input type=datetime-local>` value (e.g. `2026-05-30T14:30`,
+/// which carries no seconds and no zone) into an RFC3339 UTC timestamp the
+/// backend accepts. Empty input → `None` (clears the due date). Appends `:00`
+/// for missing seconds and a trailing `Z` if no zone is present.
+fn datetime_local_to_rfc3339(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Already zoned (ends in Z or has a +/- offset after the time)? Leave it.
+    if trimmed.ends_with('Z') || trimmed.ends_with('z') {
+        return Some(trimmed.to_string());
+    }
+    // datetime-local is "YYYY-MM-DDTHH:MM" or "YYYY-MM-DDTHH:MM:SS".
+    // Count the colons after the date to decide if seconds are present.
+    let time_part = trimmed.split('T').nth(1).unwrap_or("");
+    let has_seconds = time_part.matches(':').count() >= 2;
+    let with_seconds = if has_seconds {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:00")
+    };
+    Some(format!("{with_seconds}Z"))
+}
+
+/// Convert a stored RFC3339 `due_at` back into the `datetime-local` value the
+/// picker expects (`YYYY-MM-DDTHH:MM`). Best-effort: trims any seconds/zone.
+fn rfc3339_to_datetime_local(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('Z').trim_end_matches('z');
+    // Keep date + HH:MM only.
+    match trimmed.split_once('T') {
+        Some((date, time)) => {
+            let hhmm: String = time.split(':').take(2).collect::<Vec<_>>().join(":");
+            format!("{date}T{hhmm}")
+        }
+        None => trimmed.to_string(),
+    }
+}
 
 #[derive(Clone, Props, PartialEq)]
 pub struct AssignmentEditorProps {
@@ -51,6 +93,15 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             .map(|a| a.release_mode.clone())
             .unwrap_or_else(|| "instant".into())
     });
+    // Due date is held as a `datetime-local` value (no zone). Convert from the
+    // stored RFC3339 timestamp on load and back to RFC3339 UTC on save.
+    let mut due_at = use_signal(|| {
+        initial
+            .as_ref()
+            .and_then(|a| a.due_at.as_ref())
+            .map(|d| rfc3339_to_datetime_local(d))
+            .unwrap_or_default()
+    });
     let mut attachment_asset_ids = use_signal(|| {
         initial
             .as_ref()
@@ -67,10 +118,12 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     let existing_assignment_id = initial.as_ref().map(|a| a.id.clone());
 
     let save_api = api.clone();
+    let save_assignment_id = existing_assignment_id.clone();
     let on_save = move |_| {
         let api = save_api.clone();
         let course_id = course_id.clone();
         let course_slug = course_slug.clone();
+        let existing_id = save_assignment_id.clone();
         spawn(async move {
             saving.set(true);
             let title_v = title.read().clone();
@@ -82,39 +135,81 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             } else {
                 None
             };
-            let body = CreateAssignmentBody {
-                title: &title_v,
-                instructions_md: &instructions_v,
-                grading_mode: &grading_mode_v,
-                max_points: max_points_v,
-                lesson_id: None,
-                allow_late: *allow_late.read(),
-                lock_on_submit: *lock_on_submit.read(),
-                accepts_text: *accepts_text.read(),
-                accepts_files: *accepts_files.read(),
-                release_mode: &release_mode_v,
-                due_at: None,
-            };
-            match api::create_assignment(&api, &course_id, &body).await {
-                Ok(a) => {
-                    toast.push(
-                        ToastLevel::Success,
-                        "Assignment saved",
-                        "Draft created. Opening the assignment…",
-                    );
-                    #[cfg(target_arch = "wasm32")]
-                    if let Some(win) = web_sys::window() {
-                        let _ = win
-                            .location()
-                            .set_href(&format!("/courses/{course_slug}/assignments/{}", a.id));
+            let due_at_v = datetime_local_to_rfc3339(&due_at.read());
+
+            if let Some(assignment_id) = existing_id {
+                // Edit mode: PATCH the existing assignment instead of creating a
+                // duplicate.
+                let body = UpdateAssignmentBody {
+                    title: &title_v,
+                    instructions_md: &instructions_v,
+                    grading_mode: &grading_mode_v,
+                    max_points: max_points_v,
+                    allow_late: *allow_late.read(),
+                    lock_on_submit: *lock_on_submit.read(),
+                    accepts_text: *accepts_text.read(),
+                    accepts_files: *accepts_files.read(),
+                    release_mode: &release_mode_v,
+                    due_at: due_at_v,
+                    lesson_id: None,
+                };
+                match api::update_assignment(&api, &assignment_id, &body).await {
+                    Ok(a) => {
+                        toast.push(
+                            ToastLevel::Success,
+                            "Assignment updated",
+                            "Your changes were saved.",
+                        );
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some(win) = web_sys::window() {
+                            let _ = win
+                                .location()
+                                .set_href(&format!("/courses/{course_slug}/assignments/{}", a.id));
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = (a, course_slug);
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let _ = (a, course_slug);
+                    Err(e) => {
+                        let msg = format!("{e}");
+                        toast.push(ToastLevel::Danger, "Update failed", msg.clone());
+                        error.set(Some(msg));
+                    }
                 }
-                Err(e) => {
-                    let msg = format!("{e}");
-                    toast.push(ToastLevel::Danger, "Save failed", msg.clone());
-                    error.set(Some(msg));
+            } else {
+                let body = CreateAssignmentBody {
+                    title: &title_v,
+                    instructions_md: &instructions_v,
+                    grading_mode: &grading_mode_v,
+                    max_points: max_points_v,
+                    lesson_id: None,
+                    allow_late: *allow_late.read(),
+                    lock_on_submit: *lock_on_submit.read(),
+                    accepts_text: *accepts_text.read(),
+                    accepts_files: *accepts_files.read(),
+                    release_mode: &release_mode_v,
+                    due_at: due_at_v.as_deref(),
+                };
+                match api::create_assignment(&api, &course_id, &body).await {
+                    Ok(a) => {
+                        toast.push(
+                            ToastLevel::Success,
+                            "Assignment saved",
+                            "Draft created. Opening the assignment…",
+                        );
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some(win) = web_sys::window() {
+                            let _ = win
+                                .location()
+                                .set_href(&format!("/courses/{course_slug}/assignments/{}", a.id));
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = (a, course_slug);
+                    }
+                    Err(e) => {
+                        let msg = format!("{e}");
+                        toast.push(ToastLevel::Danger, "Save failed", msg.clone());
+                        error.set(Some(msg));
+                    }
                 }
             }
             saving.set(false);
@@ -224,6 +319,19 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             }
 
             fieldset { class: "assignment-editor__fieldset",
+                legend { "Schedule" }
+                Field {
+                    label: "Due date".to_string(),
+                    helper: "Optional. Leave blank for no deadline.".to_string(),
+                    DateTimePicker {
+                        value: due_at.read().clone(),
+                        disabled: *saving.read(),
+                        on_change: move |v: String| due_at.set(v),
+                    }
+                }
+            }
+
+            fieldset { class: "assignment-editor__fieldset",
                 legend { "Reference attachments" }
                 if let Some(assignment_id) = existing_assignment_id.clone() {
                     FilePicker {
@@ -283,14 +391,53 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     {
                         let aid = aid.clone();
                         let aid_unpublish = aid.clone();
+                        let aid_publish = aid.clone();
                         let delete_api = api.clone();
                         let unpublish_api = api.clone();
+                        let publish_api = api.clone();
                         let course_slug_for_delete = props.course_slug.clone();
-                        let is_published = initial
+                        let status = initial
                             .as_ref()
-                            .map(|a| a.status == "published")
-                            .unwrap_or(false);
+                            .map(|a| a.status.clone())
+                            .unwrap_or_default();
+                        let is_published = status == "published";
+                        let is_draft = status == "draft";
                         rsx! {
+                            if is_draft {
+                                Button {
+                                    label: "Publish".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    disabled: *saving.read(),
+                                    on_click: move |_| {
+                                        let aid = aid_publish.clone();
+                                        let publish_api = publish_api.clone();
+                                        spawn(async move {
+                                            saving.set(true);
+                                            match api::publish_assignment(&publish_api, &aid).await {
+                                                Ok(_) => {
+                                                    toast.push(
+                                                        ToastLevel::Success,
+                                                        "Assignment published",
+                                                        "Students can now see this assignment.",
+                                                    );
+                                                    // Reload so the editor reflects the
+                                                    // new published status (mirrors Unpublish).
+                                                    #[cfg(target_arch = "wasm32")]
+                                                    if let Some(win) = web_sys::window() {
+                                                        let _ = win.location().reload();
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    let msg = format!("{e}");
+                                                    toast.push(ToastLevel::Danger, "Publish failed", msg.clone());
+                                                    error.set(Some(msg));
+                                                }
+                                            }
+                                            saving.set(false);
+                                        });
+                                    },
+                                }
+                            }
                             if is_published {
                                 Button {
                                     label: "Unpublish".to_string(),
@@ -446,6 +593,65 @@ mod tests {
         assert!(
             html.contains("Save the assignment draft before attaching reference files."),
             "got: {html}"
+        );
+    }
+
+    #[test]
+    fn draft_assignment_shows_publish_button() {
+        let html = render_with_api_context(Some(assignment()));
+        assert!(html.contains(">Publish</button>"), "got: {html}");
+        // Drafts must not offer Unpublish.
+        assert!(!html.contains(">Unpublish</button>"), "got: {html}");
+    }
+
+    #[test]
+    fn published_assignment_shows_unpublish_not_publish() {
+        let published = AssignmentDto {
+            status: "published".into(),
+            ..assignment()
+        };
+        let html = render_with_api_context(Some(published));
+        assert!(html.contains(">Unpublish</button>"), "got: {html}");
+        assert!(!html.contains(">Publish</button>"), "got: {html}");
+    }
+
+    #[test]
+    fn editor_renders_due_date_picker() {
+        let html = render_with_api_context(Some(assignment()));
+        assert!(html.contains("Due date"), "got: {html}");
+        assert!(html.contains("ds-datetime"), "got: {html}");
+    }
+
+    #[test]
+    fn datetime_local_to_rfc3339_adds_seconds_and_zone() {
+        assert_eq!(
+            datetime_local_to_rfc3339("2026-05-30T14:30").as_deref(),
+            Some("2026-05-30T14:30:00Z")
+        );
+        // Seconds already present.
+        assert_eq!(
+            datetime_local_to_rfc3339("2026-05-30T14:30:45").as_deref(),
+            Some("2026-05-30T14:30:45Z")
+        );
+        // Already zoned → untouched.
+        assert_eq!(
+            datetime_local_to_rfc3339("2026-05-30T14:30:00Z").as_deref(),
+            Some("2026-05-30T14:30:00Z")
+        );
+        // Empty → cleared.
+        assert_eq!(datetime_local_to_rfc3339("   "), None);
+        assert_eq!(datetime_local_to_rfc3339(""), None);
+    }
+
+    #[test]
+    fn rfc3339_to_datetime_local_trims_to_minutes() {
+        assert_eq!(
+            rfc3339_to_datetime_local("2026-05-30T14:30:00Z"),
+            "2026-05-30T14:30"
+        );
+        assert_eq!(
+            rfc3339_to_datetime_local("2026-05-30T14:30Z"),
+            "2026-05-30T14:30"
         );
     }
 }

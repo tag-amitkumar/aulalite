@@ -49,4 +49,13 @@ fred = { version = "10", default-features = false, features = ["subscriber-clien
 rand = "0.8"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10"
+hmac = "0.12"
 dioxus-free-icons = { version = "0.10", default-features = false, features = ["lucide"] }
+# dioxus-kinetics — semantic Dioxus UI library + glass materials + motion + AI surfaces.
+# Pinned by rev for reproducible builds (public repo, fetched over https).
+# default-features=false drops the heavy `liquid-glass`/wgpu path; GlassSurface
+# falls back to its pure-CSS render which is what AulaLite uses.
+kinetics = { git = "https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git", rev = "c915ca0df4cbdf367a21a217d840cce5e5ffd2d4", default-features = false, features = ["web", "tokens", "glass", "motion", "layout-motion", "a11y", "timeline", "runtime", "blocks"] }
+
+[profile.release]
+strip = "debuginfo"

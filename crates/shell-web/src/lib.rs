@@ -105,6 +105,7 @@ pub fn App() -> Element {
     use_context_provider::<UserContextSignal>(|| user_ctx_signal);
 
     rsx! {
+        design_system::KineticsStyles {}
         ToastProvider {
             Router::<route_enum::Route> {}
         }

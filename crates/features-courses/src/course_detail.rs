@@ -43,6 +43,16 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
             label: "Schedule".to_string(),
             disabled: false,
         },
+        Tab {
+            key: "recordings".to_string(),
+            label: "Recordings".to_string(),
+            disabled: false,
+        },
+        Tab {
+            key: "analytics".to_string(),
+            label: "Analytics".to_string(),
+            disabled: false,
+        },
     ];
     if props.can_admin {
         tabs.push(Tab {
@@ -108,5 +118,32 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
                 on_change: move |k| on_change.call(k) }
             div { class: "course-detail-body", {props.children} }
         }
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    use super::*;
+
+    #[test]
+    fn course_detail_renders_analytics_tab() {
+        fn app() -> Element {
+            rsx! {
+                CourseDetail {
+                    course_title: "Math".to_string(),
+                    course_status: "draft".to_string(),
+                    course_cover_asset_id: None::<String>,
+                    can_admin: false,
+                    active_tab: "outline".to_string(),
+                    on_tab_change: move |_: String| {},
+                    div { "body" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Analytics"), "expected Analytics tab: {html}");
+        assert!(html.contains("Recordings"), "expected Recordings tab: {html}");
     }
 }

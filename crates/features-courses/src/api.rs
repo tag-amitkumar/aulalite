@@ -46,6 +46,21 @@ fn try_refresh() -> Option<RefreshFn> {
     REFRESH.with(|r| r.borrow().clone())
 }
 
+/// Acquire a fresh access token via the registered refresher. Used by the
+/// live-room socket reconnect loop when the server closes the WebSocket with
+/// `4001 AUTH_EXPIRED`. Returns `None` if no refresher is registered (e.g.
+/// in tests/non-wasm) or the refresh failed.
+#[cfg(target_arch = "wasm32")]
+pub async fn refresh_access_token() -> Option<String> {
+    let f = try_refresh()?;
+    f().await.ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn refresh_access_token() -> Option<String> {
+    None
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web_impl {
     use super::*;
@@ -248,6 +263,37 @@ pub async fn publish_assignment(ctx: &ApiContext, id: &str) -> Result<Assignment
         None::<&()>,
     )
     .await
+}
+
+/// Body for `PATCH /v1/assignments/:id`. Every editable field is sent with a
+/// definite value so the backend's `double_option` deserializer sees
+/// `Some(Some(v))` (set) or `Some(None)` (clear) rather than "leave alone".
+///
+/// - `max_points`: numeric mode → `Some(n)` (JSON number); pass/fail → `None`
+///   (JSON `null`, clears the value).
+/// - `due_at`: RFC3339 string → `Some(s)`; cleared → `None` (JSON `null`).
+/// - `lesson_id`: `Some(id)` to attach; `None` to detach.
+#[derive(serde::Serialize)]
+pub struct UpdateAssignmentBody<'a> {
+    pub title: &'a str,
+    pub instructions_md: &'a str,
+    pub grading_mode: &'a str,
+    pub max_points: Option<i32>,
+    pub allow_late: bool,
+    pub lock_on_submit: bool,
+    pub accepts_text: bool,
+    pub accepts_files: bool,
+    pub release_mode: &'a str,
+    pub due_at: Option<String>,
+    pub lesson_id: Option<&'a str>,
+}
+
+pub async fn update_assignment(
+    ctx: &ApiContext,
+    id: &str,
+    body: &UpdateAssignmentBody<'_>,
+) -> Result<AssignmentDto, ApiError> {
+    fetch_json(ctx, "PATCH", &format!("/v1/assignments/{id}"), Some(body)).await
 }
 
 pub async fn create_or_get_submission(
@@ -1387,6 +1433,461 @@ pub async fn get_active_session(
     fetch_json(ctx, "GET", &path, None::<&()>).await
 }
 
+// --- Phase 2: session attendance report (staff-only) ---
+
+/// Mirrors the backend `AttendanceDto` in
+/// `crates/backend/src/handlers/live_sessions.rs`. The backend serializes
+/// `user_id` (Uuid) and the timestamps (`DateTime<Utc>`) as JSON strings, so
+/// they're decoded here as `String` / `Option<String>`. Field names use serde
+/// defaults and match the backend struct exactly.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AttendanceDto {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+    pub first_joined_at: String,
+    pub last_left_at: Option<String>,
+    pub total_seconds: i32,
+    pub reconnect_count: i32,
+}
+
+/// `GET /v1/sessions/{session_id}/attendance` — durable attendance report.
+/// The endpoint authorizes course-staff only and returns 403 to others, so
+/// callers should treat `ApiError::Status(403, _)` as "not visible" rather
+/// than a hard error.
+pub async fn list_session_attendance(
+    ctx: &ApiContext,
+    session_id: &str,
+) -> Result<Vec<AttendanceDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/sessions/{session_id}/attendance"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Analytics dashboards (org overview + per-course) ---
+
+/// Mirrors the backend `OverviewDto`. Uuid/count fields serialize as JSON
+/// numbers, so every field is decoded as `i64`. Authorized for org-admin /
+/// platform-admin only; the endpoint returns 403 to everyone else.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct OverviewDto {
+    pub courses_total: i64,
+    pub courses_published: i64,
+    pub members_students: i64,
+    pub members_teachers: i64,
+    pub members_tas: i64,
+    pub members_parents: i64,
+    pub sessions_last_30d: i64,
+    pub sessions_ended_total: i64,
+    pub recordings_available: i64,
+    pub assignments_total: i64,
+    pub submissions_total: i64,
+    pub submissions_graded: i64,
+}
+
+/// Mirrors the backend `AssignmentProgressDto`. `avg_numeric_grade` is `None`
+/// when no submissions have been graded numerically.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AssignmentProgressDto {
+    pub assignment_id: String,
+    pub title: String,
+    pub status: String,
+    pub submitted_count: i64,
+    pub graded_count: i64,
+    pub avg_numeric_grade: Option<f64>,
+}
+
+/// Mirrors the backend `CourseAnalyticsDto`. `course_id` is a Uuid serialized
+/// as a JSON string. Authorized for course-staff / platform-admin; the
+/// endpoint returns 403 to non-staff, so callers should treat
+/// `ApiError::Status(403, _)` as "not visible" rather than a hard error.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct CourseAnalyticsDto {
+    pub course_id: String,
+    pub enrolled_students: i64,
+    pub sessions_total: i64,
+    pub sessions_ended: i64,
+    pub unique_attendees: i64,
+    pub avg_attendance_seconds: f64,
+    pub assignments: Vec<AssignmentProgressDto>,
+}
+
+/// `GET /v1/analytics/overview` — tenant-wide rollup. Org-admin / platform-admin
+/// only (403 otherwise).
+pub async fn get_analytics_overview(ctx: &ApiContext) -> Result<OverviewDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/analytics/overview", None::<&()>).await
+}
+
+/// `GET /v1/courses/{course_id}/analytics` — per-course rollup. Course-staff /
+/// platform-admin only (403 otherwise).
+pub async fn get_course_analytics(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<CourseAnalyticsDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/analytics"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Parent dashboard (read-only) ---
+//
+// All four endpoints require the signed-in user to have role=Parent. The
+// per-child endpoints return 403 unless the parent is linked to that child, so
+// callers should treat `ApiError::Status(403, _)` as "not linked / not visible"
+// rather than a hard error. Field names mirror the backend DTOs exactly; Uuid
+// and DateTime values serialize as JSON strings, counts as i64, grades as f64.
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ChildDto {
+    pub student_user_id: String,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ChildGradeDto {
+    pub assignment_id: String,
+    pub assignment_title: String,
+    pub course_title: Option<String>,
+    pub status: String,
+    pub numeric_grade: Option<f64>,
+    pub letter_grade: Option<String>,
+    pub passed: Option<bool>,
+    pub student_visible_feedback: Option<String>,
+    pub released_at: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ChildAttendanceDto {
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub course_title: Option<String>,
+    pub first_joined_at: String,
+    pub last_left_at: Option<String>,
+    pub total_seconds: i64,
+    pub reconnect_count: i64,
+    pub starts_at: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ChildScheduleItemDto {
+    pub session_id: String,
+    pub course_id: String,
+    pub course_title: String,
+    pub title: String,
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub status: String,
+}
+
+/// `GET /v1/parent/children` — list children linked to the signed-in parent.
+pub async fn list_parent_children(ctx: &ApiContext) -> Result<Vec<ChildDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/parent/children", None::<&()>).await
+}
+
+/// `GET /v1/parent/children/{student_id}/grades` — released grades for a child.
+pub async fn get_child_grades(
+    ctx: &ApiContext,
+    student_id: &str,
+) -> Result<Vec<ChildGradeDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/parent/children/{student_id}/grades"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `GET /v1/parent/children/{student_id}/attendance` — attendance rollup.
+pub async fn get_child_attendance(
+    ctx: &ApiContext,
+    student_id: &str,
+) -> Result<Vec<ChildAttendanceDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/parent/children/{student_id}/attendance"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `GET /v1/parent/children/{student_id}/schedule?days=30` — upcoming sessions.
+pub async fn get_child_schedule(
+    ctx: &ApiContext,
+    student_id: &str,
+) -> Result<Vec<ChildScheduleItemDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/parent/children/{student_id}/schedule?days=30"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Admin: parent invitations ---
+//
+// Org-admin / platform-admin only. Links a parent (by email) to a student so
+// the parent can view that child's grades, attendance, and schedule. Field
+// names mirror the backend `ParentInvitationDto` exactly.
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ParentInvitationDto {
+    pub id: String,
+    pub parent_email: String,
+    pub student_user_id: String,
+    pub relationship: Option<String>,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateParentInvitationBody {
+    pub parent_email: String,
+    pub student_user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relationship: Option<String>,
+}
+
+/// `POST /v1/admin/parent-invitations` — invite a parent and link them to a
+/// student.
+pub async fn create_parent_invitation(
+    ctx: &ApiContext,
+    parent_email: &str,
+    student_user_id: &str,
+    relationship: Option<&str>,
+) -> Result<ParentInvitationDto, ApiError> {
+    let body = CreateParentInvitationBody {
+        parent_email: parent_email.to_string(),
+        student_user_id: student_user_id.to_string(),
+        relationship: relationship
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+    };
+    fetch_json(ctx, "POST", "/v1/admin/parent-invitations", Some(&body)).await
+}
+
+/// `GET /v1/admin/parent-invitations?student_id=<uuid>` — list invitations,
+/// optionally filtered to a single student.
+pub async fn list_parent_invitations(
+    ctx: &ApiContext,
+    student_id: Option<&str>,
+) -> Result<Vec<ParentInvitationDto>, ApiError> {
+    let path = match student_id {
+        Some(id) if !id.is_empty() => {
+            format!("/v1/admin/parent-invitations?student_id={}", urlencode(id))
+        }
+        _ => "/v1/admin/parent-invitations".to_string(),
+    };
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+/// `DELETE /v1/admin/parent-invitations/{id}` — revoke a pending invitation.
+pub async fn revoke_parent_invitation(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/admin/parent-invitations/{id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Admin: tenant member invitations + seat cap ---
+//
+// Org-admin / platform-admin only. Invites a tenant member (by email + role) and
+// enforces a tenant-wide seat cap at creation time (the backend returns
+// HTTP 409 `{"error":"conflict: seat_limit_reached"}` when the cap is reached).
+// Field names mirror the backend `InvitationDto` / `CreateMemberInvitation`
+// exactly. `id` (Uuid) and `created_at` (DateTime<Utc>) serialize as JSON
+// strings.
+
+/// Friendly error string surfaced when the backend rejects an invite because
+/// the tenant's seat cap is reached. The backend returns
+/// `ApiError::Status(409, "conflict: seat_limit_reached")`.
+pub const SEAT_LIMIT_REACHED: &str = "seat_limit_reached";
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct InvitationDto {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateMemberInvitationBody {
+    pub email: String,
+    pub role: String,
+}
+
+/// `POST /v1/admin/member-invitations` — invite a tenant member with the given
+/// role. The backend seat-checks first and returns 409 `seat_limit_reached`
+/// when the tenant is at/over its seat cap (only enforced when overage behavior
+/// is "block").
+pub async fn create_member_invitation(
+    ctx: &ApiContext,
+    email: &str,
+    role: &str,
+) -> Result<InvitationDto, ApiError> {
+    let body = CreateMemberInvitationBody {
+        email: email.trim().to_string(),
+        role: role.to_string(),
+    };
+    fetch_json(ctx, "POST", "/v1/admin/member-invitations", Some(&body)).await
+}
+
+/// `GET /v1/admin/member-invitations` — list pending member invitations.
+pub async fn list_member_invitations(
+    ctx: &ApiContext,
+) -> Result<Vec<InvitationDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/member-invitations", None::<&()>).await
+}
+
+/// `DELETE /v1/admin/member-invitations/{id}` — revoke a pending invitation.
+pub async fn revoke_member_invitation(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/admin/member-invitations/{id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+// --- Admin: billing (plans, subscription, usage) ---
+//
+// Org-admin / platform-admin only. The backend `/v1/admin/billing` family is
+// implemented in `crates/backend`; field names below mirror the backend DTOs
+// (`BillingDto`, `PlanDto`, `SubscriptionDto`, `UsageDto`) EXACTLY. Counts are
+// JSON numbers decoded as `i64`; any monetary value is integer cents (`i64`).
+
+/// A single subscribable plan. `price_cents` is the monthly price in integer
+/// cents. The `*_included` fields are the plan's soft caps that usage is
+/// measured against.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct PlanDto {
+    pub id: String,
+    pub name: String,
+    pub price_cents: i64,
+    pub seats_included: i64,
+    pub class_minutes_included: i64,
+    pub recording_gb_included: i64,
+    pub is_current: bool,
+}
+
+/// The tenant's current subscription. `status` is the Stripe-style status
+/// string (e.g. "active", "trialing", "past_due"). Timestamps serialize as
+/// RFC3339 strings and are `None` when not applicable.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct SubscriptionDto {
+    pub plan_id: String,
+    pub plan_name: String,
+    pub status: String,
+    pub overage_behavior: String,
+    pub trial_ends_at: Option<String>,
+    pub current_period_end: Option<String>,
+}
+
+/// Measured usage for the current period against the active plan's caps. The
+/// `*_used` values are measured; the `*_included` values mirror the plan caps
+/// so the UI can render "used / included" without joining against the plan.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct UsageDto {
+    pub seats_used: i64,
+    pub seats_included: i64,
+    pub class_minutes_used: i64,
+    pub class_minutes_included: i64,
+    pub recording_gb_used: f64,
+    pub recording_gb_included: f64,
+}
+
+/// `GET /v1/admin/billing` aggregate. Carries the current subscription, the
+/// measured usage, and the catalogue of plans available to switch to.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct BillingDto {
+    pub subscription: SubscriptionDto,
+    pub usage: UsageDto,
+    pub plans: Vec<PlanDto>,
+}
+
+/// Response of `POST /v1/admin/billing/checkout-session`. The `url` is the
+/// hosted Stripe Checkout URL the browser should be redirected to.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CheckoutSessionDto {
+    pub url: String,
+}
+
+/// `GET /v1/admin/billing` — current subscription, usage, and available plans.
+/// Org-admin / platform-admin only (403 otherwise).
+pub async fn get_billing(ctx: &ApiContext) -> Result<BillingDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/billing", None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+struct CheckoutSessionBody<'a> {
+    plan_id: &'a str,
+}
+
+/// `POST /v1/admin/billing/checkout-session` — start a Stripe Checkout session
+/// for `plan_id`. Returns the hosted Checkout `url` to redirect to.
+pub async fn start_checkout(
+    ctx: &ApiContext,
+    plan_id: &str,
+) -> Result<CheckoutSessionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/admin/billing/checkout-session",
+        Some(&CheckoutSessionBody { plan_id }),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct OverageBody<'a> {
+    behavior: &'a str,
+}
+
+/// `PATCH /v1/admin/billing/overage` — set the soft-cap overage behavior.
+/// `behavior` is one of "block" | "metered".
+pub async fn set_overage_behavior(
+    ctx: &ApiContext,
+    behavior: &str,
+) -> Result<SubscriptionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        "/v1/admin/billing/overage",
+        Some(&OverageBody { behavior }),
+    )
+    .await
+}
+
+/// Navigate the browser to `url` (a full external URL such as a Stripe Checkout
+/// session). Lives here because `features-courses` already enables the
+/// `web_sys` `Location` feature; a no-op off-wasm so callers don't need cfgs.
+#[cfg(target_arch = "wasm32")]
+pub fn redirect_to(url: &str) {
+    if let Some(win) = web_sys::window() {
+        let _ = win.location().set_href(url);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn redirect_to(_url: &str) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1414,6 +1915,42 @@ mod tests {
             serde_json::to_value(&cleared).unwrap(),
             serde_json::json!({ "cover_asset_id": null })
         );
+    }
+
+    #[test]
+    fn update_assignment_body_sends_present_values_for_double_option_clear() {
+        // pass/fail → max_points null; no due date → due_at null.
+        let body = UpdateAssignmentBody {
+            title: "Essay",
+            instructions_md: "Write.",
+            grading_mode: "pass_fail",
+            max_points: None,
+            allow_late: true,
+            lock_on_submit: false,
+            accepts_text: true,
+            accepts_files: false,
+            release_mode: "instant",
+            due_at: None,
+            lesson_id: None,
+        };
+        let v = serde_json::to_value(&body).unwrap();
+        // Fields are present (not omitted) so the backend's double_option sees
+        // Some(None) → clear.
+        assert!(v.get("max_points").unwrap().is_null());
+        assert!(v.get("due_at").unwrap().is_null());
+        assert!(v.get("lesson_id").unwrap().is_null());
+        assert_eq!(v.get("grading_mode").unwrap(), "pass_fail");
+
+        // numeric mode with a due date → definite values.
+        let body2 = UpdateAssignmentBody {
+            grading_mode: "numeric",
+            max_points: Some(50),
+            due_at: Some("2026-05-30T14:30:00Z".to_string()),
+            ..body
+        };
+        let v2 = serde_json::to_value(&body2).unwrap();
+        assert_eq!(v2.get("max_points").unwrap(), 50);
+        assert_eq!(v2.get("due_at").unwrap(), "2026-05-30T14:30:00Z");
     }
 
     #[test]
@@ -1467,6 +2004,121 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&with_session).unwrap(),
             serde_json::json!({ "live_session_id": "abc" })
+        );
+    }
+
+    #[test]
+    fn create_parent_invitation_body_omits_blank_relationship() {
+        // A blank / whitespace-only relationship is dropped so the backend's
+        // Option<String> stays None rather than receiving "".
+        let blank = CreateParentInvitationBody {
+            parent_email: "p@x".into(),
+            student_user_id: "s-1".into(),
+            relationship: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&blank).unwrap(),
+            serde_json::json!({ "parent_email": "p@x", "student_user_id": "s-1" })
+        );
+
+        let with_rel = CreateParentInvitationBody {
+            parent_email: "p@x".into(),
+            student_user_id: "s-1".into(),
+            relationship: Some("mother".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_rel).unwrap(),
+            serde_json::json!({
+                "parent_email": "p@x",
+                "student_user_id": "s-1",
+                "relationship": "mother"
+            })
+        );
+    }
+
+    #[test]
+    fn billing_dto_decodes_contract_field_names() {
+        // Mirrors the backend JSON shape exactly; a rename on either side breaks
+        // this test.
+        let json = serde_json::json!({
+            "subscription": {
+                "plan_id": "plan_pro",
+                "plan_name": "Pro",
+                "status": "trialing",
+                "overage_behavior": "block",
+                "trial_ends_at": "2026-06-15T00:00:00Z",
+                "current_period_end": null
+            },
+            "usage": {
+                "seats_used": 18,
+                "seats_included": 25,
+                "class_minutes_used": 900,
+                "class_minutes_included": 1000,
+                "recording_gb_used": 12.5,
+                "recording_gb_included": 10.0
+            },
+            "plans": [
+                {
+                    "id": "plan_pro",
+                    "name": "Pro",
+                    "price_cents": 9900,
+                    "seats_included": 25,
+                    "class_minutes_included": 1000,
+                    "recording_gb_included": 10,
+                    "is_current": true
+                }
+            ]
+        });
+        let b: BillingDto = serde_json::from_value(json).unwrap();
+        assert_eq!(b.subscription.plan_name, "Pro");
+        assert_eq!(b.subscription.status, "trialing");
+        assert_eq!(b.subscription.overage_behavior, "block");
+        assert_eq!(b.usage.seats_used, 18);
+        assert_eq!(b.usage.recording_gb_used, 12.5);
+        assert_eq!(b.plans.len(), 1);
+        assert_eq!(b.plans[0].price_cents, 9900);
+        assert!(b.plans[0].is_current);
+    }
+
+    #[test]
+    fn member_invitation_dto_decodes_contract_field_names() {
+        // Mirrors the backend `InvitationDto` JSON shape exactly; a rename on
+        // either side breaks this test.
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "email": "teach@example.com",
+            "role": "teacher",
+            "status": "pending",
+            "created_at": "2026-05-29T00:00:00Z"
+        });
+        let dto: InvitationDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.email, "teach@example.com");
+        assert_eq!(dto.role, "teacher");
+        assert_eq!(dto.status, "pending");
+        assert_eq!(dto.created_at, "2026-05-29T00:00:00Z");
+    }
+
+    #[test]
+    fn create_member_invitation_body_uses_contract_field_names() {
+        let body = CreateMemberInvitationBody {
+            email: "teach@example.com".into(),
+            role: "teacher".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "email": "teach@example.com", "role": "teacher" })
+        );
+    }
+
+    #[test]
+    fn checkout_and_overage_bodies_use_contract_field_names() {
+        assert_eq!(
+            serde_json::to_value(&CheckoutSessionBody { plan_id: "plan_pro" }).unwrap(),
+            serde_json::json!({ "plan_id": "plan_pro" })
+        );
+        assert_eq!(
+            serde_json::to_value(&OverageBody { behavior: "metered" }).unwrap(),
+            serde_json::json!({ "behavior": "metered" })
         );
     }
 }

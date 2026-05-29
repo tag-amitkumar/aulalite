@@ -162,19 +162,25 @@ pub async fn list_orphaned_in_progress(
     .await
 }
 
+/// Lists recordings eligible for retention pruning, honoring each recording's
+/// tenant-configured `recording_retention_days`. A recording is prunable when
+/// it is older than its tenant's retention window. `default_retention_days` is
+/// the global SAFETY-CAP fallback used only when the tenant's value is NULL.
 pub async fn list_for_retention_prune(
     pool: &PgPool,
-    retention_days: i64,
+    default_retention_days: i64,
     limit: i64,
 ) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)>> {
     sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
-        "SELECT id, file_asset_id
-           FROM recordings
-          WHERE created_at < now() - ($1::int || ' days')::interval
-          ORDER BY created_at ASC
+        "SELECT r.id, r.file_asset_id
+           FROM recordings r
+           JOIN tenants t ON t.id = r.tenant_id
+          WHERE now() - r.created_at
+                > make_interval(days => COALESCE(t.recording_retention_days, $1::int))
+          ORDER BY r.created_at ASC
           LIMIT $2",
     )
-    .bind(retention_days as i32)
+    .bind(default_retention_days as i32)
     .bind(limit)
     .fetch_all(pool)
     .await

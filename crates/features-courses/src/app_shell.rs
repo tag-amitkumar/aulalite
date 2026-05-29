@@ -22,7 +22,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
     let role = props.user.tenant_role.clone();
     let on_signout = props.on_signout.clone();
 
-    let menu = match role {
+    let mut menu = match role.clone() {
         Some(core_types::TenantRole::OrgAdmin) => vec![
             ("Dashboard", "/", UiIcon::Dashboard),
             ("My Courses", "/courses", UiIcon::Courses),
@@ -43,9 +43,27 @@ pub fn AppShell(props: AppShellProps) -> Element {
             ("Redeem Code", "/redeem", UiIcon::Redeem),
         ],
         Some(core_types::TenantRole::Parent) => {
-            vec![("Dashboard", "/", UiIcon::Dashboard)]
+            vec![
+                ("Dashboard", "/", UiIcon::Dashboard),
+                ("My Children", "/parent", UiIcon::People),
+            ]
         }
     };
+
+    // Admin section: shown only to platform admins or org admins. Appended so
+    // existing per-role links are preserved.
+    let is_admin =
+        props.user.is_platform_admin || role == Some(core_types::TenantRole::OrgAdmin);
+    if is_admin {
+        menu.extend([
+            ("Admin", "/admin", UiIcon::Settings),
+            ("Analytics", "/admin/analytics", UiIcon::Dashboard),
+            ("Billing", "/admin/billing", UiIcon::Redeem),
+            ("Members", "/admin/tenant", UiIcon::People),
+            ("Audit log", "/admin/audit", UiIcon::File),
+            ("Files", "/admin/files", UiIcon::File),
+        ]);
+    }
 
     rsx! {
         div { class: "app-shell-layout",
@@ -106,6 +124,68 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("All Tenant Courses"));
         assert!(html.contains("child"));
+        // Admin section links are present for an org-admin.
+        assert!(html.contains(">Admin<"));
+        assert!(html.contains("/admin\""));
+        assert!(html.contains("Audit log"));
+        // Analytics link is in the admin section.
+        assert!(html.contains("/admin/analytics\""));
+        assert!(html.contains(">Analytics<"));
+        // Billing link is in the admin section.
+        assert!(html.contains("/admin/billing\""));
+        assert!(html.contains(">Billing<"));
+    }
+
+    #[test]
+    fn app_shell_renders_admin_menu_for_platform_admin() {
+        // A platform admin whose tenant role is not OrgAdmin still sees Admin.
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "PA".into(),
+                        email: "pa@x".into(),
+                        tenant_role: Some(core_types::TenantRole::Teacher),
+                        is_platform_admin: true,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains(">Admin<"));
+        assert!(html.contains("Audit log"));
+    }
+
+    #[test]
+    fn app_shell_renders_parent_menu() {
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Parent".into(),
+                        email: "p@x".into(),
+                        tenant_role: Some(core_types::TenantRole::Parent),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        // A parent sees both Dashboard and the new My Children link.
+        assert!(html.contains("My Children"));
+        assert!(html.contains("/parent\""));
+        assert!(html.contains(">Dashboard<"));
+        // A parent must NOT see the Admin section or student-only links.
+        assert!(!html.contains("/admin\""));
+        assert!(!html.contains("Redeem Code"));
     }
 
     #[test]
@@ -129,5 +209,8 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Redeem Code"));
         assert!(!html.contains("All Tenant Courses"));
+        // A student must NOT see the Admin section.
+        assert!(!html.contains("/admin\""));
+        assert!(!html.contains("Audit log"));
     }
 }

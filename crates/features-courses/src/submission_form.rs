@@ -150,7 +150,9 @@ pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
                             }
                             ul { class: "submission-form__attachments",
                                 for id in s.attachment_asset_ids.iter() {
-                                    li { key: "{id}", "{id}" }
+                                    li { key: "{id}",
+                                        crate::submission_view::FileAssetDownloadLink { asset_id: id.clone() }
+                                    }
                                 }
                             }
                         }

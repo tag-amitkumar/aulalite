@@ -23,7 +23,9 @@ pub use course_list::CourseList;
 pub use course_new::CourseNew;
 
 pub mod course_detail;
-pub use course_detail::{CourseDetail, CourseEdit, CoursePeople, CourseSchedule};
+pub use course_detail::{
+    CourseAnalytics, CourseDetail, CourseEdit, CoursePeople, CourseSchedule,
+};
 
 pub mod accept_invite;
 pub mod my_schedule;
@@ -52,6 +54,15 @@ pub use lesson_edit::LessonEdit;
 pub mod recordings_list;
 pub use recordings_list::CourseRecordings;
 
+pub mod admin_home;
+pub use admin_home::AdminHome;
+
+pub mod admin_analytics;
+pub use admin_analytics::AdminAnalytics;
+
+pub mod admin_billing;
+pub use admin_billing::AdminBilling;
+
 pub mod admin_audit;
 pub use admin_audit::AdminAudit;
 
@@ -60,6 +71,9 @@ pub use admin_tenant::AdminTenant;
 
 pub mod admin_files;
 pub use admin_files::AdminFiles;
+
+pub mod parent_home;
+pub use parent_home::ParentHome;
 
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {

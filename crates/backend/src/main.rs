@@ -125,6 +125,58 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // Stripe billing. Mirrors the JWT_RS256 / MEDIAMTX_AUTH_SHARED_HEADER
+    // idiom: in production a missing secret key is a hard error; outside
+    // production we fall back to the MockStripeClient so billing compiles and
+    // runs without live Stripe keys. The webhook signing secret is likewise
+    // required in production and left None (with a warn) otherwise.
+    let stripe: Arc<dyn backend::services::billing::StripeClient> =
+        match std::env::var("STRIPE_SECRET_KEY") {
+            Ok(key) if !key.trim().is_empty() => {
+                Arc::new(backend::services::billing::HttpStripeClient::new(key))
+            }
+            _ if is_production => {
+                anyhow::bail!(
+                    "STRIPE_SECRET_KEY must be set in production; refusing to start without a live Stripe client"
+                );
+            }
+            _ => {
+                tracing::warn!(
+                    "STRIPE_SECRET_KEY unset; using MockStripeClient. Checkout/customer \
+                     calls return deterministic fakes. NON-PRODUCTION ONLY."
+                );
+                Arc::new(backend::services::billing::MockStripeClient::new())
+            }
+        };
+
+    let stripe_webhook_secret: Option<String> = match std::env::var("STRIPE_WEBHOOK_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => Some(s),
+        None if is_production => {
+            anyhow::bail!(
+                "STRIPE_WEBHOOK_SECRET must be set in production; refusing to start without a webhook signing secret"
+            );
+        }
+        None => {
+            tracing::warn!(
+                "STRIPE_WEBHOOK_SECRET unset; webhook signature verification is unconfigured. \
+                 NON-PRODUCTION ONLY."
+            );
+            None
+        }
+    };
+
+    // Checkout success/cancel URLs. Prefer explicit env; otherwise derive from
+    // APP_ORIGIN so a single origin var is enough for local/dev runs.
+    let stripe_success_url = std::env::var("STRIPE_SUCCESS_URL")
+        .unwrap_or_else(|_| format!("{}/app/admin/billing?status=success", app_origin));
+    let stripe_cancel_url = std::env::var("STRIPE_CANCEL_URL")
+        .unwrap_or_else(|_| format!("{}/app/admin/billing?status=cancel", app_origin));
+    tracing::debug!(%stripe_success_url, %stripe_cancel_url, "stripe checkout return urls configured");
+
     let redis_url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379".into());
     let live_room: Arc<dyn backend::services::live_room::LiveRoomBroker> = Arc::new(
         backend::services::live_room_redis::RedisLiveRoomBroker::connect(&redis_url)
@@ -153,6 +205,21 @@ async fn main() -> anyhow::Result<()> {
             match backend::db::live_sessions::sweep_auto_end(&pool_for_sweep).await {
                 Ok(ended) if !ended.is_empty() => {
                     tracing::info!(count = ended.len(), "auto-ended overdue sessions");
+                    // Reconcile attendance for each auto-ended session: close any
+                    // rows still open (dropped sockets) so their final segment is
+                    // counted. `sweep_auto_end` sets actual_ended_at = now(), so we
+                    // finalize up to now() (passing None). Best-effort per session.
+                    for (session_id, _tenant_id) in ended {
+                        if let Err(e) = backend::db::attendance::finalize_open_for_session(
+                            &pool_for_sweep,
+                            session_id,
+                            None,
+                        )
+                        .await
+                        {
+                            tracing::warn!(?e, %session_id, "attendance finalize on sweep failed");
+                        }
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => tracing::warn!(?e, "sweep_auto_end failed"),
@@ -329,6 +396,8 @@ async fn main() -> anyhow::Result<()> {
         recordings_dir,
         local_login,
         mediamtx_auth_shared_secret,
+        stripe,
+        stripe_webhook_secret,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

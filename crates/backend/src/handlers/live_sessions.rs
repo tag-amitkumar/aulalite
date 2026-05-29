@@ -1170,6 +1170,15 @@ async fn end_class_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    // Reconcile attendance: close any rows still open (sockets that never sent
+    // a clean leave) up to the session's end time. Best-effort — a failure here
+    // must not fail the end-class request.
+    if let Err(e) =
+        db::attendance::finalize_open_for_session(pool, session_id, row.actual_ended_at).await
+    {
+        tracing::warn!(?e, %session_id, "attendance finalize on end_class failed");
+    }
+
     if let Some(p) = &row.main_path {
         if let Err(e) = mediamtx_client.publish_ended(p).await {
             tracing::warn!(?e, path = %p, "publish_ended best-effort failed");
@@ -1506,6 +1515,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/:id/socket", routing::get(socket))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
         .route("/v1/sessions/:id/recording", routing::get(recording))
+        .route("/v1/sessions/:id/attendance", routing::get(attendance))
         .route(
             "/v1/sessions/:id/recording/chat",
             routing::get(recording_chat),
@@ -1611,6 +1621,7 @@ pub fn live_room_router_for_tests(
             routing::post(mediamtx_auth_publish_t),
         )
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
+        .route("/v1/sessions/:id/attendance", routing::get(attendance_t))
         .route(
             "/v1/sessions/:id/recording/chat",
             routing::get(recording_chat_t),
@@ -1664,6 +1675,7 @@ pub fn live_room_router_for_tests_with_broker(
             routing::post(mediamtx_auth_publish_t),
         )
         .route("/v1/sessions/:id/recording", routing::get(recording_t))
+        .route("/v1/sessions/:id/attendance", routing::get(attendance_t))
         .route(
             "/v1/sessions/:id/recording/chat",
             routing::get(recording_chat_t),
@@ -2140,6 +2152,11 @@ async fn run_socket(
             },
         )
         .await;
+    // Persist the join for durable attendance. Best-effort: log+swallow so a
+    // DB hiccup can never break the live socket (same contract as presence).
+    if let Err(e) = db::attendance::record_join(&pool, tenant_id, session_id, user_id).await {
+        tracing::warn!(?e, %session_id, %user_id, "attendance record_join failed");
+    }
     let count = broker.presence_count(session_id).await.unwrap_or(0);
     let _ = broker
         .publish(session_id, BrokerEvent::PresenceCount { count })
@@ -2198,6 +2215,11 @@ async fn run_socket(
     }
 
     let _ = broker.presence_leave(session_id, user_id).await;
+    // Persist the leave for durable attendance (accrues total_seconds for the
+    // most-recent segment). Best-effort, same as the join above.
+    if let Err(e) = db::attendance::record_leave(&pool, tenant_id, session_id, user_id).await {
+        tracing::warn!(?e, %session_id, %user_id, "attendance record_leave failed");
+    }
     let count = broker.presence_count(session_id).await.unwrap_or(0);
     let _ = broker
         .publish(session_id, BrokerEvent::PresenceCount { count })
@@ -2902,6 +2924,94 @@ async fn recording_t(
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<RecordingDto>, ApiError> {
     recording_inner(&s.pool, s.s3_client.as_ref(), &ctx, session_id).await
+}
+
+// ============================================================================
+// Phase 2: GET /v1/sessions/:id/attendance — durable attendance report.
+// Staff-only (platform admin, org admin, course owner, or assigned teacher/TA).
+// ============================================================================
+
+#[derive(serde::Serialize)]
+pub struct AttendanceDto {
+    pub user_id: Uuid,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+    pub first_joined_at: chrono::DateTime<chrono::Utc>,
+    pub last_left_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub total_seconds: i32,
+    pub reconnect_count: i32,
+}
+
+async fn attendance_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<Vec<AttendanceDto>>, ApiError> {
+    // Resolve the session (and its course) under the caller's tenant context.
+    let session = db::live_sessions::load_for_join_with_context(
+        pool,
+        ctx.user_id,
+        ctx.tenant_id,
+        session_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
+
+    // Staff-only: platform admins bypass; otherwise the caller must be able to
+    // staff the course (org_admin / owner / assigned teacher|ta).
+    if !ctx.is_platform_admin {
+        let allowed = db::courses::caller_can_staff_course(
+            pool,
+            session.course_id,
+            ctx.user_id,
+            is_org_admin(ctx),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if !allowed {
+            return Err(ApiError::Forbidden);
+        }
+    }
+
+    let rows = db::attendance::list_for_session(pool, tenant_id, session_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let items = rows
+        .into_iter()
+        .map(|r| AttendanceDto {
+            user_id: r.user_id,
+            display_name: r.display_name,
+            email: r.email,
+            first_joined_at: r.first_joined_at,
+            last_left_at: r.last_left_at,
+            total_seconds: r.total_seconds,
+            reconnect_count: r.reconnect_count,
+        })
+        .collect();
+    Ok(Json(items))
+}
+
+async fn attendance(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<Vec<AttendanceDto>>, ApiError> {
+    attendance_inner(&s.pool, &ctx, session_id).await
+}
+
+async fn attendance_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<Vec<AttendanceDto>>, ApiError> {
+    attendance_inner(&s.pool, &ctx, session_id).await
 }
 
 // ============================================================================

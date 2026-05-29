@@ -16,6 +16,7 @@ shell-web = { path = "../shell-web" }
 features-courses = { path = "../features-courses" }
 features-auth = { path = "../features-auth" }
 core-types = { path = "../core-types" }
+design-system = { path = "../design-system" }
 
 [dev-dependencies]
 dioxus-ssr = "=0.7.4"

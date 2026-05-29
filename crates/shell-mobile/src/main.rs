@@ -25,6 +25,7 @@ fn MobileApp() -> Element {
     use_context_provider(|| api_ctx_signal.read().clone());
 
     rsx! {
+        design_system::KineticsStyles {}
         Router::<route_enum::MobileRoute> {}
     }
 }

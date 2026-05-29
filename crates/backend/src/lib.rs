@@ -42,6 +42,14 @@ pub struct AppState {
     /// `X-MediaMTX-Auth-Shared` header or `?shared=` query param matching
     /// this value. When `None`, the check is skipped (dev/test mode).
     pub mediamtx_auth_shared_secret: Option<String>,
+    /// Stripe billing client. Production uses `HttpStripeClient`; outside
+    /// production (and in tests) a `MockStripeClient` is injected so billing
+    /// compiles and runs without live Stripe keys.
+    pub stripe: Arc<dyn crate::services::billing::StripeClient>,
+    /// Stripe webhook signing secret (`whsec_…`). `Some` in production (hard
+    /// error if unset); `None` outside production, where the webhook handler
+    /// must treat verification as unconfigured.
+    pub stripe_webhook_secret: Option<String>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -100,6 +108,10 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::uploads::routes())
         .merge(handlers::file_assets::routes())
         .merge(handlers::admin::routes())
+        .merge(handlers::billing::routes())
+        .merge(handlers::parent::routes())
+        .merge(handlers::member_invitations::routes())
+        .merge(handlers::analytics::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
@@ -112,6 +124,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/mediamtx/jwks",
             axum::routing::get(handlers::live_sessions::mediamtx_jwks),
         )
+        // Stripe webhook: PUBLIC, no Firebase token. Merged here alongside the
+        // mediamtx callbacks (also outside the require_auth layer). The handler
+        // authenticates via the Stripe signature header instead.
+        .merge(handlers::billing::webhook_routes())
         .with_state(state.clone());
 
     // CORS: lock to `app_origin`. Browsers will only attach credentials and

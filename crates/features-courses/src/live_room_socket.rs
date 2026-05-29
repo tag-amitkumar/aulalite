@@ -100,6 +100,24 @@ pub fn backoff_delay_ms(attempt: u32) -> u64 {
 /// the disconnect to the UI. Matches the design doc cap.
 pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
+/// Coarse connection state surfaced to the live-room UI so a transient
+/// WebSocket drop (network blip, 1006, or a 4001 token expiry) is visible
+/// instead of silently killing chat / presence / hand-raise.
+///
+/// * `Connected` — socket is open; the room is fully live.
+/// * `Reconnecting` — the socket dropped and an exponential-backoff
+///   reconnect is scheduled (see [`backoff_delay_ms`]).
+/// * `Disconnected` — terminal: either the close was `Surface`
+///   (4003 auth-invalid) or [`MAX_RECONNECT_ATTEMPTS`] was exhausted. The
+///   user must reload to rejoin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnStatus {
+    #[default]
+    Connected,
+    Reconnecting,
+    Disconnected,
+}
+
 /// What the live-room socket should do in response to a close-event code.
 ///
 /// The dispatch matches the protocol convention in `core-types`:
@@ -336,5 +354,108 @@ pub mod conn {
             // ownership boundary.
             self.close();
         }
+    }
+
+    /// Owns a self-healing live-room WebSocket: connects, surfaces status,
+    /// and on an unexpected close reconnects with exponential backoff
+    /// (refreshing the access token first on `4001 AUTH_EXPIRED`). The whole
+    /// lifecycle is a single `spawn_local` task driven, per connection, by a
+    /// oneshot fed from `set_onclose` — there are NO self-referential
+    /// closures, so the task and all of its captures drop cleanly once
+    /// `closed` is set (the caller does this in `use_drop`) and the awaited
+    /// oneshot resolves `Canceled`. This replaces the previous one-shot
+    /// connect where any WS drop silently and permanently killed chat /
+    /// presence / hand-raise.
+    ///
+    /// * `socket`    — shared cell the caller reads for `send_text`; this
+    ///                 function writes each live socket into it.
+    /// * `closed`    — set `true` by the caller on unmount to stop reconnects.
+    /// * `make_url`  — builds the WS URL; the argument is an optional token
+    ///                 override (used right after a refresh), else the call
+    ///                 should read the freshest `ApiContext` token itself.
+    /// * `on_event`  — per-message handler (hydrates component state).
+    /// * `refresh`   — yields a fresh access token for the `4001` path.
+    /// * `on_status` — connection-state callback for the UI banner.
+    pub fn connect_reconnecting(
+        socket: std::rc::Rc<std::cell::RefCell<Option<LiveRoomSocket>>>,
+        closed: std::rc::Rc<std::cell::Cell<bool>>,
+        make_url: std::rc::Rc<dyn Fn(Option<String>) -> String>,
+        on_event: std::rc::Rc<dyn Fn(ServerEvent)>,
+        refresh: std::rc::Rc<
+            dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>>,
+        >,
+        on_status: std::rc::Rc<dyn Fn(ConnStatus)>,
+    ) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut attempt: u32 = 0;
+            let mut next_token: Option<String> = None;
+            loop {
+                if closed.get() {
+                    break;
+                }
+                let url = make_url(next_token.take());
+                let (tx, rx) = futures_channel::oneshot::channel::<(CloseAction, u16)>();
+                let on_event_cb = on_event.clone();
+                match LiveRoomSocket::connect(&url, move |evt| on_event_cb(evt)) {
+                    Ok(mut s) => {
+                        // Feed the (single) close event into the oneshot. Held
+                        // in an Option so the FnMut fires at most once.
+                        let mut tx_once = Some(tx);
+                        s.set_onclose(move |action, code| {
+                            if let Some(tx) = tx_once.take() {
+                                let _ = tx.send((action, code));
+                            }
+                        });
+                        *socket.borrow_mut() = Some(s);
+                        attempt = 0;
+                        on_status(ConnStatus::Connected);
+
+                        // Block until this connection closes — or the caller
+                        // drops the socket on unmount (Sender dropped →
+                        // `Canceled`).
+                        let outcome = rx.await;
+                        if closed.get() {
+                            break;
+                        }
+                        match outcome {
+                            // Sender dropped without a close event: the socket
+                            // was torn down out from under us — stop.
+                            Err(_) => break,
+                            Ok((CloseAction::Surface, _)) => {
+                                on_status(ConnStatus::Disconnected);
+                                break;
+                            }
+                            Ok((action, _)) => {
+                                if attempt >= MAX_RECONNECT_ATTEMPTS {
+                                    on_status(ConnStatus::Disconnected);
+                                    break;
+                                }
+                                on_status(ConnStatus::Reconnecting);
+                                if matches!(action, CloseAction::RefreshToken) {
+                                    next_token = refresh().await;
+                                }
+                                gloo_timers::future::TimeoutFuture::new(
+                                    backoff_delay_ms(attempt) as u32,
+                                )
+                                .await;
+                                attempt += 1;
+                                // loop → reconnect
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        // Could not open the socket at all. Retry with backoff.
+                        if attempt >= MAX_RECONNECT_ATTEMPTS {
+                            on_status(ConnStatus::Disconnected);
+                            break;
+                        }
+                        on_status(ConnStatus::Reconnecting);
+                        gloo_timers::future::TimeoutFuture::new(backoff_delay_ms(attempt) as u32)
+                            .await;
+                        attempt += 1;
+                    }
+                }
+            }
+        });
     }
 }

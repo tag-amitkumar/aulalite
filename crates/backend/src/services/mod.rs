@@ -1,4 +1,5 @@
 // crates/backend/src/services/mod.rs
+pub mod billing;
 pub mod file_assets;
 pub mod invitations;
 pub mod live_room;

@@ -1,0 +1,234 @@
+// crates/backend/src/handlers/analytics.rs
+//! Read-only analytics endpoints.
+//!
+//! * `GET /v1/analytics/overview` — tenant-wide rollup. Org-admin (or platform
+//!   admin) only.
+//! * `GET /v1/courses/:cid/analytics` — course rollup + per-assignment progress.
+//!   Course-staff (platform admin / org_admin / owner / assigned teacher|ta).
+//!
+//! Both delegate the SQL to `db::analytics`, which opens its own tx and sets the
+//! `app.tenant_id` GUC so RLS applies. Authorization happens here, before any
+//! aggregation runs.
+use axum::extract::{Extension, Path, State};
+use axum::{routing, Json, Router};
+use serde::Serialize;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::context::RequestContext;
+use crate::db;
+use crate::error::ApiError;
+use crate::AppState;
+
+// --- DTOs ---
+
+#[derive(Serialize)]
+pub struct OverviewDto {
+    pub courses_total: i64,
+    pub courses_published: i64,
+    pub members_students: i64,
+    pub members_teachers: i64,
+    pub members_tas: i64,
+    pub members_parents: i64,
+    pub sessions_last_30d: i64,
+    pub sessions_ended_total: i64,
+    pub recordings_available: i64,
+    pub assignments_total: i64,
+    pub submissions_total: i64,
+    pub submissions_graded: i64,
+}
+
+impl From<db::analytics::OverviewRow> for OverviewDto {
+    fn from(r: db::analytics::OverviewRow) -> Self {
+        Self {
+            courses_total: r.courses_total,
+            courses_published: r.courses_published,
+            members_students: r.members_students,
+            members_teachers: r.members_teachers,
+            members_tas: r.members_tas,
+            members_parents: r.members_parents,
+            sessions_last_30d: r.sessions_last_30d,
+            sessions_ended_total: r.sessions_ended_total,
+            recordings_available: r.recordings_available,
+            assignments_total: r.assignments_total,
+            submissions_total: r.submissions_total,
+            submissions_graded: r.submissions_graded,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct AssignmentProgressDto {
+    pub assignment_id: Uuid,
+    pub title: String,
+    pub status: String,
+    pub submitted_count: i64,
+    pub graded_count: i64,
+    pub avg_numeric_grade: Option<f64>,
+}
+
+impl From<db::analytics::AssignmentProgressRow> for AssignmentProgressDto {
+    fn from(r: db::analytics::AssignmentProgressRow) -> Self {
+        Self {
+            assignment_id: r.assignment_id,
+            title: r.title,
+            status: r.status,
+            submitted_count: r.submitted_count,
+            graded_count: r.graded_count,
+            avg_numeric_grade: r.avg_numeric_grade,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct CourseAnalyticsDto {
+    pub course_id: Uuid,
+    pub enrolled_students: i64,
+    pub sessions_total: i64,
+    pub sessions_ended: i64,
+    pub unique_attendees: i64,
+    pub avg_attendance_seconds: f64,
+    pub assignments: Vec<AssignmentProgressDto>,
+}
+
+// --- routers ---
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/analytics/overview", routing::get(overview))
+        .route("/v1/courses/:cid/analytics", routing::get(course))
+}
+
+#[doc(hidden)]
+pub fn router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/analytics/overview", routing::get(overview_t))
+        .route("/v1/courses/:cid/analytics", routing::get(course_t))
+        .with_state(TestState { pool })
+}
+
+#[derive(Clone)]
+struct TestState {
+    pool: PgPool,
+}
+
+// --- authz helpers (mirror handlers/assignments.rs) ---
+
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+}
+
+// --- shared inner functions ---
+
+async fn overview_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<OverviewDto>, ApiError> {
+    // Org-admin (or platform admin) only.
+    if !(ctx.is_platform_admin
+        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)))
+    {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    let row = db::analytics::tenant_overview(pool, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(OverviewDto::from(row)))
+}
+
+async fn course_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    cid: Uuid,
+) -> Result<Json<CourseAnalyticsDto>, ApiError> {
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::CourseNotFound)?;
+
+    // Resolve + verify the course is in the active tenant first, mirroring the
+    // other course-scoped handlers (return CourseNotFound, not Forbidden, when
+    // the course is missing or belongs to another tenant).
+    {
+        let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let course = db::courses::fetch_course(&mut *tx, cid)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::CourseNotFound)?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if course.tenant_id != tenant_id {
+            return Err(ApiError::CourseNotFound);
+        }
+    }
+
+    // Course-staff gate: platform admin bypasses; everyone else must own the
+    // course or be an active teacher/ta member (org_admin via the helper).
+    if !ctx.is_platform_admin {
+        let allowed =
+            db::courses::caller_can_staff_course(pool, cid, ctx.user_id, is_org_admin(ctx))
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if !allowed {
+            return Err(ApiError::Forbidden);
+        }
+    }
+
+    let rollup = db::analytics::course_analytics(pool, tenant_id, cid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let progress = db::analytics::assignment_progress(pool, tenant_id, cid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(CourseAnalyticsDto {
+        course_id: rollup.course_id,
+        enrolled_students: rollup.enrolled_students,
+        sessions_total: rollup.sessions_total,
+        sessions_ended: rollup.sessions_ended,
+        unique_attendees: rollup.unique_attendees,
+        avg_attendance_seconds: rollup.avg_attendance_seconds,
+        assignments: progress
+            .into_iter()
+            .map(AssignmentProgressDto::from)
+            .collect(),
+    }))
+}
+
+// --- production handlers ---
+
+async fn overview(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<OverviewDto>, ApiError> {
+    overview_inner(&s.pool, &ctx).await
+}
+
+async fn course(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<CourseAnalyticsDto>, ApiError> {
+    course_inner(&s.pool, &ctx, cid).await
+}
+
+// --- test wrappers ---
+
+async fn overview_t(
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<OverviewDto>, ApiError> {
+    overview_inner(&ts.pool, &ctx).await
+}
+
+async fn course_t(
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<CourseAnalyticsDto>, ApiError> {
+    course_inner(&ts.pool, &ctx, cid).await
+}

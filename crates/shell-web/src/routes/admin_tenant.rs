@@ -1,16 +1,259 @@
 // crates/shell-web/src/routes/admin_tenant.rs
 //
-// Admin tenant view: shows the current tenant's settings + memberships,
-// with PATCH for settings and per-row role change.
+// Admin tenant view: shows the current tenant's settings + memberships.
+// Tenant settings are PATCHable via a form. Memberships render as a kinetics
+// `DataTable` (read view) with an editor section below where role/status can be
+// changed per-member via `Select` controls that call `patch_tenant_membership`
+// and refresh the list.
 use core_types::TenantRole;
-use design_system::{use_toast_sender, ToastLevel};
+use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone};
+use design_system::{
+    use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Input, Select, SelectOption,
+    ToastLevel,
+};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
+use features_courses::api::{BillingDto, InvitationDto, MembershipDto, ParentInvitationDto};
 use features_courses::app_shell::{AppShell, ShellUser};
 
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
+
+fn role_options() -> Vec<SelectOption> {
+    ["org_admin", "teacher", "ta", "student", "parent"]
+        .iter()
+        .map(|v| SelectOption {
+            value: v.to_string(),
+            label: v.to_string(),
+        })
+        .collect()
+}
+
+fn status_options() -> Vec<SelectOption> {
+    ["active", "invited", "suspended"]
+        .iter()
+        .map(|v| SelectOption {
+            value: v.to_string(),
+            label: v.to_string(),
+        })
+        .collect()
+}
+
+/// Build the read-only membership DataTable. Pure so it's SSR-testable.
+fn membership_table(mems: &[MembershipDto]) -> Element {
+    let columns = vec![
+        DataTableColumn::new("member", "Member"),
+        DataTableColumn::new("role", "Role"),
+        DataTableColumn::new("status", "Status"),
+        DataTableColumn::new("joined", "Joined"),
+    ];
+    let rows: Vec<DataTableRow> = mems
+        .iter()
+        .map(|m| {
+            let member = m
+                .display_name
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| m.email.clone())
+                .unwrap_or_else(|| "(no name)".into());
+            DataTableRow::new(
+                m.user_id.clone(),
+                vec![
+                    member,
+                    m.role.clone(),
+                    m.status.clone(),
+                    m.joined_at.clone(),
+                ],
+            )
+        })
+        .collect();
+    rsx! {
+        DataTable {
+            columns,
+            rows,
+            caption: format!("{} members", mems.len()),
+        }
+    }
+}
+
+/// The label for a member option/row: display_name, else email, else id.
+fn member_label(m: &MembershipDto) -> String {
+    m.display_name
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| m.email.clone())
+        .unwrap_or_else(|| m.user_id.clone())
+}
+
+/// Build the Select options for the student picker from memberships whose role
+/// is "student". Pure so it's SSR-testable.
+fn student_options(mems: &[MembershipDto]) -> Vec<SelectOption> {
+    mems.iter()
+        .filter(|m| m.role == "student")
+        .map(|m| SelectOption {
+            value: m.user_id.clone(),
+            label: member_label(m),
+        })
+        .collect()
+}
+
+/// Build the pending parent-invitations DataTable. Pure so it's SSR-testable.
+/// `student_name_of` maps a student_user_id to a friendly label.
+fn invitations_table(
+    invites: &[ParentInvitationDto],
+    student_name_of: &dyn Fn(&str) -> String,
+) -> Element {
+    let columns = vec![
+        DataTableColumn::new("parent", "Parent email"),
+        DataTableColumn::new("student", "Student"),
+        DataTableColumn::new("relationship", "Relationship"),
+        DataTableColumn::new("status", "Status"),
+    ];
+    let rows: Vec<DataTableRow> = invites
+        .iter()
+        .map(|inv| {
+            let relationship = inv
+                .relationship
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "—".into());
+            DataTableRow::new(
+                inv.id.clone(),
+                vec![
+                    inv.parent_email.clone(),
+                    student_name_of(&inv.student_user_id),
+                    relationship,
+                    inv.status.clone(),
+                ],
+            )
+        })
+        .collect();
+    rsx! {
+        DataTable {
+            columns,
+            rows,
+            caption: format!("{} parent invitations", invites.len()),
+        }
+    }
+}
+
+/// Role options for the member-invite Select. Same set as `role_options` but
+/// kept separate so the two surfaces can diverge later (e.g. inviting a parent
+/// without a student link is allowed here).
+fn invite_role_options() -> Vec<SelectOption> {
+    role_options()
+}
+
+/// Seat availability derived from the billing usage + plan caps. Pure so the
+/// indicator and the "is the form blocked?" decision are both unit-testable.
+///
+/// `included` is `None` when the tenant has no plan cap (then the form is never
+/// blocked and we render just the active count). `blocked` is true only when
+/// the tenant chose to BLOCK over cap AND active seats have reached the cap —
+/// mirroring the backend `SeatUsage::would_block` rule (the UI uses
+/// `active_seats` from billing, which is the best signal available here).
+#[derive(Clone, Debug, PartialEq)]
+struct SeatState {
+    active: i64,
+    included: Option<i64>,
+    overage_behavior: String,
+    blocked: bool,
+}
+
+impl SeatState {
+    fn from_billing(b: &BillingDto) -> Self {
+        let active = b.usage.seats_used;
+        // A non-positive cap is treated as "no cap" (unknown / unlimited).
+        let included = if b.usage.seats_included > 0 {
+            Some(b.usage.seats_included)
+        } else {
+            None
+        };
+        let overage_behavior = b.subscription.overage_behavior.clone();
+        let blocked = overage_behavior == "block"
+            && matches!(included, Some(cap) if active >= cap);
+        SeatState {
+            active,
+            included,
+            overage_behavior,
+            blocked,
+        }
+    }
+}
+
+/// The seat-availability indicator: a MetricCard showing active/included seats
+/// plus a tone badge when the tenant is at/over a hard cap. Pure so it's
+/// SSR-testable without a live ApiContext.
+fn seat_indicator(state: &SeatState) -> Element {
+    let value = match state.included {
+        Some(cap) => format!("{} / {}", state.active, cap),
+        None => format!("{}", state.active),
+    };
+    let (delta, tone) = match state.included {
+        Some(cap) => {
+            let remaining = cap - state.active;
+            if remaining <= 0 {
+                ("0 seats left".to_string(), MetricTone::Danger)
+            } else if remaining as f64 <= (cap as f64) * 0.2 {
+                (format!("{remaining} seats left"), MetricTone::Warning)
+            } else {
+                (format!("{remaining} seats left"), MetricTone::Success)
+            }
+        }
+        None => ("no cap".to_string(), MetricTone::Neutral),
+    };
+    rsx! {
+        div { class: "member-invite-seat-indicator",
+            MetricCard {
+                label: "Seats".to_string(),
+                value,
+                delta,
+                tone,
+            }
+            if state.blocked {
+                Badge { label: "Seat limit reached".to_string(), tone: BadgeTone::Danger }
+            }
+        }
+    }
+}
+
+/// Build the pending member-invitations DataTable. Pure so it's SSR-testable.
+fn member_invitations_table(invites: &[InvitationDto]) -> Element {
+    let columns = vec![
+        DataTableColumn::new("email", "Email"),
+        DataTableColumn::new("role", "Role"),
+        DataTableColumn::new("status", "Status"),
+    ];
+    let rows: Vec<DataTableRow> = invites
+        .iter()
+        .map(|inv| {
+            DataTableRow::new(
+                inv.id.clone(),
+                vec![inv.email.clone(), inv.role.clone(), inv.status.clone()],
+            )
+        })
+        .collect();
+    rsx! {
+        DataTable {
+            columns,
+            rows,
+            caption: format!("{} member invitations", invites.len()),
+        }
+    }
+}
+
+/// Map an `ApiError` from a member-invite create into a friendly message. The
+/// 409 `seat_limit_reached` conflict gets a human upgrade prompt; everything
+/// else falls through to the default `Display`.
+fn invite_error_message(err: &api::ApiError) -> String {
+    if let api::ApiError::Status(409, body) = err {
+        if body.contains(api::SEAT_LIMIT_REACHED) {
+            return "Seat limit reached — upgrade your plan.".to_string();
+        }
+    }
+    format!("{err}")
+}
 
 #[component]
 pub fn AdminTenant() -> Element {
@@ -53,6 +296,45 @@ pub fn AdminTenant() -> Element {
         }
     });
 
+    // Parent invitations (all students). Refreshed after invite/revoke.
+    let mut parent_invites = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::list_parent_invitations(&api, None).await }
+        }
+    });
+
+    // Member invitations (tenant-wide). Refreshed after invite/revoke.
+    let mut member_invites = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::list_member_invitations(&api).await }
+        }
+    });
+
+    // Billing — read for the seat-availability indicator. Best-effort: if it
+    // fails (e.g. no subscription) we fall back to a no-cap display.
+    let mut billing = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::get_billing(&api).await }
+        }
+    });
+
+    // Invite form state.
+    let mut invite_email = use_signal(String::new);
+    let mut invite_student = use_signal(String::new);
+    let mut invite_relationship = use_signal(String::new);
+    let mut inviting = use_signal(|| false);
+
+    // Member-invite form state.
+    let mut member_invite_email = use_signal(String::new);
+    let mut member_invite_role = use_signal(|| "teacher".to_string());
+    let mut member_inviting = use_signal(|| false);
+
     let mut editing_name = use_signal(String::new);
     let mut editing_rec_default = use_signal(|| true);
     let mut editing_retention = use_signal(|| 90i32);
@@ -72,11 +354,469 @@ pub fn AdminTenant() -> Element {
         }
     }
 
-    let body: Element = match (tenant_snap.as_ref(), mem_snap.as_ref()) {
-        (Some(Ok(t)), Some(Ok(m))) => {
-            let mems = m.memberships.clone();
+    // 4-state UX for the membership editor section.
+    let members_section: Element = match mem_snap.as_ref() {
+        Some(Ok(m)) => {
+            if m.memberships.is_empty() {
+                rsx! {
+                    h2 { "Members (0)" }
+                    p { class: "muted", "No members in this tenant yet." }
+                }
+            } else {
+                let mems = m.memberships.clone();
+                let table = membership_table(&mems);
+                let api_for_member = api.clone();
+                rsx! {
+                    h2 { "Members ({mems.len()})" }
+                    {table}
+
+                    h3 { "Edit roles & status" }
+                    div { class: "membership-editor",
+                        for m in mems.iter() {
+                            {
+                                let user_id = m.user_id.clone();
+                                let role = m.role.clone();
+                                let status = m.status.clone();
+                                let name = m
+                                    .display_name
+                                    .clone()
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| m.email.clone())
+                                    .unwrap_or_else(|| "(no name)".into());
+                                let api_role = api_for_member.clone();
+                                let api_status = api_for_member.clone();
+                                let uid_role = user_id.clone();
+                                let uid_status = user_id.clone();
+                                rsx! {
+                                    div { class: "membership-editor-row", key: "{user_id}",
+                                        span { class: "membership-editor-name", "{name}" }
+                                        Select {
+                                            value: role,
+                                            options: role_options(),
+                                            on_change: move |new_role: String| {
+                                                let api = api_role.clone();
+                                                let uid = uid_role.clone();
+                                                let mut toast = toast;
+                                                spawn(async move {
+                                                    let body = api::PatchMembershipBody {
+                                                        role: Some(new_role.clone()),
+                                                        ..Default::default()
+                                                    };
+                                                    match api::patch_tenant_membership(&api, &uid, &body).await {
+                                                        Ok(_) => {
+                                                            toast.push(
+                                                                ToastLevel::Success,
+                                                                "Role updated",
+                                                                format!("New role: {new_role}"),
+                                                            );
+                                                            memberships.restart();
+                                                        }
+                                                        Err(err) => {
+                                                            toast.push(
+                                                                ToastLevel::Danger,
+                                                                "Role change failed",
+                                                                format!("{err}"),
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        }
+                                        Select {
+                                            value: status,
+                                            options: status_options(),
+                                            on_change: move |new_status: String| {
+                                                let api = api_status.clone();
+                                                let uid = uid_status.clone();
+                                                let mut toast = toast;
+                                                spawn(async move {
+                                                    let body = api::PatchMembershipBody {
+                                                        status: Some(new_status.clone()),
+                                                        ..Default::default()
+                                                    };
+                                                    match api::patch_tenant_membership(&api, &uid, &body).await {
+                                                        Ok(_) => {
+                                                            toast.push(
+                                                                ToastLevel::Success,
+                                                                "Status updated",
+                                                                format!("New status: {new_status}"),
+                                                            );
+                                                            memberships.restart();
+                                                        }
+                                                        Err(err) => {
+                                                            toast.push(
+                                                                ToastLevel::Danger,
+                                                                "Status change failed",
+                                                                format!("{err}"),
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Err(e)) => rsx! {
+            h2 { "Members" }
+            p { class: "error", "Could not load memberships: {e}" }
+        },
+        None => rsx! {
+            h2 { "Members" }
+            p { "Loading members…" }
+        },
+    };
+
+    // --- Parent invitations section ---
+    // Student picker is sourced from the loaded memberships (role == student).
+    let all_members: Vec<MembershipDto> = match mem_snap.as_ref() {
+        Some(Ok(m)) => m.memberships.clone(),
+        _ => Vec::new(),
+    };
+    let student_opts = student_options(&all_members);
+    // Seed the picker with the first student once options are available.
+    if invite_student.read().is_empty() {
+        if let Some(first) = student_opts.first() {
+            invite_student.set(first.value.clone());
+        }
+    }
+
+    // Map student id -> friendly label for the invitations table.
+    let name_lookup: std::collections::HashMap<String, String> = all_members
+        .iter()
+        .map(|m| (m.user_id.clone(), member_label(m)))
+        .collect();
+
+    let invites_snap = parent_invites.read_unchecked();
+    let invites_list: Element = match invites_snap.as_ref() {
+        Some(Ok(invs)) if invs.is_empty() => rsx! {
+            p { class: "muted", "No parent invitations yet." }
+        },
+        Some(Ok(invs)) => {
+            let table = {
+                let lookup = name_lookup.clone();
+                invitations_table(invs, &move |id: &str| {
+                    lookup.get(id).cloned().unwrap_or_else(|| id.to_string())
+                })
+            };
+            let api_for_revoke = api.clone();
+            rsx! {
+                {table}
+                div { class: "parent-invite-revoke-list",
+                    for inv in invs.iter() {
+                        {
+                            let id = inv.id.clone();
+                            let parent_email = inv.parent_email.clone();
+                            let api_rev = api_for_revoke.clone();
+                            rsx! {
+                                div { class: "parent-invite-revoke-row", key: "{id}",
+                                    span { class: "parent-invite-revoke-email", "{parent_email}" }
+                                    Button {
+                                        label: "Revoke".to_string(),
+                                        variant: ButtonVariant::Destructive,
+                                        on_click: move |_| {
+                                            let api = api_rev.clone();
+                                            let id = id.clone();
+                                            let mut toast = toast;
+                                            spawn(async move {
+                                                match api::revoke_parent_invitation(&api, &id).await {
+                                                    Ok(()) => {
+                                                        toast.push(
+                                                            ToastLevel::Success,
+                                                            "Invitation revoked",
+                                                            "The parent invitation was removed.",
+                                                        );
+                                                        parent_invites.restart();
+                                                    }
+                                                    Err(err) => {
+                                                        toast.push(
+                                                            ToastLevel::Danger,
+                                                            "Revoke failed",
+                                                            format!("{err}"),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Err(e)) => rsx! {
+            p { class: "error", "Could not load parent invitations: {e}" }
+        },
+        None => rsx! { p { "Loading invitations…" } },
+    };
+    drop(invites_snap);
+
+    let has_students = !student_opts.is_empty();
+    let api_for_invite = api.clone();
+    let parent_invites_section: Element = rsx! {
+        section { class: "parent-invitations-section",
+            h2 { "Parent invitations" }
+            p { class: "muted",
+                "Link a parent or guardian to a student so they can view that child's grades, attendance, and schedule."
+            }
+            if has_students {
+                form {
+                    class: "parent-invite-form",
+                    onsubmit: move |e: FormEvent| {
+                        e.prevent_default();
+                        let email = invite_email.read().trim().to_string();
+                        let student = invite_student.read().clone();
+                        let relationship = invite_relationship.read().trim().to_string();
+                        if email.is_empty() || student.is_empty() {
+                            return;
+                        }
+                        let api = api_for_invite.clone();
+                        let mut toast = toast;
+                        inviting.set(true);
+                        spawn(async move {
+                            let rel = if relationship.is_empty() { None } else { Some(relationship.as_str()) };
+                            match api::create_parent_invitation(&api, &email, &student, rel).await {
+                                Ok(_) => {
+                                    toast.push(
+                                        ToastLevel::Success,
+                                        "Parent invited",
+                                        format!("Invitation sent to {email}."),
+                                    );
+                                    invite_email.set(String::new());
+                                    invite_relationship.set(String::new());
+                                    parent_invites.restart();
+                                }
+                                Err(err) => {
+                                    toast.push(
+                                        ToastLevel::Danger,
+                                        "Invite failed",
+                                        format!("{err}"),
+                                    );
+                                }
+                            }
+                            inviting.set(false);
+                        });
+                    },
+                    label { "Parent email" }
+                    Input {
+                        value: invite_email.read().clone(),
+                        input_type: "email".to_string(),
+                        placeholder: "parent@example.com".to_string(),
+                        disabled: *inviting.read(),
+                        on_input: move |v: String| invite_email.set(v),
+                    }
+                    label { "Student" }
+                    Select {
+                        value: invite_student.read().clone(),
+                        options: student_opts.clone(),
+                        disabled: *inviting.read(),
+                        on_change: move |v: String| invite_student.set(v),
+                    }
+                    label { "Relationship (optional)" }
+                    Input {
+                        value: invite_relationship.read().clone(),
+                        placeholder: "e.g. mother, guardian".to_string(),
+                        disabled: *inviting.read(),
+                        on_input: move |v: String| invite_relationship.set(v),
+                    }
+                    Button {
+                        label: if *inviting.read() { "Inviting…".to_string() } else { "Invite parent".to_string() },
+                        button_type: "submit".to_string(),
+                        disabled: *inviting.read(),
+                        on_click: move |_| {},
+                    }
+                }
+            } else {
+                p { class: "muted", "Add a student to this tenant first to invite their parent." }
+            }
+
+            h3 { "Pending invitations" }
+            {invites_list}
+        }
+    };
+
+    // --- Member invitations section ---
+    // Seat availability is read from billing; an error / no-cap plan falls back
+    // to a never-blocked "no cap" indicator showing just the active count.
+    let billing_snap = billing.read_unchecked();
+    let seat_state: SeatState = match billing_snap.as_ref() {
+        Some(Ok(b)) => SeatState::from_billing(b),
+        _ => SeatState {
+            active: 0,
+            included: None,
+            overage_behavior: "metered".to_string(),
+            blocked: false,
+        },
+    };
+    drop(billing_snap);
+    let seat_blocked = seat_state.blocked;
+    let seat_indicator_el = seat_indicator(&seat_state);
+
+    let member_invites_snap = member_invites.read_unchecked();
+    let member_invites_list: Element = match member_invites_snap.as_ref() {
+        Some(Ok(invs)) if invs.is_empty() => rsx! {
+            p { class: "muted", "No member invitations yet." }
+        },
+        Some(Ok(invs)) => {
+            let table = member_invitations_table(invs);
+            let api_for_revoke = api.clone();
+            rsx! {
+                {table}
+                div { class: "member-invite-revoke-list",
+                    for inv in invs.iter() {
+                        {
+                            let id = inv.id.clone();
+                            let email = inv.email.clone();
+                            let api_rev = api_for_revoke.clone();
+                            rsx! {
+                                div { class: "member-invite-revoke-row", key: "{id}",
+                                    span { class: "member-invite-revoke-email", "{email}" }
+                                    Button {
+                                        label: "Revoke".to_string(),
+                                        variant: ButtonVariant::Destructive,
+                                        on_click: move |_| {
+                                            let api = api_rev.clone();
+                                            let id = id.clone();
+                                            let mut toast = toast;
+                                            spawn(async move {
+                                                match api::revoke_member_invitation(&api, &id).await {
+                                                    Ok(()) => {
+                                                        toast.push(
+                                                            ToastLevel::Success,
+                                                            "Invitation revoked",
+                                                            "The member invitation was removed.",
+                                                        );
+                                                        member_invites.restart();
+                                                    }
+                                                    Err(err) => {
+                                                        toast.push(
+                                                            ToastLevel::Danger,
+                                                            "Revoke failed",
+                                                            format!("{err}"),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Err(e)) => rsx! {
+            p { class: "error", "Could not load member invitations: {e}" }
+        },
+        None => rsx! { p { "Loading invitations…" } },
+    };
+    drop(member_invites_snap);
+
+    let api_for_member_invite = api.clone();
+    let member_role_opts = invite_role_options();
+    let member_invites_section: Element = rsx! {
+        section { class: "member-invitations-section",
+            h2 { "Invite members" }
+            p { class: "muted",
+                "Invite a teacher, TA, student, parent, or org admin to this workspace. They join automatically the first time they sign in with the invited email."
+            }
+            {seat_indicator_el}
+            if seat_blocked {
+                div { class: "member-invite-seat-warning",
+                    p { class: "error",
+                        "Seat limit reached — upgrade to add more."
+                    }
+                    Button {
+                        label: "Upgrade plan".to_string(),
+                        variant: ButtonVariant::Premium,
+                        on_click: move |_| {
+                            nav.push(Route::AdminBilling {});
+                        },
+                    }
+                }
+            }
+            form {
+                class: "member-invite-form",
+                onsubmit: move |e: FormEvent| {
+                    e.prevent_default();
+                    if seat_blocked {
+                        return;
+                    }
+                    let email = member_invite_email.read().trim().to_string();
+                    let role = member_invite_role.read().clone();
+                    if email.is_empty() {
+                        return;
+                    }
+                    let api = api_for_member_invite.clone();
+                    let mut toast = toast;
+                    member_inviting.set(true);
+                    spawn(async move {
+                        match api::create_member_invitation(&api, &email, &role).await {
+                            Ok(_) => {
+                                toast.push(
+                                    ToastLevel::Success,
+                                    "Member invited",
+                                    format!("Invitation sent to {email}."),
+                                );
+                                member_invite_email.set(String::new());
+                                member_invites.restart();
+                                billing.restart();
+                            }
+                            Err(err) => {
+                                toast.push(
+                                    ToastLevel::Danger,
+                                    "Invite failed",
+                                    invite_error_message(&err),
+                                );
+                            }
+                        }
+                        member_inviting.set(false);
+                    });
+                },
+                label { "Email" }
+                Input {
+                    value: member_invite_email.read().clone(),
+                    input_type: "email".to_string(),
+                    placeholder: "member@example.com".to_string(),
+                    disabled: *member_inviting.read() || seat_blocked,
+                    on_input: move |v: String| member_invite_email.set(v),
+                }
+                label { "Role" }
+                Select {
+                    value: member_invite_role.read().clone(),
+                    options: member_role_opts,
+                    disabled: *member_inviting.read() || seat_blocked,
+                    on_change: move |v: String| member_invite_role.set(v),
+                }
+                Button {
+                    label: if *member_inviting.read() { "Sending…".to_string() } else { "Send invite".to_string() },
+                    button_type: "submit".to_string(),
+                    disabled: *member_inviting.read() || seat_blocked,
+                    on_click: move |_| {},
+                }
+                if seat_blocked {
+                    p { class: "member-invite-help muted",
+                        "Seat limit reached — upgrade to add more."
+                    }
+                }
+            }
+
+            h3 { "Pending member invitations" }
+            {member_invites_list}
+        }
+    };
+
+    let body: Element = match tenant_snap.as_ref() {
+        Some(Ok(t)) => {
             let api_for_save = api.clone();
-            let api_for_member = api.clone();
             let t_slug = t.slug.clone();
             let t_status = t.status.clone();
             let t_created = t.created_at.clone();
@@ -163,138 +903,16 @@ pub fn AdminTenant() -> Element {
                         dd { "{t_created}" }
                     }
 
-                    h2 { "Members ({mems.len()})" }
-                    table { class: "membership-table",
-                        thead {
-                            tr {
-                                th { "Name" }
-                                th { "Email" }
-                                th { "Role" }
-                                th { "Status" }
-                                th { "Joined" }
-                            }
-                        }
-                        tbody {
-                            for m in mems.iter() {
-                                {
-                                    let user_id = m.user_id.clone();
-                                    let role = m.role.clone();
-                                    let status = m.status.clone();
-                                    let api_for_row = api_for_member.clone();
-                                    let name = m
-                                        .display_name
-                                        .clone()
-                                        .unwrap_or_else(|| "(no name)".into());
-                                    let email = m.email.clone().unwrap_or_default();
-                                    rsx! {
-                                        tr { key: "{m.user_id}",
-                                            td { "{name}" }
-                                            td { "{email}" }
-                                            td {
-                                                {
-                                                    let api_role_change = api_for_row.clone();
-                                                    let user_id_change = user_id.clone();
-                                                    rsx! {
-                                                        select {
-                                                            value: "{role}",
-                                                            onchange: move |e| {
-                                                                let api = api_role_change.clone();
-                                                                let uid = user_id_change.clone();
-                                                                let new_role = e.value();
-                                                                let mut toast = toast;
-                                                                spawn(async move {
-                                                                    let body = api::PatchMembershipBody {
-                                                                        role: Some(new_role.clone()),
-                                                                        ..Default::default()
-                                                                    };
-                                                                    match api::patch_tenant_membership(
-                                                                        &api, &uid, &body,
-                                                                    ).await {
-                                                                        Ok(_) => {
-                                                                            toast.push(
-                                                                                ToastLevel::Success,
-                                                                                "Role updated",
-                                                                                format!("New role: {new_role}"),
-                                                                            );
-                                                                            memberships.restart();
-                                                                        }
-                                                                        Err(err) => {
-                                                                            toast.push(
-                                                                                ToastLevel::Danger,
-                                                                                "Role change failed",
-                                                                                format!("{err}"),
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                });
-                                                            },
-                                                            option { value: "org_admin", "org_admin" }
-                                                            option { value: "teacher", "teacher" }
-                                                            option { value: "ta", "ta" }
-                                                            option { value: "student", "student" }
-                                                            option { value: "parent", "parent" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            td {
-                                                {
-                                                    let api_status_change = api_for_row.clone();
-                                                    let user_id_change = user_id.clone();
-                                                    rsx! {
-                                                        select {
-                                                            value: "{status}",
-                                                            onchange: move |e| {
-                                                                let api = api_status_change.clone();
-                                                                let uid = user_id_change.clone();
-                                                                let new_status = e.value();
-                                                                let mut toast = toast;
-                                                                spawn(async move {
-                                                                    let body = api::PatchMembershipBody {
-                                                                        status: Some(new_status.clone()),
-                                                                        ..Default::default()
-                                                                    };
-                                                                    match api::patch_tenant_membership(
-                                                                        &api, &uid, &body,
-                                                                    ).await {
-                                                                        Ok(_) => {
-                                                                            toast.push(
-                                                                                ToastLevel::Success,
-                                                                                "Status updated",
-                                                                                format!("New status: {new_status}"),
-                                                                            );
-                                                                            memberships.restart();
-                                                                        }
-                                                                        Err(err) => {
-                                                                            toast.push(
-                                                                                ToastLevel::Danger,
-                                                                                "Status change failed",
-                                                                                format!("{err}"),
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                });
-                                                            },
-                                                            option { value: "active", "active" }
-                                                            option { value: "invited", "invited" }
-                                                            option { value: "suspended", "suspended" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            td { "{m.joined_at}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    {members_section}
+
+                    {member_invites_section}
+
+                    {parent_invites_section}
                 }
             }
         }
-        (Some(Err(e)), _) => rsx! { p { class: "error", "Could not load tenant: {e}" } },
-        (_, Some(Err(e))) => rsx! { p { class: "error", "Could not load memberships: {e}" } },
-        _ => rsx! { p { "Loading tenant…" } },
+        Some(Err(e)) => rsx! { p { class: "error", "Could not load tenant: {e}" } },
+        None => rsx! { p { "Loading tenant…" } },
     };
     drop(tenant_snap);
     drop(mem_snap);
@@ -319,5 +937,219 @@ pub fn AdminTenant() -> Element {
             },
             { body }
         }
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    use super::*;
+
+    fn sample() -> Vec<MembershipDto> {
+        vec![MembershipDto {
+            user_id: "u-1".into(),
+            email: Some("a@x".into()),
+            display_name: Some("Ada".into()),
+            role: "teacher".into(),
+            status: "active".into(),
+            joined_at: "2026-01-01".into(),
+        }]
+    }
+
+    #[test]
+    fn membership_table_renders_data_table() {
+        let mems = sample();
+        fn app_inner(mems: Vec<MembershipDto>) -> Element {
+            membership_table(&mems)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, mems);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-data-table"), "got: {html}");
+        assert!(html.contains("Ada"));
+        assert!(html.contains("teacher"));
+        assert!(html.contains("active"));
+        assert!(html.contains("Member"));
+    }
+
+    #[test]
+    fn student_options_filters_to_students_only() {
+        let mems = vec![
+            MembershipDto {
+                user_id: "t-1".into(),
+                email: Some("t@x".into()),
+                display_name: Some("Teach".into()),
+                role: "teacher".into(),
+                status: "active".into(),
+                joined_at: "2026-01-01".into(),
+            },
+            MembershipDto {
+                user_id: "s-1".into(),
+                email: Some("s@x".into()),
+                display_name: Some("Stu".into()),
+                role: "student".into(),
+                status: "active".into(),
+                joined_at: "2026-01-01".into(),
+            },
+        ];
+        let opts = student_options(&mems);
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].value, "s-1");
+        assert_eq!(opts[0].label, "Stu");
+    }
+
+    #[test]
+    fn invitations_table_renders_rows_with_student_name() {
+        let invites = vec![ParentInvitationDto {
+            id: "inv-1".into(),
+            parent_email: "parent@x".into(),
+            student_user_id: "s-1".into(),
+            relationship: Some("mother".into()),
+            status: "pending".into(),
+            created_at: "2026-01-01".into(),
+        }];
+        fn app_inner(invites: Vec<ParentInvitationDto>) -> Element {
+            invitations_table(&invites, &|id: &str| {
+                if id == "s-1" { "Stu".to_string() } else { id.to_string() }
+            })
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, invites);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-data-table"), "got: {html}");
+        assert!(html.contains("parent@x"));
+        assert!(html.contains("Stu"));
+        assert!(html.contains("mother"));
+        assert!(html.contains("pending"));
+        assert!(html.contains("Parent email"));
+    }
+
+    use features_courses::api::{PlanDto, SubscriptionDto, UsageDto};
+
+    fn billing_with(seats_used: i64, seats_included: i64, overage: &str) -> BillingDto {
+        BillingDto {
+            subscription: SubscriptionDto {
+                plan_id: "plan_pro".into(),
+                plan_name: "Pro".into(),
+                status: "active".into(),
+                overage_behavior: overage.into(),
+                trial_ends_at: None,
+                current_period_end: None,
+            },
+            usage: UsageDto {
+                seats_used,
+                seats_included,
+                class_minutes_used: 0,
+                class_minutes_included: 0,
+                recording_gb_used: 0.0,
+                recording_gb_included: 0.0,
+            },
+            plans: vec![PlanDto {
+                id: "plan_pro".into(),
+                name: "Pro".into(),
+                price_cents: 9900,
+                seats_included,
+                class_minutes_included: 1000,
+                recording_gb_included: 10,
+                is_current: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn seat_state_blocks_only_when_block_and_at_cap() {
+        // At cap + block → blocked.
+        let s = SeatState::from_billing(&billing_with(5, 5, "block"));
+        assert_eq!(s.active, 5);
+        assert_eq!(s.included, Some(5));
+        assert!(s.blocked);
+
+        // At cap but metered → not blocked.
+        let s = SeatState::from_billing(&billing_with(5, 5, "metered"));
+        assert!(!s.blocked);
+
+        // Under cap + block → not blocked.
+        let s = SeatState::from_billing(&billing_with(3, 5, "block"));
+        assert!(!s.blocked);
+
+        // No cap (included <= 0) → no cap, never blocked.
+        let s = SeatState::from_billing(&billing_with(99, 0, "block"));
+        assert_eq!(s.included, None);
+        assert!(!s.blocked);
+    }
+
+    #[test]
+    fn seat_indicator_shows_used_over_included() {
+        fn app_inner(state: SeatState) -> Element {
+            seat_indicator(&state)
+        }
+        let state = SeatState::from_billing(&billing_with(12, 25, "metered"));
+        let mut vdom = VirtualDom::new_with_props(app_inner, state);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-metric-card"), "got: {html}");
+        assert!(html.contains("Seats"));
+        assert!(html.contains("12 / 25"));
+    }
+
+    #[test]
+    fn seat_indicator_shows_danger_badge_at_cap() {
+        fn app_inner(state: SeatState) -> Element {
+            seat_indicator(&state)
+        }
+        let state = SeatState::from_billing(&billing_with(5, 5, "block"));
+        let mut vdom = VirtualDom::new_with_props(app_inner, state);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("5 / 5"), "got: {html}");
+        assert!(html.contains("badge-danger"), "got: {html}");
+        assert!(html.contains("Seat limit reached"));
+    }
+
+    #[test]
+    fn seat_indicator_no_cap_shows_active_count_only() {
+        fn app_inner(state: SeatState) -> Element {
+            seat_indicator(&state)
+        }
+        let state = SeatState::from_billing(&billing_with(7, 0, "metered"));
+        let mut vdom = VirtualDom::new_with_props(app_inner, state);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        // No "/ included" segment, just the active count + "no cap" delta.
+        assert!(html.contains("no cap"), "got: {html}");
+        assert!(!html.contains(" / "), "should not show a cap: {html}");
+    }
+
+    #[test]
+    fn member_invitations_table_renders_rows() {
+        let invites = vec![InvitationDto {
+            id: "mi-1".into(),
+            email: "teach@example.com".into(),
+            role: "teacher".into(),
+            status: "pending".into(),
+            created_at: "2026-05-29T00:00:00Z".into(),
+        }];
+        fn app_inner(invites: Vec<InvitationDto>) -> Element {
+            member_invitations_table(&invites)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, invites);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-data-table"), "got: {html}");
+        assert!(html.contains("teach@example.com"));
+        assert!(html.contains("teacher"));
+        assert!(html.contains("pending"));
+        assert!(html.contains("Email"));
+    }
+
+    #[test]
+    fn invite_error_message_maps_seat_limit_conflict() {
+        let err = api::ApiError::Status(409, "conflict: seat_limit_reached".into());
+        assert_eq!(
+            invite_error_message(&err),
+            "Seat limit reached — upgrade your plan."
+        );
+        // Other errors fall through to Display.
+        let other = api::ApiError::Status(500, "boom".into());
+        assert_eq!(invite_error_message(&other), "status 500: boom");
     }
 }

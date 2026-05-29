@@ -490,16 +490,19 @@ fn enumerate_session_segments(
     Ok(segments)
 }
 
-/// Runs one pass of the retention janitor. For each recording older than
-/// `retention_days`: best-effort S3 delete → mark file_asset pruned → delete
-/// recording row. Returns count of recordings deleted.
+/// Runs one pass of the retention janitor. Each recording is pruned once it is
+/// older than its tenant's configured `recording_retention_days`;
+/// `default_retention_days` is the global SAFETY-CAP fallback applied only when
+/// a tenant's value is NULL. For each prunable recording: best-effort S3 delete
+/// → mark file_asset pruned → delete recording row. Returns count of recordings
+/// deleted.
 pub async fn run_retention_janitor(
     pool: &sqlx::PgPool,
     storage: &dyn S3Client,
-    retention_days: i64,
+    default_retention_days: i64,
     batch_limit: i64,
 ) -> Result<u64, RecorderError> {
-    let pairs = db_rec::list_for_retention_prune(pool, retention_days, batch_limit)
+    let pairs = db_rec::list_for_retention_prune(pool, default_retention_days, batch_limit)
         .await
         .map_err(|e| RecorderError::Io(format!("list_for_retention: {e}")))?;
     let mut count = 0u64;

@@ -1,8 +1,11 @@
 // crates/shell-web/src/routes/course_detail.rs
 use core_types::TenantRole;
+use design_system::kinetics_ui::{
+    DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone,
+};
 use design_system::{
     use_toast_sender, Button, ButtonVariant, DateTimePicker, Field, Input, Modal, Select,
-    SelectOption, ToastLevel,
+    SelectOption, SkeletonCard, ToastLevel,
 };
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -405,6 +408,11 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                         can_edit: can_admin,
                     }
                 },
+                "analytics" => rsx! {
+                    AnalyticsTab {
+                        course_id: course_id.clone(),
+                    }
+                },
                 _ => rsx! { p { "Unknown course tab." } },
             };
             rsx! {
@@ -421,6 +429,8 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             "people" if can_admin => { nav.push(Route::CoursePeople { slug }); }
                             "edit" if can_admin => { nav.push(Route::CourseEdit { slug }); }
                             "schedule" => { nav.push(Route::CourseSchedule { slug }); }
+                            "recordings" => { nav.push(Route::CourseRecordings { slug }); }
+                            "analytics" => { nav.push(Route::CourseAnalytics { slug }); }
                             "assignments" => { nav.push(Route::AssignmentList { slug }); }
                             _ => {}
                         };
@@ -1282,9 +1292,141 @@ fn ScheduleTab(course_id: String, can_edit: bool) -> Element {
     }
 }
 
+/// Format a duration in seconds as "Xm Ys" (e.g. 185.0 → "3m 5s"). Negative
+/// or NaN inputs clamp to "0m 0s".
+fn fmt_attendance(seconds: f64) -> String {
+    let total = if seconds.is_finite() && seconds > 0.0 {
+        seconds.round() as i64
+    } else {
+        0
+    };
+    format!("{}m {}s", total / 60, total % 60)
+}
+
+/// Render the assignment-progress table from a course analytics rollup. Pure so
+/// it's SSR-testable. Row id is the stable assignment_id; a None average grade
+/// renders as "—", otherwise as a 1-decimal value.
+fn analytics_assignments_table(rows: &[api::AssignmentProgressDto]) -> Element {
+    let columns = vec![
+        DataTableColumn::new("assignment", "Assignment"),
+        DataTableColumn::new("status", "Status"),
+        DataTableColumn::new("submitted", "Submitted"),
+        DataTableColumn::new("graded", "Graded"),
+        DataTableColumn::new("avg", "Avg grade"),
+    ];
+    let table_rows: Vec<DataTableRow> = rows
+        .iter()
+        .map(|a| {
+            let avg = match a.avg_numeric_grade {
+                Some(v) => format!("{v:.1}"),
+                None => "—".to_string(),
+            };
+            DataTableRow::new(
+                a.assignment_id.clone(),
+                vec![
+                    a.title.clone(),
+                    a.status.clone(),
+                    a.submitted_count.to_string(),
+                    a.graded_count.to_string(),
+                    avg,
+                ],
+            )
+        })
+        .collect();
+    rsx! {
+        DataTable {
+            columns,
+            rows: table_rows,
+            caption: "Assignment progress".to_string(),
+        }
+    }
+}
+
+/// Render the loaded analytics body: a row of metric cards plus the
+/// assignment-progress table. Pure so it's SSR-testable.
+fn analytics_body(a: &api::CourseAnalyticsDto) -> Element {
+    let assignments = analytics_assignments_table(&a.assignments);
+    rsx! {
+        div { class: "course-analytics-tab",
+            div { class: "course-analytics-metrics",
+                MetricCard {
+                    label: "Enrolled students".to_string(),
+                    value: a.enrolled_students.to_string(),
+                    tone: MetricTone::Info,
+                }
+                MetricCard {
+                    label: "Sessions".to_string(),
+                    value: format!("{}/{}", a.sessions_ended, a.sessions_total),
+                    delta: "ended / total".to_string(),
+                    tone: MetricTone::Neutral,
+                }
+                MetricCard {
+                    label: "Unique attendees".to_string(),
+                    value: a.unique_attendees.to_string(),
+                    tone: MetricTone::Success,
+                }
+                MetricCard {
+                    label: "Avg attendance".to_string(),
+                    value: fmt_attendance(a.avg_attendance_seconds),
+                    tone: MetricTone::Neutral,
+                }
+            }
+            { assignments }
+        }
+    }
+}
+
+/// Skeleton placeholder shown while the course analytics load.
+fn analytics_loading() -> Element {
+    rsx! {
+        div { class: "course-analytics-tab",
+            div { class: "course-analytics-metrics",
+                for _ in 0..4 {
+                    SkeletonCard { height: "110px".to_string() }
+                }
+            }
+            SkeletonCard { height: "160px".to_string() }
+        }
+    }
+}
+
+#[component]
+fn AnalyticsTab(course_id: String) -> Element {
+    let api = use_api();
+    let analytics = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::get_course_analytics(&api, &course_id).await }
+        }
+    });
+
+    let snap = analytics.read_unchecked();
+    let content = match snap.as_ref() {
+        Some(Ok(a)) => analytics_body(a),
+        // Staff-only endpoint: 403 means the current user isn't course staff.
+        // Show a gentle note rather than a hard error.
+        Some(Err(api::ApiError::Status(403, _))) => rsx! {
+            p { class: "muted", "Analytics are visible to course staff." }
+        },
+        Some(Err(e)) => rsx! { p { class: "error", "Could not load analytics: {e}" } },
+        None => analytics_loading(),
+    };
+    drop(snap);
+
+    content
+}
+
 #[component]
 pub fn CourseDetail(slug: String) -> Element {
     render_with_tab(slug, "outline")
+}
+
+#[component]
+pub fn CourseAnalytics(slug: String) -> Element {
+    render_with_tab(slug, "analytics")
 }
 
 #[component]
@@ -1470,6 +1612,66 @@ mod tests {
             html.contains(">Edit</button>"),
             "expected admin Edit button: {html}"
         );
+    }
+
+    fn analytics_sample() -> api::CourseAnalyticsDto {
+        api::CourseAnalyticsDto {
+            course_id: "course-1".to_string(),
+            enrolled_students: 42,
+            sessions_total: 10,
+            sessions_ended: 7,
+            unique_attendees: 38,
+            avg_attendance_seconds: 185.0,
+            assignments: vec![
+                api::AssignmentProgressDto {
+                    assignment_id: "a-1".to_string(),
+                    title: "Essay 1".to_string(),
+                    status: "published".to_string(),
+                    submitted_count: 30,
+                    graded_count: 25,
+                    avg_numeric_grade: Some(87.456),
+                },
+                api::AssignmentProgressDto {
+                    assignment_id: "a-2".to_string(),
+                    title: "Quiz".to_string(),
+                    status: "draft".to_string(),
+                    submitted_count: 0,
+                    graded_count: 0,
+                    avg_numeric_grade: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn fmt_attendance_formats_minutes_and_seconds() {
+        assert_eq!(fmt_attendance(185.0), "3m 5s");
+        assert_eq!(fmt_attendance(0.0), "0m 0s");
+        assert_eq!(fmt_attendance(-12.0), "0m 0s");
+        assert_eq!(fmt_attendance(f64::NAN), "0m 0s");
+        assert_eq!(fmt_attendance(59.6), "1m 0s");
+    }
+
+    #[test]
+    fn analytics_body_renders_metric_cards_and_data_table() {
+        fn app_inner(a: api::CourseAnalyticsDto) -> Element {
+            analytics_body(&a)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, analytics_sample());
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-metric-card"), "got: {html}");
+        assert!(html.contains("ui-data-table"), "got: {html}");
+        // Metric values.
+        assert!(html.contains("Enrolled students"));
+        assert!(html.contains("42"));
+        assert!(html.contains("7/10"));
+        assert!(html.contains("3m 5s"));
+        // Table content: rounded average + the em-dash for None.
+        assert!(html.contains("Essay 1"));
+        assert!(html.contains("87.5"));
+        assert!(html.contains("—"));
+        assert!(html.contains("Assignment"));
     }
 
     #[test]

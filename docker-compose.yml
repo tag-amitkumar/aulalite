@@ -141,6 +141,10 @@ services:
       - "8888:8888"
       - "8889:8889/tcp"
       - "8889:8889/udp"
+      # ICE UDP listener (MediaMTX default `webrtcLocalUDPAddress: :8189`).
+      # Without this, the browser cannot reach MediaMTX over UDP, ICE fails
+      # silently, and no RTP transits even though WHIP signaling succeeded.
+      - "8189:8189/udp"
       - "9997:9997"
       - "9998:9998"
     volumes:

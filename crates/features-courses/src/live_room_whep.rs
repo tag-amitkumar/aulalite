@@ -6,8 +6,33 @@ mod imp {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        MediaStream, RtcConfiguration, RtcPeerConnection, RtcSdpType, RtcSessionDescriptionInit,
+        MediaStream, RtcConfiguration, RtcIceServer, RtcPeerConnection, RtcSdpType,
+        RtcSessionDescriptionInit,
     };
+
+    /// Public STUN servers used for ICE candidate gathering so media can
+    /// traverse common NATs. TURN relays (for symmetric NATs) come later;
+    /// extend this list when they land.
+    const STUN_URLS: &[&str] = &[
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+    ];
+
+    /// Build an `RtcConfiguration` populated with the public STUN servers in
+    /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
+    fn rtc_config_with_stun() -> RtcConfiguration {
+        let mut cfg = RtcConfiguration::new();
+        let urls = js_sys::Array::new();
+        for u in STUN_URLS {
+            urls.push(&wasm_bindgen::JsValue::from_str(u));
+        }
+        let mut ice_server = RtcIceServer::new();
+        ice_server.urls(&urls);
+        let servers = js_sys::Array::new();
+        servers.push(&ice_server);
+        cfg.ice_servers(&servers);
+        cfg
+    }
 
     pub struct WhepViewer {
         pub pc: RtcPeerConnection,
@@ -17,7 +42,7 @@ mod imp {
     }
 
     pub async fn view(whep_url: &str, viewer_jwt: &str) -> Result<WhepViewer, String> {
-        let cfg = RtcConfiguration::new();
+        let cfg = rtc_config_with_stun();
         let pc = RtcPeerConnection::new_with_configuration(&cfg)
             .map_err(|e| format!("RtcPeerConnection: {e:?}"))?;
 

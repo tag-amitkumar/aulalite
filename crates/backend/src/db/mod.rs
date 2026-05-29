@@ -1,6 +1,9 @@
 // crates/backend/src/db/mod.rs
+pub mod analytics;
 pub mod assignments;
+pub mod attendance;
 pub mod audit;
+pub mod billing;
 pub mod course_detail;
 pub mod courses;
 pub mod enrollments;
@@ -8,8 +11,11 @@ pub mod file_assets;
 pub mod lessons;
 pub mod live_room;
 pub mod live_sessions;
+pub mod member_invitations;
 pub mod modules;
+pub mod parent;
 pub mod recordings;
+pub mod seats;
 pub mod submissions;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};

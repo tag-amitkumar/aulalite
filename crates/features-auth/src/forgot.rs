@@ -56,6 +56,9 @@ pub fn ForgotPassword() -> Element {
                         }
                     }
                 }
+                nav { class: "auth-links",
+                    a { class: "auth-link", href: "/login", "Back to sign in" }
+                }
             }
         }
     }

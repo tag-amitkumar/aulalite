@@ -5,6 +5,12 @@ use crate::api::{self, ApiContext, AssignmentDto, SubmissionDto};
 use design_system::{Badge, BadgeTone, Loading, Table};
 use dioxus::prelude::*;
 
+/// Shorten a user-id UUID to its first 8 characters for compact display.
+/// The full id is surfaced via a `title=` tooltip at the call site.
+fn short_user_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
 #[derive(Clone, Props, PartialEq)]
 pub struct SubmissionsGradingTableProps {
     pub api: ApiContext,
@@ -53,10 +59,15 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
                                             "draft" => BadgeTone::Neutral,
                                             _ => BadgeTone::Neutral,
                                         };
+                                        // TODO: resolve display name once a names endpoint exists.
+                                        // The submissions DTO only carries the raw student_user_id,
+                                        // so show a shortened id with the full id as a tooltip.
+                                        let full_id = s.student_user_id.clone();
+                                        let short_id = short_user_id(&full_id);
                                         rsx! {
                                             tr { key: "{s.id}",
                                                 onclick: move |_| selected.set(Some(s_for_click.clone())),
-                                                td { "{s.student_user_id}" }
+                                                td { title: "{full_id}", "{short_id}" }
                                                 td { Badge { label: s.status.clone(), tone: status_tone } }
                                                 td { "{s.submitted_at.clone().unwrap_or_default()}" }
                                                 td {
@@ -97,5 +108,21 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_user_id_truncates_to_eight_chars() {
+        assert_eq!(
+            short_user_id("123e4567-e89b-12d3-a456-426614174000"),
+            "123e4567"
+        );
+        // Shorter than 8 → returned as-is.
+        assert_eq!(short_user_id("abc"), "abc");
+        assert_eq!(short_user_id(""), "");
     }
 }

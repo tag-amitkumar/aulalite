@@ -6,10 +6,11 @@ use dioxus_router::Routable;
 // The `Routable` derive emits `rsx! { Login {} }` etc., so each variant ident
 // must resolve to a component in this module.
 use crate::routes::{
-    AcceptInvite, AdminAudit, AdminFiles, AdminTenant, AssignmentDetail, AssignmentEdit,
-    AssignmentGrade, AssignmentList, AssignmentNew, CourseDetail, CourseEdit, CourseList,
-    CourseNew, CoursePeople, CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit,
-    LiveSession, Login, MySchedule, Redeem, Signup,
+    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminFiles, AdminHome, AdminTenant,
+    AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
+    CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
+    CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LiveSession, Login, MySchedule,
+    ParentHome, Redeem, Signup,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -43,6 +44,8 @@ pub enum Route {
     LiveSession { slug: String, session_id: String },
     #[route("/courses/:slug/recordings")]
     CourseRecordings { slug: String },
+    #[route("/courses/:slug/analytics")]
+    CourseAnalytics { slug: String },
     #[route("/courses/:slug/modules/:module_id/lessons/:lesson_id/edit")]
     LessonEdit { slug: String, module_id: String, lesson_id: String },
     #[route("/courses/:slug/assignments")]
@@ -59,6 +62,14 @@ pub enum Route {
     Redeem {},
     #[route("/schedule")]
     MySchedule {},
+    #[route("/parent")]
+    ParentHome {},
+    #[route("/admin")]
+    AdminHome {},
+    #[route("/admin/analytics")]
+    AdminAnalytics {},
+    #[route("/admin/billing")]
+    AdminBilling {},
     #[route("/admin/audit")]
     AdminAudit {},
     #[route("/admin/tenant")]

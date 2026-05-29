@@ -40,6 +40,7 @@ pub use live_room_shell::{CallerRole, LiveRoomShell, SessionStatus};
 pub mod assignment_detail;
 pub mod assignment_editor;
 pub mod assignment_list;
+pub mod attendance_panel;
 pub mod live_room_audio_publisher;
 pub mod live_room_chat;
 pub mod live_room_hand_raise;

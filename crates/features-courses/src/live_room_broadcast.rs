@@ -335,31 +335,96 @@ fn use_persistent_socket_broadcast(
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    // Persist the Rc across renders. Without `use_hook`, the function body
+    // re-allocates a fresh Rc on every render — the live socket ends up
+    // inside the first-render Rc (captured by the `use_effect` closure),
+    // while the on_send / on_delete closures created on each subsequent
+    // render close over a brand-new empty Rc. The user's chat sends then
+    // hit `socket.borrow().is_none()` and silently drop. `use_hook`
+    // returns the SAME Rc every render so all closures share state.
     let socket: Rc<RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> =
-        Rc::new(RefCell::new(None));
+        use_hook(|| Rc::new(RefCell::new(None)));
+
+    // Read the current access token from the ApiContext signal so the WS URL
+    // carries `?access_token=<jwt>`. The backend auth middleware
+    // (`require_auth`) requires this query param for WebSocket upgrades
+    // because browsers cannot attach an `Authorization` header to a WS
+    // handshake. Without the token the upgrade returns 401, the socket
+    // never opens, and `send_text` calls silently fail — which is why
+    // typed chat messages were not registering.
+    let api_ctx_signal = use_context::<Signal<crate::api::ApiContext>>();
+
+    // Lifetime guard: set on unmount so a pending reconnect task stops.
+    let closed: Rc<std::cell::Cell<bool>> = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    {
+        let closed_d = closed.clone();
+        let socket_d = socket.clone();
+        use_drop(move || {
+            closed_d.set(true);
+            if let Some(mut s) = socket_d.borrow_mut().take() {
+                s.close();
+            }
+        });
+    }
 
     let socket_for_effect = socket.clone();
+    let closed_for_effect = closed.clone();
     use_effect(move || {
         if socket_for_effect.borrow().is_some() {
             return;
         }
-        if let Some(win) = web_sys::window() {
-            let origin = win
-                .location()
-                .origin()
-                .unwrap_or_else(|_| "http://localhost:8080".into());
-            let url = crate::live_room_socket::build_ws_url(&origin, &session_id);
-            let mut state_cb = sidebar_state;
-            let socket_cb = socket_for_effect.clone();
-            if let Ok(s) =
-                crate::live_room_socket::conn::LiveRoomSocket::connect(&url, move |evt| {
-                    let mut current = state_cb.write();
-                    apply_event_to_broadcast_state(&mut current, evt, &socket_cb);
-                })
-            {
-                *socket_for_effect.borrow_mut() = Some(s);
-            }
-        }
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let origin = win
+            .location()
+            .origin()
+            .unwrap_or_else(|_| "http://localhost:8080".into());
+
+        let session_id_url = session_id.clone();
+        let api_ctx_for_url = api_ctx_signal;
+        let make_url: Rc<dyn Fn(Option<String>) -> String> = Rc::new(move |override_token| {
+            let token =
+                override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
+            crate::live_room_session::build_ws_url(&origin, &session_id_url, &token)
+        });
+
+        // `Signal` is `Copy`; copy into a local `mut` inside the `Fn` closure
+        // so we don't mutably borrow a captured variable.
+        let state_cb = sidebar_state;
+        let socket_evt = socket_for_effect.clone();
+        let on_event: Rc<dyn Fn(crate::live_room_socket::ServerEvent)> = Rc::new(move |evt| {
+            let mut state_w = state_cb;
+            let mut current = state_w.write();
+            apply_event_to_broadcast_state(&mut current, evt, &socket_evt);
+        });
+
+        let refresh: Rc<
+            dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>>,
+        > = Rc::new(
+            || -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>> {
+                Box::pin(crate::api::refresh_access_token())
+            },
+        );
+
+        // The teacher's broadcast chrome has no dedicated banner slot yet, so
+        // log status transitions to the console; the reconnect itself still
+        // runs (the headline fix is auto-reconnect instead of silent death).
+        let on_status: Rc<dyn Fn(crate::live_room_socket::ConnStatus)> = Rc::new(|st| {
+            web_sys::console::debug_2(
+                &"[live_room_broadcast] conn status:".into(),
+                &format!("{st:?}").into(),
+            );
+        });
+
+        crate::live_room_socket::conn::connect_reconnecting(
+            socket_for_effect.clone(),
+            closed_for_effect.clone(),
+            make_url,
+            on_event,
+            refresh,
+            on_status,
+        );
     });
 
     socket

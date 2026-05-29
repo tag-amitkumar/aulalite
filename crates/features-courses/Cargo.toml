@@ -34,7 +34,7 @@ web-sys = { version = "0.3", features = [
     "ProgressEvent","Event",
     # Phase 1b-β (WebRTC + media-devices):
     "RtcPeerConnection","RtcConfiguration","RtcSessionDescription","RtcSessionDescriptionInit",
-    "RtcSdpType","RtcIceCandidate","RtcIceCandidateInit","RtcOfferOptions",
+    "RtcSdpType","RtcIceCandidate","RtcIceCandidateInit","RtcOfferOptions","RtcIceServer",
     "RtcRtpTransceiver","RtcRtpTransceiverInit","RtcRtpTransceiverDirection","RtcRtpSender","RtcTrackEvent",
     "MediaStream","MediaStreamTrack","MediaDevices","MediaStreamConstraints","DisplayMediaStreamConstraints",
     "Navigator","HtmlVideoElement","HtmlMediaElement",

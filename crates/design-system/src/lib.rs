@@ -16,6 +16,10 @@ pub mod file_card;
 pub mod form_error;
 pub mod icon;
 pub mod input;
+/// Curated `dioxus-kinetics` component re-exports (glass, metrics, command
+/// palette, motion, AI surfaces). Use `design_system::kinetics_ui::*`.
+pub mod kinetics_ui;
+pub mod kinetics_styles;
 pub mod loading;
 pub mod markdown_editor;
 pub mod modal;
@@ -50,6 +54,7 @@ pub use file_card::FileCard;
 pub use form_error::{FormError, FormErrorProps};
 pub use icon::{UiIcon, UiIconProps, UiIconView};
 pub use input::{Input, InputProps};
+pub use kinetics_styles::{kinetics_css, KineticsStyles};
 pub use loading::{Loading, LoadingLayout};
 pub use markdown_editor::MarkdownEditor;
 pub use modal::{Modal, ModalSize};

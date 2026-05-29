@@ -1,4 +1,5 @@
 // crates/features-courses/src/dashboard.rs
+use design_system::kinetics_ui::{MetricCard, MetricTone};
 use design_system::{
     Card, CardVariant, EmptyState, EmptyStateVariant, PageHeader, PageHeaderVariant,
 };
@@ -31,14 +32,30 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                 subtitle: "Courses, live sessions, assignments, and academy activity in one view.".to_string(),
                 variant: PageHeaderVariant::Hero,
             }
-            div { class: "dashboard-stats",
-                div { class: "dashboard-stat",
-                    span { class: "dashboard-stat-label", "Courses" }
-                    strong { "{props.courses.len()}" }
+            // KPI strip — kinetics MetricCard tiles (glass/elevation styling
+            // inherits AulaLite's brand via the design_system token bridge).
+            div {
+                class: "dashboard-metrics",
+                style: "display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); margin-block: var(--space-5);",
+                MetricCard {
+                    label: "Courses".to_string(),
+                    value: props.courses.len().to_string(),
+                    tone: MetricTone::Info,
                 }
-                div { class: "dashboard-stat",
-                    span { class: "dashboard-stat-label", "Upcoming" }
-                    strong { "{props.upcoming_count}" }
+                MetricCard {
+                    label: "Upcoming sessions".to_string(),
+                    value: props.upcoming_count.to_string(),
+                    tone: if props.upcoming_count > 0 { MetricTone::Success } else { MetricTone::Neutral },
+                }
+                MetricCard {
+                    label: "Teaching".to_string(),
+                    value: props
+                        .courses
+                        .iter()
+                        .filter(|c| c.role == "teacher")
+                        .count()
+                        .to_string(),
+                    tone: MetricTone::Neutral,
                 }
             }
             div { class: "dashboard-grid",
@@ -159,5 +176,40 @@ mod ssr_tests {
         );
         assert!(html.contains("Command center"), "kicker missing: {html}");
         assert!(html.contains("Welcome back, Tee"), "title missing: {html}");
+    }
+
+    #[test]
+    fn dashboard_renders_kinetics_metric_cards() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: vec![EnrolledCourse {
+                        course_id: "abc".into(),
+                        slug: "calc-1".into(),
+                        title: "Calc 1".into(),
+                        status: "published".into(),
+                        role: "teacher".into(),
+                        next_session_at: None,
+                    }],
+                    upcoming_count: 2usize,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        // The kinetics MetricCard renders with its `.ui-metric-card` class
+        // (styled via the design_system token bridge → AulaLite brand) and
+        // carries our KPI labels — proving the library is wired end-to-end.
+        assert!(
+            html.contains("ui-metric-card"),
+            "kinetics metric-card class missing: {html}"
+        );
+        assert!(
+            html.contains("Upcoming sessions"),
+            "metric label missing: {html}"
+        );
+        assert!(html.contains("Teaching"), "teaching metric missing: {html}");
     }
 }

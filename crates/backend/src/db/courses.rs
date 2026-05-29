@@ -226,6 +226,60 @@ pub async fn caller_can_admin_course(
     Ok(owner_user_id == user_id)
 }
 
+/// Broader than `caller_can_admin_course`: returns true if the user is an
+/// org_admin, OR the course owner, OR has an ACTIVE row in `course_memberships`
+/// for that course with role in ('teacher','ta'). Used to authorize
+/// course-scoped staff actions (assignments, grading) so that a tenant-wide
+/// teacher/TA cannot act on courses they are neither assigned to nor own.
+pub async fn caller_can_staff_course(
+    pool: &PgPool,
+    course_id: Uuid,
+    user_id: Uuid,
+    is_org_admin: bool,
+) -> sqlx::Result<bool> {
+    // Single tx so RLS GUCs apply to both lookups.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let Some(active_tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
+        return Ok(false);
+    };
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(active_tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let course: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT tenant_id, owner_user_id FROM courses WHERE id = $1")
+            .bind(course_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((course_tenant_id, owner_user_id)) = course else {
+        return Ok(false);
+    };
+    if course_tenant_id != active_tenant_id {
+        return Ok(false);
+    }
+    if is_org_admin || owner_user_id == user_id {
+        return Ok(true);
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM course_memberships
+          WHERE course_id = $1
+            AND user_id = $2
+            AND tenant_id = $3
+            AND status = 'active'
+            AND role IN ('teacher','ta')",
+    )
+    .bind(course_id)
+    .bind(user_id)
+    .bind(active_tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(count > 0)
+}
+
 pub async fn caller_can_read_course(
     pool: &PgPool,
     course_id: Uuid,

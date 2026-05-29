@@ -178,6 +178,42 @@ async fn patch_membership(
         }
     }
 
+    // SEAT CHECK: re-activating a membership (target status 'active' from a
+    // currently non-active state) CONSUMES a seat, so apply the same tenant-wide
+    // seat cap used by member-invitation creation. Role-only changes, or patches
+    // that leave the member already active, skip the check.
+    if b.status.as_deref() == Some("active") {
+        let current_status: Option<String> = {
+            let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let s: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM tenant_memberships
+                  WHERE tenant_id = $1 AND user_id = $2",
+            )
+            .bind(tenant_id)
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            tx.commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            s
+        };
+        // Only consume a seat when transitioning FROM a non-active state.
+        if current_status.as_deref().is_some_and(|s| s != "active") {
+            let usage = db::seats::seat_usage(&state.pool, tenant_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            if usage.would_block() {
+                return Err(ApiError::Conflict(
+                    crate::handlers::member_invitations::SEAT_LIMIT_REACHED.into(),
+                ));
+            }
+        }
+    }
+
     let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
