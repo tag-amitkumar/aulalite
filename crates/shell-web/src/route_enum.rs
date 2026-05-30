@@ -6,8 +6,8 @@ use dioxus_router::Routable;
 // The `Routable` derive emits `rsx! { Login {} }` etc., so each variant ident
 // must resolve to a component in this module.
 use crate::routes::{
-    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminFiles, AdminHome, AdminTenant,
-    AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
+    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
+    AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
     CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LiveSession, Login, MySchedule,
     NotificationSettings, ParentHome, Redeem, Signup,
@@ -72,6 +72,8 @@ pub enum Route {
     AdminAnalytics {},
     #[route("/admin/billing")]
     AdminBilling {},
+    #[route("/admin/branding")]
+    AdminBranding {},
     #[route("/admin/audit")]
     AdminAudit {},
     #[route("/admin/tenant")]

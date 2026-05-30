@@ -1,8 +1,40 @@
 // crates/features-courses/src/app_shell.rs
+use crate::api::{self, ApiContext, BrandingDto};
 use crate::command_palette::CommandPalette;
 use crate::notification_bell::NotificationBell;
 use design_system::{AulaLogo, UiIcon, UiIconView};
 use dioxus::prelude::*;
+
+/// Build the `:root` token-override CSS for a tenant's branding, or `None` when
+/// nothing is set (so the default theme is left untouched). Only fields that
+/// ARE set emit overrides:
+///   * `primary_color` drives `--color-primary` / `--color-primary-hover`,
+///     `--brand-primary` / `--brand-primary-hover`, and kinetics `--ui-primary`.
+///   * `accent_color` drives `--color-accent` / `--color-accent-strong` and
+///     kinetics `--ui-accent`.
+/// Pure so it's unit-/SSR-testable without a live ApiContext. Injected as a
+/// `<style>` via `dangerous_inner_html`, mirroring `KineticsStyles`.
+pub fn branding_override_css(b: &BrandingDto) -> Option<String> {
+    let primary = b.primary_color.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let accent = b.accent_color.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if primary.is_none() && accent.is_none() {
+        return None;
+    }
+    let mut decls = String::new();
+    if let Some(p) = primary {
+        decls.push_str(&format!("  --color-primary: {p};\n"));
+        decls.push_str(&format!("  --color-primary-hover: {p};\n"));
+        decls.push_str(&format!("  --brand-primary: {p};\n"));
+        decls.push_str(&format!("  --brand-primary-hover: {p};\n"));
+        decls.push_str(&format!("  --ui-primary: {p};\n"));
+    }
+    if let Some(a) = accent {
+        decls.push_str(&format!("  --color-accent: {a};\n"));
+        decls.push_str(&format!("  --color-accent-strong: {a};\n"));
+        decls.push_str(&format!("  --ui-accent: {a};\n"));
+    }
+    Some(format!(":root {{\n{decls}}}\n"))
+}
 
 #[derive(Clone, PartialEq)]
 pub struct ShellUser {
@@ -66,6 +98,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             ("Admin", "/admin", UiIcon::Settings),
             ("Analytics", "/admin/analytics", UiIcon::Dashboard),
             ("Billing", "/admin/billing", UiIcon::Redeem),
+            ("Branding", "/admin/branding", UiIcon::Settings),
             ("Members", "/admin/tenant", UiIcon::People),
             ("Audit log", "/admin/audit", UiIcon::File),
             ("Files", "/admin/files", UiIcon::File),
@@ -77,8 +110,65 @@ pub fn AppShell(props: AppShellProps) -> Element {
     let palette_role = role.clone();
     let palette_is_platform_admin = props.user.is_platform_admin;
 
+    // --- Runtime tenant theming ---
+    // Resolve ApiContext defensively (the AppShell renders on every authed
+    // route where the signal is provided, but tolerating its absence keeps the
+    // shell panic-free in SSR tests / unusual mount sites). A missing context
+    // yields an empty token; the branding fetch then short-circuits on the
+    // resulting 401/network error and we fall back to the default theme + logo.
+    let api = use_hook(|| {
+        try_consume_context::<Signal<ApiContext>>().unwrap_or_else(|| {
+            Signal::new(ApiContext {
+                base_url: String::new(),
+                id_token: String::new(),
+            })
+        })
+    });
+    let branding = use_resource(move || {
+        let api = api;
+        async move {
+            let ctx = api.read().clone();
+            api::get_my_branding(&ctx).await
+        }
+    });
+
+    // On fetch error / no branding → default theme + logo unchanged.
+    let branding_dto: Option<BrandingDto> = {
+        let snap = branding.read_unchecked();
+        match snap.as_ref() {
+            Some(Ok(b)) => Some(b.clone()),
+            _ => None,
+        }
+    };
+    let override_css: Option<String> = branding_dto
+        .as_ref()
+        .and_then(branding_override_css);
+    let logo_url: Option<String> = branding_dto.as_ref().and_then(|b| {
+        b.logo_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+
+    let brand_mark: Element = match logo_url {
+        Some(url) => rsx! {
+            span { class: "app-brand-logo",
+                img { class: "aula-logo__image", src: "{url}", alt: "Workspace logo" }
+            }
+        },
+        None => rsx! {
+            AulaLogo { class: "app-brand-logo".to_string(), compact: false }
+        },
+    };
+
     rsx! {
         div { class: "app-shell-layout",
+            // Per-tenant token overrides. Injected only when at least one
+            // accent field is set; otherwise the default theme is untouched.
+            if let Some(css) = override_css {
+                style { dangerous_inner_html: "{css}" }
+            }
             // Global command palette (Cmd-K / Ctrl-K). Mounted once here so the
             // shortcut and the palette are available on every authed screen.
             CommandPalette {
@@ -87,7 +177,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             }
             aside { class: "app-side",
                 div { class: "app-brand",
-                    AulaLogo { class: "app-brand-logo".to_string(), compact: false }
+                    {brand_mark}
                 }
                 nav { class: "app-nav", aria_label: "Primary navigation",
                     for (label, href, icon) in &menu {
@@ -155,6 +245,9 @@ mod ssr_tests {
         // Billing link is in the admin section.
         assert!(html.contains("/admin/billing\""));
         assert!(html.contains(">Billing<"));
+        // Branding link is in the admin section.
+        assert!(html.contains("/admin/branding\""));
+        assert!(html.contains(">Branding<"));
     }
 
     #[test]
@@ -233,5 +326,116 @@ mod ssr_tests {
         // A student must NOT see the Admin section.
         assert!(!html.contains("/admin\""));
         assert!(!html.contains("Audit log"));
+    }
+
+    #[test]
+    fn branding_override_css_emits_set_tokens_only() {
+        // Primary set, accent unset → only the primary/brand/ui-primary tokens.
+        let css = branding_override_css(&BrandingDto {
+            logo_url: None,
+            primary_color: Some("#112233".into()),
+            accent_color: None,
+        })
+        .expect("override expected when primary is set");
+        assert!(css.contains("--color-primary: #112233"), "got: {css}");
+        assert!(css.contains("--color-primary-hover: #112233"));
+        assert!(css.contains("--brand-primary: #112233"));
+        assert!(css.contains("--brand-primary-hover: #112233"));
+        assert!(css.contains("--ui-primary: #112233"));
+        // Accent tokens must NOT appear when accent is unset.
+        assert!(!css.contains("--color-accent"), "accent leaked: {css}");
+        assert!(!css.contains("--ui-accent"), "accent leaked: {css}");
+
+        // Accent set → accent tokens present.
+        let css2 = branding_override_css(&BrandingDto {
+            logo_url: None,
+            primary_color: None,
+            accent_color: Some("#aabbcc".into()),
+        })
+        .expect("override expected when accent is set");
+        assert!(css2.contains("--color-accent: #aabbcc"));
+        assert!(css2.contains("--color-accent-strong: #aabbcc"));
+        assert!(css2.contains("--ui-accent: #aabbcc"));
+        assert!(!css2.contains("--color-primary"), "primary leaked: {css2}");
+    }
+
+    #[test]
+    fn branding_override_css_none_when_no_colors() {
+        // No colors (logo only, or fully empty) → no override at all.
+        assert!(branding_override_css(&BrandingDto {
+            logo_url: Some("https://cdn.example.com/logo.svg".into()),
+            primary_color: None,
+            accent_color: None,
+        })
+        .is_none());
+        // Whitespace-only values are treated as unset.
+        assert!(branding_override_css(&BrandingDto {
+            logo_url: None,
+            primary_color: Some("   ".into()),
+            accent_color: Some(String::new()),
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn app_shell_with_branding_override_emits_primary_override() {
+        // Provide an ApiContext + a branding override directly via the pure
+        // helper to assert the injected <style> carries the token override.
+        // (The use_resource fetch yields None in SSR, so the shell relies on the
+        // default theme; this asserts the override CSS the shell injects when a
+        // branding DTO is present.)
+        fn app() -> Element {
+            let css = branding_override_css(&BrandingDto {
+                logo_url: None,
+                primary_color: Some("#7a00ff".into()),
+                accent_color: None,
+            });
+            rsx! {
+                if let Some(css) = css {
+                    style { dangerous_inner_html: "{css}" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("<style"), "expected a style tag: {html}");
+        assert!(
+            html.contains("--color-primary: #7a00ff"),
+            "expected primary override: {html}"
+        );
+    }
+
+    #[test]
+    fn app_shell_without_branding_renders_default_logo() {
+        // No ApiContext provided → branding fetch fails → default AulaLogo and
+        // no injected override style.
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Stu".into(),
+                        email: "s@x".into(),
+                        tenant_role: Some(core_types::TenantRole::Student),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        // Default wordmark logo renders.
+        assert!(
+            html.contains("aulalite-wordmark.svg"),
+            "default logo missing: {html}"
+        );
+        // No tenant token override leaked into the page.
+        assert!(
+            !html.contains("--color-primary:"),
+            "unexpected token override: {html}"
+        );
     }
 }

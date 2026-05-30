@@ -63,6 +63,9 @@ pub use admin_analytics::AdminAnalytics;
 pub mod admin_billing;
 pub use admin_billing::AdminBilling;
 
+pub mod admin_branding;
+pub use admin_branding::AdminBranding;
+
 pub mod admin_audit;
 pub use admin_audit::AdminAudit;
 

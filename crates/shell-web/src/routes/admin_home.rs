@@ -96,6 +96,12 @@ pub fn AdminHome() -> Element {
                     "Browse file assets uploaded in this tenant.",
                     None,
                 )}
+                {admin_card(
+                    "/admin/branding",
+                    "Branding",
+                    "Set your workspace logo and brand colors.",
+                    None,
+                )}
             }
         }
     };

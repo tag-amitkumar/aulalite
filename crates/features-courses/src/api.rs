@@ -1888,6 +1888,64 @@ pub fn redirect_to(url: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn redirect_to(_url: &str) {}
 
+// --- Tenant branding (admin theming + per-caller runtime theming) ---
+//
+// Mirrors the backend BRANDING contract EXACTLY. `logo_url` is an absolute or
+// same-origin URL to the tenant's brand mark; `primary_color` / `accent_color`
+// are CSS color strings (typically `#rrggbb` hex). Every field is `Option` so
+// an unset field falls back to the default AulaLite theme.
+
+/// `GET /v1/admin/branding` / `GET /v1/me/branding` shape. A field that is
+/// `None` means "use the default" — the runtime theming only overrides tokens
+/// for fields that are `Some`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct BrandingDto {
+    pub logo_url: Option<String>,
+    pub primary_color: Option<String>,
+    pub accent_color: Option<String>,
+}
+
+/// Body for `PATCH /v1/admin/branding`. Only fields that are `Some` are sent so
+/// the backend leaves omitted fields untouched (matches the partial-patch DTOs
+/// elsewhere in this module).
+#[derive(serde::Serialize, Default)]
+pub struct PatchBrandingBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent_color: Option<String>,
+}
+
+/// `GET /v1/admin/branding` — the active tenant's branding. Org-admin /
+/// platform-admin only (403 otherwise).
+pub async fn get_admin_branding(ctx: &ApiContext) -> Result<BrandingDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/branding", None::<&()>).await
+}
+
+/// `PATCH /v1/admin/branding` — update the active tenant's branding. Only the
+/// provided fields are sent. Org-admin / platform-admin only.
+pub async fn patch_admin_branding(
+    ctx: &ApiContext,
+    logo_url: Option<String>,
+    primary_color: Option<String>,
+    accent_color: Option<String>,
+) -> Result<BrandingDto, ApiError> {
+    let body = PatchBrandingBody {
+        logo_url,
+        primary_color,
+        accent_color,
+    };
+    fetch_json(ctx, "PATCH", "/v1/admin/branding", Some(&body)).await
+}
+
+/// `GET /v1/me/branding` — the caller's active-tenant branding. Any authed
+/// user; drives runtime theming in the app shell.
+pub async fn get_my_branding(ctx: &ApiContext) -> Result<BrandingDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/branding", None::<&()>).await
+}
+
 // --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
 //
 // Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The
@@ -2259,6 +2317,55 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&OverageBody { behavior: "metered" }).unwrap(),
             serde_json::json!({ "behavior": "metered" })
+        );
+    }
+
+    #[test]
+    fn branding_dto_decodes_contract_field_names() {
+        // Mirrors the backend `BrandingDto` JSON shape exactly; a rename on
+        // either side breaks this test.
+        let json = serde_json::json!({
+            "logo_url": "https://cdn.example.com/logo.svg",
+            "primary_color": "#244f43",
+            "accent_color": null
+        });
+        let dto: BrandingDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.logo_url.as_deref(), Some("https://cdn.example.com/logo.svg"));
+        assert_eq!(dto.primary_color.as_deref(), Some("#244f43"));
+        assert!(dto.accent_color.is_none());
+    }
+
+    #[test]
+    fn patch_branding_body_omits_unset_fields() {
+        // Nothing provided → empty object (backend leaves all fields untouched).
+        let omitted = PatchBrandingBody::default();
+        assert_eq!(
+            serde_json::to_value(&omitted).unwrap(),
+            serde_json::json!({})
+        );
+
+        // Only the provided fields are sent.
+        let partial = PatchBrandingBody {
+            primary_color: Some("#244f43".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&partial).unwrap(),
+            serde_json::json!({ "primary_color": "#244f43" })
+        );
+
+        let full = PatchBrandingBody {
+            logo_url: Some("https://cdn.example.com/logo.svg".into()),
+            primary_color: Some("#244f43".into()),
+            accent_color: Some("#b08842".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&full).unwrap(),
+            serde_json::json!({
+                "logo_url": "https://cdn.example.com/logo.svg",
+                "primary_color": "#244f43",
+                "accent_color": "#b08842"
+            })
         );
     }
 

@@ -5,6 +5,7 @@
 use axum::extract::{Extension, Query, State};
 use axum::{routing, Json, Router};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::context::RequestContext;
@@ -56,6 +57,289 @@ pub fn routes() -> Router<AppState> {
             routing::patch(patch_membership),
         )
         .route("/v1/admin/file-assets", routing::get(list_file_assets))
+        .route(
+            "/v1/admin/branding",
+            routing::get(get_branding).patch(patch_branding),
+        )
+        .route("/v1/me/branding", routing::get(get_my_branding))
+}
+
+/// Test-only router mirroring [`routes`] for the branding endpoints, with a
+/// plain `PgPool` state so integration tests can drive them under StubAuth.
+#[doc(hidden)]
+pub fn branding_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route(
+            "/v1/admin/branding",
+            routing::get(get_branding_t).patch(patch_branding_t),
+        )
+        .route("/v1/me/branding", routing::get(get_my_branding_t))
+        .with_state(BrandingTestState { pool })
+}
+
+#[derive(Clone)]
+struct BrandingTestState {
+    pool: PgPool,
+}
+
+// ===========================================================================
+// Tenant branding
+// ===========================================================================
+
+/// The branding payload returned by all three endpoints. Field shape is a
+/// FIXED contract shared with the frontend shell — do not reorder/rename.
+#[derive(Serialize)]
+pub struct BrandingDto {
+    pub logo_url: Option<String>,
+    pub primary_color: Option<String>,
+    pub accent_color: Option<String>,
+}
+
+impl From<db::branding::Branding> for BrandingDto {
+    fn from(b: db::branding::Branding) -> Self {
+        Self {
+            logo_url: b.logo_url,
+            primary_color: b.primary_color,
+            accent_color: b.accent_color,
+        }
+    }
+}
+
+/// PATCH body. Uses `double_option` so an OMITTED field (`None`) leaves the
+/// stored value untouched, while an EXPLICIT `null` (`Some(None)`) clears it.
+/// An empty string is normalized to a clear (see [`normalize_clearable`]).
+#[derive(Deserialize, Default)]
+pub struct PatchBrandingBody {
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub logo_url: Option<Option<String>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub primary_color: Option<Option<String>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub accent_color: Option<Option<String>>,
+}
+
+/// Validate a CSS hex color: `#rgb` or `#rrggbb`, case-insensitive.
+fn is_valid_hex_color(s: &str) -> bool {
+    let Some(hex) = s.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Validate a basic http(s) URL: non-empty and starting with `http://` or
+/// `https://` after trimming.
+fn is_valid_http_url(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty() && (s.starts_with("http://") || s.starts_with("https://"))
+}
+
+/// Normalize an incoming patch field into the value to store:
+///   * `None`               -> leave unchanged (returns `None`)
+///   * `Some(None)`         -> clear (returns `Some(None)`)
+///   * `Some(Some(""))`     -> treat empty/whitespace as clear (`Some(None)`)
+///   * `Some(Some(v))`      -> set, after running `validate` on the trimmed value
+fn normalize_clearable(
+    field: Option<Option<String>>,
+    field_name: &str,
+    validate: impl Fn(&str) -> bool,
+) -> Result<Option<Option<String>>, ApiError> {
+    match field {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(Some(None));
+            }
+            if !validate(trimmed) {
+                return Err(ApiError::Validation(format!("invalid {field_name}")));
+            }
+            Ok(Some(Some(trimmed.to_string())))
+        }
+    }
+}
+
+fn is_branding_admin(ctx: &RequestContext) -> bool {
+    ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+}
+
+async fn get_branding_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<BrandingDto>, ApiError> {
+    if !is_branding_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let branding = db::branding::get(&mut tx, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(branding.into()))
+}
+
+async fn patch_branding_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    b: PatchBrandingBody,
+) -> Result<Json<BrandingDto>, ApiError> {
+    if !is_branding_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    // Validate + normalize each field BEFORE touching the DB.
+    let logo_url = normalize_clearable(b.logo_url, "logo_url", is_valid_http_url)?;
+    let primary_color = normalize_clearable(b.primary_color, "primary_color", is_valid_hex_color)?;
+    let accent_color = normalize_clearable(b.accent_color, "accent_color", is_valid_hex_color)?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Read-merge-write: load current branding, apply only the provided fields.
+    let mut current = db::branding::get(&mut tx, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if let Some(v) = logo_url {
+        current.logo_url = v;
+    }
+    if let Some(v) = primary_color {
+        current.primary_color = v;
+    }
+    if let Some(v) = accent_color {
+        current.accent_color = v;
+    }
+    let stored = db::branding::set(&mut tx, tenant_id, &current)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "tenant.branding.update",
+        "tenant",
+        tenant_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(stored.into()))
+}
+
+/// GET the caller's ACTIVE tenant branding. ANY authenticated user; the shell
+/// uses this to theme itself. Resolves the active tenant the same way the rest
+/// of the API does (first active membership), falling back to `ctx.tenant_id`.
+/// Returns an empty [`BrandingDto`] if branding is unset.
+async fn get_my_branding_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<BrandingDto>, ApiError> {
+    let empty = || {
+        Json(BrandingDto {
+            logo_url: None,
+            primary_color: None,
+            accent_color: None,
+        })
+    };
+
+    // Resolve the active tenant. `app.user_id` is already set on this tx, so
+    // the membership lookup is visible under RLS even before any tenant GUC.
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let tenant_id = match ctx.tenant_id {
+        Some(t) => Some(t),
+        None => {
+            let resolved = db::branding::active_tenant_for_user(&mut tx, ctx.user_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            // The tenant GUC was not set by begin_with_context (ctx had no
+            // tenant); set it now so the `tenants_self_access` RLS policy lets
+            // us read the resolved tenant's branding row.
+            if let Some(t) = resolved {
+                db::set_request_guc(&mut tx, ctx.user_id, Some(t))
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            }
+            resolved
+        }
+    };
+    let Some(tenant_id) = tenant_id else {
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        return Ok(empty());
+    };
+
+    let branding = db::branding::get(&mut tx, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .unwrap_or_default();
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(branding.into()))
+}
+
+async fn get_branding(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<BrandingDto>, ApiError> {
+    get_branding_inner(&state.pool, &ctx).await
+}
+
+async fn patch_branding(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(b): Json<PatchBrandingBody>,
+) -> Result<Json<BrandingDto>, ApiError> {
+    patch_branding_inner(&state.pool, &ctx, b).await
+}
+
+async fn get_my_branding(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<BrandingDto>, ApiError> {
+    get_my_branding_inner(&state.pool, &ctx).await
+}
+
+async fn get_branding_t(
+    State(state): State<BrandingTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<BrandingDto>, ApiError> {
+    get_branding_inner(&state.pool, &ctx).await
+}
+
+async fn patch_branding_t(
+    State(state): State<BrandingTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(b): Json<PatchBrandingBody>,
+) -> Result<Json<BrandingDto>, ApiError> {
+    patch_branding_inner(&state.pool, &ctx, b).await
+}
+
+async fn get_my_branding_t(
+    State(state): State<BrandingTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<BrandingDto>, ApiError> {
+    get_my_branding_inner(&state.pool, &ctx).await
 }
 
 #[derive(Deserialize, Default)]
