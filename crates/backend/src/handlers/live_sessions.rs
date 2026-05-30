@@ -1013,7 +1013,7 @@ async fn go_live_inner(
     db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let _row = db::live_sessions::go_live(
+    let _row = match db::live_sessions::go_live(
         &mut tx,
         session_id,
         &main_path,
@@ -1022,10 +1022,40 @@ async fn go_live_inner(
         nonce_expires_at,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::SessionStateInvalid(
-        "session no longer in valid state".into(),
-    ))?;
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return Err(ApiError::SessionStateInvalid(
+                "session no longer in valid state".into(),
+            ));
+        }
+        Err(e) => {
+            // A unique-constraint violation here is a client/business conflict
+            // (the caller already has a live session, or the course already
+            // has one), not a server fault. Return a clean 409 instead of
+            // letting the raw Postgres error surface as a 500 with the
+            // constraint name leaked to the client — mirrors the start-now
+            // handler above.
+            if let sqlx::Error::Database(dbe) = &e {
+                if dbe.is_unique_violation() {
+                    match dbe.constraint() {
+                        Some("live_sessions_one_live_per_user") => {
+                            return Err(ApiError::Conflict(
+                                "you already have a live session running; end it before starting a new one".into(),
+                            ));
+                        }
+                        Some("live_sessions_one_live_per_course") => {
+                            return Err(ApiError::Conflict(
+                                "this course already has a live session running".into(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return Err(ApiError::Internal(e.to_string()));
+        }
+    };
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,

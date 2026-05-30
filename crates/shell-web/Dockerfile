@@ -4,8 +4,12 @@ FROM rust:1.94-slim AS builder
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    pkg-config libssl-dev ca-certificates binaryen \
+    pkg-config libssl-dev ca-certificates binaryen git \
     && rm -rf /var/lib/apt/lists/*
+
+# design-system pulls dioxus-kinetics from a private GitHub repo; use the git
+# CLI so a BuildKit-secret credential can authenticate the fetch.
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 RUN rustup target add wasm32-unknown-unknown
 
@@ -16,10 +20,15 @@ COPY migrations/ migrations/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
+    --mount=type=secret,id=gh_token \
+    if [ -s /run/secrets/gh_token ]; then \
+      git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/"; \
+    fi && \
     cargo install dioxus-cli --version 0.7.4 --locked && \
     cd crates/shell-web && dx build --release && \
     mkdir -p /tmp/frontend-dist && \
-    cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/
+    cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ && \
+    rm -f /root/.gitconfig
 
 FROM nginx:alpine
 COPY --from=builder /tmp/frontend-dist/ /usr/share/nginx/html/

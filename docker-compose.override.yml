@@ -1,0 +1,22 @@
+# Local dev override: host port 8080 is occupied by an EnterpriseDB instance
+# on this machine, so expose the backend on 18080 instead. The frontend nginx
+# still reaches the backend via the internal docker network (backend:8080),
+# so this only changes direct-from-host access (used for backend testing).
+services:
+  backend:
+    build:
+      secrets:
+        - gh_token
+    ports: !override
+      - "18080:8080"
+  frontend:
+    build:
+      secrets:
+        - gh_token
+
+# GitHub token (private dioxus-kinetics dep) forwarded to the builds as a
+# BuildKit secret sourced from the GH_TOKEN env var. Never lands in an image
+# layer. Run:  GH_TOKEN=$(gh auth token) docker compose up -d --build
+secrets:
+  gh_token:
+    environment: GH_TOKEN
