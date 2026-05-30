@@ -9,7 +9,7 @@
 // Follows the project-wide four-state UX: loading (skeleton), error, and loaded
 // (there is no "empty" state — preferences always default to all-true).
 use design_system::{
-    use_toast_sender, Card, PageHeader, SkeletonCard, Switch, ToastLevel,
+    use_toast_sender, Button, ButtonVariant, Card, PageHeader, SkeletonCard, Switch, ToastLevel,
 };
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -32,6 +32,29 @@ fn pref_row(title: &str, help: &str, checked: bool, on_change: EventHandler<bool
             Switch {
                 checked,
                 on_change: move |v| on_change.call(v),
+            }
+        }
+    }
+}
+
+/// The "Browser notifications" affordance: a labelled row + an "Enable browser
+/// notifications" button. Pure/presentational so it's SSR-testable; the click
+/// handler is supplied by the caller (wasm wires it to the FCM bridge, SSR/test
+/// passes a no-op).
+fn browser_push_section(busy: bool, on_enable: EventHandler<()>) -> Element {
+    rsx! {
+        div { class: "notif-pref-row",
+            div { class: "notif-pref-row-text",
+                span { class: "notif-pref-row-title", "Browser notifications" }
+                span { class: "notif-pref-row-help",
+                    "Get push notifications in this browser, even when AulaLite isn't open."
+                }
+            }
+            Button {
+                label: "Enable browser notifications".to_string(),
+                variant: ButtonVariant::Secondary,
+                loading: busy,
+                on_click: move |_| on_enable.call(()),
             }
         }
     }
@@ -115,6 +138,65 @@ pub fn NotificationSettings() -> Element {
         }
     };
 
+    // Browser-push enrollment state + handler. On wasm, clicking "Enable
+    // browser notifications" drives the FCM JS bridge (register SW + request
+    // permission + fetch token) and registers the token with the backend.
+    let push_busy = use_signal(|| false);
+    let enable_browser_push = {
+        let api = api.clone();
+        move |_: ()| {
+            let _api = api.clone();
+            let mut push_busy = push_busy;
+            let mut toast = toast;
+            #[cfg(target_arch = "wasm32")]
+            {
+                if *push_busy.read() {
+                    return;
+                }
+                push_busy.set(true);
+                spawn(async move {
+                    match platform_bridge::web::fcm_request_token().await {
+                        Ok(Some(token)) => {
+                            // Permission granted (or already granted) and a token
+                            // was issued — (re)register it with the backend.
+                            match api::register_device_token(&_api, &token, "web").await {
+                                Ok(()) => toast.push(
+                                    ToastLevel::Success,
+                                    "Browser notifications enabled",
+                                    "This browser will now receive push notifications.",
+                                ),
+                                Err(err) => toast.push(
+                                    ToastLevel::Danger,
+                                    "Could not enable",
+                                    format!("{err}"),
+                                ),
+                            }
+                        }
+                        // Gracefully disabled: either no VAPID key is configured
+                        // or the user denied/dismissed the permission prompt.
+                        Ok(None) => toast.push(
+                            ToastLevel::Info,
+                            "Push isn't configured yet",
+                            "Browser push notifications aren't available, or permission was not granted.",
+                        ),
+                        Err(err) => toast.push(
+                            ToastLevel::Danger,
+                            "Could not enable",
+                            format!("{err}"),
+                        ),
+                    }
+                    push_busy.set(false);
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // No browser/service-worker on the server; the affordance is a
+                // no-op outside wasm. Silence unused-capture warnings.
+                let _ = (&mut push_busy, &mut toast);
+            }
+        }
+    };
+
     let content: Element = match (prefs.read().clone(), load_error.read().clone()) {
         (Some(p), _) => {
             let in_app = p.in_app_enabled;
@@ -127,6 +209,8 @@ pub fn NotificationSettings() -> Element {
             let base = p.clone();
             let base_email = p.clone();
             let base_push = p.clone();
+            let enable_push = enable_browser_push.clone();
+            let push_is_busy = *push_busy.read();
 
             rsx! {
                 Card {
@@ -154,6 +238,10 @@ pub fn NotificationSettings() -> Element {
                             EventHandler::new(move |v: bool| {
                                 save_push(PrefDto { push_enabled: v, ..base_push.clone() });
                             }),
+                        )}
+                        {browser_push_section(
+                            push_is_busy,
+                            EventHandler::new(move |_| enable_push(())),
                         )}
                     }
                 }
@@ -255,5 +343,27 @@ mod ssr_tests {
         assert!(html.contains("Push notifications"));
         // Three switches rendered.
         assert_eq!(html.matches("ds-switch-input").count(), 3, "got: {html}");
+    }
+
+    #[test]
+    fn browser_push_section_renders_enable_affordance() {
+        // The "Enable browser notifications" button + helper copy must render so
+        // users have a discoverable way to opt into FCM web push.
+        fn app() -> Element {
+            browser_push_section(false, EventHandler::new(|_| {}))
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("Enable browser notifications"),
+            "enable button label missing: {html}"
+        );
+        assert!(
+            html.contains("Browser notifications"),
+            "section title missing: {html}"
+        );
+        // Rendered as a design-system button.
+        assert!(html.contains("ds-button"), "button missing: {html}");
     }
 }

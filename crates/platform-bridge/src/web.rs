@@ -21,6 +21,27 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["aula", "fb"], js_name = currentIdToken, catch)]
     async fn js_current_id_token() -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["aula", "fcm"], js_name = requestToken, catch)]
+    async fn js_fcm_request_token() -> Result<JsValue, JsValue>;
+}
+
+/// Request an FCM web-push registration token. Drives the JS bridge
+/// (`window.aula.fcm.requestToken`) which registers the service worker, asks
+/// for notification permission, and fetches a token using the configured VAPID
+/// key.
+///
+/// Returns:
+/// - `Ok(Some(token))` — permission granted and a token was issued
+/// - `Ok(None)` — push gracefully disabled (no VAPID key / unsupported) or the
+///   user denied/dismissed the permission prompt
+/// - `Err(_)` — the JS call itself threw (unexpected)
+pub async fn fcm_request_token() -> Result<Option<String>, BridgeError> {
+    let value = js_fcm_request_token().await?;
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+    Ok(value.as_string())
 }
 
 pub struct WebBridge;

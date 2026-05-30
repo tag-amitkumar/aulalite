@@ -21,8 +21,16 @@
             window.__AULALITE_FIREBASE_API_KEY__ = "AIzaSyCGA-RCeTZMbPcd3-OSdhVz3ejGa1jfLHQ";
             window.__AULALITE_FIREBASE_AUTH_DOMAIN__ = "elementors-206db.firebaseapp.com";
             window.__AULALITE_FIREBASE_PROJECT_ID__ = "elementors-206db";
+
+            // FCM Web Push VAPID key (the "Web Push certificate" key pair from
+            // Firebase Console → Project settings → Cloud Messaging). Publishable.
+            // Leave EMPTY to disable browser push: the "Enable browser
+            // notifications" affordance then degrades gracefully (no token,
+            // friendly "Push isn't configured yet" message). Set this to enable.
+            window.__AULALITE_FCM_VAPID_KEY__ = "";
         </script>
         <script src="/assets/firebase-bridge.js"></script>
+        <script src="/assets/fcm-bridge.js"></script>
         <script type="module">
             import Hls from "/vendor/hls.js";
             window.Hls = Hls;
