@@ -13,6 +13,7 @@ pub mod live_room;
 pub mod live_sessions;
 pub mod member_invitations;
 pub mod modules;
+pub mod notifications;
 pub mod parent;
 pub mod recordings;
 pub mod seats;

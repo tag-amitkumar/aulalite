@@ -1,4 +1,5 @@
 // crates/features-courses/src/app_shell.rs
+use crate::notification_bell::NotificationBell;
 use design_system::{AulaLogo, UiIcon, UiIconView};
 use dioxus::prelude::*;
 
@@ -50,6 +51,11 @@ pub fn AppShell(props: AppShellProps) -> Element {
         }
     };
 
+    // Common items shown to every role (appended after the role-specific links
+    // so existing per-role entries are preserved). The Notifications link is the
+    // discoverable entry point to the notification-preferences settings page.
+    menu.push(("Notifications", "/settings/notifications", UiIcon::Settings));
+
     // Admin section: shown only to platform admins or org admins. Appended so
     // existing per-role links are preserved.
     let is_admin =
@@ -86,6 +92,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                         span { class: "topbar-kicker", "Workspace" }
                     }
                     div { class: "user-menu",
+                        NotificationBell {}
                         div { class: "user-meta",
                             span { class: "user-name", "{props.user.display_name}" }
                             span { class: "user-email", "{props.user.email}" }

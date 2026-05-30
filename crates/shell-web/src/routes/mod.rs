@@ -75,6 +75,9 @@ pub use admin_files::AdminFiles;
 pub mod parent_home;
 pub use parent_home::ParentHome;
 
+pub mod notification_settings;
+pub use notification_settings::NotificationSettings;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()

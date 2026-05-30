@@ -50,6 +50,15 @@ pub struct AppState {
     /// error if unset); `None` outside production, where the webhook handler
     /// must treat verification as unconfigured.
     pub stripe_webhook_secret: Option<String>,
+    /// Transactional email sender for notifications. Production uses
+    /// `ResendEmailNotifier`; outside production (and in tests) a
+    /// `MockEmailNotifier` is injected so notifications compile and run without
+    /// a live email provider.
+    pub email_notifier: Arc<dyn crate::services::notifications::EmailNotifier>,
+    /// Push sender for notifications. Production uses `FcmPushSender` (currently
+    /// scaffolding); outside production (and in tests) a `MockPushSender` is
+    /// injected.
+    pub push_sender: Arc<dyn crate::services::notifications::PushSender>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -112,6 +121,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::parent::routes())
         .merge(handlers::member_invitations::routes())
         .merge(handlers::analytics::routes())
+        .merge(handlers::notifications::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 

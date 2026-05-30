@@ -1888,6 +1888,146 @@ pub fn redirect_to(url: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn redirect_to(_url: &str) {}
 
+// --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
+//
+// Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The
+// backend serializes `id` (Uuid) and the timestamps (`DateTime<Utc>`) as JSON
+// strings, counts as i64. All endpoints are authed and caller-scoped.
+
+/// A single notification. Mirrors the backend `NotificationDto`. `body` and
+/// `link` are optional; `read_at` is `None` for unread notifications.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct NotificationDto {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub body: Option<String>,
+    pub link: Option<String>,
+    pub created_at: String,
+    pub read_at: Option<String>,
+}
+
+/// Per-user notification channel preferences. Mirrors the backend `PrefDto`;
+/// defaults are all-true server-side when no row exists.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct PrefDto {
+    pub email_enabled: bool,
+    pub push_enabled: bool,
+    pub in_app_enabled: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+struct UnreadCountDto {
+    count: i64,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+struct ReadAllDto {
+    updated: i64,
+}
+
+/// `GET /v1/me/notifications?limit=` — the caller's own notifications, newest
+/// first. `limit` is clamped server-side to 1..=100 (default 50).
+pub async fn list_notifications(
+    ctx: &ApiContext,
+    limit: Option<i64>,
+) -> Result<Vec<NotificationDto>, ApiError> {
+    let path = match limit {
+        Some(l) => format!("/v1/me/notifications?limit={l}"),
+        None => "/v1/me/notifications".to_string(),
+    };
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+/// `GET /v1/me/notifications/unread-count` — number of unread notifications.
+pub async fn notifications_unread_count(ctx: &ApiContext) -> Result<i64, ApiError> {
+    let dto: UnreadCountDto =
+        fetch_json(ctx, "GET", "/v1/me/notifications/unread-count", None::<&()>).await?;
+    Ok(dto.count)
+}
+
+/// `POST /v1/me/notifications/:id/read` — mark one notification read. Returns
+/// 204 (decoded as `()`); 404 if not owner / already read.
+pub async fn mark_notification_read(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/me/notifications/{id}/read"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `POST /v1/me/notifications/read-all` — mark all unread read. Returns the
+/// number of rows updated.
+pub async fn mark_all_notifications_read(ctx: &ApiContext) -> Result<i64, ApiError> {
+    let dto: ReadAllDto = fetch_json(
+        ctx,
+        "POST",
+        "/v1/me/notifications/read-all",
+        Some(&serde_json::json!({})),
+    )
+    .await?;
+    Ok(dto.updated)
+}
+
+/// `GET /v1/me/notification-preferences` — defaults all-true if no row.
+pub async fn get_notification_preferences(ctx: &ApiContext) -> Result<PrefDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/notification-preferences", None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+struct PatchPrefBody {
+    email_enabled: bool,
+    push_enabled: bool,
+    in_app_enabled: bool,
+}
+
+/// `PATCH /v1/me/notification-preferences` — set all three channel toggles.
+/// Sends every field so the backend's partial patch applies the full state.
+pub async fn set_notification_preferences(
+    ctx: &ApiContext,
+    email_enabled: bool,
+    push_enabled: bool,
+    in_app_enabled: bool,
+) -> Result<PrefDto, ApiError> {
+    let body = PatchPrefBody {
+        email_enabled,
+        push_enabled,
+        in_app_enabled,
+    };
+    fetch_json(
+        ctx,
+        "PATCH",
+        "/v1/me/notification-preferences",
+        Some(&body),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct DeviceTokenBody<'a> {
+    token: &'a str,
+    platform: &'a str,
+}
+
+/// `POST /v1/me/device-tokens` — register (upsert) a push device token. Wired
+/// for later FCM web-push; the service-worker registration is out of scope.
+/// `platform` is one of "web" | "ios" | "android".
+pub async fn register_device_token(
+    ctx: &ApiContext,
+    token: &str,
+    platform: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/me/device-tokens",
+        Some(&DeviceTokenBody { token, platform }),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2119,6 +2259,68 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&OverageBody { behavior: "metered" }).unwrap(),
             serde_json::json!({ "behavior": "metered" })
+        );
+    }
+
+    #[test]
+    fn notification_dto_decodes_contract_field_names() {
+        // Mirrors the backend `NotificationDto` JSON shape exactly; a rename on
+        // either side breaks this test.
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "kind": "grade_released",
+            "title": "Grade released",
+            "body": "Your grade for Essay 1 is ready.",
+            "link": "/app/courses/c1/assignments/a1/submission",
+            "created_at": "2026-05-29T00:00:00Z",
+            "read_at": null
+        });
+        let dto: NotificationDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.kind, "grade_released");
+        assert_eq!(dto.title, "Grade released");
+        assert_eq!(dto.body.as_deref(), Some("Your grade for Essay 1 is ready."));
+        assert!(dto.read_at.is_none());
+    }
+
+    #[test]
+    fn pref_dto_round_trips_contract_field_names() {
+        let json = serde_json::json!({
+            "email_enabled": true,
+            "push_enabled": false,
+            "in_app_enabled": true
+        });
+        let dto: PrefDto = serde_json::from_value(json).unwrap();
+        assert!(dto.email_enabled);
+        assert!(!dto.push_enabled);
+        assert!(dto.in_app_enabled);
+    }
+
+    #[test]
+    fn patch_pref_body_sends_all_three_toggles() {
+        let body = PatchPrefBody {
+            email_enabled: true,
+            push_enabled: false,
+            in_app_enabled: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({
+                "email_enabled": true,
+                "push_enabled": false,
+                "in_app_enabled": true
+            })
+        );
+    }
+
+    #[test]
+    fn device_token_body_uses_contract_field_names() {
+        let body = DeviceTokenBody {
+            token: "tok-abc",
+            platform: "web",
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "token": "tok-abc", "platform": "web" })
         );
     }
 }

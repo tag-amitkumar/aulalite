@@ -14,6 +14,7 @@ pub mod live_sessions;
 pub mod me;
 pub mod member_invitations;
 pub mod modules;
+pub mod notifications;
 pub mod parent;
 pub mod submissions;
 pub mod uploads;

@@ -10,7 +10,7 @@ use crate::routes::{
     AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
     CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LiveSession, Login, MySchedule,
-    ParentHome, Redeem, Signup,
+    NotificationSettings, ParentHome, Redeem, Signup,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -64,6 +64,8 @@ pub enum Route {
     MySchedule {},
     #[route("/parent")]
     ParentHome {},
+    #[route("/settings/notifications")]
+    NotificationSettings {},
     #[route("/admin")]
     AdminHome {},
     #[route("/admin/analytics")]

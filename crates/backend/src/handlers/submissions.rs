@@ -622,14 +622,89 @@ async fn grade(
     Path(id): Path<Uuid>,
     Json(body): Json<GradeBody>,
 ) -> Result<Json<SubmissionDto>, ApiError> {
-    grade_inner(&s.pool, &ctx, id, body).await
+    let dto = grade_inner(&s.pool, &ctx, id, body).await?;
+    // Instant-release mode makes the grade student-visible at grade time, so
+    // notify on this path too. Best-effort: never fail the grade on notify err.
+    if dto.0.released_at.is_some() {
+        notify_grade_released(&s, dto.0.student_user_id, dto.0.course_id, dto.0.assignment_id, dto.0.id).await;
+    }
+    Ok(dto)
 }
 async fn release(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SubmissionDto>, ApiError> {
-    release_inner(&s.pool, &ctx, id).await
+    let dto = release_inner(&s.pool, &ctx, id).await?;
+    // AFTER the release commit: notify the student their grade is released.
+    // Best-effort — the release already succeeded; a notify failure is logged.
+    notify_grade_released(&s, dto.0.student_user_id, dto.0.course_id, dto.0.assignment_id, dto.0.id).await;
+    Ok(dto)
+}
+
+/// Best-effort "grade released" notification to the student. Looks up the
+/// assignment title for a friendly body, builds a deep link to the submission,
+/// and fans out via `state.email_notifier` + `state.push_sender` +
+/// `state.pool` through the notify facade. NEVER returns/propagates an error.
+async fn notify_grade_released(
+    state: &AppState,
+    student_user_id: Uuid,
+    course_id: Uuid,
+    assignment_id: Uuid,
+    submission_id: Uuid,
+) {
+    // The release tx already committed; we need the tenant for the
+    // tenant-scoped notifications/device_tokens writes. Resolve it from the
+    // submission row under its own GUC-scoped tx (the grader's tenant context).
+    // We re-read via the global users table for tenant via the submission's
+    // tenant_id, which we fetch best-effort.
+    let assignment_title = {
+        // Read the assignment title best-effort (tenant GUC not strictly needed
+        // for the title text, but we scope by the submission's tenant below).
+        match sqlx::query_scalar::<_, String>("SELECT title FROM assignments WHERE id = $1")
+            .bind(assignment_id)
+            .fetch_optional(&state.pool)
+            .await
+        {
+            Ok(Some(t)) => t,
+            _ => "your assignment".to_string(),
+        }
+    };
+    let tenant_id: Option<Uuid> =
+        match sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM submissions WHERE id = $1")
+            .bind(submission_id)
+            .fetch_optional(&state.pool)
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(?e, %submission_id, "notify_grade_released: tenant lookup failed");
+                None
+            }
+        };
+    let Some(tenant_id) = tenant_id else {
+        return;
+    };
+    let title = "Grade released";
+    let body = format!("Your grade for \"{assignment_title}\" has been released.");
+    let link = format!(
+        "{}/app/courses/{}/assignments/{}/submission",
+        state.app_origin.trim_end_matches('/'),
+        course_id,
+        assignment_id
+    );
+    crate::services::notifications::notify(
+        &state.pool,
+        state.email_notifier.as_ref(),
+        state.push_sender.as_ref(),
+        tenant_id,
+        student_user_id,
+        "grade_released",
+        title,
+        Some(&body),
+        Some(&link),
+    )
+    .await;
 }
 async fn return_resubmit(
     State(s): State<AppState>,

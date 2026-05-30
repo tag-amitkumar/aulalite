@@ -177,6 +177,70 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| format!("{}/app/admin/billing?status=cancel", app_origin));
     tracing::debug!(%stripe_success_url, %stripe_cancel_url, "stripe checkout return urls configured");
 
+    // Notification email sender (Resend). Mirrors the Stripe idiom: in
+    // production a missing provider key is, per the MVP spec, a WARN-not-fail —
+    // notifications are best-effort and the platform must still boot — so we
+    // fall back to the MockEmailNotifier in every environment lacking a key.
+    // The email channel then no-ops (logs) until RESEND_API_KEY is set.
+    let email_notifier: Arc<dyn backend::services::notifications::EmailNotifier> =
+        match std::env::var("RESEND_API_KEY") {
+            Ok(key) if !key.trim().is_empty() => {
+                let from = std::env::var("RESEND_FROM")
+                    .unwrap_or_else(|_| "AulaLite <notifications@aulalite.app>".into());
+                Arc::new(backend::services::notifications::ResendEmailNotifier::new(
+                    key, from,
+                ))
+            }
+            _ if is_production => {
+                tracing::warn!(
+                    "RESEND_API_KEY unset in production; using MockEmailNotifier. \
+                     Email notifications will be logged-only until a key is configured. \
+                     (MVP: email is best-effort; not a hard boot failure.)"
+                );
+                Arc::new(backend::services::notifications::mock::MockEmailNotifier::new())
+            }
+            _ => {
+                tracing::warn!(
+                    "RESEND_API_KEY unset; using MockEmailNotifier. Email notifications \
+                     are logged-only. NON-PRODUCTION ONLY."
+                );
+                Arc::new(backend::services::notifications::mock::MockEmailNotifier::new())
+            }
+        };
+
+    // Notification push sender (FCM HTTP v1). Push is SCAFFOLDING for the MVP
+    // (OAuth2 token minting from the service account is not yet implemented), so
+    // a missing FCM_PROJECT_ID never fails boot: outside prod we inject the
+    // MockPushSender; with FCM_PROJECT_ID set we build the FcmPushSender, which
+    // is a best-effort stub that no-ops (returns NotConfigured) without an
+    // access token (FCM_ACCESS_TOKEN).
+    let push_sender: Arc<dyn backend::services::notifications::PushSender> =
+        match std::env::var("FCM_PROJECT_ID") {
+            Ok(project_id) if !project_id.trim().is_empty() => {
+                let access_token = std::env::var("FCM_ACCESS_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if access_token.is_none() {
+                    tracing::warn!(
+                        "FCM_PROJECT_ID set but FCM_ACCESS_TOKEN unset; FcmPushSender is \
+                         scaffolding and will skip push sends until token minting is wired."
+                    );
+                }
+                Arc::new(backend::services::notifications::FcmPushSender::new(
+                    project_id,
+                    access_token,
+                ))
+            }
+            _ => {
+                tracing::warn!(
+                    "FCM_PROJECT_ID unset; using MockPushSender. Push notifications are \
+                     logged-only. Push is MVP scaffolding."
+                );
+                Arc::new(backend::services::notifications::mock::MockPushSender::new())
+            }
+        };
+
     let redis_url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379".into());
     let live_room: Arc<dyn backend::services::live_room::LiveRoomBroker> = Arc::new(
         backend::services::live_room_redis::RedisLiveRoomBroker::connect(&redis_url)
@@ -398,6 +462,8 @@ async fn main() -> anyhow::Result<()> {
         mediamtx_auth_shared_secret,
         stripe,
         stripe_webhook_secret,
+        email_notifier,
+        push_sender,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
