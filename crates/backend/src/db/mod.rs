@@ -16,6 +16,7 @@ pub mod member_invitations;
 pub mod modules;
 pub mod notifications;
 pub mod parent;
+pub mod platform;
 pub mod recordings;
 pub mod search;
 pub mod seats;

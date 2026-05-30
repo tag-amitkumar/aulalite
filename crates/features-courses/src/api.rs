@@ -2164,6 +2164,81 @@ pub fn initial_search_query() -> String {
     }
 }
 
+// --- Platform super-admin: tenant directory + provisioning ---
+//
+// Mirrors the backend `TenantSummaryDto`. Uuid (`id`) and DateTime
+// (`created_at`) serialize as JSON strings; `member_count` is a JSON number
+// (i64); `plan_id` is null when the tenant has no plan. All three endpoints
+// require the signed-in user to be a platform admin; the backend returns 403 to
+// everyone else, so callers should treat `ApiError::Status(403, _)` as
+// "not visible" rather than a hard error.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct TenantSummaryDto {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub status: String,
+    pub created_at: String,
+    pub member_count: i64,
+    pub plan_id: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct CreateTenantBody<'a> {
+    slug: &'a str,
+    name: &'a str,
+    admin_email: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct SetTenantStatusBody<'a> {
+    status: &'a str,
+}
+
+/// `GET /v1/platform/tenants` — full tenant directory. Platform-admin only
+/// (403 otherwise).
+pub async fn platform_list_tenants(ctx: &ApiContext) -> Result<Vec<TenantSummaryDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/platform/tenants", None::<&()>).await
+}
+
+/// `POST /v1/platform/tenants` — provision a new tenant and seed its first
+/// org-admin with `admin_email`. Platform-admin only (403 otherwise).
+pub async fn platform_create_tenant(
+    ctx: &ApiContext,
+    slug: &str,
+    name: &str,
+    admin_email: &str,
+) -> Result<TenantSummaryDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/platform/tenants",
+        Some(&CreateTenantBody {
+            slug,
+            name,
+            admin_email,
+        }),
+    )
+    .await
+}
+
+/// `PATCH /v1/platform/tenants/{id}` — flip a tenant's lifecycle status.
+/// `status` must be one of `active` | `suspended` | `trialing`. Platform-admin
+/// only (403 otherwise).
+pub async fn platform_set_tenant_status(
+    ctx: &ApiContext,
+    id: &str,
+    status: &str,
+) -> Result<TenantSummaryDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/platform/tenants/{id}"),
+        Some(&SetTenantStatusBody { status }),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2507,5 +2582,49 @@ mod tests {
             serde_json::to_value(&body).unwrap(),
             serde_json::json!({ "token": "tok-abc", "platform": "web" })
         );
+    }
+
+    #[test]
+    fn create_tenant_body_uses_contract_field_names() {
+        let body = CreateTenantBody {
+            slug: "acme",
+            name: "Acme Inc",
+            admin_email: "admin@acme.test",
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({
+                "slug": "acme",
+                "name": "Acme Inc",
+                "admin_email": "admin@acme.test"
+            })
+        );
+    }
+
+    #[test]
+    fn set_tenant_status_body_serializes_status_only() {
+        let body = SetTenantStatusBody { status: "suspended" };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "status": "suspended" })
+        );
+    }
+
+    #[test]
+    fn tenant_summary_dto_decodes_contract_shape() {
+        // member_count is a JSON number; plan_id may be null.
+        let json = serde_json::json!({
+            "id": "t-1",
+            "slug": "acme",
+            "name": "Acme Inc",
+            "status": "active",
+            "created_at": "2026-05-29T00:00:00Z",
+            "member_count": 42,
+            "plan_id": null
+        });
+        let dto: TenantSummaryDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.slug, "acme");
+        assert_eq!(dto.member_count, 42);
+        assert!(dto.plan_id.is_none());
     }
 }

@@ -119,6 +119,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::admin::routes())
         .merge(handlers::billing::routes())
         .merge(handlers::parent::routes())
+        .merge(handlers::platform::routes())
         .merge(handlers::member_invitations::routes())
         .merge(handlers::analytics::routes())
         .merge(handlers::notifications::routes())

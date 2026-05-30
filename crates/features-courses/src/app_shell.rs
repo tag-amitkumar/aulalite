@@ -105,6 +105,14 @@ pub fn AppShell(props: AppShellProps) -> Element {
         ]);
     }
 
+    // Platform super-admin section: a single top-level entry, shown ONLY to
+    // platform admins. Distinct from the per-tenant "Admin" section above (which
+    // also admits org admins) — the platform console manages tenants across the
+    // whole deployment, so org admins must NOT see this link.
+    if props.user.is_platform_admin {
+        menu.push(("Platform", "/platform", UiIcon::Settings));
+    }
+
     // Role info handed to the global command palette so its Admin group is
     // gated exactly like the sidebar nav above.
     let palette_role = role.clone();
@@ -297,6 +305,9 @@ mod ssr_tests {
         // Branding link is in the admin section.
         assert!(html.contains("/admin/branding\""));
         assert!(html.contains(">Branding<"));
+        // An org admin who is NOT a platform admin must NOT see the Platform link.
+        assert!(!html.contains("/platform\""), "org admin leaked platform link: {html}");
+        assert!(!html.contains(">Platform<"));
     }
 
     #[test]
@@ -321,6 +332,9 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains(">Admin<"));
         assert!(html.contains("Audit log"));
+        // The platform super-admin link is shown to a platform admin.
+        assert!(html.contains(">Platform<"));
+        assert!(html.contains("/platform\""));
     }
 
     #[test]
@@ -375,6 +389,8 @@ mod ssr_tests {
         // A student must NOT see the Admin section.
         assert!(!html.contains("/admin\""));
         assert!(!html.contains("Audit log"));
+        // …nor the platform super-admin link.
+        assert!(!html.contains("/platform\""));
     }
 
     #[test]

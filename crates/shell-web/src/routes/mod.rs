@@ -78,6 +78,9 @@ pub use admin_files::AdminFiles;
 pub mod parent_home;
 pub use parent_home::ParentHome;
 
+pub mod platform;
+pub use platform::Platform;
+
 pub mod notification_settings;
 pub use notification_settings::NotificationSettings;
 
