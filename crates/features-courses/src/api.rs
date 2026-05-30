@@ -2086,6 +2086,84 @@ pub async fn register_device_token(
     .await
 }
 
+// --- Global search (courses + assignments) ---
+//
+// Mirrors the backend SEARCH contract EXACTLY. The backend serializes `id` /
+// `course_id` (Uuid) as JSON strings. Any authed user may call it; the backend
+// scopes visibility to what the caller can see.
+
+/// One course search hit. Mirrors the backend `CourseHitDto`.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct CourseHitDto {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub status: String,
+}
+
+/// One assignment search hit. Mirrors the backend `AssignmentHitDto`.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AssignmentHitDto {
+    pub id: String,
+    pub course_id: String,
+    pub course_slug: String,
+    pub title: String,
+    pub status: String,
+}
+
+/// Response shape of `GET /v1/search`. Mirrors the backend `SearchResponseDto`.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct SearchResponseDto {
+    pub courses: Vec<CourseHitDto>,
+    pub assignments: Vec<AssignmentHitDto>,
+}
+
+/// `GET /v1/search?q=..&limit=..` — global search across courses and
+/// assignments. `q` is URL-encoded; `limit` caps each result section. Any
+/// authed user; the backend scopes visibility.
+pub async fn search(
+    ctx: &ApiContext,
+    q: &str,
+    limit: u32,
+) -> Result<SearchResponseDto, ApiError> {
+    let path = format!("/v1/search?q={}&limit={limit}", urlencode(q));
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+/// Read the initial search query from the current URL's `?q=` parameter.
+/// Parses `window.location.search` on wasm (form-decoding `+` → space and
+/// percent-escapes); returns an empty string off-wasm (SSR / tests) or when no
+/// `q` is present. Lives here because `features-courses` already enables the
+/// `web_sys` `Location` feature and depends on `urlencoding`.
+pub fn initial_search_query() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(win) = web_sys::window() else {
+            return String::new();
+        };
+        let Ok(search) = win.location().search() else {
+            return String::new();
+        };
+        // `search` is like "?q=foo+bar&limit=20". Strip the leading '?'.
+        let trimmed = search.trim_start_matches('?');
+        for pair in trimmed.split('&') {
+            let mut it = pair.splitn(2, '=');
+            if it.next() == Some("q") {
+                let raw = it.next().unwrap_or("");
+                let plus_decoded = raw.replace('+', " ");
+                return urlencoding::decode(&plus_decoded)
+                    .map(|c| c.into_owned())
+                    .unwrap_or(plus_decoded);
+            }
+        }
+        String::new()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

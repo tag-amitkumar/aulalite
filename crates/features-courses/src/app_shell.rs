@@ -110,6 +110,20 @@ pub fn AppShell(props: AppShellProps) -> Element {
     let palette_role = role.clone();
     let palette_is_platform_admin = props.user.is_platform_admin;
 
+    // Global search box state. On submit we navigate to `/search?q=<encoded>`
+    // by setting `window.location.href`, matching the AppShell `<a href>` nav
+    // convention (same approach the command palette uses). Visible to every
+    // authed role.
+    let mut search_query = use_signal(String::new);
+    let submit_search = move || {
+        let q = search_query.read().trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        let href = format!("/search?q={}", urlencoding::encode(&q));
+        navigate_to(&href);
+    };
+
     // --- Runtime tenant theming ---
     // Resolve ApiContext defensively (the AppShell renders on every authed
     // route where the signal is provided, but tolerating its absence keeps the
@@ -195,6 +209,26 @@ pub fn AppShell(props: AppShellProps) -> Element {
                         // Discoverability hint for the global command palette.
                         kbd { class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
                     }
+                    // Global search box. Submitting (Enter or the button)
+                    // navigates to /search?q=<encoded>. Shown to all authed roles.
+                    form {
+                        class: "topbar-search",
+                        role: "search",
+                        onsubmit: move |evt| {
+                            evt.prevent_default();
+                            submit_search();
+                        },
+                        input {
+                            class: "topbar-search-input",
+                            r#type: "search",
+                            name: "q",
+                            placeholder: "Search…",
+                            "aria-label": "Search",
+                            value: "{search_query}",
+                            oninput: move |evt| search_query.set(evt.value()),
+                        }
+                        button { class: "topbar-search-submit", r#type: "submit", "Search" }
+                    }
                     div { class: "user-menu",
                         NotificationBell {}
                         div { class: "user-meta",
@@ -207,6 +241,21 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 section { class: "app-content", {props.children} }
             }
         }
+    }
+}
+
+/// Navigate to a same-origin path by setting `window.location.href`, matching
+/// the AppShell's `<a href>` navigation convention. No-op off-wasm.
+fn navigate_to(href: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(win) = web_sys::window() {
+            let _ = win.location().set_href(href);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = href;
     }
 }
 
@@ -326,6 +375,37 @@ mod ssr_tests {
         // A student must NOT see the Admin section.
         assert!(!html.contains("/admin\""));
         assert!(!html.contains("Audit log"));
+    }
+
+    #[test]
+    fn app_shell_renders_global_search_box() {
+        // The topbar search box is shown to every authed role.
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Stu".into(),
+                        email: "s@x".into(),
+                        tenant_role: Some(core_types::TenantRole::Student),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("topbar-search"), "search form missing: {html}");
+        assert!(
+            html.contains("topbar-search-input"),
+            "search input missing: {html}"
+        );
+        assert!(
+            html.contains("placeholder=\"Search…\""),
+            "search placeholder missing: {html}"
+        );
     }
 
     #[test]

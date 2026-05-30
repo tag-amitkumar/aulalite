@@ -17,6 +17,7 @@ pub mod modules;
 pub mod notifications;
 pub mod parent;
 pub mod recordings;
+pub mod search;
 pub mod seats;
 pub mod submissions;
 
