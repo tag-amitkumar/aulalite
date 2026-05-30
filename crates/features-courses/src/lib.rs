@@ -6,6 +6,7 @@ pub mod active_session;
 pub mod api;
 pub mod app_shell;
 pub mod code_modal;
+pub mod command_palette;
 pub mod course_builder;
 pub mod course_create;
 pub mod course_detail;

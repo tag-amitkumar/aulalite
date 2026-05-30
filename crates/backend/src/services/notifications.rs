@@ -15,6 +15,59 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Escape a string for safe inclusion in HTML *text* content (and, since it
+/// escapes quotes too, it is also safe inside double-quoted attributes).
+///
+/// Replacements are applied in order with `&` FIRST so the entities introduced
+/// by the later replacements (e.g. `&lt;`) are not themselves re-escaped:
+///   `&` -> `&amp;`, `<` -> `&lt;`, `>` -> `&gt;`, `"` -> `&quot;`, `'` -> `&#x27;`
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+/// Escape a URL for safe inclusion inside a double-quoted `href="…"` attribute.
+///
+/// This neutralizes the characters that could break out of the attribute or the
+/// surrounding tag (`"`, `<`, `>`, `&`) while leaving the rest of the URL intact
+/// so it stays usable as a link target. We deliberately do NOT escape `'` here
+/// (the attribute is double-quoted) and we keep everything else verbatim. `&`
+/// is escaped FIRST for the same reason as in [`html_escape`].
+fn html_attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Build the escaped (subject, html) pair for a transactional notification
+/// email from the user/teacher-controlled `title`/`body`/`link`.
+///
+/// Pure + side-effect-free so it can be unit-tested without a DB. Every value
+/// interpolated into the returned HTML is escaped: `title`/`body` are HTML text
+/// content (`html_escape`); `link` is placed inside an `href="…"` attribute
+/// (`html_attr_escape`). The returned subject is escaped for defense in depth.
+fn build_email_subject_html(
+    title: &str,
+    body: Option<&str>,
+    link: Option<&str>,
+) -> (String, String) {
+    let esc_title = html_escape(title);
+    let esc_body = body.map(html_escape);
+    let esc_link = link.map(html_attr_escape);
+    // Minimal HTML body; this is transactional, not marketing.
+    let html = match (esc_body.as_deref(), esc_link.as_deref()) {
+        (Some(b), Some(l)) => format!("<p>{b}</p><p><a href=\"{l}\">View</a></p>"),
+        (Some(b), None) => format!("<p>{b}</p>"),
+        (None, Some(l)) => format!("<p><a href=\"{l}\">View</a></p>"),
+        (None, None) => format!("<p>{esc_title}</p>"),
+    };
+    (esc_title, html)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum NotifyError {
     #[error("provider api error: {0}")]
@@ -364,15 +417,15 @@ pub async fn notify(
     if prefs.email_enabled {
         match ndb::lookup_user_email(pool, user_id).await {
             Ok(Some(to)) => {
+                // The plain-text part stays RAW: plain text needs no HTML escaping.
                 let text = body.unwrap_or("");
-                // Minimal HTML body; this is transactional, not marketing.
-                let html = match (body, link) {
-                    (Some(b), Some(l)) => format!("<p>{b}</p><p><a href=\"{l}\">View</a></p>"),
-                    (Some(b), None) => format!("<p>{b}</p>"),
-                    (None, Some(l)) => format!("<p><a href=\"{l}\">View</a></p>"),
-                    (None, None) => format!("<p>{title}</p>"),
-                };
-                if let Err(e) = email.send_email(&to, title, &html, text).await {
+                // The HTML part + subject interpolate user/teacher-controlled
+                // content (notification title + body, and a link inside an href
+                // attr), so they MUST be escaped before interpolation to close
+                // the HTML-injection seam (e.g. a `grade_released` event carrying
+                // a crafted assignment title). See `build_email_subject_html`.
+                let (esc_subject, html) = build_email_subject_html(title, body, link);
+                if let Err(e) = email.send_email(&to, &esc_subject, &html, text).await {
                     tracing::warn!(error = %e, %user_id, "notify: send_email failed");
                 }
             }
@@ -445,5 +498,71 @@ mod tests {
             .send_push(&["tok".to_string()], "T", "B", None)
             .await;
         assert!(matches!(res, Err(NotifyError::NotConfigured)), "got {res:?}");
+    }
+
+    // --- HTML-injection hardening ------------------------------------------
+
+    #[test]
+    fn html_escape_neutralizes_script_tag() {
+        assert_eq!(
+            html_escape("<script>alert(1)</script>"),
+            "&lt;script&gt;alert(1)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn html_escape_handles_quote_and_ampersand() {
+        // Double-quote -> &quot;
+        assert_eq!(html_escape("say \"hi\""), "say &quot;hi&quot;");
+        // Bare ampersand -> &amp; (escaped exactly once, not double-escaped).
+        assert_eq!(html_escape("a & b"), "a &amp; b");
+        // Single-quote -> &#x27;
+        assert_eq!(html_escape("it's"), "it&#x27;s");
+        // Ampersand is escaped FIRST: a literal `&lt;` stays a single entity,
+        // it is NOT turned into `&amp;lt;`.
+        assert_eq!(html_escape("&lt;"), "&amp;lt;");
+        assert_eq!(html_escape("&"), "&amp;");
+    }
+
+    #[test]
+    fn email_html_escapes_tag_in_title() {
+        // A notification whose title carries markup (e.g. a teacher-controlled
+        // assignment title via `grade_released`) must NOT appear raw in the HTML.
+        let (subject, html) = build_email_subject_html("<b>x</b>", None, None);
+        assert!(
+            !html.contains("<b>x</b>"),
+            "raw markup leaked into html: {html}"
+        );
+        assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "title not escaped: {html}");
+        // Subject is escaped too.
+        assert!(!subject.contains("<b>x</b>"), "raw markup leaked into subject: {subject}");
+        assert_eq!(subject, "&lt;b&gt;x&lt;/b&gt;");
+    }
+
+    #[test]
+    fn email_html_escapes_double_quote_in_title() {
+        let (subject, html) = build_email_subject_html("a \"quoted\" title", None, None);
+        assert!(!html.contains('"') || html.contains("&quot;"));
+        assert!(html.contains("&quot;quoted&quot;"), "quote not escaped in html: {html}");
+        assert!(subject.contains("&quot;quoted&quot;"), "quote not escaped in subject: {subject}");
+    }
+
+    #[test]
+    fn email_html_escapes_body_and_link_attribute() {
+        // Body markup is escaped; a crafted link cannot break out of href="…".
+        let (_subject, html) = build_email_subject_html(
+            "Grade released",
+            Some("<img src=x onerror=alert(1)>"),
+            Some("https://app/x\"><script>alert(1)</script>"),
+        );
+        // Body markup neutralized.
+        assert!(!html.contains("<img"), "raw body markup leaked: {html}");
+        assert!(html.contains("&lt;img"), "body not escaped: {html}");
+        // Link cannot break out of the attribute: the closing quote is escaped
+        // and the injected <script> is neutralized.
+        assert!(!html.contains("\"><script>"), "link broke out of href: {html}");
+        assert!(html.contains("&quot;&gt;&lt;script&gt;"), "link attr not escaped: {html}");
+        // The href attribute is still well-formed and points at the URL.
+        assert!(html.contains("href=\"https://app/x"), "link no longer usable: {html}");
     }
 }

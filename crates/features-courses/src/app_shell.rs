@@ -1,4 +1,5 @@
 // crates/features-courses/src/app_shell.rs
+use crate::command_palette::CommandPalette;
 use crate::notification_bell::NotificationBell;
 use design_system::{AulaLogo, UiIcon, UiIconView};
 use dioxus::prelude::*;
@@ -71,8 +72,19 @@ pub fn AppShell(props: AppShellProps) -> Element {
         ]);
     }
 
+    // Role info handed to the global command palette so its Admin group is
+    // gated exactly like the sidebar nav above.
+    let palette_role = role.clone();
+    let palette_is_platform_admin = props.user.is_platform_admin;
+
     rsx! {
         div { class: "app-shell-layout",
+            // Global command palette (Cmd-K / Ctrl-K). Mounted once here so the
+            // shortcut and the palette are available on every authed screen.
+            CommandPalette {
+                tenant_role: palette_role,
+                is_platform_admin: palette_is_platform_admin,
+            }
             aside { class: "app-side",
                 div { class: "app-brand",
                     AulaLogo { class: "app-brand-logo".to_string(), compact: false }
@@ -90,6 +102,8 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 header { class: "app-topbar",
                     div { class: "app-topbar-title",
                         span { class: "topbar-kicker", "Workspace" }
+                        // Discoverability hint for the global command palette.
+                        kbd { class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
                     }
                     div { class: "user-menu",
                         NotificationBell {}
