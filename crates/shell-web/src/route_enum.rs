@@ -10,7 +10,7 @@ use crate::routes::{
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
     CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LiveSession, Login, MySchedule,
-    NotificationSettings, ParentHome, Platform, Redeem, Search, Signup,
+    NotificationSettings, Onboarding, ParentHome, Platform, Redeem, Search, Signup,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -26,6 +26,8 @@ pub enum Route {
     Forgot {},
     #[route("/")]
     Dashboard {},
+    #[route("/onboarding")]
+    Onboarding {},
     #[route("/accept-invite/:token")]
     AcceptInvite { token: String },
     #[route("/courses")]

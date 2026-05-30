@@ -95,6 +95,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
         props.user.is_platform_admin || role == Some(core_types::TenantRole::OrgAdmin);
     if is_admin {
         menu.extend([
+            ("Set up workspace", "/onboarding", UiIcon::Settings),
             ("Admin", "/admin", UiIcon::Settings),
             ("Analytics", "/admin/analytics", UiIcon::Dashboard),
             ("Billing", "/admin/billing", UiIcon::Redeem),
@@ -295,6 +296,9 @@ mod ssr_tests {
         // Admin section links are present for an org-admin.
         assert!(html.contains(">Admin<"));
         assert!(html.contains("/admin\""));
+        // The onboarding "Set up workspace" link is in the admin section.
+        assert!(html.contains("/onboarding\""), "onboarding nav link missing: {html}");
+        assert!(html.contains("Set up workspace"));
         assert!(html.contains("Audit log"));
         // Analytics link is in the admin section.
         assert!(html.contains("/admin/analytics\""));

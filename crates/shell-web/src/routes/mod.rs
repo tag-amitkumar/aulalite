@@ -17,6 +17,9 @@ pub use signup::Signup;
 pub mod dashboard;
 pub use dashboard::Dashboard;
 
+pub mod onboarding;
+pub use onboarding::Onboarding;
+
 pub mod course_list;
 pub mod course_new;
 pub use course_list::CourseList;

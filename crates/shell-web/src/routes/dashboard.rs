@@ -1,4 +1,5 @@
 // crates/shell-web/src/routes/dashboard.rs
+use core_types::TenantRole;
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -76,12 +77,19 @@ pub fn Dashboard() -> Element {
         }
     };
 
+    // Org-admins (and platform admins) with zero courses see the onboarding CTA
+    // banner. It naturally disappears once a course exists — no backend
+    // "onboarded" flag needed.
+    let is_admin =
+        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+
     let dashboard_body: Element = match (&courses_state, &schedule_state) {
         (Ok(enrolled), Ok(upcoming_count)) => rsx! {
             DashboardView {
                 display_name: display_name.clone(),
                 courses: enrolled.clone(),
                 upcoming_count: *upcoming_count,
+                show_setup_banner: is_admin && enrolled.is_empty(),
             }
         },
         (Err(Some(e)), _) => rsx! { p { class: "error",

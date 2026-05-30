@@ -17,6 +17,7 @@ pub mod error_messages;
 pub mod file_asset_image;
 pub mod invite_modal;
 pub mod lesson_editor;
+pub mod onboarding_wizard;
 pub mod redeem_code;
 pub mod schedule_view;
 pub mod series_scheduler;

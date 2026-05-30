@@ -20,12 +20,42 @@ pub struct DashboardProps {
     pub display_name: String,
     pub courses: Vec<EnrolledCourse>,
     pub upcoming_count: usize,
+    /// When true, render the "Finish setting up your workspace" onboarding CTA
+    /// above the dashboard. The route sets this only for an org-admin who has
+    /// zero courses, so it disappears on its own once a course exists — no
+    /// backend "onboarded" flag needed.
+    #[props(default)]
+    pub show_setup_banner: bool,
+}
+
+/// The onboarding CTA banner shown above the dashboard for an org-admin with no
+/// courses yet. Links to `/onboarding`. Pure so it's SSR-testable.
+fn setup_banner() -> Element {
+    rsx! {
+        Card {
+            variant: CardVariant::Default,
+            div { class: "onboarding-banner",
+                div { class: "onboarding-banner-copy",
+                    h2 { class: "onboarding-banner-title", "Finish setting up your workspace" }
+                    p { class: "muted",
+                        "Name your workspace, pick a brand color, invite teachers, and create your first course."
+                    }
+                }
+                a { class: "primary-link onboarding-banner-cta", href: "/onboarding",
+                    "Set up your workspace"
+                }
+            }
+        }
+    }
 }
 
 #[component]
 pub fn Dashboard(props: DashboardProps) -> Element {
     rsx! {
         div { class: "dashboard page-stack motion-page",
+            if props.show_setup_banner {
+                {setup_banner()}
+            }
             PageHeader {
                 kicker: "Command center".to_string(),
                 title: format!("Welcome back, {}", props.display_name),
@@ -176,6 +206,59 @@ mod ssr_tests {
         );
         assert!(html.contains("Command center"), "kicker missing: {html}");
         assert!(html.contains("Welcome back, Tee"), "title missing: {html}");
+    }
+
+    #[test]
+    fn setup_banner_renders_when_flagged_and_zero_courses() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Admin".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 0usize,
+                    show_setup_banner: true,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("Finish setting up your workspace"),
+            "setup banner missing: {html}"
+        );
+        assert!(html.contains("/onboarding"), "onboarding link missing: {html}");
+        assert!(html.contains("onboarding-banner"));
+    }
+
+    #[test]
+    fn setup_banner_absent_when_not_flagged() {
+        // A non-admin (or admin with courses) never sets the flag → no banner.
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: vec![EnrolledCourse {
+                        course_id: "abc".into(),
+                        slug: "calc-1".into(),
+                        title: "Calc 1".into(),
+                        status: "published".into(),
+                        role: "teacher".into(),
+                        next_session_at: None,
+                    }],
+                    upcoming_count: 0usize,
+                    show_setup_banner: false,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            !html.contains("Finish setting up your workspace"),
+            "setup banner leaked: {html}"
+        );
+        assert!(!html.contains("/onboarding"), "onboarding link leaked: {html}");
     }
 
     #[test]
