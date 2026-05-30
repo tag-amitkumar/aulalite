@@ -51,6 +51,9 @@ pub trait PlatformBridge {
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native;
+
 #[cfg(all(test, target_arch = "wasm32"))]
 mod tests {
     use crate::PlatformBridge;
@@ -60,5 +63,18 @@ mod tests {
     #[test]
     fn web_bridge_implements_platform_bridge() {
         assert_platform_bridge(crate::web::WebBridge);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_trait_tests {
+    use crate::PlatformBridge;
+
+    fn assert_platform_bridge<T: PlatformBridge>(_: T) {}
+
+    #[test]
+    fn native_bridge_implements_platform_bridge() {
+        // Also exercises the Send + Sync bounds on the non-wasm trait.
+        assert_platform_bridge(crate::native::NativeBridge);
     }
 }

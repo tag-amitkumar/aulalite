@@ -14,8 +14,12 @@ pub fn Login() -> Element {
     let mut user_signal = use_context::<UserContextSignal>();
 
     let on_success = move |token: String| {
+        #[cfg(target_arch = "wasm32")]
+        let base_url = String::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let base_url = api::native_api_base_url();
         api_signal.set(ApiContext {
-            base_url: String::new(),
+            base_url,
             id_token: token,
         });
         let api_ctx = api_signal.read().clone();

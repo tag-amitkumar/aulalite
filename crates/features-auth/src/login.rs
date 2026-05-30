@@ -53,7 +53,7 @@ pub fn Login(props: LoginProps) -> Element {
     let api_ctx = api::use_api();
     #[cfg(not(target_arch = "wasm32"))]
     let api_ctx = ApiContext {
-        base_url: String::new(),
+        base_url: api::native_api_base_url(),
         id_token: String::new(),
     };
 
@@ -172,8 +172,36 @@ fn submit_login(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (email_value, password_value, on_success, api_ctx, toast);
-        error.set(Some("Sign-in only available on web in Phase 0".into()));
-        submitting.set(false);
+        use login_internals::{decide_outcome, LocalAttempt, LoginOutcome};
+        use platform_bridge::PlatformBridge;
+
+        dioxus::prelude::spawn(async move {
+            // Same precedence as web: try the backend local-login bypass first,
+            // then fall back to Firebase (here via the native REST bridge).
+            let local = match api::local_login(&api_ctx, &email_value, &password_value).await {
+                Ok(resp) => LocalAttempt::Ok(resp.id_token),
+                Err(e) => LocalAttempt::Err(e),
+            };
+            let firebase = match &local {
+                LocalAttempt::Ok(_) => None,
+                LocalAttempt::Err(_) => {
+                    let bridge = platform_bridge::native::NativeBridge;
+                    Some(
+                        bridge
+                            .sign_in_email_password(&email_value, &password_value)
+                            .await
+                            .map_err(|e| format!("{e}")),
+                    )
+                }
+            };
+            match decide_outcome(local, firebase) {
+                LoginOutcome::Token(token) => on_success.call(token),
+                LoginOutcome::Err(msg) => {
+                    toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
+                    error.set(Some(msg));
+                }
+            }
+            submitting.set(false);
+        });
     }
 }

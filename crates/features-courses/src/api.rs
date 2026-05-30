@@ -58,7 +58,19 @@ pub async fn refresh_access_token() -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn refresh_access_token() -> Option<String> {
-    None
+    let f = try_refresh()?;
+    f().await.ok()
+}
+
+/// Base URL for the backend on native (desktop/mobile) targets. The web build
+/// uses `""` (same-origin), but native shells must hit an absolute URL. Reads
+/// `AULALITE_API_BASE_URL` and falls back to `http://localhost:8080`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn native_api_base_url() -> String {
+    std::env::var("AULALITE_API_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://localhost:8080".to_string())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -148,15 +160,84 @@ mod web_impl {
 #[cfg(not(target_arch = "wasm32"))]
 mod native_impl {
     use super::*;
-    pub async fn fetch_json<T: DeserializeOwned>(
-        _cx: &ApiContext,
-        _method: &str,
-        _path: &str,
-        _body: Option<&(impl Serialize + ?Sized)>,
+
+    fn method_for(method: &str) -> reqwest::Method {
+        match method {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "PATCH" => reqwest::Method::PATCH,
+            "PUT" => reqwest::Method::PUT,
+            "DELETE" => reqwest::Method::DELETE,
+            other => reqwest::Method::from_bytes(other.as_bytes()).unwrap_or(reqwest::Method::GET),
+        }
+    }
+
+    async fn do_fetch<T: DeserializeOwned>(
+        cx: &ApiContext,
+        method: &str,
+        path: &str,
+        body_str: Option<String>,
     ) -> Result<T, ApiError> {
-        Err(ApiError::Network(
-            "api::fetch_json only available on wasm32".into(),
-        ))
+        let url = format!("{}{}", cx.base_url, path);
+        let mut req = reqwest::Client::new()
+            .request(method_for(method), &url)
+            .header("content-type", "application/json");
+        if !cx.id_token.is_empty() {
+            req = req.header("authorization", format!("Bearer {}", cx.id_token));
+        }
+        if let Some(b) = body_str {
+            req = req.body(b);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+
+        if !(200..300).contains(&status) {
+            return Err(ApiError::Status(status, text));
+        }
+        if text.is_empty() {
+            serde_json::from_str("null").map_err(|e| ApiError::Decode(e.to_string()))
+        } else {
+            serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))
+        }
+    }
+
+    pub async fn fetch_json<T: DeserializeOwned>(
+        cx: &ApiContext,
+        method: &str,
+        path: &str,
+        body: Option<&(impl Serialize + ?Sized)>,
+    ) -> Result<T, ApiError> {
+        let body_str = match body {
+            Some(b) => Some(serde_json::to_string(b).map_err(|e| ApiError::Decode(e.to_string()))?),
+            None => None,
+        };
+
+        // First attempt with whatever token ApiContext currently holds. On 401,
+        // refresh once via the registered RefreshFn and retry — same logic as
+        // the wasm path.
+        match do_fetch::<T>(cx, method, path, body_str.clone()).await {
+            Err(ApiError::Status(401, _)) => {
+                let refresher = match super::try_refresh() {
+                    Some(f) => f,
+                    None => return Err(ApiError::Status(401, "unauthorized".into())),
+                };
+                let new_token = refresher().await.map_err(|e| ApiError::Status(401, e))?;
+                let retried_cx = ApiContext {
+                    base_url: cx.base_url.clone(),
+                    id_token: new_token,
+                };
+                do_fetch::<T>(&retried_cx, method, path, body_str).await
+            }
+            other => other,
+        }
     }
 }
 
@@ -2626,5 +2707,27 @@ mod tests {
         assert_eq!(dto.slug, "acme");
         assert_eq!(dto.member_count, 42);
         assert!(dto.plan_id.is_none());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_tests {
+    use super::*;
+
+    // Both env states are exercised in one test to avoid races between the
+    // process-global env var and parallel test threads.
+    #[test]
+    fn native_api_base_url_resolves_env_then_default() {
+        // Explicit override is honored.
+        std::env::set_var("AULALITE_API_BASE_URL", "https://api.example.com");
+        assert_eq!(native_api_base_url(), "https://api.example.com");
+
+        // Blank is treated as unset → default.
+        std::env::set_var("AULALITE_API_BASE_URL", "   ");
+        assert_eq!(native_api_base_url(), "http://localhost:8080");
+
+        // Unset → default.
+        std::env::remove_var("AULALITE_API_BASE_URL");
+        assert_eq!(native_api_base_url(), "http://localhost:8080");
     }
 }

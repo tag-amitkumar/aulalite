@@ -138,8 +138,18 @@ fn submit_signup(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (email_value, password_value, on_success);
-        error.set(Some("Sign-up only available on web in Phase 0".into()));
-        submitting.set(false);
+        use platform_bridge::PlatformBridge;
+
+        dioxus::prelude::spawn(async move {
+            let bridge = platform_bridge::native::NativeBridge;
+            match bridge
+                .sign_up_email_password(&email_value, &password_value)
+                .await
+            {
+                Ok(token) => on_success.call(token),
+                Err(err) => error.set(Some(format!("Sign up failed: {err}"))),
+            }
+            submitting.set(false);
+        });
     }
 }

@@ -91,11 +91,15 @@ fn submit_password_reset(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = email_value;
-        sent.set(false);
-        error.set(Some(
-            "Password reset only available on web in Phase 0".into(),
-        ));
-        submitting.set(false);
+        use platform_bridge::PlatformBridge;
+
+        dioxus::prelude::spawn(async move {
+            let bridge = platform_bridge::native::NativeBridge;
+            match bridge.send_password_reset(&email_value).await {
+                Ok(()) => sent.set(true),
+                Err(err) => error.set(Some(format!("Could not send reset: {err}"))),
+            }
+            submitting.set(false);
+        });
     }
 }

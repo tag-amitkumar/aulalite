@@ -9,22 +9,24 @@ pub mod routes;
 use design_system::ToastProvider;
 use dioxus::prelude::*;
 use dioxus_router::Router;
-#[cfg(target_arch = "wasm32")]
 use std::sync::Arc;
 
-#[cfg(target_arch = "wasm32")]
 use crate::contexts::UserContext;
 use crate::contexts::UserContextSignal;
-#[cfg(target_arch = "wasm32")]
 use features_courses::api;
 use features_courses::api::ApiContext;
 
 #[component]
 pub fn App() -> Element {
-    // Auth + ApiContext: read the current Firebase ID token at boot.
+    // Auth + ApiContext: read the current Firebase ID token at boot. On web the
+    // base URL is "" (same-origin); on native it must be an absolute URL.
+    #[cfg(target_arch = "wasm32")]
+    let initial_base_url = String::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let initial_base_url = api::native_api_base_url();
     #[allow(unused_mut)]
     let mut api_ctx_signal = use_signal(|| ApiContext {
-        base_url: String::new(),
+        base_url: initial_base_url,
         id_token: String::new(),
     });
     #[allow(unused_mut)]
@@ -46,7 +48,14 @@ pub fn App() -> Element {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // No-op on non-wasm targets — desktop bridge is a follow-up.
+            use platform_bridge::PlatformBridge;
+            let refresh: api::RefreshFn = Arc::new(|| {
+                Box::pin(async move {
+                    let bridge = platform_bridge::native::NativeBridge;
+                    bridge.current_id_token().await.map_err(|e| format!("{e}"))
+                })
+            });
+            api::set_refresh_fn(refresh);
         }
     });
 
@@ -92,6 +101,45 @@ pub fn App() -> Element {
                 }
                 Err(_) => {
                     // Not signed in. ApiContext stays empty; router shows /login.
+                    if api_ctx_signal.read().id_token.is_empty() {
+                        user_ctx_signal.set(None);
+                    }
+                }
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Native (desktop/mobile): tokens persist in the OS config dir, so a
+            // returning signed-in user is restored here via NativeBridge. Mirrors
+            // the wasm logic but with an absolute base URL.
+            use platform_bridge::PlatformBridge;
+            let bridge = platform_bridge::native::NativeBridge;
+            match bridge.current_id_token().await {
+                Ok(token) => {
+                    if !api_ctx_signal.read().id_token.is_empty() {
+                        return;
+                    }
+                    let bootstrap_ctx = ApiContext {
+                        base_url: api::native_api_base_url(),
+                        id_token: token.clone(),
+                    };
+                    api_ctx_signal.set(bootstrap_ctx.clone());
+                    match api::get_me(&bootstrap_ctx).await {
+                        Ok(dto) => {
+                            if api_ctx_signal.read().id_token == token {
+                                user_ctx_signal.set(Some(UserContext::from_dto(dto)));
+                            }
+                        }
+                        Err(_) => {
+                            if api_ctx_signal.read().id_token == token {
+                                user_ctx_signal.set(None);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Not signed in. Router shows /login.
                     if api_ctx_signal.read().id_token.is_empty() {
                         user_ctx_signal.set(None);
                     }
