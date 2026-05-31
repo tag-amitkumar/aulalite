@@ -12,6 +12,20 @@ curl http://localhost:18080/healthz
 curl http://localhost:9997/v3/paths/list
 ```
 
+> **PowerShell host** (this dev box): the bash `GH_TOKEN=$(…) <cmd>` prefix does
+> NOT set an environment variable for the child process — set it as its own
+> statement first, or the `gh_token` build secret is empty and the private
+> dioxus-kinetics fetch fails with a misleading `revision … not found`.
+
+```powershell
+Copy-Item .env.example .env
+$env:GH_TOKEN = (gh auth token)   # authenticates the private dioxus-kinetics dep
+docker compose up -d --build
+curl http://localhost:18080/healthz
+# when done, clear the token from the session:
+Remove-Item Env:\GH_TOKEN
+```
+
 Local Docker Desktop uses explicit MediaMTX ports in `docker-compose.yml`.
 Production Dokploy should use host networking for MediaMTX WebRTC UDP/TCP
 exposure.

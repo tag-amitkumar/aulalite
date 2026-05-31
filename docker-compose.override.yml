@@ -16,7 +16,10 @@ services:
 
 # GitHub token (private dioxus-kinetics dep) forwarded to the builds as a
 # BuildKit secret sourced from the GH_TOKEN env var. Never lands in an image
-# layer. Run:  GH_TOKEN=$(gh auth token) docker compose up -d --build
+# layer. Run (bash):        GH_TOKEN=$(gh auth token) docker compose up -d --build
+#     Run (PowerShell):  $env:GH_TOKEN = (gh auth token); docker compose up -d --build
+# (PowerShell does NOT honour the bash `VAR=val cmd` prefix, so the env var must
+#  be set as its own statement or the secret is empty and the build fails.)
 secrets:
   gh_token:
     environment: GH_TOKEN

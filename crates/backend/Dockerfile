@@ -19,15 +19,25 @@ COPY crates/ crates/
 COPY tools/ tools/
 COPY migrations/ migrations/
 
-# gh_token is a BuildKit secret (mounted, never written to an image layer). We
-# rewrite https://github.com/ to embed it for the fetch, then delete the
-# gitconfig before the RUN layer is committed so the token never persists.
+# gh_token is a BuildKit secret (mounted, never written to an image layer). The
+# build FAILS FAST if it's empty: dioxus-kinetics is a PRIVATE repo, so an
+# unauthenticated fetch 404s and cargo reports it as a misleading
+# "revision ... not found". An empty secret usually means GH_TOKEN wasn't set —
+# note PowerShell needs `$env:GH_TOKEN = (gh auth token)`, not the bash
+# `GH_TOKEN=... cmd` prefix. We rewrite https://github.com/ to embed the token
+# for the fetch, then delete the gitconfig before the layer commits so the token
+# never persists.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target \
     --mount=type=secret,id=gh_token \
-    if [ -s /run/secrets/gh_token ]; then \
-      git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/"; \
+    if [ ! -s /run/secrets/gh_token ]; then \
+      echo 'ERROR: gh_token build secret is empty — cannot fetch the private dioxus-kinetics dep.' >&2; \
+      echo 'Set the token first, then rebuild. PowerShell:' >&2; \
+      echo '  $env:GH_TOKEN = (gh auth token); docker compose up -d --build' >&2; \
+      echo 'bash:  GH_TOKEN=$(gh auth token) docker compose up -d --build' >&2; \
+      exit 1; \
     fi && \
+    git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/" && \
     cargo build --release -p backend && \
     cp /app/target/release/backend /usr/local/bin/backend && \
     rm -f /root/.gitconfig

@@ -18,12 +18,21 @@ COPY crates/ crates/
 COPY tools/ tools/
 COPY migrations/ migrations/
 
+# Fail fast if the gh_token secret is empty: dioxus-kinetics is PRIVATE, so an
+# unauthenticated fetch 404s and surfaces as a misleading "revision not found".
+# An empty secret usually means GH_TOKEN wasn't set (PowerShell needs
+# `$env:GH_TOKEN = (gh auth token)`, not the bash `GH_TOKEN=... cmd` prefix).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     --mount=type=secret,id=gh_token \
-    if [ -s /run/secrets/gh_token ]; then \
-      git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/"; \
+    if [ ! -s /run/secrets/gh_token ]; then \
+      echo 'ERROR: gh_token build secret is empty — cannot fetch the private dioxus-kinetics dep.' >&2; \
+      echo 'Set the token first, then rebuild. PowerShell:' >&2; \
+      echo '  $env:GH_TOKEN = (gh auth token); docker compose up -d --build' >&2; \
+      echo 'bash:  GH_TOKEN=$(gh auth token) docker compose up -d --build' >&2; \
+      exit 1; \
     fi && \
+    git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/" && \
     cargo install dioxus-cli --version 0.7.4 --locked && \
     cd crates/shell-web && dx build --release && \
     mkdir -p /tmp/frontend-dist && \
