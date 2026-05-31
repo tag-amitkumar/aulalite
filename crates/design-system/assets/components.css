@@ -1467,6 +1467,41 @@ select:disabled {
   color: var(--color-on-ink-strong);
 }
 
+/* Teacher self-preview — local camera shown back to the broadcaster. */
+.broadcast-self-wrap {
+  position: relative;
+  margin: var(--space-4) 0;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--color-on-ink-subtle);
+}
+
+.broadcast-self-video {
+  display: block;
+  width: 100%;
+  min-height: 280px;
+  max-height: 52vh;
+  object-fit: cover;
+  background: var(--color-ink-stage-deep);
+  /* Conventional mirrored self-view (does not affect the published stream). */
+  transform: scaleX(-1);
+}
+
+.broadcast-self-tag {
+  position: absolute;
+  left: var(--space-3);
+  bottom: var(--space-3);
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  background: rgba(5, 7, 6, 0.62);
+  color: #fff;
+  font-size: var(--text-xs);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(6px);
+}
+
 .live-room-banner {
   grid-column: 1 / -1;
   padding: var(--space-3) var(--space-4);
@@ -2691,3 +2726,427 @@ body .ui-data-table-th { color: var(--color-green-800); }
   }
 }
 /* === End refinement layer === */
+
+/* =========================================================================
+ * AulaLite — Auth "The Atrium"  (full-bleed cinematic hero + frosted form)
+ * Login redesign (judge-panel winner). Overrides earlier .auth-* rules by
+ * source order. All color/space/type/radius/shadow values come from tokens.css.
+ * ========================================================================= */
+
+/* ---- 1. STAGE: one full-bleed surface; form overlaid, not a 2nd box ---- */
+.auth-composite {
+  position: relative;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+  grid-template-areas: "hero panel";
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--color-green-900);
+  /* Warm-glass canvas: a cream "paper" stage washed with soft peach + gold
+     light (Perplexity-Comet inspired) rather than the former dark-green stage. */
+  background:
+    radial-gradient(120% 95% at 86% -12%, rgba(201, 164, 92, 0.30), transparent 48%),
+    radial-gradient(95% 85% at 6% 112%, rgba(229, 207, 153, 0.34), transparent 56%),
+    radial-gradient(80% 70% at 78% 88%, rgba(56, 102, 88, 0.12), transparent 60%),
+    linear-gradient(155deg, #fffdf7 0%, #fbf4e7 44%, #f6ecd9 100%);
+}
+
+.auth-composite::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(115deg, rgba(24, 55, 47, 0.035) 0 1px, transparent 1px 168px),
+    radial-gradient(closest-side at 84% 22%, rgba(201, 164, 92, 0.18), transparent 70%);
+  -webkit-mask-image: radial-gradient(130% 120% at 78% 30%, #000 30%, transparent 86%);
+          mask-image: radial-gradient(130% 120% at 78% 30%, #000 30%, transparent 86%);
+}
+
+.auth-composite::after {
+  content: "";
+  position: absolute;
+  inset: -20% -20% auto -20%;
+  height: 120%;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(42% 40% at 28% 18%, rgba(201, 164, 92, 0.18), transparent 70%);
+  animation: auth-stage-drift 22s var(--ease-content) infinite alternate;
+}
+
+@keyframes auth-stage-drift {
+  from { transform: translate3d(-4%, -2%, 0) scale(1); opacity: 0.8; }
+  to   { transform: translate3d(6%, 4%, 0)  scale(1.12); opacity: 1; }
+}
+
+@keyframes auth-card-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0)    scale(1); }
+}
+
+/* ---- 2. HERO: white editorial copy on the left of the stage ---- */
+.auth-hero-visual {
+  grid-area: hero;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+  padding: clamp(var(--space-7), 6vw, var(--space-12));
+  padding-right: clamp(var(--space-6), 5vw, var(--space-10));
+}
+
+.auth-hero-visual::after { content: none; }
+
+.auth-hero-copy {
+  position: relative;
+  z-index: 2;
+  max-width: 30rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.auth-hero-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.auth-hero-mark {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+  display: block;
+  border-radius: var(--radius-xl);
+  box-shadow: 0 14px 30px rgba(5, 13, 9, 0.45), 0 0 0 1px rgba(201, 164, 92, 0.28);
+}
+
+.auth-hero-wordmark {
+  font-family: var(--font-display);
+  font-size: var(--text-4xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  color: var(--color-green-900);
+}
+.auth-hero-wordmark > .gold { color: var(--color-gold-700); }
+
+/* Defensive: if a dark wordmark IMG is still rendered, force it legible */
+.auth-hero-logo {
+  display: block;
+  height: 48px;
+  width: auto;
+  max-width: 260px;
+  margin-bottom: var(--space-2);
+  filter: brightness(0) invert(1) drop-shadow(0 8px 18px rgba(5, 13, 9, 0.5));
+}
+
+.auth-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: flex-start;
+  margin: 0;
+  padding: var(--space-1_5) var(--space-3);
+  border-radius: var(--radius-full);
+  background: rgba(255, 253, 247, 0.66);
+  border: 1px solid rgba(201, 164, 92, 0.50);
+  color: var(--color-gold-800);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+  box-shadow: var(--shadow-xs);
+}
+.auth-hero-kicker::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-live);
+  box-shadow: 0 0 0 0 rgba(184, 50, 74, 0.6);
+  animation: auth-live-pulse 2.4s var(--ease-snappy) infinite;
+}
+
+@keyframes auth-live-pulse {
+  0%   { box-shadow: 0 0 0 0 rgba(184, 50, 74, 0.55); }
+  70%  { box-shadow: 0 0 0 9px rgba(184, 50, 74, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(184, 50, 74, 0); }
+}
+
+.auth-hero-copy h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: clamp(var(--text-5xl), 5.2vw, var(--text-7xl));
+  line-height: 1.04;
+  letter-spacing: -0.015em;
+  color: var(--color-green-900);
+  text-wrap: balance;
+}
+
+.auth-hero-copy > p {
+  margin: 0;
+  max-width: 30rem;
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  color: rgba(16, 37, 31, 0.80);
+}
+
+.auth-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid rgba(201, 164, 92, 0.40);
+  color: var(--color-green-700);
+  font-size: var(--text-sm);
+  letter-spacing: 0.01em;
+}
+.auth-hero-meta strong {
+  color: var(--color-gold-800);
+  font-weight: 700;
+}
+
+/* ---- 3. PANEL RAIL: frosted glass card, vertically centred ---- */
+.auth-panel-stack {
+  grid-area: panel;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(var(--space-6), 4vw, var(--space-9)) clamp(var(--space-5), 4vw, var(--space-8));
+}
+
+.auth-screen {
+  width: 100%;
+  max-width: 27rem;
+}
+
+.auth-login-card .ds-card {
+  position: relative;
+  padding: clamp(var(--space-6), 3vw, var(--space-8));
+  border-radius: var(--radius-2xl);
+  /* True frosted glass floating over the warm canvas: more translucent so the
+     cream paper reads through, deeper blur, a green-tinted lift shadow + the
+     signature gold glow, and a soft entrance rise. */
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.86), rgba(255, 253, 247, 0.74));
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow:
+    0 40px 80px rgba(24, 55, 47, 0.16),
+    0 12px 28px rgba(24, 55, 47, 0.10),
+    var(--shadow-gold),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  -webkit-backdrop-filter: blur(26px) saturate(135%);
+          backdrop-filter: blur(26px) saturate(135%);
+  overflow: hidden;
+  animation: auth-card-rise var(--duration-page-in) var(--ease-page-in) both;
+}
+/* solid fallback where backdrop-filter is unsupported */
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .auth-login-card .ds-card {
+    background: linear-gradient(180deg, #fffdf7, #fbf6ec);
+  }
+}
+.auth-login-card .ds-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, var(--color-gold-400), var(--color-gold-600), transparent);
+  opacity: 0.9;
+}
+
+.auth-login-card .ds-page-header { margin-bottom: var(--space-5); }
+
+.auth-login-card .ds-page-header-kicker,
+.auth-login-card .auth-eyebrow {
+  color: var(--color-gold-700);
+  font-size: var(--text-xs);
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.auth-title,
+.auth-login-card .ds-page-header-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--color-green-800);
+  font-size: clamp(var(--text-4xl), 3.4vw, var(--text-5xl));
+  line-height: 1.02;
+  letter-spacing: -0.01em;
+}
+
+.auth-login-card .ds-page-header-subtitle {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+
+/* ---- 4. FORM ---- */
+.auth-form {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+
+.auth-form .ds-field { gap: var(--space-1_5); }
+
+.auth-form .ds-field-label,
+.auth-form label {
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-green-800);
+  letter-spacing: 0.005em;
+}
+
+.auth-form input {
+  width: 100%;
+  height: var(--control-h-lg);
+  padding: 0 var(--space-4);
+  font-family: var(--font-body);
+  font-size: var(--text-md);
+  color: var(--color-text);
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--color-rule-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-press);
+  transition:
+    border-color var(--duration-fast) var(--ease-snappy),
+    box-shadow var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy);
+}
+.auth-form input::placeholder { color: var(--color-neutral-500); }
+.auth-form input:hover {
+  border-color: var(--color-gold-400);
+  background: #fff;
+}
+.auth-form input:focus-visible,
+.auth-form input:focus {
+  outline: none;
+  background: #fff;
+  /* Green focus ring reads clearly on the cream card (the default gold --ring's
+     white inner halo vanishes against the light surface — WCAG 1.4.11). */
+  border-color: var(--color-green-600);
+  box-shadow: 0 0 0 3px rgba(36, 79, 67, 0.16), var(--shadow-press);
+}
+
+.auth-form .actions {
+  margin-top: var(--space-2);
+  display: grid;
+}
+.auth-form .actions .ds-button,
+.auth-form .ds-button--primary {
+  width: 100%;
+  height: var(--control-h-lg);
+  font-size: var(--text-md);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, var(--color-green-600), var(--color-green-700));
+  border-color: var(--color-green-700);
+  box-shadow: var(--shadow-gold), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+}
+.auth-form .ds-button--primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--color-green-500), var(--color-green-600));
+  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(201, 164, 92, 0.5);
+}
+.auth-form .ds-button--primary:active:not(:disabled) {
+  transform: translateY(var(--press-y));
+  box-shadow: var(--shadow-press);
+}
+.auth-form .ds-button:focus-visible { box-shadow: var(--ring); }
+
+/* ---- 5. LINKS ---- */
+.auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-rule);
+  font-size: var(--text-sm);
+}
+.auth-links a {
+  color: var(--color-green-700);
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: color var(--duration-fast) var(--ease-snappy),
+              border-color var(--duration-fast) var(--ease-snappy);
+}
+.auth-links a:hover {
+  color: var(--color-gold-700);
+  border-bottom-color: var(--color-gold-500);
+}
+.auth-links a:focus-visible {
+  outline: 2px solid var(--color-green-600);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+
+/* ---- 6. RESPONSIVE: collapse to a single stacked stage under 900px ---- */
+@media (max-width: 900px) {
+  .auth-composite {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "hero"
+      "panel";
+    min-height: auto;
+  }
+  .auth-hero-visual {
+    min-height: auto;
+    padding: clamp(var(--space-7), 9vw, var(--space-9)) var(--space-5) var(--space-6);
+    justify-content: flex-end;
+  }
+  .auth-hero-copy h2 { font-size: clamp(var(--text-4xl), 9vw, var(--text-6xl)); }
+  .auth-hero-copy > p { font-size: var(--text-lg); }
+  .auth-panel-stack {
+    min-height: auto;
+    padding: 0 var(--space-5) clamp(var(--space-7), 9vw, var(--space-9));
+    margin-top: calc(-1 * var(--space-6));
+    align-items: flex-start;
+  }
+  .auth-screen { max-width: 32rem; margin-inline: auto; }
+}
+
+@media (max-width: 480px) {
+  .auth-hero-meta { flex-wrap: wrap; gap: var(--space-2); }
+  .auth-links { flex-direction: column; align-items: flex-start; }
+}
+
+/* ---- 7. ACCESSIBILITY: honour reduced motion ---- */
+@media (prefers-reduced-motion: reduce) {
+  .auth-composite::after,
+  .auth-hero-kicker::before,
+  .auth-login-card .ds-card { animation: none; }
+  .motion-page { animation: none; }
+}
+/* === End Atrium login redesign === */

@@ -36,6 +36,8 @@ pub enum ApiError {
     UploadValidationFailed(String),
     #[error("upload object missing or size mismatch")]
     UploadObjectMissing,
+    #[error("object storage temporarily unavailable")]
+    StorageUnavailable,
 
     // Phase 1b-beta variants
     #[error("session not in valid state for this transition: {0}")]
@@ -77,6 +79,7 @@ impl ApiError {
             ApiError::FileAssetNotFound => "file asset not found".into(),
             ApiError::UploadValidationFailed(_) => "upload validation failed".into(),
             ApiError::UploadObjectMissing => "upload missing".into(),
+            ApiError::StorageUnavailable => "storage unavailable".into(),
             ApiError::SessionStateInvalid(_) => "session state invalid".into(),
             ApiError::SessionWindowClosed(_) => "session window closed".into(),
             ApiError::PublishNonceInvalid => "publish credential invalid".into(),
@@ -124,6 +127,10 @@ impl IntoResponse for ApiError {
             ApiError::UploadObjectMissing => (
                 StatusCode::BAD_REQUEST,
                 "upload object missing or size mismatch".into(),
+            ),
+            ApiError::StorageUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "object storage temporarily unavailable; retry".into(),
             ),
             ApiError::SessionStateInvalid(reason) => {
                 (StatusCode::CONFLICT, format!("session state: {reason}"))

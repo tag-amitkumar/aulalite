@@ -18,7 +18,7 @@
 
 **AulaLite** (operated by **Elementors**, `elementors.guru`) is a lightweight, multi-tenant SaaS LMS for tutoring centres, language schools, coaching institutes, and independent tutors. *Aula* — the lecture hall — is the heart of the product: scheduling, teaching, recording, and reviewing **live online classes**, wrapped in a full LMS surface (courses, lessons, assignments, grading, files, analytics, billing, notifications).
 
-It is **Rust from the browser to the database**: a single [Dioxus](https://dioxuslabs.com/) codebase ships to **web, desktop, and mobile**, backed by an [Axum](https://github.com/tokio-rs/axum) API over PostgreSQL, Redis, MinIO, and [MediaMTX](https://github.com/bluenviron/mediamtx), with Firebase Auth for identity only.
+It is **Rust from the browser to the database**: a single [Dioxus](https://dioxuslabs.com/) codebase ships to **web, desktop, and mobile**, backed by an [Axum](https://github.com/tokio-rs/axum) API over PostgreSQL, Redis, RustFS, and [MediaMTX](https://github.com/bluenviron/mediamtx), with Firebase Auth for identity only.
 
 The UI is composed with the in-house [**dioxus-kinetics**](https://github.com/ChiranjibChaudhuri/dioxus-kinetics) component library (glass materials, motion, metric cards, command palette, data tables) layered over a bespoke warm-cream **"Elite Academy"** design system.
 
@@ -27,7 +27,7 @@ The UI is composed with the in-house [**dioxus-kinetics**](https://github.com/Ch
 ## Highlights
 
 - 🎥 **Live classroom** — teacher WebRTC publish (WHIP) + student watch (WHEP) via MediaMTX, with real-time chat, hand-raise, presence, kick, and teacher→student stage hand-off over a self-healing WebSocket (auto-reconnect with token refresh + backoff). HLS fallback ready.
-- ⏺️ **Recording pipeline** — auto-record → ffmpeg remux → MinIO → time-synced chat replay, with per-tenant retention janitors.
+- ⏺️ **Recording pipeline** — auto-record → ffmpeg remux → RustFS → time-synced chat replay, with per-tenant retention janitors.
 - 📚 **Courses & content** — modules, lessons (rich-text / video / file-bundle / live-session), drag-reorder builder, enrollment via codes **and** email invites.
 - 📝 **Assignments → submissions → grading** — text + file submissions, numeric / pass-fail grading, instant or held release, course-scoped RBAC.
 - 📊 **Attendance & analytics** — durable attendance (join/leave + session-end reconciliation) and org / per-course dashboards (KPIs + breakdowns).
@@ -55,7 +55,7 @@ The UI is composed with the in-house [**dioxus-kinetics**](https://github.com/Ch
             └──┬───────────────┬───────────────────┬──────────────────┬───────────────────┬────────────────────┘
                │               │                   │                  │                   │
         ┌──────┴─────┐  ┌──────┴──────┐    ┌────────┴───────┐  ┌───────┴──────┐   ┌────────┴────────┐
-        │ PostgreSQL │  │   Redis     │    │    MinIO (S3)  │  │   MediaMTX   │   │ External SaaS   │
+        │ PostgreSQL │  │   Redis     │    │    RustFS (S3) │  │   MediaMTX   │   │ External SaaS   │
         │  (RLS, all │  │ presence /  │    │ recordings /   │  │ WebRTC/WHIP/ │   │ Firebase · Stripe│
         │  app data) │  │ chat pub/sub│    │ uploads/assets │  │ WHEP · HLS   │   │ Resend · FCM    │
         └────────────┘  └─────────────┘    └────────────────┘  └──────────────┘   └─────────────────┘
@@ -71,7 +71,7 @@ The UI is composed with the in-house [**dioxus-kinetics**](https://github.com/Ch
 | API | Rust + Axum (REST + tungstenite WebSocket) |
 | Database | PostgreSQL 16 (Row-Level Security, `sqlx`) |
 | Cache / realtime | Redis 7 (presence, chat pub/sub, rate limits) — `fred` |
-| Object storage | MinIO (S3-compatible) — `aws-sdk-s3` |
+| Object storage | RustFS (S3-compatible) — `aws-sdk-s3` |
 | Media plane | MediaMTX (WebRTC / WHIP / WHEP / HLS, RS256 viewer JWTs) |
 | Identity | Firebase Auth (web JS SDK + native REST) |
 | Billing / email / push | Stripe · Resend · FCM (all mockable) |
@@ -107,13 +107,13 @@ docs/superpowers/    specs, phase plans, and exit checklists
 
 - Rust (stable, 2021 edition) + `cargo`
 - The [Dioxus CLI](https://dioxuslabs.com/learn/0.7/getting_started/) — `cargo binstall dioxus-cli` (provides `dx`)
-- Docker + Docker Compose (for Postgres / Redis / MinIO / MediaMTX) — or local equivalents
+- Docker + Docker Compose (for Postgres / Redis / RustFS / MediaMTX) — or local equivalents
 - `ffmpeg` on `PATH` (recording remux)
 
 ### 1. Bring up infrastructure
 
 ```bash
-docker compose up -d        # postgres, redis, minio, mediamtx
+docker compose up -d        # postgres, redis, rustfs, mediamtx
 ```
 
 ### 2. Run the API
@@ -140,7 +140,7 @@ dx serve --package shell-mobile  --platform android  # or ios
 |---|---|
 | Core | `APP_ENV` (`production` hardens secret checks) · `APP_ORIGIN` · `BIND_ADDR` · `DATABASE_URL` · `REDIS_URL` |
 | Firebase | `FIREBASE_PROJECT_ID` · `FIREBASE_TOKEN_ISSUER` · `FIREBASE_JWKS_URL` · `FIREBASE_WEB_API_KEY` |
-| Storage (MinIO/S3) | `S3_ENDPOINT_URL` · `S3_REGION` · `S3_BUCKET` · `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` |
+| Storage (RustFS/S3) | `S3_ENDPOINT_URL` · `S3_REGION` · `S3_BUCKET` · `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` |
 | Media (MediaMTX) | `MEDIAMTX_HTTP_URL` · `MEDIAMTX_PUBLIC_WEBRTC_URL` · `MEDIAMTX_PUBLIC_HLS_URL` · `MEDIAMTX_AUTH_SHARED_HEADER` · `JWT_RS256_PRIVATE_KEY_PEM` · `RECORDINGS_DIR` |
 | Billing (Stripe) | `STRIPE_SECRET_KEY` · `STRIPE_WEBHOOK_SECRET` · `STRIPE_SUCCESS_URL` · `STRIPE_CANCEL_URL` |
 | Notifications | `RESEND_API_KEY` · `RESEND_FROM` · `FCM_PROJECT_ID` · `FCM_ACCESS_TOKEN` (+ `__AULALITE_FCM_VAPID_KEY__` in `index.html`) |
@@ -192,7 +192,7 @@ cargo check -p shell-web --target wasm32-unknown-unknown   # verify the web buil
 
 ## Deployment
 
-A single Docker Compose stack (Postgres · Redis · MinIO · MediaMTX · API · web) deploys to **Dokploy** behind **Traefik** (auto-TLS for `app.*` and `media.*`). MediaMTX runs with host networking for WebRTC UDP/TCP; only its HLS + API HTTP routes sit behind Traefik. Deploys are gated by CI (`cargo fmt` → `clippy -D warnings` → tests) and a health-check rollback.
+A single Docker Compose stack (Postgres · Redis · RustFS · MediaMTX · API · web) deploys to **Dokploy** behind **Traefik** (auto-TLS for `app.*` and `media.*`). MediaMTX runs with host networking for WebRTC UDP/TCP; only its HLS + API HTTP routes sit behind Traefik. Deploys are gated by CI (`cargo fmt` → `clippy -D warnings` → tests) and a health-check rollback.
 
 ---
 

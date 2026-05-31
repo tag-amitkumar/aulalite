@@ -28,7 +28,7 @@ pub fn scrub_uri(uri: &Uri) -> String {
         .map(|pair| {
             let (key, _value) = pair.split_once('=').unwrap_or((pair, ""));
             let key_lc = key.to_ascii_lowercase();
-            if matches!(key_lc.as_str(), "access_token" | "jwt" | "token") {
+            if matches!(key_lc.as_str(), "access_token" | "jwt" | "token" | "shared") {
                 format!("{key}=[REDACTED]")
             } else {
                 pair.to_string()
@@ -48,6 +48,15 @@ mod tests {
         assert_eq!(
             scrub_uri(&uri),
             "/v1/sessions/abc/join?access_token=[REDACTED]&foo=1&jwt=[REDACTED]"
+        );
+    }
+
+    #[test]
+    fn scrubs_shared_secret_from_uri() {
+        let uri = Uri::from_static("/v1/mediamtx/auth/publish?shared=topsecret&path=x");
+        assert_eq!(
+            scrub_uri(&uri),
+            "/v1/mediamtx/auth/publish?shared=[REDACTED]&path=x"
         );
     }
 

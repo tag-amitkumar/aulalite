@@ -272,6 +272,67 @@ async fn rls_phase_1a_tables_force_row_security() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn system_context_unblocks_cross_tenant_sweep_reads() -> anyhow::Result<()> {
+    // H1: the background sweeps (auto-end, recording, retention) read across
+    // tenants on a connection that sets NO app.tenant_id. Under a NOBYPASSRLS
+    // role the tenant_isolation policy filters every row (the bug); the
+    // system_context_* policies (migration 20260530000030) restore visibility
+    // ONLY when app.system = 'on', which exclusively the trusted sweep code sets.
+    let pool = pool().await;
+    let tenant_a = Uuid::new_v4();
+    let tenant_b = Uuid::new_v4();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("BEGIN").execute(&mut *conn).await?;
+
+    let result = async {
+        seed_membership(&mut *conn, tenant_a, "sysa").await?;
+        seed_membership(&mut *conn, tenant_b, "sysb").await?;
+
+        let role_name = create_rls_test_role(&mut *conn).await?;
+        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+            .execute(&mut *conn)
+            .await?;
+
+        // No app.tenant_id and no app.system → tenant_isolation filters all rows.
+        let without: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM tenants WHERE id = $1 OR id = $2")
+                .bind(tenant_a)
+                .bind(tenant_b)
+                .fetch_one(&mut *conn)
+                .await?;
+
+        // app.system = 'on' → system_context_select permits the cross-tenant read.
+        sqlx::query("SELECT set_config('app.system', 'on', true)")
+            .execute(&mut *conn)
+            .await?;
+        let with_system: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM tenants WHERE id = $1 OR id = $2")
+                .bind(tenant_a)
+                .bind(tenant_b)
+                .fetch_one(&mut *conn)
+                .await?;
+
+        anyhow::Ok((without.0, with_system.0))
+    }
+    .await;
+
+    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+
+    let (without, with_system) = result?;
+    assert_eq!(
+        without, 0,
+        "without app.system a non-bypass sweep sees no cross-tenant rows (the H1 bug)"
+    );
+    assert_eq!(
+        with_system, 2,
+        "with app.system='on' the sweep sees both tenants' rows"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn rls_blocks_cross_tenant_reads_on_phase_1a_tables() -> anyhow::Result<()> {
     let pool = pool().await;
 

@@ -17,10 +17,48 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = backend::db::pool_from_env().await?;
     backend::db::run_migrations(&pool).await?;
-    // Surface the long-standing RLS-bypass risk early so operators see it in
-    // first-boot logs. The migration `20260517000020_app_role.sql` provides
-    // the non-bypass role; switching DATABASE_URL is operator action.
-    let _ = backend::db::warn_if_bypassing_rls(&pool).await;
+
+    // Resolve the runtime environment up front (fail-safe allowlist: anything
+    // not explicitly local/dev/test/ci is treated as production). Used by the
+    // RLS gate below and the secret/mock fallbacks further down.
+    let app_env = std::env::var("APP_ENV").unwrap_or_else(|_| "production".into());
+    let is_production = backend::auth::local_login::is_production(&app_env);
+    tracing::info!(%app_env, is_production, "resolved runtime environment");
+
+    // RLS only enforces when the DB connection role does NOT bypass it. In
+    // production, refuse to boot with a bypassing role — otherwise the
+    // FORCE ROW LEVEL SECURITY policies are no-ops and tenant isolation rests
+    // solely on application-layer checks. An operator can explicitly accept the
+    // risk with ALLOW_RLS_BYPASS=true (e.g. during a phased role cutover).
+    let rls_bypassed = backend::db::warn_if_bypassing_rls(&pool)
+        .await
+        .unwrap_or(false);
+    if is_production && rls_bypassed {
+        let allow_bypass = std::env::var("ALLOW_RLS_BYPASS")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        if allow_bypass {
+            tracing::error!(
+                "Production is connected to Postgres with a role that BYPASSES Row Level \
+                 Security (ALLOW_RLS_BYPASS=true). Per-tenant isolation depends SOLELY on \
+                 application-layer checks. Switch DATABASE_URL to the non-superuser \
+                 `aulalite_app` role (migration 20260517000020_app_role.sql) to enforce RLS."
+            );
+        } else {
+            anyhow::bail!(
+                "Refusing to start in production: the Postgres connection role bypasses Row \
+                 Level Security, so the tenant_isolation policies are no-ops and isolation \
+                 relies on app-layer checks alone. Switch DATABASE_URL to the `aulalite_app` \
+                 role (migration 20260517000020_app_role.sql), or set ALLOW_RLS_BYPASS=true to \
+                 explicitly accept running without database-enforced isolation."
+            );
+        }
+    }
 
     let project_id = std::env::var("FIREBASE_PROJECT_ID")?;
     let issuer = std::env::var("FIREBASE_TOKEN_ISSUER")?;
@@ -41,16 +79,39 @@ async fn main() -> anyhow::Result<()> {
     let aws_secret_access_key = std::env::var("AWS_SECRET_ACCESS_KEY")?;
 
     let storage: Arc<dyn backend::storage::S3Client> = Arc::new(
-        backend::storage::minio::MinIoClient::new(backend::storage::minio::MinIoConfig {
-            endpoint_url: s3_endpoint_url,
-            region: s3_region,
-            bucket: bucket_name.clone(),
-            access_key_id: aws_access_key_id,
-            secret_access_key: aws_secret_access_key,
-        }),
+        backend::storage::object_store::S3CompatClient::new(
+            backend::storage::object_store::S3CompatConfig {
+                endpoint_url: s3_endpoint_url,
+                region: s3_region,
+                bucket: bucket_name.clone(),
+                access_key_id: aws_access_key_id,
+                secret_access_key: aws_secret_access_key,
+            },
+        ),
     );
-    storage.ensure_bucket(&bucket_name).await?;
-    tracing::info!(%bucket_name, "minio bucket ready");
+    // The object store (RustFS) may not accept connections the instant the
+    // backend starts — `docker compose` gates this service on `service_started`,
+    // not a healthcheck — so retry bucket bootstrap with a fixed backoff rather
+    // than crashing on a cold `up`. ~60s total (30 × 2s) before giving up.
+    {
+        let mut attempt: u32 = 0;
+        loop {
+            match storage.ensure_bucket(&bucket_name).await {
+                Ok(()) => break,
+                Err(e) if attempt < 30 => {
+                    attempt += 1;
+                    tracing::warn!(
+                        ?e,
+                        attempt,
+                        "object storage not ready; retrying bucket bootstrap in 2s"
+                    );
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    tracing::info!(%bucket_name, "object storage bucket ready");
 
     let mediamtx_http_url =
         std::env::var("MEDIAMTX_HTTP_URL").unwrap_or_else(|_| "http://mediamtx:9997".into());
@@ -61,12 +122,6 @@ async fn main() -> anyhow::Result<()> {
     let mediamtx: Arc<dyn backend::services::mediamtx::MediaMtxClient> = Arc::new(
         backend::services::mediamtx::HttpMediaMtxClient::new(mediamtx_http_url),
     );
-    let app_env = std::env::var("APP_ENV").unwrap_or_else(|_| "production".into());
-    let is_production = matches!(
-        app_env.trim().to_ascii_lowercase().as_str(),
-        "production" | "prod"
-    );
-
     let jwt_signer = match std::env::var("JWT_RS256_PRIVATE_KEY_PEM") {
         Ok(pem) if !pem.trim().is_empty() => {
             Arc::new(backend::services::mediamtx::JwtSigner::from_pem(&pem)?)
@@ -326,12 +381,17 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Recording sweep: every 60s, find ended sessions needing recording,
-    // process up to 1 per tick (avoids long-running ffmpeg blocking the next tick).
+    // Recording sweep: every 60s, find ended sessions needing recording and
+    // process a small batch sequentially per tick. The batch (vs the old limit
+    // of 1) drains a burst of simultaneously-ended classes far faster — N
+    // sessions clear in ~N/batch minutes instead of ~N minutes — while staying
+    // sequential so we never run several ffmpeg remuxes concurrently and starve
+    // the box. (For higher throughput, switch to a bounded JoinSet here.)
     // Also reset rows that have been stuck in `remuxing`/`uploading` past the
     // grace period — process_one_session never reaches its terminal state
     // when killed mid-pipeline (OOM/restart), and without this they'd sit
     // forever.
+    const RECORDING_SWEEP_BATCH: i64 = 3;
     let pool_for_recording = pool.clone();
     let storage_for_recording = storage.clone();
     let bucket_for_recording = bucket_name.clone();
@@ -379,7 +439,7 @@ async fn main() -> anyhow::Result<()> {
 
             match backend::db::recordings::list_ended_sessions_needing_recording(
                 &pool_for_recording,
-                1,
+                RECORDING_SWEEP_BATCH,
             )
             .await
             {

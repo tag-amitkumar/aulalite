@@ -15,7 +15,7 @@ pub enum RecorderError {
     Io(String),
 }
 
-/// Returns the MinIO object key for a recording's MP4.
+/// Returns the object-storage key for a recording's MP4.
 /// `<tenant_simple>/<year>/<month>/<asset_id_simple>/recording.mp4`
 pub fn recording_object_key(
     tenant_id: Uuid,
@@ -506,18 +506,10 @@ pub async fn run_retention_janitor(
         .await
         .map_err(|e| RecorderError::Io(format!("list_for_retention: {e}")))?;
     let mut count = 0u64;
-    for (recording_id, file_asset_id) in pairs {
-        // Look up tenant for RLS context.
-        let tenant_row: Option<(uuid::Uuid,)> =
-            sqlx::query_as("SELECT tenant_id FROM recordings WHERE id = $1")
-                .bind(recording_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| RecorderError::Io(format!("fetch tenant_id: {e}")))?;
-        let tenant_id = match tenant_row {
-            Some((t,)) => t,
-            None => continue, // already gone
-        };
+    for (recording_id, file_asset_id, tenant_id) in pairs {
+        // tenant_id is carried from the discovery query (under system context),
+        // so no second per-row lookup is needed — that lookup was both an N+1
+        // round-trip and itself RLS-filtered to zero rows under aulalite_app.
 
         if let Some(fid) = file_asset_id {
             // Fetch file_asset inside a tx with RLS context to get the object_key.

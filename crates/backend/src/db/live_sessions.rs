@@ -286,6 +286,9 @@ pub async fn end_class(
 /// is in the past. Returns `(id, tenant_id)` tuples for ended sessions, so
 /// callers can emit audit events.
 pub async fn sweep_auto_end(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
+    // Cross-tenant system sweep: elevate via app.system so the live_sessions RLS
+    // policies permit the UPDATE under the non-bypass aulalite_app role.
+    let mut tx = crate::db::begin_system_context(pool).await?;
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE live_sessions
             SET status = 'ended',
@@ -297,8 +300,9 @@ pub async fn sweep_auto_end(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
             AND actual_started_at + (duration_minutes + 30) * interval '1 minute' < now()
         RETURNING id, tenant_id",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(rows)
 }
 

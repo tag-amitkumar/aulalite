@@ -150,11 +150,21 @@ impl LocalLoginConfig {
     }
 
     fn is_production(&self) -> bool {
-        matches!(
-            self.app_env.trim().to_ascii_lowercase().as_str(),
-            "production" | "prod"
-        )
+        is_production(&self.app_env)
     }
+}
+
+/// Resolve whether `APP_ENV` denotes production using a FAIL-SAFE allowlist:
+/// anything that is not an explicitly-known non-production value is treated as
+/// production. This prevents a typo'd or unexpected `APP_ENV` (e.g. "staging",
+/// "prod-eu", "prd", or an empty string) from silently enabling the local-login
+/// bypass or the mock/ephemeral secret fallbacks. To run in a non-production
+/// mode you must opt in explicitly with one of the known values.
+pub fn is_production(app_env: &str) -> bool {
+    !matches!(
+        app_env.trim().to_ascii_lowercase().as_str(),
+        "local" | "dev" | "development" | "test" | "ci"
+    )
 }
 
 impl LocalLoginProfile {
@@ -212,7 +222,7 @@ fn env_first_non_empty(names: &[&str]) -> String {
 /// Constant-time byte-slice comparison. Returns true iff the two slices have
 /// identical length and identical contents. Branches on length only — the
 /// inner loop reads every byte regardless of mismatch.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

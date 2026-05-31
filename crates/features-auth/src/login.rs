@@ -77,21 +77,27 @@ pub fn Login(props: LoginProps) -> Element {
                     },
                     Field {
                         label: "Email".to_string(),
+                        for_id: Some("login-email".to_string()),
                         Input {
+                            id: Some("login-email".to_string()),
                             value: email.read().clone(),
                             placeholder: "you@example.com".to_string(),
                             input_type: "email".to_string(),
                             disabled: *submitting.read(),
+                            error: error.read().is_some(),
                             on_input: move |value| email.set(value),
                         }
                     }
                     Field {
                         label: "Password".to_string(),
+                        for_id: Some("login-password".to_string()),
                         Input {
+                            id: Some("login-password".to_string()),
                             value: password.read().clone(),
                             placeholder: "Your password".to_string(),
                             input_type: "password".to_string(),
                             disabled: *submitting.read(),
+                            error: error.read().is_some(),
                             on_input: move |value| password.set(value),
                         }
                     }
@@ -144,6 +150,12 @@ fn submit_login(
                 Ok(resp) => LocalAttempt::Ok(resp.id_token),
                 Err(e) => LocalAttempt::Err(e),
             };
+            // Persist a successful local-login token so a full page reload keeps
+            // the dev session (Firebase persists its own in IndexedDB; the bypass
+            // token does not). Cleared on sign-out, self-healed if it goes stale.
+            if let LocalAttempt::Ok(ref token) = local {
+                platform_bridge::web::persist_local_token(token);
+            }
             let firebase = match &local {
                 LocalAttempt::Ok(_) => None,
                 LocalAttempt::Err(_) => {

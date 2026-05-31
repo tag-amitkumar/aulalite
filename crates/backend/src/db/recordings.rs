@@ -117,7 +117,10 @@ pub async fn list_ended_sessions_needing_recording(
         chrono::DateTime<chrono::Utc>,
     )>,
 > {
-    sqlx::query_as::<
+    // Cross-tenant system sweep: elevate via app.system so the live_sessions /
+    // recordings RLS policies don't filter every row under aulalite_app.
+    let mut tx = super::begin_system_context(pool).await?;
+    let rows = sqlx::query_as::<
         _,
         (
             Uuid,
@@ -138,8 +141,10 @@ pub async fn list_ended_sessions_needing_recording(
           LIMIT $1",
     )
     .bind(limit)
-    .fetch_all(pool)
-    .await
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 pub async fn list_orphaned_in_progress(
@@ -147,7 +152,8 @@ pub async fn list_orphaned_in_progress(
     stuck_after: chrono::Duration,
     limit: i64,
 ) -> sqlx::Result<Vec<RecordingRow>> {
-    sqlx::query_as::<_, RecordingRow>(
+    let mut tx = super::begin_system_context(pool).await?;
+    let rows = sqlx::query_as::<_, RecordingRow>(
         "SELECT id, tenant_id, session_id, file_asset_id, started_at, ended_at,
                 duration_seconds, processing_status, processing_error, created_at
            FROM recordings
@@ -158,8 +164,10 @@ pub async fn list_orphaned_in_progress(
     )
     .bind(format!("{} seconds", stuck_after.num_seconds()))
     .bind(limit)
-    .fetch_all(pool)
-    .await
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// Lists recordings eligible for retention pruning, honoring each recording's
@@ -170,9 +178,14 @@ pub async fn list_for_retention_prune(
     pool: &PgPool,
     default_retention_days: i64,
     limit: i64,
-) -> sqlx::Result<Vec<(Uuid, Option<Uuid>)>> {
-    sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
-        "SELECT r.id, r.file_asset_id
+) -> sqlx::Result<Vec<(Uuid, Option<Uuid>, Uuid)>> {
+    // Returns (recording_id, file_asset_id, tenant_id). The tenant_id is carried
+    // out so the janitor doesn't need a second per-row lookup (and so the per-row
+    // lookup wasn't itself RLS-filtered). Runs under system context so the
+    // recordings/tenants RLS policies don't filter rows under aulalite_app.
+    let mut tx = super::begin_system_context(pool).await?;
+    let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, Uuid)>(
+        "SELECT r.id, r.file_asset_id, r.tenant_id
            FROM recordings r
            JOIN tenants t ON t.id = r.tenant_id
           WHERE now() - r.created_at
@@ -182,8 +195,10 @@ pub async fn list_for_retention_prune(
     )
     .bind(default_retention_days as i32)
     .bind(limit)
-    .fetch_all(pool)
-    .await
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// Row returned by the course-recordings list endpoint. Joins `recordings`

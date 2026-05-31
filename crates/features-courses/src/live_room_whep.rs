@@ -67,8 +67,11 @@ mod imp {
         let offer = JsFuture::from(pc.create_offer())
             .await
             .map_err(|e| format!("create_offer: {e:?}"))?;
-        let offer: RtcSessionDescriptionInit =
-            offer.dyn_into().map_err(|_| "offer cast".to_string())?;
+        // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
+        // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
+        // instanceof check fails ("offer cast"). The value is known to be the
+        // offer, so cast unchecked.
+        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
         JsFuture::from(pc.set_local_description(&offer))
             .await
             .map_err(|e| format!("set_local_description: {e:?}"))?;
@@ -85,13 +88,15 @@ mod imp {
         headers
             .set("Content-Type", "application/sdp")
             .map_err(|e| format!("set ct: {e:?}"))?;
-        // Bearer-only: per design Q1-C the WHEP client always sends the JWT
-        // as an `Authorization: Bearer` header, regardless of whether the
-        // URL already contains a `?jwt=` query parameter. The server keeps
-        // the query path for third-party players but our own client never
-        // emits secrets in the URL.
+        // Send the viewer JWT as HTTP Basic auth (empty user, password = JWT),
+        // matching the WHIP publisher. MediaMTX forwards the Basic password
+        // into the auth-callback `password` field, which the backend read path
+        // accepts as a raw JWT. A `Bearer` header is NOT forwarded the same
+        // way by MediaMTX, which left WHEP reads unauthenticated (403/401).
+        use base64::Engine;
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!(":{viewer_jwt}"));
         headers
-            .set("Authorization", &format!("Bearer {viewer_jwt}"))
+            .set("Authorization", &format!("Basic {basic}"))
             .map_err(|e| format!("set authz: {e:?}"))?;
         init.headers(&headers);
         let req = web_sys::Request::new_with_str_and_init(whep_url, &init)

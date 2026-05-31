@@ -100,9 +100,41 @@ pub fn App() -> Element {
                     }
                 }
                 Err(_) => {
-                    // Not signed in. ApiContext stays empty; router shows /login.
-                    if api_ctx_signal.read().id_token.is_empty() {
-                        user_ctx_signal.set(None);
+                    // Firebase has no session. Fall back to a persisted
+                    // local-login token (dev bypass) so a page reload doesn't
+                    // silently log the user out. Self-healing: a stale/rejected
+                    // token is cleared and we drop through to /login.
+                    match platform_bridge::web::local_token() {
+                        Some(token) => {
+                            let bootstrap_ctx = ApiContext {
+                                base_url: String::new(),
+                                id_token: token.clone(),
+                            };
+                            api_ctx_signal.set(bootstrap_ctx.clone());
+                            match api::get_me(&bootstrap_ctx).await {
+                                Ok(dto) => {
+                                    if api_ctx_signal.read().id_token == token {
+                                        user_ctx_signal.set(Some(UserContext::from_dto(dto)));
+                                    }
+                                }
+                                Err(_) => {
+                                    platform_bridge::web::clear_local_token();
+                                    if api_ctx_signal.read().id_token == token {
+                                        api_ctx_signal.set(ApiContext {
+                                            base_url: String::new(),
+                                            id_token: String::new(),
+                                        });
+                                        user_ctx_signal.set(None);
+                                    }
+                                }
+                            }
+                        }
+                        None => {
+                            // Not signed in. ApiContext stays empty; router shows /login.
+                            if api_ctx_signal.read().id_token.is_empty() {
+                                user_ctx_signal.set(None);
+                            }
+                        }
                     }
                 }
             }

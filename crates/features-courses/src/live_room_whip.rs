@@ -62,8 +62,11 @@ mod imp {
         let offer = JsFuture::from(pc.create_offer())
             .await
             .map_err(|e| format!("create_offer: {e:?}"))?;
-        let offer: RtcSessionDescriptionInit =
-            offer.dyn_into().map_err(|_| "offer cast".to_string())?;
+        // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
+        // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
+        // instanceof check fails ("offer cast"). The value is known to be the
+        // offer, so cast unchecked.
+        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
         JsFuture::from(pc.set_local_description(&offer))
             .await
             .map_err(|e| format!("set_local_description: {e:?}"))?;

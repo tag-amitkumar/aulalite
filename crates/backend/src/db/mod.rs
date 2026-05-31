@@ -79,19 +79,43 @@ pub async fn begin_with_context(
     Ok(tx)
 }
 
+/// Open a transaction with the `app.system` GUC set to `'on'`, granting the
+/// trusted background workers (recording sweep, retention janitor, auto-end
+/// sweep) cross-tenant visibility via the `system_context_*` RLS policies
+/// (migration `20260530000030_system_context_rls.sql`).
+///
+/// Without this, those discovery queries run with no `app.tenant_id` set and
+/// the `tenant_isolation` policies filter out every row under the non-bypass
+/// `aulalite_app` role — silently disabling the sweeps. `set_config(_, _, true)`
+/// is transaction-local, so the elevation never leaks beyond this tx.
+///
+/// SECURITY: only the in-process background sweeps may use this — NEVER a
+/// request handler. It deliberately bypasses per-tenant isolation for reads.
+pub async fn begin_system_context(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.system', 'on', true)")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// At startup, log loudly if the backend is connecting to Postgres as a
 /// SUPERUSER or a role with the BYPASSRLS attribute — in either case the
 /// FORCE ROW LEVEL SECURITY policies defined in the migrations do nothing
 /// in practice. The migration `20260517000020_app_role.sql` creates
 /// `aulalite_app` for this purpose; operators must update `DATABASE_URL`
 /// to use it before RLS is actually enforced.
-pub async fn warn_if_bypassing_rls(pool: &PgPool) -> sqlx::Result<()> {
+///
+/// Returns `true` when the connection role bypasses RLS, so the caller can
+/// fail closed in production (see `main.rs`).
+pub async fn warn_if_bypassing_rls(pool: &PgPool) -> sqlx::Result<bool> {
     let (rolname, is_super, bypassrls): (String, bool, bool) = sqlx::query_as(
         "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
     )
     .fetch_one(pool)
     .await?;
-    if is_super || bypassrls {
+    let bypasses = is_super || bypassrls;
+    if bypasses {
         tracing::warn!(
             role = %rolname,
             is_super,
@@ -99,5 +123,5 @@ pub async fn warn_if_bypassing_rls(pool: &PgPool) -> sqlx::Result<()> {
             "Postgres connection role bypasses Row Level Security. RLS policies in migrations are effectively no-ops. To enforce RLS, run migration 20260517000020_app_role.sql and switch DATABASE_URL to use the `aulalite_app` role."
         );
     }
-    Ok(())
+    Ok(bypasses)
 }

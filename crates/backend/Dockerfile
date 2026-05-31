@@ -34,8 +34,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:bookworm-slim
 
+# curl is used by the compose healthcheck (`/healthz`); ffmpeg by the recording
+# remux pipeline; ca-certificates for outbound TLS (Firebase JWKS, Stripe, etc.).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates ffmpeg \
+    ca-certificates ffmpeg curl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/backend /usr/local/bin/backend

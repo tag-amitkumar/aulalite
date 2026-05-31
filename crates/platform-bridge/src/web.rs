@@ -44,6 +44,39 @@ pub async fn fcm_request_token() -> Result<Option<String>, BridgeError> {
     Ok(value.as_string())
 }
 
+/// localStorage key mirroring the dev "local-login" bypass token. The Firebase
+/// JS SDK persists its own session in IndexedDB, but the local-login bypass has
+/// no such persistence — so we stash its token here to survive a full page
+/// reload (otherwise every refresh silently logs the dev user out).
+const LOCAL_TOKEN_KEY: &str = "aulalite.local_token";
+
+fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+}
+
+/// Persist the local-login bypass token (dev only). No-op if storage is
+/// unavailable (private mode / disabled).
+pub fn persist_local_token(token: &str) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.set_item(LOCAL_TOKEN_KEY, token);
+    }
+}
+
+/// Read a previously-persisted local-login token, if any (non-empty).
+pub fn local_token() -> Option<String> {
+    local_storage()
+        .and_then(|s| s.get_item(LOCAL_TOKEN_KEY).ok().flatten())
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// Remove the persisted local-login token (on sign-out, or when the bootstrap
+/// finds it stale/rejected).
+pub fn clear_local_token() {
+    if let Some(storage) = local_storage() {
+        let _ = storage.remove_item(LOCAL_TOKEN_KEY);
+    }
+}
+
 pub struct WebBridge;
 
 #[async_trait(?Send)]
@@ -69,6 +102,9 @@ impl PlatformBridge for WebBridge {
     }
 
     async fn sign_out(&self) -> Result<(), BridgeError> {
+        // Drop any persisted local-login bypass token so a dev sign-out is not
+        // silently undone by the bootstrap fallback on the next page load.
+        clear_local_token();
         js_sign_out().await?;
         Ok(())
     }

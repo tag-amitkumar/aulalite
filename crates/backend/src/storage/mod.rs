@@ -1,9 +1,10 @@
 // crates/backend/src/storage/mod.rs
 //! S3-compatible blob storage abstraction. Production implementation wraps
-//! aws-sdk-s3 against MinIO; tests inject MockS3Client.
+//! aws-sdk-s3 against an S3-compatible object store (RustFS in the AulaLite
+//! stack); tests inject MockS3Client.
 
-pub mod minio;
 pub mod mock;
+pub mod object_store;
 
 use async_trait::async_trait;
 use std::time::Duration;

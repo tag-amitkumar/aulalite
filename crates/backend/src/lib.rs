@@ -203,6 +203,12 @@ pub fn router(state: AppState) -> Router {
         .merge(mediamtx_callbacks)
         .layer(cors)
         .layer(security_headers)
+        // Outermost: per-request tracing span with auth secrets scrubbed from
+        // the logged URI (access_token / jwt / token / shared).
+        .layer(
+            tower_http::trace::TraceLayer::new_for_http()
+                .make_span_with(crate::trace_scrub::ScrubbingMakeSpan),
+        )
 }
 
 pub fn router_for_tests() -> Router {

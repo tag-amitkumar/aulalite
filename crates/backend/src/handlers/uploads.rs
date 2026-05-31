@@ -358,7 +358,9 @@ async fn complete_inner(
                 content_type: updated.content_type,
             }))
         }
-        Ok(_) | Err(_) => {
+        // Object present but wrong size/content-type, or definitively absent
+        // (NotFound): a terminal failure — mark the asset failed.
+        Ok(_) | Err(crate::storage::StorageError::NotFound(_)) => {
             db::file_assets::mark_failed(&mut tx, asset_id)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -366,6 +368,13 @@ async fn complete_inner(
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             Err(ApiError::UploadObjectMissing)
+        }
+        // Transient storage error (network blip / 5xx): do NOT mark the asset
+        // failed — leave it `pending` so the client can retry /complete. Roll
+        // back the (otherwise empty) tx and return a retryable 503.
+        Err(_) => {
+            drop(tx);
+            Err(ApiError::StorageUnavailable)
         }
     }
 }

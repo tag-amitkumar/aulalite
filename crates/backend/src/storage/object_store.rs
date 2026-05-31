@@ -1,7 +1,9 @@
-// crates/backend/src/storage/minio.rs
-//! Production S3Client implementation backed by aws-sdk-s3 against a MinIO
-//! endpoint. Uses path-style addressing (force_path_style=true) which MinIO
-//! requires; AWS S3 itself accepts both.
+// crates/backend/src/storage/object_store.rs
+//! Production `S3Client` implementation backed by aws-sdk-s3 against an
+//! S3-compatible object store. AulaLite ships RustFS (https://rustfs.com) as
+//! the bundled store, but any S3-compatible endpoint works. Uses path-style
+//! addressing (force_path_style=true) which RustFS/MinIO require; AWS S3 itself
+//! accepts both.
 
 use super::*;
 use async_trait::async_trait;
@@ -14,12 +16,12 @@ use aws_sdk_s3::{
 use std::time::Duration;
 
 #[derive(Clone)]
-pub struct MinIoClient {
+pub struct S3CompatClient {
     pub client: Client,
     pub bucket: String,
 }
 
-pub struct MinIoConfig {
+pub struct S3CompatConfig {
     pub endpoint_url: String,
     pub region: String,
     pub bucket: String,
@@ -27,8 +29,8 @@ pub struct MinIoConfig {
     pub secret_access_key: String,
 }
 
-impl MinIoClient {
-    pub fn new(cfg: MinIoConfig) -> Self {
+impl S3CompatClient {
+    pub fn new(cfg: S3CompatConfig) -> Self {
         let credentials = Credentials::new(
             cfg.access_key_id,
             cfg.secret_access_key,
@@ -56,7 +58,7 @@ fn map_err<E: std::fmt::Debug>(prefix: &str, err: E) -> StorageError {
 }
 
 #[async_trait]
-impl S3Client for MinIoClient {
+impl S3Client for S3CompatClient {
     async fn presigned_put_url(
         &self,
         key: &str,

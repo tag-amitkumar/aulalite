@@ -1,5 +1,4 @@
 // crates/shell-web/src/routes/login.rs
-use design_system::AulaLogo;
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api::{self, ApiContext};
@@ -35,10 +34,23 @@ pub fn Login() -> Element {
         div { class: "auth-composite motion-page",
             section { class: "auth-hero-visual",
                 div { class: "auth-hero-copy",
-                    AulaLogo { class: "auth-hero-logo".to_string(), compact: false }
+                    div { class: "auth-hero-brand",
+                        // mark.svg is a dark emblem with a cream "A" — reads cleanly on the warm canvas
+                        img {
+                            class: "auth-hero-mark",
+                            src: "/assets/brand/aulalite-mark.svg",
+                            alt: "AulaLite",
+                        }
+                        // serif wordmark drawn in CSS — dark green with a gold "Lite" on the cream stage
+                        span { class: "auth-hero-wordmark", "Aula", span { class: "gold", "Lite" } }
+                    }
                     p { class: "auth-hero-kicker", "Elite live learning" }
                     h2 { "A workspace built for modern academies." }
                     p { "Run courses, live rooms, assignments, and schedules with the polish students expect." }
+                    div { class: "auth-hero-meta",
+                        span { strong { "Live rooms" } " in every course" }
+                        span { strong { "Multi-tenant" } " by design" }
+                    }
                 }
             }
             div { class: "auth-panel-stack",

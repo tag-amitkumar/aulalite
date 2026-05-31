@@ -70,11 +70,88 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 
     let sidebar_state = use_signal(BroadcastSidebarState::default);
 
+    // The teacher's own camera/mic stream, captured by `go_live_flow` via
+    // getUserMedia. Held here so the broadcast UI can render a local
+    // self-preview `<video>` — previously the stream was published to MediaMTX
+    // but never shown back to the teacher, so the broadcaster saw no video of
+    // themselves at all.
+    #[cfg(target_arch = "wasm32")]
+    let self_stream: Signal<Option<web_sys::MediaStream>> = use_signal(|| None);
+
+    // Attach the local stream to the self-preview element once we're live. Runs
+    // after render (so the `<video>` exists) and re-runs when either the
+    // publish state or the captured stream changes. Muted to avoid the teacher
+    // hearing their own mic.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let state_eff = state;
+        let stream_eff = self_stream;
+        use_effect(move || {
+            let is_live = matches!(*state_eff.read(), PublishState::Live { .. });
+            let stream_opt = stream_eff.read().clone();
+            if let (true, Some(stream)) = (is_live, stream_opt) {
+                if let Some(el) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("broadcast-self-video"))
+                {
+                    use wasm_bindgen::JsCast;
+                    if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                        media_el.set_src_object(Some(&stream));
+                        media_el.set_muted(true);
+                    }
+                }
+            }
+        });
+    }
+
     // Pick up the session aggregate provided by `LiveSessionShell` (Task 20).
     // When present, `go_live_flow` / `end_class_flow` route through the
     // session so it owns the publisher and the POST-then-close ordering.
     let session: Option<Signal<crate::live_room_session::LiveRoomSession>> =
         try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
+
+    // Auto-capture + publish when the room is Live but this client hasn't
+    // published yet. The broadcast mounts directly in `Live` whenever the
+    // session is already live (e.g. started via "Start session now", or
+    // re-opened mid-class) — in that path the explicit "Go Live" button never
+    // appears, so without this the teacher's camera is never captured and
+    // nothing is streamed or previewed. `go_live_flow` re-POSTs /go-live (a
+    // no-op refresh on an already-live session the teacher owns) and runs
+    // getUserMedia + WHIP. Guarded so it fires once per live entry.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let state_auto = state;
+        let self_stream_auto = self_stream;
+        let session_auto = session;
+        let session_id_auto = props.session_id.clone();
+        let publishing: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        use_effect(move || {
+            let is_live = matches!(*state_auto.read(), PublishState::Live { .. });
+            if !is_live {
+                // Reset the guard so re-entering Live (new class) re-publishes.
+                publishing.set(false);
+                return;
+            }
+            if self_stream_auto.read().is_some() || publishing.get() {
+                return;
+            }
+            publishing.set(true);
+            let session_id = session_id_auto.clone();
+            let session = session_auto;
+            let self_stream = self_stream_auto;
+            let publishing = publishing.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(e) = go_live_flow(&session_id, session, self_stream).await {
+                    web_sys::console::warn_1(
+                        &format!("[live_room_broadcast] auto-publish on live failed: {e}").into(),
+                    );
+                    // Allow a retry on the next render if it failed.
+                    publishing.set(false);
+                }
+            });
+        });
+    }
 
     // wasm32: establish persistent WebSocket, hydrate sidebar state on events.
     #[cfg(target_arch = "wasm32")]
@@ -181,8 +258,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 let session_id = session_id.clone();
                 let session = session;
                 let mut state_for_async = state;
+                let self_stream = self_stream;
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = go_live_flow(&session_id, session).await;
+                    let result = go_live_flow(&session_id, session, self_stream).await;
                     match result {
                         Ok(_) => state_for_async.set(PublishState::Live {
                             main_active: true,
@@ -210,6 +288,10 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             let session_id = session_id_for_end.clone();
             let session = session;
             let mut sidebar_for_async = sidebar_state_for_end;
+            // Drop the local self-preview stream handle so the preview element
+            // releases it (the publisher's close() stops the underlying tracks).
+            let mut self_stream = self_stream;
+            self_stream.set(None);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = end_class_flow(&session_id, session).await {
                     // Surface the end-class failure to the operator via the
@@ -270,6 +352,20 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                     tone: BadgeTone::Info,
                                 }
                             }
+                        }
+                        // Local self-preview of the teacher's own camera. Muted
+                        // (avoids mic feedback) and mirrored (the conventional
+                        // self-view). The `go_live_flow` getUserMedia stream is
+                        // attached to this element by the effect above.
+                        div { class: "broadcast-self-wrap",
+                            video {
+                                id: "broadcast-self-video",
+                                class: "broadcast-self-video",
+                                autoplay: true,
+                                muted: true,
+                                playsinline: true,
+                            }
+                            span { class: "broadcast-self-tag", "You" }
                         }
                         p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
                         Button {
@@ -384,8 +480,7 @@ fn use_persistent_socket_broadcast(
         let session_id_url = session_id.clone();
         let api_ctx_for_url = api_ctx_signal;
         let make_url: Rc<dyn Fn(Option<String>) -> String> = Rc::new(move |override_token| {
-            let token =
-                override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
+            let token = override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
             crate::live_room_session::build_ws_url(&origin, &session_id_url, &token)
         });
 
@@ -532,6 +627,7 @@ fn apply_event_to_broadcast_state(
 async fn go_live_flow(
     session_id: &str,
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut self_stream: Signal<Option<web_sys::MediaStream>>,
 ) -> Result<(), String> {
     use crate::api::{fetch_json, ApiContext, ApiError};
     use wasm_bindgen::JsCast;
@@ -576,9 +672,30 @@ async fn go_live_flow(
         .dyn_into()
         .map_err(|_| "stream cast".to_string())?;
 
-    let publisher =
-        crate::live_room_whip::publish(&resp.main_publish_url, &resp.publish_password, &stream)
-            .await?;
+    // Surface the captured stream for the local self-preview before publishing.
+    // `MediaStream::clone` clones the JS handle (same underlying tracks), so the
+    // preview and the WHIP sender share one camera capture.
+    self_stream.set(Some(stream.clone()));
+
+    let publisher = match crate::live_room_whip::publish(
+        &resp.main_publish_url,
+        &resp.publish_password,
+        &stream,
+    )
+    .await
+    {
+        Ok(publisher) => publisher,
+        Err(e) => {
+            // Publish failed after getUserMedia succeeded. Stop the captured
+            // camera/mic tracks and clear the self-preview so the browser
+            // capture indicator turns off and the auto-publish effect (which
+            // only re-fires when self_stream is None) can retry. Without this
+            // the camera stays lit for a session that is never published.
+            stop_media_stream_tracks(&stream);
+            self_stream.set(None);
+            return Err(e);
+        }
+    };
 
     // Hand the publisher to the session aggregate so route exit (via
     // `use_drop`) and `end_class()` can close it. If the session is absent
@@ -592,12 +709,27 @@ async fn go_live_flow(
     Ok(())
 }
 
+/// Stop every track of a captured `MediaStream` so the browser releases the
+/// camera / microphone. Used to clean up when publishing fails after capture
+/// (the success path hands the stream to `WhipPublisher`, which stops the
+/// tracks on close/drop instead).
+#[cfg(target_arch = "wasm32")]
+fn stop_media_stream_tracks(stream: &web_sys::MediaStream) {
+    use wasm_bindgen::JsCast;
+    let tracks = stream.get_tracks();
+    for i in 0..tracks.length() {
+        if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+            track.stop();
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn end_class_flow(
     session_id: &str,
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
 ) -> Result<(), String> {
-    use crate::api::{fetch_json, ApiContext, ApiError};
+    use crate::api::{fetch_json, ApiError};
 
     // Prefer the session-driven path: it closes the publisher (and any
     // WHEP viewers / sockets) locally first, then POSTs `/end-class`, so a

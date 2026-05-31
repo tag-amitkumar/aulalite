@@ -1864,6 +1864,7 @@ async fn mediamtx_auth_publish_inner(
 pub async fn mediamtx_auth_publish_pub(
     State(s): State<AppState>,
     headers: axum::http::HeaderMap,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Json(body): Json<MediaMtxAuthRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     // Require MediaMTX to present the shared secret via either the
@@ -1873,28 +1874,36 @@ pub async fn mediamtx_auth_publish_pub(
     // one outside production, so the `None` branch only triggers when
     // AppState is constructed without a secret (tests).
     if let Some(expected) = s.mediamtx_auth_shared_secret.as_deref() {
+        fn shared_from_query(q: &str) -> Option<&str> {
+            q.split('&').find_map(|pair| {
+                let mut it = pair.splitn(2, '=');
+                match (it.next(), it.next()) {
+                    (Some("shared"), Some(v)) if !v.is_empty() => Some(v.trim()),
+                    _ => None,
+                }
+            })
+        }
         let header_secret = headers
             .get("x-mediamtx-auth-shared")
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let query_secret = body
-            .query
-            .as_deref()
-            .and_then(|q| {
-                q.split('&').find_map(|pair| {
-                    let mut it = pair.splitn(2, '=');
-                    match (it.next(), it.next()) {
-                        (Some("shared"), Some(v)) if !v.is_empty() => Some(v.trim()),
-                        _ => None,
-                    }
-                })
-            });
-        let provided = header_secret.or(query_secret).unwrap_or("");
-        // Length-prefixed simple comparison. The secret is high-entropy; a
-        // constant-time comparator can be added if a timing-attack threat
-        // model emerges.
-        if provided.is_empty() || provided != expected {
+        // The shared secret is injected into the auth-callback URL
+        // (`MTX_AUTHHTTPADDRESS=...?shared=...`), so it arrives on THIS
+        // request's own URI query. MediaMTX's `body.query` is the *publisher's*
+        // query string (empty for a WHIP POST), so reading only that always
+        // failed — the secret must be read from the request URI here.
+        let uri_query_secret = raw_query.as_deref().and_then(shared_from_query);
+        let body_query_secret = body.query.as_deref().and_then(shared_from_query);
+        let provided = header_secret
+            .or(uri_query_secret)
+            .or(body_query_secret)
+            .unwrap_or("");
+        // Constant-time compare so the response timing can't be used to recover
+        // the shared secret byte-by-byte (length still leaks, which is fine).
+        if provided.is_empty()
+            || !crate::auth::local_login::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        {
             tracing::warn!(
                 action = %body.action,
                 "mediamtx auth callback rejected: shared-secret mismatch"

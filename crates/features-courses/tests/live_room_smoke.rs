@@ -258,12 +258,15 @@ fn hand_raise_shows_real_display_name() {
 #[test]
 fn replay_renders_loading_initially() {
     fn app() -> Element {
-        // Provide a stub ApiContext so use_context::<ApiContext>() does not panic.
-        // On non-wasm32, fetch_json always returns an error immediately, so
-        // use_resource starts in the None state and the component renders "Loading recording…".
-        provide_context(ApiContext {
-            base_url: String::new(),
-            id_token: String::new(),
+        // Provide a stub Signal<ApiContext> so use_api() (which reads a
+        // Signal<ApiContext> from context) does not panic. On non-wasm32,
+        // fetch_json always returns an error immediately, so use_resource starts
+        // in the None state and the component renders "Loading recording…".
+        use_context_provider(|| {
+            Signal::new(ApiContext {
+                base_url: String::new(),
+                id_token: String::new(),
+            })
         });
         rsx! {
             LiveRoomReplay {
