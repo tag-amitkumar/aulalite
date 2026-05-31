@@ -42,8 +42,8 @@ fn renders_role_aware_dashboard_for_teacher() {
         "expected editorial page header in SSR output: {html}"
     );
     assert!(
-        html.contains("dashboard-stat"),
-        "expected dashboard stat cards in SSR output: {html}"
+        html.contains("ui-metric-card"),
+        "expected dashboard metric cards in SSR output: {html}"
     );
     assert!(
         html.contains("ds-page-header--hero"),

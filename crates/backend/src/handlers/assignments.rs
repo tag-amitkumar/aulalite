@@ -210,6 +210,24 @@ async fn set_tenant(
 
 // --- shared inner functions ---
 
+/// Reject unknown `grading_mode` / `release_mode` values before they reach the
+/// Postgres `::assignment_grading_mode` / `::assignment_release_mode` casts —
+/// an invalid label would otherwise fail the cast deep in the DB layer and
+/// surface as an opaque 500 instead of a clean 400.
+fn validate_assignment_modes(grading_mode: &str, release_mode: &str) -> Result<(), ApiError> {
+    if !matches!(grading_mode, "numeric" | "pass_fail") {
+        return Err(ApiError::Validation(format!(
+            "invalid grading_mode '{grading_mode}' (expected 'numeric' or 'pass_fail')"
+        )));
+    }
+    if !matches!(release_mode, "instant" | "manual") {
+        return Err(ApiError::Validation(format!(
+            "invalid release_mode '{release_mode}' (expected 'instant' or 'manual')"
+        )));
+    }
+    Ok(())
+}
+
 async fn create_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -219,6 +237,7 @@ async fn create_inner(
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     require_teacher(ctx)?;
     require_course_staff(pool, ctx, cid).await?;
+    validate_assignment_modes(&body.grading_mode, &body.release_mode)?;
     if body.grading_mode == "numeric" && body.max_points.is_none() {
         return Err(ApiError::Validation(
             "numeric mode requires max_points".into(),
@@ -388,6 +407,11 @@ async fn patch_inner(
     };
     let new_accepts_text = body.accepts_text.unwrap_or(existing.accepts_text);
     let new_accepts_files = body.accepts_files.unwrap_or(existing.accepts_files);
+    let new_release_mode = body
+        .release_mode
+        .as_deref()
+        .unwrap_or(&existing.release_mode);
+    validate_assignment_modes(new_grading_mode, new_release_mode)?;
     if new_grading_mode == "numeric" && new_max_points.is_none() {
         return Err(ApiError::Validation(
             "numeric mode requires max_points".into(),

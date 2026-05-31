@@ -81,6 +81,83 @@ async fn teacher_creates_draft_assignment() {
 }
 
 #[tokio::test]
+async fn rejects_unknown_grading_or_release_mode_with_422() {
+    // Regression: an out-of-range grading_mode/release_mode must be rejected
+    // with a clean 422 (ApiError::Validation) rather than reaching the Postgres
+    // `::assignment_*_mode` enum cast and surfacing as an opaque 500.
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    let cid = course(&pool, tenant, teacher).await;
+
+    let stub = fixtures::StubAuth {
+        pool: pool.clone(),
+        user_id: teacher,
+        firebase_uid: "fb".into(),
+        email: "t@x".into(),
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Teacher),
+    };
+
+    // Invalid release_mode.
+    let app = fixtures::build_test_app(
+        backend::handlers::assignments::router_for_tests(pool.clone()),
+        stub.clone(),
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/courses/{cid}/assignments"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "title": "Bad release mode",
+                "instructions_md": "x",
+                "grading_mode": "numeric",
+                "max_points": 100,
+                "accepts_text": true,
+                "accepts_files": false,
+                "release_mode": "deferred"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid release_mode must be 422, not 500"
+    );
+
+    // Invalid grading_mode.
+    let app = fixtures::build_test_app(
+        backend::handlers::assignments::router_for_tests(pool.clone()),
+        stub,
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/courses/{cid}/assignments"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "title": "Bad grading mode",
+                "instructions_md": "x",
+                "grading_mode": "letter",
+                "accepts_text": true,
+                "accepts_files": false
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid grading_mode must be 422, not 500"
+    );
+}
+
+#[tokio::test]
 async fn publish_then_list_excludes_drafts_for_students() {
     let pool = fixtures::pool().await;
     let tenant = fixtures::create_tenant(&pool).await;
