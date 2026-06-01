@@ -47,6 +47,14 @@ fn live_renders_video_tag_for_webrtc() {
 }
 
 #[test]
+fn student_live_renders_screen_and_whiteboard_surfaces() {
+    let html = render_shell(CallerRole::Student, SessionStatus::Live);
+    assert!(html.contains("live-room-main-video"), "got: {html}");
+    assert!(html.contains("live-room-screen-video"), "got: {html}");
+    assert!(html.contains("live-room-whiteboard"), "got: {html}");
+}
+
+#[test]
 fn ended_renders_ended_message_for_any_role() {
     let html_t = render_shell(CallerRole::Teacher, SessionStatus::Ended);
     let html_s = render_shell(CallerRole::Student, SessionStatus::Ended);

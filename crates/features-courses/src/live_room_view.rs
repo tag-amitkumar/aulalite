@@ -26,6 +26,7 @@ pub struct LiveRoomState {
     pub queue: Vec<HandRaiseEntry>,
     pub my_hand_raised: bool,
     pub is_teacher: bool,
+    pub whiteboard: crate::live_room_whiteboard::WhiteboardState,
     /// Last server-side command failure reason, surfaced as a
     /// `.system-state--error` toast. `None` clears the toast.
     pub command_error: Option<String>,
@@ -121,6 +122,39 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         }
     };
 
+    let on_whiteboard_stroke = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |stroke: crate::live_room_whiteboard::WhiteboardStroke| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({
+                    "type": "whiteboard_stroke",
+                    "stroke": stroke,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = stroke;
+        }
+    };
+
+    let on_whiteboard_clear = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |_| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(r#"{"type":"whiteboard_clear"}"#);
+                }
+            }
+        }
+    };
+
     // Students don't accept/demote — these are teacher-only actions; no-op here.
     let on_accept = move |_uid: String| {};
     let on_demote = move |_uid: String| {};
@@ -165,6 +199,13 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             // Main video area
             div { class: "live-room-video-area live-room-stage",
                 {video_body}
+            }
+
+            crate::live_room_whiteboard::LiveRoomWhiteboard {
+                state: state.read().whiteboard.clone(),
+                is_teacher: false,
+                on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
+                on_clear: EventHandler::new(on_whiteboard_clear),
             }
 
             LiveRoomSidebars {
@@ -532,6 +573,33 @@ fn apply_event_to_state(
                 banner.set(None);
             });
         }
+        ServerEvent::WhiteboardStroke { stroke } => {
+            let mapped = crate::live_room_whiteboard::WhiteboardStroke {
+                id: stroke.id,
+                points: stroke
+                    .points
+                    .into_iter()
+                    .map(|p| crate::live_room_whiteboard::WhiteboardPoint { x: p.x, y: p.y })
+                    .collect(),
+                color: stroke.color,
+                width: stroke.width,
+                tool: match stroke.tool {
+                    crate::live_room_socket::WhiteboardTool::Pen => {
+                        crate::live_room_whiteboard::WhiteboardTool::Pen
+                    }
+                    crate::live_room_socket::WhiteboardTool::Eraser => {
+                        crate::live_room_whiteboard::WhiteboardTool::Eraser
+                    }
+                },
+            };
+            if let Err(e) = crate::live_room_whiteboard::append_stroke(&mut state.whiteboard, mapped)
+            {
+                state.command_error = Some(format!("whiteboard_stroke: {e}"));
+            }
+        }
+        ServerEvent::WhiteboardClear => {
+            crate::live_room_whiteboard::clear_board(&mut state.whiteboard);
+        }
         ServerEvent::CommandFailed { command, reason } => {
             // Surface server-side command failures as a `.system-state--error`
             // toast in the right rail. The reason is already user-facing per
@@ -540,10 +608,6 @@ fn apply_event_to_state(
             // re-issuing the command or by the next CommandFailed event
             // overwriting the slot.
             state.command_error = Some(format!("{command}: {reason}"));
-        }
-        ServerEvent::WhiteboardStroke { .. } | ServerEvent::WhiteboardClear => {
-            // Whiteboard UI is introduced in a later task; keep these wire
-            // variants parseable without changing current room state.
         }
     }
 }
@@ -554,6 +618,7 @@ fn apply_event_to_state(
 
 fn render_webrtc(props: &LiveRoomViewProps) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
+    let screen_url = props.screen_url.clone().unwrap_or_default();
     let viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
 
     // When the route wraps us in a `LiveSessionShell`, hand the viewer off to
@@ -565,6 +630,7 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
 
     use_effect(move || {
         let main_url = main_url.clone();
+        let screen_url = screen_url.clone();
         let viewer_jwt = viewer_jwt.clone();
         #[cfg(target_arch = "wasm32")]
         {
@@ -583,6 +649,36 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
                     {
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
                         return;
+                    }
+                    if !screen_url.is_empty() {
+                        let screen_attach = session_sig
+                            .write()
+                            .attach_screen(&screen_url, &viewer_jwt)
+                            .await;
+                        match screen_attach {
+                            Ok(()) => {
+                                let stream = session_sig.read().screen_remote_stream();
+                                if let (Some(stream), Some(doc)) =
+                                    (stream, web_sys::window().and_then(|w| w.document()))
+                                {
+                                    if let Some(el) =
+                                        doc.get_element_by_id("live-room-screen-video")
+                                    {
+                                        use wasm_bindgen::JsCast;
+                                        if let Ok(media_el) =
+                                            el.dyn_into::<web_sys::HtmlMediaElement>()
+                                        {
+                                            media_el.set_src_object(Some(&stream));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                web_sys::console::debug_1(
+                                    &format!("screen WHEP inactive or unavailable: {e}").into(),
+                                );
+                            }
+                        }
                     }
                     // Wire the remote stream onto the <video> element. Until
                     // this was added, the session-owned path attached the
@@ -621,17 +717,26 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (main_url, viewer_jwt);
+            let _ = (main_url, screen_url, viewer_jwt);
         }
     });
 
     rsx! {
-        video {
-            id: "live-room-main-video",
-            autoplay: true,
-            playsinline: true,
-            controls: true,
-            class: "live-video-main",
+        div { class: "live-room-video-grid",
+            video {
+                id: "live-room-main-video",
+                autoplay: true,
+                playsinline: true,
+                controls: true,
+                class: "live-video-main",
+            }
+            video {
+                id: "live-room-screen-video",
+                autoplay: true,
+                playsinline: true,
+                controls: true,
+                class: "live-video-screen",
+            }
         }
     }
 }
