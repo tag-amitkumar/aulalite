@@ -69,6 +69,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     });
 
     let sidebar_state = use_signal(BroadcastSidebarState::default);
+    let whiteboard_state = use_signal(crate::live_room_whiteboard::WhiteboardState::default);
 
     // The teacher's own camera/mic stream, captured by `go_live_flow` via
     // getUserMedia. Held here so the broadcast UI can render a local
@@ -77,6 +78,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // themselves at all.
     #[cfg(target_arch = "wasm32")]
     let self_stream: Signal<Option<web_sys::MediaStream>> = use_signal(|| None);
+
+    #[cfg(target_arch = "wasm32")]
+    let screen_stream: Signal<Option<web_sys::MediaStream>> = use_signal(|| None);
 
     // Attach the local stream to the self-preview element once we're live. Runs
     // after render (so the `<video>` exists) and re-runs when either the
@@ -93,6 +97,26 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 if let Some(el) = web_sys::window()
                     .and_then(|w| w.document())
                     .and_then(|d| d.get_element_by_id("broadcast-self-video"))
+                {
+                    use wasm_bindgen::JsCast;
+                    if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                        media_el.set_src_object(Some(&stream));
+                        media_el.set_muted(true);
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let stream_eff = screen_stream;
+        use_effect(move || {
+            let stream_opt = stream_eff.read().clone();
+            if let Some(stream) = stream_opt {
+                if let Some(el) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("broadcast-screen-video"))
                 {
                     use wasm_bindgen::JsCast;
                     if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
@@ -247,6 +271,39 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
     };
 
+    let on_whiteboard_stroke = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |stroke: crate::live_room_whiteboard::WhiteboardStroke| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({
+                    "type": "whiteboard_stroke",
+                    "stroke": stroke,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = stroke;
+        }
+    };
+
+    let on_whiteboard_clear = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |_| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(r#"{"type":"whiteboard_clear"}"#);
+                }
+            }
+        }
+    };
+
     let session_id = props.session_id.clone();
     let on_go_live = {
         let session_id = session_id.clone();
@@ -292,7 +349,11 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             // releases it (the publisher's close() stops the underlying tracks).
             let mut self_stream = self_stream;
             self_stream.set(None);
+            let mut screen_stream = screen_stream;
             wasm_bindgen_futures::spawn_local(async move {
+                if let Some(stream) = screen_stream.write().take() {
+                    stop_media_stream_tracks(&stream);
+                }
                 if let Err(e) = end_class_flow(&session_id, session).await {
                     // Surface the end-class failure to the operator via the
                     // existing `.system-state--error` toast.
@@ -367,6 +428,71 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             }
                             span { class: "broadcast-self-tag", "You" }
                         }
+                        if screen_active {
+                            div { class: "broadcast-screen-wrap",
+                                video {
+                                    id: "broadcast-screen-video",
+                                    class: "broadcast-screen-video",
+                                    autoplay: true,
+                                    muted: true,
+                                    playsinline: true,
+                                }
+                                span { class: "broadcast-self-tag", "Screen" }
+                            }
+                            Button {
+                                label: "Stop sharing".to_string(),
+                                variant: ButtonVariant::Secondary,
+                                on_click: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let session = session;
+                                        let screen_stream = screen_stream;
+                                        let mut state_for_async = state;
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            stop_screen_share_flow(session, screen_stream).await;
+                                            state_for_async.set(PublishState::Live {
+                                                main_active: true,
+                                                screen_active: false,
+                                            });
+                                        });
+                                    }
+                                },
+                            }
+                        } else {
+                            Button {
+                                label: "Share screen".to_string(),
+                                variant: ButtonVariant::Secondary,
+                                on_click: {
+                                    let session_id = session_id.clone();
+                                    move |_| {
+                                        #[cfg(target_arch = "wasm32")]
+                                        {
+                                            let session = session;
+                                            let screen_stream = screen_stream;
+                                            let mut state_for_async = state;
+                                            let session_id = session_id.clone();
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                match start_screen_share_flow(
+                                                    &session_id,
+                                                    session,
+                                                    screen_stream,
+                                                )
+                                                .await
+                                                {
+                                                    Ok(()) => state_for_async.set(PublishState::Live {
+                                                        main_active: true,
+                                                        screen_active: true,
+                                                    }),
+                                                    Err(e) => state_for_async.set(PublishState::Error(e)),
+                                                }
+                                            });
+                                        }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        let _ = &session_id;
+                                    }
+                                },
+                            }
+                        }
                         p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
                         Button {
                             label: "End Class".to_string(),
@@ -383,6 +509,13 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         }
                     },
                 }
+            }
+
+            crate::live_room_whiteboard::LiveRoomWhiteboard {
+                state: whiteboard_state.read().clone(),
+                is_teacher: true,
+                on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
+                on_clear: EventHandler::new(on_whiteboard_clear),
             }
 
             // Teacher sidebars — is_teacher = true
@@ -645,6 +778,8 @@ async fn go_live_flow(
     #[derive(serde::Deserialize)]
     struct GoLiveResp {
         main_publish_url: String,
+        #[serde(rename = "screen_publish_url")]
+        _screen_publish_url: String,
         publish_password: String,
     }
     let resp: GoLiveResp = fetch_json(
@@ -709,6 +844,92 @@ async fn go_live_flow(
         drop(publisher);
     }
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn start_screen_share_flow(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut screen_stream: Signal<Option<web_sys::MediaStream>>,
+) -> Result<(), String> {
+    use crate::api::{fetch_json, ApiContext, ApiError};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+
+    let cx: ApiContext = match session.as_ref() {
+        Some(s) => s.read().api().clone(),
+        None => crate::api::use_api(),
+    };
+
+    #[derive(serde::Deserialize)]
+    struct GoLiveResp {
+        screen_publish_url: String,
+        publish_password: String,
+    }
+
+    let resp: GoLiveResp = fetch_json(
+        &cx,
+        "POST",
+        &format!("/v1/sessions/{session_id}/go-live"),
+        Some(&serde_json::json!({})),
+    )
+    .await
+    .map_err(|e: ApiError| e.to_string())?;
+
+    let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let media = win
+        .navigator()
+        .media_devices()
+        .map_err(|e| format!("media_devices: {e:?}"))?;
+    let mut constraints = web_sys::DisplayMediaStreamConstraints::new();
+    constraints.video(&wasm_bindgen::JsValue::TRUE);
+    constraints.audio(&wasm_bindgen::JsValue::FALSE);
+    let stream_value = JsFuture::from(
+        media
+            .get_display_media_with_constraints(&constraints)
+            .map_err(|e| format!("getDisplayMedia: {e:?}"))?,
+    )
+    .await
+    .map_err(|e| format!("getDisplayMedia await: {e:?}"))?;
+    let stream: web_sys::MediaStream = stream_value
+        .dyn_into()
+        .map_err(|_| "display stream cast".to_string())?;
+
+    screen_stream.set(Some(stream.clone()));
+    let publisher = match crate::live_room_whip::publish(
+        &resp.screen_publish_url,
+        &resp.publish_password,
+        &stream,
+    )
+    .await
+    {
+        Ok(publisher) => publisher,
+        Err(e) => {
+            stop_media_stream_tracks(&stream);
+            screen_stream.set(None);
+            return Err(e);
+        }
+    };
+
+    if let Some(mut s) = session {
+        s.write().set_screen_publisher(publisher);
+    } else {
+        drop(publisher);
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn stop_screen_share_flow(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut screen_stream: Signal<Option<web_sys::MediaStream>>,
+) {
+    if let Some(stream) = screen_stream.write().take() {
+        stop_media_stream_tracks(&stream);
+    }
+    if let Some(mut s) = session {
+        s.write().stop_screen_share().await;
+    }
 }
 
 /// Stop every track of a captured `MediaStream` so the browser releases the

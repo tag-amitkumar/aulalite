@@ -68,6 +68,12 @@ fn teacher_scheduled_renders_broadcast_with_go_live() {
     assert!(html.contains("live-room-broadcast"), "got: {html}");
 }
 
+#[test]
+fn teacher_live_renders_share_screen_control() {
+    let html = render_shell(CallerRole::Teacher, SessionStatus::Live);
+    assert!(html.contains("Share screen"), "got: {html}");
+}
+
 use features_courses::live_room_chat::{ChatMessage, LiveRoomChat};
 use features_courses::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use features_courses::live_room_presence::{LiveRoomPresence, PresenceParticipant};
