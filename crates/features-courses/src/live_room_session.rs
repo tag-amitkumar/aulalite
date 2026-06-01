@@ -32,6 +32,7 @@ pub struct SessionConfig {
     pub session_id: String,
     pub api_origin: String,
     pub access_token: String,
+    pub viewer_jwt: Option<String>,
 }
 
 /// Transport for `go_live`. Mirrors the server-side `transport_mode`
@@ -73,6 +74,14 @@ pub fn build_ws_url(api_origin: &str, session_id: &str, access_token: &str) -> S
     )
 }
 
+pub fn whep_url_for_path(api_origin: &str, path: &str) -> String {
+    format!(
+        "{}/{}/whep",
+        api_origin.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
+}
+
 // ---------------------------------------------------------------------------
 // LiveRoomSession
 // ---------------------------------------------------------------------------
@@ -89,9 +98,13 @@ pub struct LiveRoomSession {
     socket: Option<crate::live_room_socket::conn::LiveRoomSocket>,
     #[cfg(target_arch = "wasm32")]
     publisher: Option<crate::live_room_whip::WhipPublisher>,
+    #[cfg(target_arch = "wasm32")]
+    screen_publisher: Option<crate::live_room_whip::WhipPublisher>,
     /// Student-side view of the teacher feed.
     #[cfg(target_arch = "wasm32")]
     viewer: Option<crate::live_room_whep::WhepViewer>,
+    #[cfg(target_arch = "wasm32")]
+    screen_viewer: Option<crate::live_room_whep::WhepViewer>,
     /// Promoted-student viewers, keyed by student user id.
     #[cfg(target_arch = "wasm32")]
     students: HashMap<Uuid, crate::live_room_whep::WhepViewer>,
@@ -108,7 +121,11 @@ impl LiveRoomSession {
             #[cfg(target_arch = "wasm32")]
             publisher: None,
             #[cfg(target_arch = "wasm32")]
+            screen_publisher: None,
+            #[cfg(target_arch = "wasm32")]
             viewer: None,
+            #[cfg(target_arch = "wasm32")]
+            screen_viewer: None,
             #[cfg(target_arch = "wasm32")]
             students: HashMap::new(),
             closed: false,
@@ -188,8 +205,12 @@ impl LiveRoomSession {
 
     /// Student-side: subscribe to the teacher's WHEP feed.
     #[cfg(target_arch = "wasm32")]
-    pub async fn attach_main(&mut self, url: &str) -> Result<(), String> {
-        let viewer = crate::live_room_whep::view(url, &self.api.id_token).await?;
+    pub async fn attach_main(&mut self, url: &str, viewer_jwt: &str) -> Result<(), String> {
+        // MediaMTX's WHEP read-auth only accepts the join-minted viewer JWT
+        // (signed by the viewer-JWT signer), NOT the backend API session token.
+        // Passing self.api.id_token here caused a 403 -> 401 ("WHEP returned 401")
+        // and a blank student feed.
+        let viewer = crate::live_room_whep::view(url, viewer_jwt).await?;
         // Replace any prior viewer.
         if let Some(mut prev) = self.viewer.take() {
             let _ = prev.close().await;
@@ -199,7 +220,7 @@ impl LiveRoomSession {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn attach_main(&mut self, _url: &str) -> Result<(), String> {
+    pub async fn attach_main(&mut self, _url: &str, _viewer_jwt: &str) -> Result<(), String> {
         Ok(())
     }
 
@@ -214,12 +235,52 @@ impl LiveRoomSession {
         self.viewer.as_ref().map(|v| v.remote_stream.clone())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub async fn attach_screen(&mut self, url: &str, viewer_jwt: &str) -> Result<(), String> {
+        let viewer = crate::live_room_whep::view(url, viewer_jwt).await?;
+        if let Some(mut prev) = self.screen_viewer.take() {
+            let _ = prev.close().await;
+        }
+        self.screen_viewer = Some(viewer);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn attach_screen(&mut self, _url: &str, _viewer_jwt: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn screen_remote_stream(&self) -> Option<web_sys::MediaStream> {
+        self.screen_viewer.as_ref().map(|v| v.remote_stream.clone())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_screen_publisher(&mut self, publisher: crate::live_room_whip::WhipPublisher) {
+        self.screen_publisher = Some(publisher);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn stop_screen_share(&mut self) {
+        if let Some(mut publisher) = self.screen_publisher.take() {
+            let _ = publisher.close().await;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn stop_screen_share(&mut self) {}
+
     /// Teacher-side: open a WHEP subscription onto a promoted student.
     /// `path` is the publish path the server reports in `StudentPublishing`.
     #[cfg(target_arch = "wasm32")]
-    pub async fn attach_student(&mut self, user_id: Uuid, path: &str) -> Result<(), String> {
-        let url = format!("{}/{}/whep", self.config.api_origin, path);
-        let viewer = crate::live_room_whep::view(&url, &self.api.id_token).await?;
+    pub async fn attach_student(
+        &mut self,
+        user_id: Uuid,
+        path: &str,
+        viewer_jwt: &str,
+    ) -> Result<(), String> {
+        let url = whep_url_for_path(&self.config.api_origin, path);
+        let viewer = crate::live_room_whep::view(&url, viewer_jwt).await?;
         if let Some(mut prev) = self.students.insert(user_id, viewer) {
             let _ = prev.close().await;
         }
@@ -227,7 +288,12 @@ impl LiveRoomSession {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn attach_student(&mut self, _user_id: Uuid, _path: &str) -> Result<(), String> {
+    pub async fn attach_student(
+        &mut self,
+        _user_id: Uuid,
+        _path: &str,
+        _viewer_jwt: &str,
+    ) -> Result<(), String> {
         Ok(())
     }
 
@@ -281,7 +347,13 @@ impl LiveRoomSession {
             if let Some(mut p) = self.publisher.take() {
                 let _ = p.close().await;
             }
+            if let Some(mut p) = self.screen_publisher.take() {
+                let _ = p.close().await;
+            }
             if let Some(mut v) = self.viewer.take() {
+                let _ = v.close().await;
+            }
+            if let Some(mut v) = self.screen_viewer.take() {
                 let _ = v.close().await;
             }
             let students = std::mem::take(&mut self.students);
@@ -314,7 +386,9 @@ impl Drop for LiveRoomSession {
             // `&mut self` across the await.
             let socket = self.socket.take();
             let publisher = self.publisher.take();
+            let screen_publisher = self.screen_publisher.take();
             let viewer = self.viewer.take();
+            let screen_viewer = self.screen_viewer.take();
             let students = std::mem::take(&mut self.students);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(mut s) = socket {
@@ -323,7 +397,13 @@ impl Drop for LiveRoomSession {
                 if let Some(mut p) = publisher {
                     let _ = p.close().await;
                 }
+                if let Some(mut p) = screen_publisher {
+                    let _ = p.close().await;
+                }
                 if let Some(mut v) = viewer {
+                    let _ = v.close().await;
+                }
+                if let Some(mut v) = screen_viewer {
                     let _ = v.close().await;
                 }
                 for (_uid, mut sv) in students {
@@ -351,6 +431,7 @@ mod tests {
             session_id: "session-1".into(),
             api_origin: "http://localhost:3000".into(),
             access_token: "tok".into(),
+            viewer_jwt: Some("viewer.jwt".into()),
         }
     }
 
@@ -407,6 +488,19 @@ mod tests {
     fn build_ws_url_picks_wss_for_https_origin() {
         let url = build_ws_url("https://api.example.com", "s", "t");
         assert!(url.starts_with("wss://api.example.com/"), "got: {url}");
+    }
+
+    #[test]
+    fn whep_url_for_path_trims_duplicate_slashes() {
+        assert_eq!(
+            whep_url_for_path("http://localhost:8889/", "/aula/t/c/s/student/u"),
+            "http://localhost:8889/aula/t/c/s/student/u/whep"
+        );
+    }
+
+    #[test]
+    fn session_config_carries_viewer_jwt() {
+        assert_eq!(dummy_config().viewer_jwt.as_deref(), Some("viewer.jwt"));
     }
 
     // --- minimal noop waker so we can drive close() futures on host ---

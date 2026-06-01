@@ -129,6 +129,7 @@ fn LiveSessionShell(
         session_id: session_id.clone(),
         api_origin: api.base_url.clone(),
         access_token: api.id_token.clone(),
+        viewer_jwt: viewer_jwt.clone(),
     };
 
     let session_signal: Signal<LiveRoomSession> =

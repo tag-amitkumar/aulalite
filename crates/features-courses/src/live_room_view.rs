@@ -63,7 +63,13 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 
     // wasm32: establish persistent WebSocket, hydrate state on events.
     #[cfg(target_arch = "wasm32")]
-    let socket = use_persistent_socket(props.session_id.clone(), state, publisher, banner);
+    let socket = use_persistent_socket(
+        props.session_id.clone(),
+        props.viewer_jwt.clone().unwrap_or_default(),
+        state,
+        publisher,
+        banner,
+    );
 
     // Build action closures — wasm32 sends through the socket, native is no-op.
     let on_send = {
@@ -242,6 +248,7 @@ pub fn LiveRoomSidebars(props: LiveRoomSidebarsProps) -> Element {
 #[cfg(target_arch = "wasm32")]
 fn use_persistent_socket(
     session_id: String,
+    viewer_jwt: String,
     state: Signal<LiveRoomState>,
     publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
     banner: Signal<Option<String>>,
@@ -307,8 +314,7 @@ fn use_persistent_socket(
         let session_id_url = session_id.clone();
         let api_ctx_for_url = api_ctx_signal;
         let make_url: Rc<dyn Fn(Option<String>) -> String> = Rc::new(move |override_token| {
-            let token =
-                override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
+            let token = override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
             crate::live_room_session::build_ws_url(&origin, &session_id_url, &token)
         });
 
@@ -319,6 +325,7 @@ fn use_persistent_socket(
         let publisher_cb = publisher;
         let banner_cb = banner;
         let session_cb = session;
+        let viewer_jwt_cb = viewer_jwt.clone();
         let socket_evt = socket_for_effect.clone();
         let on_event: Rc<dyn Fn(crate::live_room_socket::ServerEvent)> = Rc::new(move |evt| {
             let mut state_w = state_cb;
@@ -330,6 +337,7 @@ fn use_persistent_socket(
                 publisher_cb,
                 banner_cb,
                 session_cb,
+                viewer_jwt_cb.clone(),
             );
         });
 
@@ -350,9 +358,9 @@ fn use_persistent_socket(
             match st {
                 ConnStatus::Connected => b.set(None),
                 ConnStatus::Reconnecting => b.set(Some("Reconnecting to the live room…".into())),
-                ConnStatus::Disconnected => {
-                    b.set(Some("Disconnected from the live room — reload to rejoin.".into()))
-                }
+                ConnStatus::Disconnected => b.set(Some(
+                    "Disconnected from the live room — reload to rejoin.".into(),
+                )),
             }
         });
 
@@ -383,6 +391,7 @@ fn apply_event_to_state(
     mut publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
     mut banner: Signal<Option<String>>,
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    viewer_jwt: String,
 ) {
     use crate::live_room_socket::ServerEvent;
     match evt {
@@ -493,9 +502,13 @@ fn apply_event_to_state(
             if let Some(mut session_sig) = session {
                 let uid = user_id.clone();
                 let path = path.clone();
+                let viewer_jwt = viewer_jwt.clone();
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Ok(parsed) = uuid::Uuid::parse_str(&uid) {
-                        let _ = session_sig.write().attach_student(parsed, &path).await;
+                        let _ = session_sig
+                            .write()
+                            .attach_student(parsed, &path, &viewer_jwt)
+                            .await;
                     }
                 });
             }
@@ -563,7 +576,11 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
                 if let Some(mut session_sig) = session {
                     // Session-owned path: attach_main stores the viewer
                     // inside the aggregate so route exit / Drop can close it.
-                    if let Err(e) = session_sig.write().attach_main(&main_url).await {
+                    if let Err(e) = session_sig
+                        .write()
+                        .attach_main(&main_url, &viewer_jwt)
+                        .await
+                    {
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
                         return;
                     }
@@ -573,10 +590,9 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
                     // so the student saw a blank black video even when
                     // signaling and ICE succeeded.
                     let stream = session_sig.read().main_remote_stream();
-                    if let (Some(stream), Some(doc)) = (
-                        stream,
-                        web_sys::window().and_then(|w| w.document()),
-                    ) {
+                    if let (Some(stream), Some(doc)) =
+                        (stream, web_sys::window().and_then(|w| w.document()))
+                    {
                         if let Some(el) = doc.get_element_by_id("live-room-main-video") {
                             use wasm_bindgen::JsCast;
                             if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
