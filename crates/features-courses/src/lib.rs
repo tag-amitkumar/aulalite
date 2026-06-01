@@ -39,6 +39,7 @@ pub mod live_room_session;
 pub mod live_room_shell;
 pub mod live_room_socket;
 pub mod live_room_view;
+pub mod live_room_whiteboard;
 pub use live_room_shell::{CallerRole, LiveRoomShell, SessionStatus};
 pub mod assignment_detail;
 pub mod assignment_editor;

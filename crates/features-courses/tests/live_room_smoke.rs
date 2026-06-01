@@ -201,6 +201,9 @@ fn hand_raise_renders_queue_for_teacher() {
 use features_courses::api::ApiContext;
 use features_courses::live_room_replay::LiveRoomReplay;
 use features_courses::live_room_view::{LiveRoomSidebars, LiveRoomState};
+use features_courses::live_room_whiteboard::{
+    LiveRoomWhiteboard, WhiteboardPoint, WhiteboardState, WhiteboardStroke, WhiteboardTool,
+};
 
 #[test]
 fn renders_command_failed_toast() {
@@ -283,5 +286,73 @@ fn replay_renders_loading_initially() {
     assert!(
         html.contains("Loading recording") || html.contains("live-room-replay"),
         "got: {html}"
+    );
+}
+
+#[test]
+fn whiteboard_renders_seeded_strokes() {
+    fn app() -> Element {
+        rsx! {
+            LiveRoomWhiteboard {
+                state: WhiteboardState {
+                    strokes: vec![WhiteboardStroke {
+                        id: "stroke-1".into(),
+                        points: vec![
+                            WhiteboardPoint { x: 0.1, y: 0.2 },
+                            WhiteboardPoint { x: 0.3, y: 0.4 },
+                        ],
+                        color: "#111827".into(),
+                        width: 4.0,
+                        tool: WhiteboardTool::Pen,
+                    }],
+                    ..WhiteboardState::default()
+                },
+                is_teacher: false,
+                on_emit_stroke: |_: WhiteboardStroke| {},
+                on_clear: |_: ()| {},
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("live-room-whiteboard"), "got: {html}");
+    assert!(html.contains("polyline"), "got: {html}");
+}
+
+#[test]
+fn whiteboard_controls_render_for_teacher_only() {
+    fn teacher_app() -> Element {
+        rsx! {
+            LiveRoomWhiteboard {
+                state: WhiteboardState::default(),
+                is_teacher: true,
+                on_emit_stroke: |_: WhiteboardStroke| {},
+                on_clear: |_: ()| {},
+            }
+        }
+    }
+    fn student_app() -> Element {
+        rsx! {
+            LiveRoomWhiteboard {
+                state: WhiteboardState::default(),
+                is_teacher: false,
+                on_emit_stroke: |_: WhiteboardStroke| {},
+                on_clear: |_: ()| {},
+            }
+        }
+    }
+
+    let mut teacher_vdom = VirtualDom::new(teacher_app);
+    teacher_vdom.rebuild_in_place();
+    let teacher_html = dioxus_ssr::render(&teacher_vdom);
+    assert!(teacher_html.contains("Clear"), "got: {teacher_html}");
+
+    let mut student_vdom = VirtualDom::new(student_app);
+    student_vdom.rebuild_in_place();
+    let student_html = dioxus_ssr::render(&student_vdom);
+    assert!(
+        !student_html.contains("Clear"),
+        "student should not see clear control: {student_html}"
     );
 }
