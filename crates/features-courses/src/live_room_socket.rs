@@ -9,6 +9,28 @@
 
 use serde::Deserialize;
 
+#[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteboardTool {
+    Pen,
+    Eraser,
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
+pub struct WhiteboardPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
+pub struct WhiteboardStroke {
+    pub id: String,
+    pub points: Vec<WhiteboardPoint>,
+    pub color: String,
+    pub width: f32,
+    pub tool: WhiteboardTool,
+}
+
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
@@ -54,6 +76,10 @@ pub enum ServerEvent {
         #[serde(default)]
         display_name: String,
     },
+    WhiteboardStroke {
+        stroke: WhiteboardStroke,
+    },
+    WhiteboardClear,
     Kicked {
         user_id: String,
     },
@@ -245,6 +271,27 @@ mod tests {
         // before close arrives so this branch is rare, but the classifier
         // itself should not single-case-it.
         assert_eq!(classify_close_action(1000), CloseAction::Reconnect);
+    }
+
+    #[test]
+    fn parses_whiteboard_stroke_event() {
+        let raw = r##"{"type":"whiteboard_stroke","stroke":{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}}"##;
+        match parse_event(raw).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.id, "s1");
+                assert_eq!(stroke.points.len(), 2);
+                assert_eq!(stroke.tool, WhiteboardTool::Pen);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_whiteboard_clear_event() {
+        match parse_event(r#"{"type":"whiteboard_clear"}"#).unwrap() {
+            ServerEvent::WhiteboardClear => {}
+            other => panic!("wrong variant: {other:?}"),
+        }
     }
 }
 

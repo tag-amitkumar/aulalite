@@ -610,6 +610,8 @@ fn apply_event_to_broadcast_state(
         ServerEvent::Promoted { .. }
         | ServerEvent::Demoted { .. }
         | ServerEvent::StudentPublishing { .. }
+        | ServerEvent::WhiteboardStroke { .. }
+        | ServerEvent::WhiteboardClear
         | ServerEvent::Kicked { .. }
         | ServerEvent::SessionEnded
         | ServerEvent::RateLimited { .. }

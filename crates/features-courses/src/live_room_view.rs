@@ -528,6 +528,10 @@ fn apply_event_to_state(
             // overwriting the slot.
             state.command_error = Some(format!("{command}: {reason}"));
         }
+        ServerEvent::WhiteboardStroke { .. } | ServerEvent::WhiteboardClear => {
+            // Whiteboard UI is introduced in a later task; keep these wire
+            // variants parseable without changing current room state.
+        }
     }
 }
 

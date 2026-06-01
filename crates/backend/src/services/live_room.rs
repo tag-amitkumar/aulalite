@@ -26,6 +26,28 @@ pub struct HandRaiseEntry {
     pub raised_at_ms: i64,
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteboardTool {
+    Pen,
+    Eraser,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct WhiteboardPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct WhiteboardStroke {
+    pub id: String,
+    pub points: Vec<WhiteboardPoint>,
+    pub color: String,
+    pub width: f32,
+    pub tool: WhiteboardTool,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BrokerEvent {
@@ -68,6 +90,10 @@ pub enum BrokerEvent {
         #[serde(default)]
         display_name: String,
     },
+    WhiteboardStroke {
+        stroke: WhiteboardStroke,
+    },
+    WhiteboardClear,
     Kicked {
         user_id: Uuid,
     },
@@ -108,6 +134,35 @@ pub fn matches_wildcard_path(claim_path: &str, requested_path: &str) -> bool {
     } else {
         claim_path == requested_path
     }
+}
+
+pub fn validate_whiteboard_stroke(stroke: &WhiteboardStroke) -> Result<(), &'static str> {
+    if stroke.id.trim().is_empty() || stroke.id.len() > 96 {
+        return Err("stroke id is invalid");
+    }
+    if stroke.points.len() < 2 {
+        return Err("stroke must contain at least two points");
+    }
+    if stroke.points.len() > 512 {
+        return Err("stroke contains too many points");
+    }
+    let color = stroke.color.as_bytes();
+    let hex = color.strip_prefix(b"#").unwrap_or_default();
+    if !matches!(hex.len(), 3 | 6 | 8) || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return Err("stroke color is invalid");
+    }
+    if !stroke.width.is_finite() || stroke.width < 1.0 || stroke.width > 32.0 {
+        return Err("stroke width is invalid");
+    }
+    for p in &stroke.points {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return Err("stroke point is invalid");
+        }
+        if !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y) {
+            return Err("stroke point is outside the board");
+        }
+    }
+    Ok(())
 }
 
 /// In-memory token bucket. Per-(connection, action) instances live in the
@@ -575,5 +630,114 @@ mod tests {
             .await
             .unwrap();
         assert!(broker.is_kicked(session_id, user_id).await.unwrap());
+    }
+
+    fn sample_stroke() -> WhiteboardStroke {
+        WhiteboardStroke {
+            id: "stroke-1".into(),
+            points: vec![
+                WhiteboardPoint { x: 0.1, y: 0.2 },
+                WhiteboardPoint { x: 0.3, y: 0.4 },
+            ],
+            color: "#111827".into(),
+            width: 4.0,
+            tool: WhiteboardTool::Pen,
+        }
+    }
+
+    #[test]
+    fn broker_event_whiteboard_stroke_round_trips_json() {
+        let evt = BrokerEvent::WhiteboardStroke {
+            stroke: sample_stroke(),
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"whiteboard_stroke\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.id, "stroke-1");
+                assert_eq!(stroke.points.len(), 2);
+            }
+            other => panic!("wrong event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_whiteboard_clear_round_trips_json() {
+        let evt = BrokerEvent::WhiteboardClear;
+        let s = serde_json::to_string(&evt).unwrap();
+        assert_eq!(s, "{\"type\":\"whiteboard_clear\"}");
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        assert!(matches!(d, BrokerEvent::WhiteboardClear));
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_accepts_normal_stroke() {
+        assert_eq!(validate_whiteboard_stroke(&sample_stroke()), Ok(()));
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_rejects_oversized_points() {
+        let mut stroke = sample_stroke();
+        stroke.points = (0..513)
+            .map(|i| WhiteboardPoint {
+                x: (i as f32 % 100.0) / 100.0,
+                y: 0.5,
+            })
+            .collect();
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("stroke contains too many points")
+        );
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_rejects_empty_id() {
+        let mut stroke = sample_stroke();
+        stroke.id = "   ".into();
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("stroke id is invalid")
+        );
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_rejects_too_few_points() {
+        let mut stroke = sample_stroke();
+        stroke.points = vec![WhiteboardPoint { x: 0.1, y: 0.2 }];
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("stroke must contain at least two points")
+        );
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_rejects_non_hex_color() {
+        let mut stroke = sample_stroke();
+        stroke.color = "#zzzzzz".into();
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("stroke color is invalid")
+        );
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_rejects_invalid_width() {
+        let mut stroke = sample_stroke();
+        stroke.width = 0.5;
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("stroke width is invalid")
+        );
+    }
+
+    #[test]
+    fn validate_whiteboard_stroke_rejects_out_of_range_point() {
+        let mut stroke = sample_stroke();
+        stroke.points[0].x = 1.1;
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("stroke point is outside the board")
+        );
     }
 }

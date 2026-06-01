@@ -39,6 +39,28 @@ pub struct StudentDemoted {
     pub display_name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteboardTool {
+    Pen,
+    Eraser,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WhiteboardPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WhiteboardStroke {
+    pub id: String,
+    pub points: Vec<WhiteboardPoint>,
+    pub color: String,
+    pub width: f32,
+    pub tool: WhiteboardTool,
+}
+
 /// Server → client events on the live-room WebSocket.
 ///
 /// New variants are additive. `#[serde(deny_unknown_fields)]` is intentionally
@@ -62,6 +84,10 @@ pub enum ServerEvent {
         user_id: Uuid,
         display_name: String,
     },
+    WhiteboardStroke {
+        stroke: WhiteboardStroke,
+    },
+    WhiteboardClear,
     /// A client-issued command failed server-side. The client should surface
     /// `reason` (already user-facing) and not retry automatically.
     CommandFailed {
@@ -130,5 +156,34 @@ mod tests {
     fn close_codes_match_design() {
         assert_eq!(close_codes::AUTH_EXPIRED, 4001);
         assert_eq!(close_codes::AUTH_INVALID, 4003);
+    }
+
+    #[test]
+    fn whiteboard_stroke_round_trips_json() {
+        let evt = ServerEvent::WhiteboardStroke {
+            stroke: WhiteboardStroke {
+                id: "stroke-1".into(),
+                points: vec![
+                    WhiteboardPoint { x: 0.1, y: 0.2 },
+                    WhiteboardPoint { x: 0.3, y: 0.4 },
+                ],
+                color: "#1f2937".into(),
+                width: 4.0,
+                tool: WhiteboardTool::Pen,
+            },
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"whiteboard_stroke\""));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn whiteboard_clear_round_trips_json() {
+        let evt = ServerEvent::WhiteboardClear;
+        let s = serde_json::to_string(&evt).unwrap();
+        assert_eq!(s, "{\"type\":\"whiteboard_clear\"}");
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
     }
 }
