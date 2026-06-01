@@ -482,7 +482,7 @@ pub mod conn {
                                     next_token = refresh().await;
                                 }
                                 gloo_timers::future::TimeoutFuture::new(
-                                    backoff_delay_ms(attempt) as u32,
+                                    backoff_delay_ms(attempt) as u32
                                 )
                                 .await;
                                 attempt += 1;

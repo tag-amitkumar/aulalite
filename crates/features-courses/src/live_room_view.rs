@@ -592,7 +592,8 @@ fn apply_event_to_state(
                     }
                 },
             };
-            if let Err(e) = crate::live_room_whiteboard::append_stroke(&mut state.whiteboard, mapped)
+            if let Err(e) =
+                crate::live_room_whiteboard::append_stroke(&mut state.whiteboard, mapped)
             {
                 state.command_error = Some(format!("whiteboard_stroke: {e}"));
             }

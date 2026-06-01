@@ -2143,16 +2143,28 @@ async fn socket_gate(
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientEnvelope {
     Heartbeat,
-    Chat { body: String },
-    HandRaise { raise: bool },
-    DeleteMessage { message_id: Uuid },
+    Chat {
+        body: String,
+    },
+    HandRaise {
+        raise: bool,
+    },
+    DeleteMessage {
+        message_id: Uuid,
+    },
     WhiteboardStroke {
         stroke: crate::services::live_room::WhiteboardStroke,
     },
     WhiteboardClear,
-    Kick { user_id: Uuid },
-    AcceptHand { user_id: Uuid },
-    DemoteHand { user_id: Uuid },
+    Kick {
+        user_id: Uuid,
+    },
+    AcceptHand {
+        user_id: Uuid,
+    },
+    DemoteHand {
+        user_id: Uuid,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2663,7 +2675,9 @@ async fn handle_client_envelope(
                 .await;
                 return;
             }
-            if let Err(reason) = crate::services::live_room::validate_whiteboard_stroke(&stroke) {
+            if let Err(reason) =
+                crate::services::live_room::validate_whiteboard_stroke(&stroke)
+            {
                 send_command_failed(sender, "whiteboard_stroke", reason).await;
                 return;
             }
@@ -2681,7 +2695,9 @@ async fn handle_client_envelope(
                 .await;
                 return;
             }
-            let _ = broker.publish(session_id, BrokerEvent::WhiteboardClear).await;
+            let _ = broker
+                .publish(session_id, BrokerEvent::WhiteboardClear)
+                .await;
         }
         ClientEnvelope::Kick {
             user_id: target_user_id,
