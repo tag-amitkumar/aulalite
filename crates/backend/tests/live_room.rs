@@ -1442,6 +1442,251 @@ async fn socket_accept_hand_promotes_with_publish_credentials() {
     assert!(got, "student should receive Promoted event");
 }
 
+struct WhiteboardSocketFixture {
+    teacher_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    student_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+}
+
+async fn whiteboard_socket_fixture() -> WhiteboardSocketFixture {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb_t, em_t) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb_s, em_s) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
+         VALUES ($1, $2, $3, 'student')",
+    )
+    .bind(course)
+    .bind(student)
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let shared_broker: Arc<dyn backend::services::live_room::LiveRoomBroker> =
+        Arc::new(backend::services::live_room::MockLiveRoomBroker::new());
+
+    let teacher_router = backend::handlers::live_sessions::live_room_router_for_tests_with_broker(
+        pool.clone(),
+        mediamtx.clone(),
+        signer.clone(),
+        "http://localhost:8889".into(),
+        "http://localhost:8888".into(),
+        shared_broker.clone(),
+    );
+    let student_router = backend::handlers::live_sessions::live_room_router_for_tests_with_broker(
+        pool.clone(),
+        mediamtx,
+        signer,
+        "http://localhost:8889".into(),
+        "http://localhost:8888".into(),
+        shared_broker,
+    );
+
+    let teacher_addr = bind_test_server(
+        teacher_router,
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb_t,
+            email: em_t,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    )
+    .await;
+    let student_addr = bind_test_server(
+        student_router,
+        StubAuth {
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: fb_s,
+            email: em_s,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    )
+    .await;
+
+    let (teacher_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{teacher_addr}/v1/sessions/{session}/socket"
+    ))
+    .await
+    .unwrap();
+    let (mut student_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{student_addr}/v1/sessions/{session}/socket"
+    ))
+    .await
+    .unwrap();
+
+    next_presence_count(&mut student_ws, 2).await;
+    WhiteboardSocketFixture {
+        teacher_ws,
+        student_ws,
+    }
+}
+
+async fn next_presence_count(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    expected_count: u64,
+) -> serde_json::Value {
+    for _ in 0..20 {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let value: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if value["type"] == "presence_count"
+                    && value["count"].as_u64() == Some(expected_count)
+                {
+                    return value;
+                }
+            }
+            _ => continue,
+        }
+    }
+    panic!("did not receive presence_count {expected_count}");
+}
+
+async fn next_ws_event_type(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    expected_type: &str,
+) -> serde_json::Value {
+    for _ in 0..20 {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let value: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if value["type"] == expected_type {
+                    return value;
+                }
+            }
+            _ => continue,
+        }
+    }
+    panic!("did not receive expected websocket event type {expected_type}");
+}
+
+async fn assert_no_ws_event_type(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    forbidden_type: &str,
+) {
+    for _ in 0..5 {
+        match tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                let value: serde_json::Value = serde_json::from_str(&t).unwrap();
+                assert_ne!(
+                    value["type"], forbidden_type,
+                    "received unexpected websocket event type {forbidden_type}: {value}"
+                );
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => return,
+        }
+    }
+}
+
+#[tokio::test]
+async fn teacher_whiteboard_stroke_broadcasts() {
+    let mut f = whiteboard_socket_fixture().await;
+    f.teacher_ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({
+                "type": "whiteboard_stroke",
+                "stroke": {
+                    "id": "s1",
+                    "points": [{"x": 0.1, "y": 0.2}, {"x": 0.3, "y": 0.4}],
+                    "color": "#111827",
+                    "width": 4.0,
+                    "tool": "pen"
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let msg = next_ws_event_type(&mut f.student_ws, "whiteboard_stroke").await;
+    assert_eq!(msg["stroke"]["id"], "s1");
+}
+
+#[tokio::test]
+async fn student_whiteboard_stroke_gets_command_failed() {
+    let mut f = whiteboard_socket_fixture().await;
+    f.student_ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({
+                "type": "whiteboard_stroke",
+                "stroke": {
+                    "id": "s1",
+                    "points": [{"x": 0.1, "y": 0.2}, {"x": 0.3, "y": 0.4}],
+                    "color": "#111827",
+                    "width": 4.0,
+                    "tool": "pen"
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let msg = next_ws_event_type(&mut f.student_ws, "command_failed").await;
+    assert_eq!(msg["command"], "whiteboard_stroke");
+    assert_no_ws_event_type(&mut f.teacher_ws, "whiteboard_stroke").await;
+}
+
+#[tokio::test]
+async fn teacher_invalid_whiteboard_stroke_gets_command_failed_without_broadcast() {
+    let mut f = whiteboard_socket_fixture().await;
+    f.teacher_ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({
+                "type": "whiteboard_stroke",
+                "stroke": {
+                    "id": "s1",
+                    "points": [{"x": 0.1, "y": 0.2}],
+                    "color": "#111827",
+                    "width": 4.0,
+                    "tool": "pen"
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let msg = next_ws_event_type(&mut f.teacher_ws, "command_failed").await;
+    assert_eq!(msg["command"], "whiteboard_stroke");
+    assert_eq!(msg["reason"], "stroke must contain at least two points");
+    assert_no_ws_event_type(&mut f.student_ws, "whiteboard_stroke").await;
+}
+
+#[tokio::test]
+async fn teacher_whiteboard_clear_broadcasts() {
+    let mut f = whiteboard_socket_fixture().await;
+    f.teacher_ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({"type": "whiteboard_clear"}).to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let msg = next_ws_event_type(&mut f.student_ws, "whiteboard_clear").await;
+    assert_eq!(msg["type"], "whiteboard_clear");
+}
+
 #[tokio::test]
 async fn socket_kick_inserts_audit_row_and_blocks_rejoin() {
     let pool = pool().await;

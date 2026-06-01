@@ -2146,6 +2146,10 @@ enum ClientEnvelope {
     Chat { body: String },
     HandRaise { raise: bool },
     DeleteMessage { message_id: Uuid },
+    WhiteboardStroke {
+        stroke: crate::services::live_room::WhiteboardStroke,
+    },
+    WhiteboardClear,
     Kick { user_id: Uuid },
     AcceptHand { user_id: Uuid },
     DemoteHand { user_id: Uuid },
@@ -2648,6 +2652,36 @@ async fn handle_client_envelope(
                     },
                 )
                 .await;
+        }
+        ClientEnvelope::WhiteboardStroke { stroke } => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "whiteboard_stroke",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            if let Err(reason) = crate::services::live_room::validate_whiteboard_stroke(&stroke) {
+                send_command_failed(sender, "whiteboard_stroke", reason).await;
+                return;
+            }
+            let _ = broker
+                .publish(session_id, BrokerEvent::WhiteboardStroke { stroke })
+                .await;
+        }
+        ClientEnvelope::WhiteboardClear => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "whiteboard_clear",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            let _ = broker.publish(session_id, BrokerEvent::WhiteboardClear).await;
         }
         ClientEnvelope::Kick {
             user_id: target_user_id,
