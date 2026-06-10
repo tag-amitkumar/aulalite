@@ -1,0 +1,232 @@
+ Image aulalite-backend Building 
+ Image aulalite-frontend Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 1.29kB done
+#1 DONE 0.0s
+
+#2 [frontend internal] load build definition from Dockerfile
+#2 transferring dockerfile: 2.06kB 0.0s done
+#2 DONE 0.1s
+
+#3 [backend internal] load build definition from Dockerfile
+#3 transferring dockerfile: 1.76kB 0.0s done
+#3 DONE 0.1s
+
+#4 [backend] resolve image config for docker-image://docker.io/docker/dockerfile:1.7
+#4 ...
+
+#5 [auth] docker/dockerfile:pull token for registry-1.docker.io
+#5 DONE 0.0s
+
+#4 [backend] resolve image config for docker-image://docker.io/docker/dockerfile:1.7
+#4 DONE 1.0s
+
+#6 [backend] docker-image://docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+#6 resolve docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e 0.0s done
+#6 CACHED
+
+#7 [frontend internal] load metadata for docker.io/library/nginx:alpine
+#7 ...
+
+#8 [auth] library/rust:pull token for registry-1.docker.io
+#8 DONE 0.0s
+
+#9 [auth] library/debian:pull token for registry-1.docker.io
+#9 DONE 0.0s
+
+#10 [auth] library/nginx:pull token for registry-1.docker.io
+#10 DONE 0.0s
+
+#11 [frontend internal] load metadata for docker.io/library/rust:1.94-slim
+#11 DONE 0.4s
+
+#12 [backend internal] load metadata for docker.io/library/rust:1.94-slim-bookworm
+#12 DONE 0.4s
+
+#13 [backend internal] load metadata for docker.io/library/debian:bookworm-slim
+#13 DONE 0.4s
+
+#14 [backend internal] load .dockerignore
+#14 transferring context: 124B 0.0s done
+#14 DONE 0.0s
+
+#7 [frontend internal] load metadata for docker.io/library/nginx:alpine
+#7 DONE 0.7s
+
+#15 [backend stage-1 1/3] FROM docker.io/library/debian:bookworm-slim@sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb
+#15 resolve docker.io/library/debian:bookworm-slim@sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb 0.1s done
+#15 DONE 0.1s
+
+#16 [backend builder 1/8] FROM docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2
+#16 resolve docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 0.1s done
+#16 DONE 0.1s
+
+#17 [backend internal] load build context
+#17 transferring context: 31.32kB 0.1s done
+#17 DONE 0.1s
+
+#18 [frontend internal] load .dockerignore
+#18 transferring context: 124B 0.0s done
+#18 DONE 0.0s
+
+#19 [backend builder 2/8] WORKDIR /app
+#19 CACHED
+
+#20 [backend builder 3/8] RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config libssl-dev ca-certificates git     && rm -rf /var/lib/apt/lists/*
+#20 CACHED
+
+#21 [backend builder 4/8] COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+#21 CACHED
+
+#22 [frontend internal] load build context
+#22 DONE 0.0s
+
+#23 [frontend builder 1/9] FROM docker.io/library/rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+#23 resolve docker.io/library/rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a 0.1s done
+#23 DONE 0.1s
+
+#24 [frontend stage-1 1/3] FROM docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
+#24 resolve docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
+#24 resolve docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a 0.1s done
+#24 DONE 0.1s
+
+#25 [backend builder 5/8] COPY crates/ crates/
+#25 DONE 0.2s
+
+#22 [frontend internal] load build context
+#22 transferring context: 148.44kB 0.1s done
+#22 DONE 0.2s
+
+#26 [frontend builder 2/9] WORKDIR /app
+#26 CACHED
+
+#27 [frontend builder 3/9] RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config libssl-dev ca-certificates binaryen git     && rm -rf /var/lib/apt/lists/*
+#27 CACHED
+
+#28 [frontend builder 4/9] RUN rustup target add wasm32-unknown-unknown
+#28 CACHED
+
+#29 [frontend builder 5/9] COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+#29 CACHED
+
+#30 [backend builder 6/8] COPY tools/ tools/
+#30 DONE 0.1s
+
+#31 [backend builder 7/8] COPY migrations/ migrations/
+#31 DONE 0.1s
+
+#32 [frontend builder 6/9] COPY crates/ crates/
+#32 DONE 0.2s
+
+#33 [frontend builder 7/9] COPY tools/ tools/
+#33 DONE 0.1s
+
+#34 [backend builder 8/8] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo build --release -p backend &&     cp /app/target/release/backend /usr/local/bin/backend &&     rm -f /root/.gitconfig
+#34 ...
+
+#35 [frontend builder 8/9] COPY migrations/ migrations/
+#35 DONE 0.1s
+
+#36 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#36 0.534 info: syncing channel updates for 1.94-x86_64-unknown-linux-gnu
+#36 1.283 info: latest update on 2026-03-26 for version 1.94.1 (e408947bf 2026-03-25)
+#36 1.283 info: downloading 6 components
+#36 ...
+
+#34 [backend builder 8/8] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo build --release -p backend &&     cp /app/target/release/backend /usr/local/bin/backend &&     rm -f /root/.gitconfig
+#34 0.506 info: syncing channel updates for 1.94-x86_64-unknown-linux-gnu
+#34 1.421 info: latest update on 2026-03-26 for version 1.94.1 (e408947bf 2026-03-25)
+#34 1.421 info: downloading 6 components
+#34 ...
+
+#36 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#36 49.88     Updating crates.io index
+#36 50.86   Installing dioxus-cli v0.7.4
+#36 50.89     Updating crates.io index
+#36 55.91     Updating crates.io index
+#36 ...
+
+#34 [backend builder 8/8] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo build --release -p backend &&     cp /app/target/release/backend /usr/local/bin/backend &&     rm -f /root/.gitconfig
+#34 50.54     Updating git repository `https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git`
+#34 53.18 From https://github.com/ChiranjibChaudhuri/dioxus-kinetics
+#34 53.18  * [new ref]         c915ca0df4cbdf367a21a217d840cce5e5ffd2d4 -> refs/commit/c915ca0df4cbdf367a21a217d840cce5e5ffd2d4
+#34 54.46     Finished `release` profile [optimized] target(s) in 4.08s
+#34 DONE 56.2s
+
+#37 [backend stage-1 2/3] RUN apt-get update && apt-get install -y --no-install-recommends     ca-certificates ffmpeg     && rm -rf /var/lib/apt/lists/*
+#37 CACHED
+
+#38 [backend stage-1 3/3] COPY --from=builder /usr/local/bin/backend /usr/local/bin/backend
+#38 CACHED
+
+#39 [backend] exporting to image
+#39 exporting layers done
+#39 exporting manifest sha256:84ad96e77fa864daf8b445878c4cb86d94a627a25fe08d48f16cb2646bc41425 done
+#39 exporting config sha256:e754b1c7933b3fc440130531e5dafe0756a7cd8987008c83e959dfc6e6f059f0 done
+#39 exporting attestation manifest sha256:2dd3b69275890b3e93dc33e200ddf4e012d7fcdd4fca2f8522cab68a4990699d 0.0s done
+#39 exporting manifest list sha256:dea95e411cc5bc6bc79721049adbc0ab12152381c72f1b45d0d84161a08eae38 0.0s done
+#39 naming to docker.io/library/aulalite-backend:latest
+#39 naming to docker.io/library/aulalite-backend:latest done
+#39 unpacking to docker.io/library/aulalite-backend:latest 0.0s done
+#39 DONE 0.2s
+
+#36 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#36 ...
+
+#40 [backend] resolving provenance for metadata file
+#40 DONE 0.1s
+
+#36 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#36 58.11    Compiling proc-macro2 v1.0.106
+#36 58.11    Compiling quote v1.0.45
+#36 58.11    Compiling unicode-ident v1.0.24
+#36 58.11    Compiling serde_core v1.0.228
+#36 58.11    Compiling libc v0.2.183
+#36 58.12    Compiling cfg-if v1.0.4
+#36 58.12    Compiling memchr v2.8.0
+#36 58.12    Compiling serde v1.0.228
+#36 58.13    Compiling log v0.4.29
+#36 58.14    Compiling portable-atomic v1.13.1
+#36 58.14    Compiling smallvec v1.15.1
+#36 58.15    Compiling version_check v0.9.5
+#36 58.15    Compiling itoa v1.0.17
+#36 58.15    Compiling parking_lot_core v0.9.12
+#36 58.16    Compiling scopeguard v1.2.0
+#36 58.18    Compiling autocfg v1.5.0
+#36 58.18    Compiling thiserror v2.0.18
+#36 58.18    Compiling equivalent v1.0.2
+#36 58.18    Compiling shlex v1.3.0
+#36 58.29    Compiling find-msvc-tools v0.1.9
+#36 58.54    Compiling lock_api v0.4.14
+#36 58.57    Compiling zerocopy v0.8.42
+#36 58.59    Compiling getrandom v0.3.4
+#36 59.02    Compiling allocator-api2 v0.2.21
+#36 59.06    Compiling regex-syntax v0.8.10
+#36 59.13    Compiling pin-project-lite v0.2.17
+#36 59.14    Compiling stable_deref_trait v1.2.1
+#36 59.25    Compiling hashbrown v0.16.1
+#36 59.31    Compiling futures-core v0.3.32
+#36 59.37    Compiling either v1.15.0
+#36 59.37    Compiling bytes v1.11.1
+#36 59.39    Compiling pkg-config v0.3.32
+#36 59.45    Compiling crossbeam-utils v0.8.21
+#36 59.74    Compiling zmij v1.0.21
+#36 59.80    Compiling typenum v1.19.0
+#36 59.83    Compiling serde_json v1.0.149
+#36 59.98    Compiling crunchy v0.2.4
+#36 60.02    Compiling num-traits v0.2.19
+#36 60.17    Compiling generic-array v0.14.7
+#36 60.21    Compiling foldhash v0.1.5
+#36 60.39    Compiling rustversion v1.0.22
+#36 60.43    Compiling aho-corasick v1.1.4
+#36 60.74    Compiling tiny-keccak v2.0.2
+#36 61.00    Compiling futures-sink v0.3.32
+#36 61.01    Compiling simd-adler32 v0.3.8
+#36 61.32    Compiling fastrand v2.3.0
+#36 61.35    Compiling once_cell v1.21.4
+target frontend: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF
+
+
+
+View build details: docker-desktop://dashboard/build/default/default/hh78uwuhspb7od0sjml2moup3
+

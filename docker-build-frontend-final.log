@@ -1,0 +1,1439 @@
+ Image aulalite-backend Building 
+ Image aulalite-frontend Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 1.27kB done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 2.73kB done
+#2 DONE 0.0s
+
+#3 resolve image config for docker-image://docker.io/docker/dockerfile:1.7
+#3 DONE 0.4s
+
+#4 docker-image://docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+#4 resolve docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e 0.0s done
+#4 CACHED
+
+#5 [internal] load metadata for docker.io/library/rust:1.94-slim
+#5 ...
+
+#6 [auth] library/nginx:pull token for registry-1.docker.io
+#6 DONE 0.0s
+
+#5 [internal] load metadata for docker.io/library/rust:1.94-slim
+#5 DONE 0.2s
+
+#7 [internal] load metadata for docker.io/library/nginx:alpine
+#7 DONE 0.5s
+
+#8 [internal] load .dockerignore
+#8 transferring context: 124B done
+#8 DONE 0.0s
+
+#9 [internal] load build context
+#9 DONE 0.0s
+
+#10 [builder 1/9] FROM docker.io/library/rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+#10 resolve docker.io/library/rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a 0.0s done
+#10 DONE 0.0s
+
+#11 [stage-1 1/3] FROM docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
+#11 resolve docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
+#11 resolve docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a 0.1s done
+#11 CACHED
+
+#9 [internal] load build context
+#9 transferring context: 22.15kB 0.0s done
+#9 DONE 0.1s
+
+#12 [builder 7/9] COPY tools/ tools/
+#12 CACHED
+
+#13 [builder 4/9] RUN rustup target add wasm32-unknown-unknown
+#13 CACHED
+
+#14 [builder 6/9] COPY crates/ crates/
+#14 CACHED
+
+#15 [builder 2/9] WORKDIR /app
+#15 CACHED
+
+#16 [builder 3/9] RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config libssl-dev ca-certificates binaryen git     && rm -rf /var/lib/apt/lists/*
+#16 CACHED
+
+#17 [builder 5/9] COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+#17 CACHED
+
+#18 [builder 8/9] COPY migrations/ migrations/
+#18 CACHED
+
+#19 [builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ ! -s /run/secrets/gh_token ]; then       echo 'ERROR: gh_token build secret is empty — cannot fetch the private dioxus-kinetics dep.' >&2;       echo 'Set the token first, then rebuild. PowerShell:' >&2;       echo '  $env:GH_TOKEN = (gh auth token); docker compose up -d --build' >&2;       echo 'bash:  GH_TOKEN=$(gh auth token) docker compose up -d --build' >&2;       exit 1;     fi &&     git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/" &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#19 0.403 info: syncing channel updates for 1.94-x86_64-unknown-linux-gnu
+#19 1.027 info: latest update on 2026-03-26 for version 1.94.1 (e408947bf 2026-03-25)
+#19 1.027 info: downloading 6 components
+#19 32.81     Updating crates.io index
+#19 33.30   Installing dioxus-cli v0.7.4
+#19 33.37     Updating crates.io index
+#19 39.73     Updating crates.io index
+#19 41.57  Downloading crates ...
+#19 43.09   Downloaded anstyle-query v1.1.5
+#19 43.11   Downloaded num-modular v0.6.1
+#19 43.11   Downloaded manganis-core-07 v0.7.2
+#19 43.12   Downloaded auth-git2 v0.5.8
+#19 43.13   Downloaded anstyle v1.0.14
+#19 43.14   Downloaded anstream v1.0.0
+#19 43.16   Downloaded generational-box v0.7.4
+#19 43.16   Downloaded bitstream-io v2.6.0
+#19 43.18   Downloaded equator v0.4.2
+#19 43.18   Downloaded dirs v6.0.0
+#19 43.19   Downloaded av1-grain v0.2.5
+#19 43.20   Downloaded warnings-macro v0.2.0
+#19 43.20   Downloaded nasm-rs v0.3.2
+#19 43.22   Downloaded terminal-prompt v0.2.3
+#19 43.23   Downloaded byteorder-lite v0.1.0
+#19 43.23   Downloaded matches v0.1.10
+#19 43.24   Downloaded castaway v0.2.4
+#19 43.24   Downloaded walrus-macro v0.22.0
+#19 43.26   Downloaded avif-serialize v0.8.8
+#19 43.27   Downloaded addr2line v0.25.1
+#19 43.28   Downloaded clap_lex v1.1.0
+#19 43.30   Downloaded num-conv v0.2.0
+#19 43.30   Downloaded zerotrie v0.2.3
+#19 43.32   Downloaded dioxus-html-internal-macro v0.7.4
+#19 43.32   Downloaded arrayvec v0.7.6
+#19 43.33   Downloaded zip v2.4.2
+#19 43.35   Downloaded zerovec v0.11.5
+#19 43.37   Downloaded zune-jpeg v0.4.21
+#19 43.38   Downloaded ed25519 v2.2.3
+#19 43.40   Downloaded zerocopy-derive v0.8.42
+#19 43.44   Downloaded num-order v1.2.0
+#19 43.44   Downloaded normpath v1.5.0
+#19 43.45   Downloaded globset v0.4.18
+#19 43.45   Downloaded manganis-core v0.7.4
+#19 43.47   Downloaded dioxus-rsx v0.7.4
+#19 43.47   Downloaded crossbeam-epoch v0.9.18
+#19 43.48   Downloaded xattr v1.6.1
+#19 43.49   Downloaded built v0.7.7
+#19 43.50   Downloaded jwalk v0.8.1
+#19 43.51   Downloaded noop_proc_macro v0.3.0
+#19 43.52   Downloaded anstyle-parse v1.0.0
+#19 43.52   Downloaded gix-utils v0.3.1
+#19 43.52   Downloaded dtoa v1.0.11
+#19 43.54   Downloaded wasmparser v0.214.0
+#19 43.56   Downloaded zstd-sys v2.0.16+zstd.1.5.7
+#19 43.62   Downloaded rkyv_derive v0.7.46
+#19 43.63   Downloaded dioxus-html v0.7.4
+#19 43.64   Downloaded tokio-tungstenite v0.28.0
+#19 43.65   Downloaded enumset_derive v0.14.0
+#19 43.66   Downloaded tar v0.4.44
+#19 43.66   Downloaded data-url v0.1.1
+#19 43.67   Downloaded cssparser v0.33.0
+#19 43.68   Downloaded sentry-types v0.42.0
+#19 43.68   Downloaded crossbeam-deque v0.8.6
+#19 43.70   Downloaded notify v8.2.0
+#19 43.71   Downloaded data-encoding v2.10.0
+#19 43.71   Downloaded thin-vec v0.2.14
+#19 43.71   Downloaded serde_json5 v0.2.1
+#19 43.74   Downloaded console v0.16.3
+#19 43.75   Downloaded signal-hook v0.3.18
+#19 43.77   Downloaded axum-extra v0.10.3
+#19 43.80   Downloaded icu_locale_core v2.1.1
+#19 43.83   Downloaded wasm-bindgen-macro-support v0.2.114
+#19 43.84   Downloaded wasm-encoder v0.214.0
+#19 43.85   Downloaded walrus v0.23.3
+#19 43.88   Downloaded rkyv v0.7.46
+#19 43.92   Downloaded pest v2.8.6
+#19 43.94   Downloaded png v0.17.16
+#19 43.95   Downloaded unicode-segmentation v1.12.0
+#19 43.96   Downloaded ruzstd v0.8.2
+#19 43.99   Downloaded rand v0.9.2
+#19 44.02   Downloaded zip v4.6.1
+#19 44.04   Downloaded prodash v29.0.2
+#19 44.06   Downloaded libloading v0.8.9
+#19 44.06   Downloaded icu_collections v2.1.1
+#19 44.10   Downloaded heapless v0.8.0
+#19 44.12   Downloaded dialoguer v0.11.0
+#19 44.13   Downloaded derive_builder v0.20.2
+#19 44.15   Downloaded serde-content v0.1.2
+#19 44.16   Downloaded sentry-core v0.42.0
+#19 44.18   Downloaded zlib-rs v0.6.3
+#19 44.20   Downloaded syn v1.0.109
+#19 44.25   Downloaded unicode-width v0.2.0
+#19 44.29   Downloaded rgb v0.8.53
+#19 44.30   Downloaded zstd v0.13.3
+#19 44.31   Downloaded rayon-core v1.13.0
+#19 44.32   Downloaded notify-types v2.1.0
+#19 44.34   Downloaded console v0.15.11
+#19 44.34   Downloaded zerocopy v0.8.42
+#19 44.40   Downloaded serde-untagged v0.1.9
+#19 44.40   Downloaded rpm v0.19.0
+#19 44.43   Downloaded dioxus-core-macro v0.7.4
+#19 44.44   Downloaded serde_derive_internals v0.29.1
+#19 44.45   Downloaded rustls v0.23.37
+#19 44.50   Downloaded rustix v0.38.44
+#19 44.62   Downloaded ratatui v0.29.0
+#19 44.70   Downloaded schemars_derive v1.2.1
+#19 44.71   Downloaded rustc-demangle v0.1.27
+#19 44.72   Downloaded num-rational v0.4.2
+#19 44.72   Downloaded convert_case v0.8.0
+#19 44.74   Downloaded convert_case v0.6.0
+#19 44.74   Downloaded const-str v0.3.2
+#19 44.75   Downloaded compression-codecs v0.4.37
+#19 45.12   Downloaded pest_meta v2.8.6
+#19 45.12   Downloaded tungstenite v0.28.0
+#19 45.17   Downloaded handlebars v6.4.0
+#19 45.20   Downloaded tokio v1.50.0
+#19 45.36   Downloaded winnow v0.7.15
+#19 45.39   Downloaded wasmparser v0.235.0
+#19 45.42   Downloaded webpki-roots v1.0.6
+#19 46.23   Downloaded lightningcss v1.0.0-alpha.71
+#19 46.43   Downloaded itertools v0.10.5
+#19 46.47   Downloaded indicatif v0.17.11
+#19 46.49   Downloaded unicode-width v0.1.14
+#19 46.52   Downloaded typenum v1.19.0
+#19 46.60   Downloaded wasmparser v0.236.1
+#19 48.72    Compiling proc-macro2 v1.0.106
+#19 48.72    Compiling quote v1.0.45
+#19 48.72    Compiling unicode-ident v1.0.24
+#19 48.73    Compiling serde_core v1.0.228
+#19 48.73    Compiling libc v0.2.183
+#19 48.73    Compiling cfg-if v1.0.4
+#19 48.74    Compiling memchr v2.8.0
+#19 48.75    Compiling serde v1.0.228
+#19 48.76    Compiling log v0.4.29
+#19 48.76    Compiling portable-atomic v1.13.1
+#19 48.77    Compiling smallvec v1.15.1
+#19 48.77    Compiling version_check v0.9.5
+#19 48.80    Compiling itoa v1.0.17
+#19 48.80    Compiling parking_lot_core v0.9.12
+#19 48.80    Compiling scopeguard v1.2.0
+#19 48.80    Compiling autocfg v1.5.0
+#19 48.83    Compiling thiserror v2.0.18
+#19 48.85    Compiling equivalent v1.0.2
+#19 48.88    Compiling shlex v1.3.0
+#19 49.17    Compiling find-msvc-tools v0.1.9
+#19 49.27    Compiling zerocopy v0.8.42
+#19 49.33    Compiling lock_api v0.4.14
+#19 49.33    Compiling getrandom v0.3.4
+#19 50.18    Compiling allocator-api2 v0.2.21
+#19 50.22    Compiling regex-syntax v0.8.10
+#19 50.46    Compiling pin-project-lite v0.2.17
+#19 50.46    Compiling stable_deref_trait v1.2.1
+#19 50.55    Compiling hashbrown v0.16.1
+#19 50.55    Compiling futures-core v0.3.32
+#19 50.55    Compiling either v1.15.0
+#19 50.58    Compiling bytes v1.11.1
+#19 50.68    Compiling pkg-config v0.3.32
+#19 50.83    Compiling crossbeam-utils v0.8.21
+#19 50.88    Compiling zmij v1.0.21
+#19 51.14    Compiling typenum v1.19.0
+#19 51.25    Compiling num-traits v0.2.19
+#19 51.26    Compiling serde_json v1.0.149
+#19 51.31    Compiling crunchy v0.2.4
+#19 51.80    Compiling generic-array v0.14.7
+#19 51.92    Compiling rustversion v1.0.22
+#19 52.06    Compiling foldhash v0.1.5
+#19 52.07    Compiling tiny-keccak v2.0.2
+#19 52.32    Compiling aho-corasick v1.1.4
+#19 52.37    Compiling simd-adler32 v0.3.8
+#19 52.83    Compiling futures-sink v0.3.32
+#19 53.67    Compiling futures-task v0.3.32
+#19 53.69    Compiling futures-io v0.3.32
+#19 54.12    Compiling slab v0.4.12
+#19 54.39    Compiling ident_case v1.0.1
+#19 54.55    Compiling fastrand v2.3.0
+#19 54.68    Compiling once_cell v1.21.4
+#19 54.73    Compiling ahash v0.8.12
+#19 54.75    Compiling percent-encoding v2.3.2
+#19 55.38    Compiling crossbeam-epoch v0.9.18
+#19 55.62    Compiling syn v2.0.117
+#19 56.02    Compiling crc32fast v1.5.0
+#19 56.41    Compiling adler2 v2.0.1
+#19 56.48    Compiling tinyvec_macros v0.1.1
+#19 56.48    Compiling anyhow v1.0.102
+#19 56.62    Compiling rustix v1.1.4
+#19 56.68    Compiling tinyvec v1.10.0
+#19 56.72    Compiling http v1.4.0
+#19 56.99    Compiling jobserver v0.1.34
+#19 57.10    Compiling tracing-core v0.1.36
+#19 57.13    Compiling getrandom v0.2.17
+#19 57.55    Compiling crossbeam-deque v0.8.6
+#19 57.60    Compiling miniz_oxide v0.8.9
+#19 57.85    Compiling const-random-macro v0.1.16
+#19 58.20    Compiling cc v1.2.56
+#19 58.47    Compiling zlib-rs v0.6.3
+#19 58.59    Compiling rayon-core v1.13.0
+#19 58.62    Compiling linux-raw-sys v0.12.1
+#19 58.86    Compiling winnow v0.7.15
+#19 58.91    Compiling gix-trace v0.1.18
+#19 59.10    Compiling writeable v0.6.2
+#19 59.20    Compiling const-random v0.1.18
+#19 59.44    Compiling litemap v0.8.1
+#19 59.59    Compiling cpufeatures v0.2.17
+#19 59.65    Compiling syn v1.0.109
+#19 59.92    Compiling futures-channel v0.3.32
+#19 60.47    Compiling unicode-normalization v0.1.25
+#19 60.56    Compiling icu_properties_data v2.1.2
+#19 60.59    Compiling icu_normalizer_data v2.1.1
+#19 61.13    Compiling errno v0.3.14
+#19 61.24    Compiling mio v1.1.1
+#19 61.35    Compiling crypto-common v0.1.7
+#19 61.51    Compiling block-buffer v0.10.4
+#19 61.88    Compiling signal-hook-registry v1.4.8
+#19 61.88    Compiling socket2 v0.6.3
+#19 62.10    Compiling digest v0.10.7
+#19 62.34    Compiling parking_lot v0.12.5
+#19 62.91    Compiling strsim v0.11.1
+#19 63.58    Compiling sha1 v0.10.6
+#19 63.84    Compiling regex-automata v0.4.14
+#19 63.94    Compiling prodash v29.0.2
+#19 64.28    Compiling thiserror v1.0.69
+#19 64.83    Compiling zeroize v1.8.2
+#19 65.45    Compiling fnv v1.0.7
+#19 65.60    Compiling rayon v1.11.0
+#19 65.81    Compiling form_urlencoded v1.2.2
+#19 66.06    Compiling vcpkg v0.2.15
+#19 66.13    Compiling heck v0.5.0
+#19 66.33    Compiling siphasher v1.0.2
+#19 66.79    Compiling rand_core v0.6.4
+#19 66.93    Compiling same-file v1.0.6
+#19 67.03    Compiling phf_shared v0.11.3
+#19 67.18    Compiling ucd-trie v0.1.7
+#19 67.32    Compiling rand v0.8.5
+#19 67.51    Compiling time-core v0.1.8
+#19 67.71    Compiling httparse v1.10.1
+#19 67.84    Compiling num-conv v0.2.0
+#19 68.17    Compiling powerfmt v0.2.0
+#19 68.53    Compiling getrandom v0.4.2
+#19 68.63    Compiling time-macros v0.2.27
+#19 68.68    Compiling walkdir v2.5.0
+#19 69.07    Compiling deranged v0.5.8
+#19 69.26    Compiling http-body v1.0.1
+#19 69.39    Compiling memmap2 v0.9.10
+#19 69.55    Compiling proc-macro2-diagnostics v0.10.1
+#19 69.72    Compiling ahash v0.7.8
+#19 69.85    Compiling bitflags v2.11.0
+#19 69.91    Compiling indexmap v2.13.0
+#19 70.23    Compiling phf_generator v0.11.3
+#19 70.28    Compiling semver v1.0.27
+#19 70.39    Compiling pest v2.8.6
+#19 70.68    Compiling unicode-segmentation v1.12.0
+#19 71.57    Compiling base64 v0.22.1
+#19 71.69    Compiling flate2 v1.1.9
+#19 71.75    Compiling static_assertions v1.1.0
+#19 71.98    Compiling utf8_iter v1.0.4
+#19 72.69    Compiling zstd-sys v2.0.16+zstd.1.5.7
+#19 72.75    Compiling ring v0.17.14
+#19 72.82    Compiling rustls-pki-types v1.14.0
+#19 72.85    Compiling gix-utils v0.3.1
+#19 72.95    Compiling rand_core v0.9.5
+#19 73.24    Compiling pest_meta v2.8.6
+#19 73.48    Compiling tower-service v0.3.3
+#19 73.50    Compiling httpdate v1.0.3
+#19 73.59    Compiling byteorder v1.5.0
+#19 73.68    Compiling sha1_smol v1.0.1
+#19 74.06    Compiling cfg_aliases v0.2.1
+#19 74.16    Compiling utf8parse v0.2.2
+#19 74.21    Compiling uuid v1.22.0
+#19 74.49    Compiling gix-features v0.42.1
+#19 74.81    Compiling libz-sys v1.1.25
+#19 75.33    Compiling openssl-sys v0.9.112
+#19 75.46    Compiling gix-utils v0.2.0
+#19 75.50    Compiling num-integer v0.1.46
+#19 76.86    Compiling slotmap v1.1.1
+#19 76.95    Compiling unicode-width v0.2.0
+#19 77.27    Compiling atomic-waker v1.1.2
+#19 77.53    Compiling time v0.3.47
+#19 77.59    Compiling rustc-hash v2.1.1
+#19 77.69    Compiling paste v1.0.15
+#19 77.92    Compiling try-lock v0.2.5
+#19 77.93    Compiling ryu v1.0.23
+#19 78.37    Compiling unicode-xid v0.2.6
+#19 78.47    Compiling bytemuck v1.25.0
+#19 78.72    Compiling heapless v0.8.0
+#19 79.03    Compiling const_format_proc_macros v0.2.34
+#19 79.50    Compiling bstr v1.12.1
+#19 79.53    Compiling regex v1.11.3
+#19 80.03    Compiling want v0.3.1
+#19 80.96    Compiling tempfile v3.19.1
+#19 81.15    Compiling synstructure v0.13.2
+#19 81.26    Compiling pest_generator v2.8.6
+#19 83.32    Compiling hashbrown v0.12.3
+#19 84.47    Compiling hash32 v0.3.1
+#19 84.53    Compiling libloading v0.8.9
+#19 85.04    Compiling anstyle v1.0.14
+#19 85.18    Compiling colorchoice v1.0.5
+#19 85.29    Compiling anstyle-query v1.1.5
+#19 85.33    Compiling mime v0.3.17
+#19 85.37    Compiling untrusted v0.9.0
+#19 85.50    Compiling zstd-safe v7.2.4
+#19 85.51    Compiling alloc-no-stdlib v2.0.4
+#19 85.57    Compiling pin-utils v0.1.0
+#19 85.61    Compiling is_terminal_polyfill v1.70.2
+#19 85.73    Compiling alloc-stdlib v0.2.2
+#19 85.81    Compiling const_format v0.2.35
+#19 86.35    Compiling num-bigint v0.4.6
+#19 86.39    Compiling libssh2-sys v0.3.1
+#19 86.57    Compiling sha1-checked v0.10.0
+#19 86.90    Compiling sync_wrapper v1.0.2
+#19 87.13    Compiling signal-hook v0.3.18
+#19 87.26    Compiling rustls v0.23.37
+#19 87.29    Compiling ipnet v2.12.0
+#19 87.42    Compiling longest-increasing-subsequence v0.1.0
+#19 87.46    Compiling dioxus-core-types v0.7.4
+#19 87.58    Compiling tower-layer v0.3.3
+#19 87.80    Compiling jiff v0.2.23
+#19 87.85    Compiling arrayvec v0.7.6
+#19 88.00    Compiling brotli-decompressor v5.0.0
+#19 88.10    Compiling darling_core v0.21.3
+#19 88.13    Compiling darling_core v0.23.0
+#19 88.62    Compiling darling_core v0.20.11
+#19 88.80    Compiling anstyle-parse v1.0.0
+#19 89.58    Compiling http-body-util v0.1.3
+#19 89.68    Compiling itertools v0.13.0
+#19 89.83    Compiling itertools v0.14.0
+#19 90.20    Compiling indexmap v1.9.3
+#19 90.29    Compiling subtle v2.6.1
+#19 90.52    Compiling lazy_static v1.5.0
+#19 90.58    Compiling serde_derive v1.0.228
+#19 90.65    Compiling thiserror-impl v2.0.18
+#19 90.70    Compiling zerocopy-derive v0.8.42
+#19 90.79    Compiling tracing-attributes v0.1.31
+#19 92.92    Compiling zerofrom-derive v0.1.6
+#19 94.00    Compiling yoke-derive v0.8.1
+#19 94.13    Compiling futures-macro v0.3.32
+#19 94.38    Compiling zerovec-derive v0.11.2
+#19 94.69    Compiling displaydoc v0.2.5
+#19 95.31    Compiling tracing v0.1.44
+#19 95.98    Compiling futures-util v0.3.32
+#19 96.18    Compiling tokio-macros v2.6.1
+#19 96.22    Compiling gix-validate v0.10.1
+#19 96.24    Compiling thiserror-impl v1.0.69
+#19 96.41    Compiling const-serialize-macro v0.7.2
+#19 96.50    Compiling zerofrom v0.1.6
+#19 96.63    Compiling pest_derive v2.8.6
+#19 96.78    Compiling yoke v0.8.1
+#19 97.10    Compiling gix-path v0.10.22
+#19 97.15    Compiling generational-box v0.7.4
+#19 97.27    Compiling zerotrie v0.2.3
+#19 97.55    Compiling zerovec v0.11.5
+#19 97.78    Compiling tokio v1.50.0
+#19 97.90    Compiling gix-features v0.41.1
+#19 98.14    Compiling phf_macros v0.11.3
+#19 98.42    Compiling equator-macro v0.4.2
+#19 99.03    Compiling const-serialize-macro v0.8.0-alpha.0
+#19 99.16    Compiling num-rational v0.4.2
+#19 99.45    Compiling tinystr v0.8.2
+#19 99.52    Compiling potential_utf v0.1.4
+#19 99.80    Compiling phf v0.11.3
+#19 99.86    Compiling icu_collections v2.1.1
+#19 99.94    Compiling equator v0.4.2
+#19 99.97    Compiling icu_locale_core v2.1.1
+#19 100.1    Compiling pin-project-internal v1.1.11
+#19 100.1    Compiling unicase v2.9.0
+#19 100.2    Compiling rustix v0.38.44
+#19 100.5    Compiling dunce v1.0.5
+#19 100.5    Compiling typeid v1.0.3
+#19 100.6    Compiling mime_guess v2.0.5
+#19 100.6    Compiling darling_macro v0.23.0
+#19 100.8    Compiling hashbrown v0.15.5
+#19 100.8    Compiling subsecond-types v0.7.4
+#19 101.1    Compiling faster-hex v0.10.0
+#19 101.2    Compiling subsecond v0.7.4
+#19 101.3    Compiling const-serialize v0.7.2
+#19 101.4    Compiling faster-hex v0.9.0
+#19 102.1    Compiling gix-hash v0.18.0
+#19 102.1    Compiling aligned-vec v0.6.4
+#19 102.5    Compiling gix-date v0.9.4
+#19 102.6    Compiling darling_macro v0.21.3
+#19 102.7    Compiling pin-project v1.1.11
+#19 102.8    Compiling icu_provider v2.1.1
+#19 102.8    Compiling gix-fs v0.15.0
+#19 102.8    Compiling darling_macro v0.20.11
+#19 102.9    Compiling warnings-macro v0.2.0
+#19 103.2    Compiling brotli v8.0.2
+#19 103.3    Compiling icu_properties v2.1.2
+#19 103.5    Compiling icu_normalizer v2.1.1
+#19 103.6    Compiling anstream v1.0.0
+#19 104.3    Compiling serde_derive_internals v0.29.1
+#19 104.5    Compiling dioxus-core v0.7.4
+#19 104.9    Compiling terminal_size v0.4.3
+#19 105.8    Compiling ppv-lite86 v0.2.21
+#19 106.1    Compiling nix v0.29.0
+#19 106.5    Compiling libgit2-sys v0.18.3+1.9.2
+#19 106.8    Compiling rand_chacha v0.9.0
+#19 107.0    Compiling hashbrown v0.14.5
+#19 107.1    Compiling rand_chacha v0.3.1
+#19 107.2    Compiling idna_adapter v1.2.1
+#19 107.6    Compiling idna v1.1.0
+#19 107.6    Compiling nom v8.0.0
+#19 108.7    Compiling rand v0.9.2
+#19 109.4    Compiling option-ext v0.2.0
+#19 109.5    Compiling erased-serde v0.4.10
+#19 109.9    Compiling url v2.5.8
+#19 110.0    Compiling instability v0.3.11
+#19 110.3    Compiling dtoa v1.0.11
+#19 110.6    Compiling data-encoding v2.10.0
+#19 110.8    Compiling built v0.7.7
+#19 111.5    Compiling iana-time-zone v0.1.65
+#19 112.0    Compiling compression-core v0.4.31
+#19 112.6    Compiling clap_lex v1.1.0
+#19 112.6    Compiling camino v1.2.2
+#19 112.8    Compiling linux-raw-sys v0.4.15
+#19 112.9    Compiling wasmparser v0.236.1
+#19 113.0    Compiling fallible-iterator v0.2.0
+#19 113.0    Compiling prettyplease v0.2.37
+#19 113.3    Compiling clap_builder v4.5.61
+#19 113.5    Compiling rav1e v0.7.1
+#19 113.6    Compiling chrono v0.4.44
+#19 113.9    Compiling dtoa-short v0.3.5
+#19 114.0    Compiling gix-hashtable v0.8.1
+#19 114.0    Compiling dirs-sys v0.5.0
+#19 114.4    Compiling signal-hook-mio v0.2.5
+#19 114.7    Compiling warnings v0.2.1
+#19 115.1    Compiling darling v0.20.11
+#19 115.2    Compiling darling v0.21.3
+#19 115.4    Compiling gix-tempfile v17.1.0
+#19 115.7    Compiling gix-actor v0.34.0
+#19 115.9    Compiling dioxus-rsx v0.7.4
+#19 116.8    Compiling v_frame v0.3.9
+#19 117.2    Compiling gix-hash v0.17.0
+#19 117.7    Compiling tokio-util v0.7.18
+#19 118.7    Compiling tower v0.5.3
+#19 118.8    Compiling darling v0.23.0
+#19 118.9    Compiling kstring v2.0.2
+#19 118.9    Compiling serde_urlencoded v0.7.1
+#19 119.0    Compiling serde_spanned v0.6.9
+#19 119.4    Compiling toml_datetime v0.6.11
+#19 119.7    Compiling gix-validate v0.9.4
+#19 119.9    Compiling clap_derive v4.5.61
+#19 120.3    Compiling cssparser-macros v0.6.1
+#19 121.2    Compiling num-derive v0.4.2
+#19 121.8    Compiling h2 v0.4.13
+#19 121.8    Compiling rustls-webpki v0.103.9
+#19 121.8    Compiling strum_macros v0.26.4
+#19 122.1    Compiling profiling-procmacros v1.0.17
+#19 123.3    Compiling liquid-derive v0.26.10
+#19 125.0    Compiling convert_case v0.8.0
+#19 125.1    Compiling ptr_meta_derive v0.1.4
+#19 125.8    Compiling rgb v0.8.53
+#19 126.1    Compiling console v0.15.11
+#19 126.8    Compiling phf_codegen v0.11.3
+#19 126.8    Compiling toml_parser v1.0.9+spec-1.1.0
+#19 126.8    Compiling serde_spanned v1.0.4
+#19 127.1    Compiling castaway v0.2.4
+#19 127.2    Compiling fdeflate v0.3.7
+#19 127.4    Compiling smartstring v1.0.1
+#19 128.1    Compiling fs-err v3.1.3
+#19 128.3    Compiling twox-hash v2.1.2
+#19 128.5    Compiling bumpalo v3.20.2
+#19 128.6    Compiling indoc v2.0.7
+#19 128.8    Compiling unicode-width v0.1.14
+#19 129.1    Compiling openssl-probe v0.2.1
+#19 129.1    Compiling leb128 v0.2.5
+#19 129.3    Compiling minimal-lexical v0.2.1
+#19 129.3    Compiling toml_write v0.1.2
+#19 129.7    Compiling anymap2 v0.13.0
+#19 129.8    Compiling object v0.37.3
+#19 129.9    Compiling utf-8 v0.7.6
+#19 130.0    Compiling doc-comment v0.3.4
+#19 130.1    Compiling ref-cast v1.0.25
+#19 130.1    Compiling hex v0.4.3
+#19 130.3    Compiling rkyv v0.7.46
+#19 130.3    Compiling outref v0.1.0
+#19 130.5    Compiling simd-abstraction v0.7.1
+#19 130.6    Compiling tungstenite v0.28.0
+#19 130.6    Compiling liquid-core v0.26.11
+#19 130.8    Compiling nom v7.1.3
+#19 131.7    Compiling toml_edit v0.22.27
+#19 131.8    Compiling wasm-encoder v0.214.0
+#19 132.0    Compiling rustls-native-certs v0.8.3
+#19 132.6    Compiling unicode-truncate v1.1.0
+#19 133.2    Compiling zopfli v0.8.3
+#19 133.6    Compiling ruzstd v0.8.2
+#19 134.7    Compiling strum v0.26.3
+#19 135.1    Compiling compact_str v0.8.1
+#19 135.3    Compiling parcel_selectors v0.28.2
+#19 135.9    Compiling hyper v1.8.1
+#19 136.1    Compiling tokio-rustls v0.26.4
+#19 136.8    Compiling ptr_meta v0.1.4
+#19 137.1    Compiling clap v4.5.61
+#19 137.3    Compiling av1-grain v0.2.5
+#19 138.2    Compiling profiling v1.0.17
+#19 138.3    Compiling cssparser v0.33.0
+#19 138.4    Compiling gix-object v0.48.0
+#19 138.8    Compiling const-serialize v0.8.0-alpha.0
+#19 139.7    Compiling crossterm v0.28.1
+#19 140.1    Compiling hyper-util v0.1.20
+#19 140.7    Compiling gimli v0.26.2
+#19 141.2    Compiling gix-lock v17.1.0
+#19 141.9    Compiling enumset_derive v0.14.0
+#19 143.0    Compiling derive_builder_core v0.20.2
+#19 144.9    Compiling dioxus-signals v0.7.4
+#19 145.5    Compiling dirs v6.0.0
+#19 148.3    Compiling wasmparser v0.214.0
+#19 149.1    Compiling lru v0.12.5
+#19 149.8    Compiling debugid v0.8.0
+#19 150.5    Compiling mozjpeg-sys v2.2.3
+#19 150.9    Compiling gix-fs v0.14.0
+#19 152.9    Compiling walrus-macro v0.22.0
+#19 153.0    Compiling ref-cast-impl v1.0.25
+#19 153.6    Compiling arg_enum_proc_macro v0.3.4
+#19 154.3    Compiling static-self-derive v0.1.1
+#19 154.8    Compiling rkyv_derive v0.7.46
+#19 155.0    Compiling maybe-rayon v0.1.1
+#19 155.1    Compiling id-arena v2.3.0
+#19 155.2    Compiling anstyle-parse v0.2.7
+#19 155.3    Compiling nix v0.31.2
+#19 155.4    Compiling webpki-roots v1.0.6
+#19 155.5    Compiling ordered-float v2.10.1
+#19 155.7    Compiling simd_helpers v0.1.0
+#19 155.9    Compiling crossbeam-queue v0.3.12
+#19 156.3    Compiling crossbeam-channel v0.5.15
+#19 156.4    Compiling itertools v0.12.1
+#19 156.4    Compiling cvt v0.1.2
+#19 156.6    Compiling thread_local v1.1.9
+#19 156.6    Compiling imgref v1.12.0
+#19 156.7    Compiling noop_proc_macro v0.3.0
+#19 157.1    Compiling http-range-header v0.4.2
+#19 157.2    Compiling quick-error v2.0.1
+#19 157.4    Compiling is_ci v1.2.0
+#19 157.7    Compiling number_prefix v0.4.0
+#19 157.7    Compiling bitstream-io v2.6.0
+#19 157.9    Compiling seahash v4.1.0
+#19 158.0    Compiling cassowary v0.3.0
+#19 158.0    Compiling matches v0.1.10
+#19 158.2    Compiling openssl-probe v0.1.6
+#19 158.7    Compiling dyn-clone v1.0.20
+#19 158.9    Compiling names v0.14.0
+#19 159.1    Compiling zip v2.4.2
+#19 159.1    Compiling weezl v0.1.12
+#19 159.2    Compiling iri-string v0.7.10
+#19 159.2    Compiling gimli v0.32.3
+#19 159.3    Compiling wasmparser v0.235.0
+#19 159.7    Compiling new_debug_unreachable v1.0.6
+#19 160.1    Compiling ratatui v0.29.0
+#19 160.4    Compiling data-url v0.1.1
+#19 163.6    Compiling crossbeam v0.8.4
+#19 163.7    Compiling indicatif v0.17.11
+#19 163.8    Compiling serde-value v0.7.0
+#19 164.1    Compiling loop9 v0.1.5
+#19 164.4    Compiling fs_at v0.2.1
+#19 165.1    Compiling anstream v0.6.21
+#19 165.9    Compiling manganis-core v0.7.4
+#19 166.7    Compiling hyper-rustls v0.27.7
+#19 167.6    Compiling static-self v0.1.2
+#19 167.9    Compiling gix-ref v0.51.0
+#19 169.5    Compiling sentry-types v0.42.0
+#19 170.2    Compiling dioxus-core-macro v0.7.4
+#19 171.8    Compiling dioxus-hooks v0.7.4
+#19 172.4    Compiling derive_builder_macro v0.20.2
+#19 173.3    Compiling enumset v1.1.10
+#19 174.2    Compiling serde-untagged v0.1.9
+#19 175.0    Compiling toml v0.8.23
+#19 175.3    Compiling walrus v0.23.3
+#19 176.5    Compiling addr2line v0.25.1
+#19 178.9    Compiling liquid-lib v0.26.11
+#19 179.2    Compiling tokio-tungstenite v0.28.0
+#19 180.4    Compiling base64-simd v0.7.0
+#19 181.8    Compiling dioxus-html-internal-macro v0.7.4
+#19 181.8    Compiling browserslist-data v0.1.5
+#19 183.9    Compiling lasso v0.7.3
+#19 183.9    Compiling schemars_derive v1.2.1
+#19 184.5    Compiling half v2.7.1
+#19 185.1    Compiling tracing-serde v0.2.0
+#19 185.4    Compiling cargo-platform v0.1.9
+#19 186.0    Compiling gix-glob v0.19.0
+#19 186.3    Compiling gix-config-value v0.14.12
+#19 188.4    Compiling axum-core v0.5.6
+#19 189.5    Compiling sharded-slab v0.1.7
+#19 190.2    Compiling async-trait v0.1.89
+#19 190.3    Compiling rhai_codegen v2.2.0
+#19 190.6    Compiling avif-serialize v0.8.8
+#19 191.6    Compiling convert_case v0.6.0
+#19 193.0    Compiling const-str-proc-macro v0.3.2
+#19 193.5    Compiling globset v0.4.18
+#19 194.3    Compiling env_filter v1.0.0
+#19 194.4    Compiling macro-string v0.1.4
+#19 194.6    Compiling fearless_simd v0.3.0
+#19 195.6    Compiling matchers v0.2.0
+#19 195.9    Compiling xattr v1.6.1
+#19 196.0    Compiling num-iter v0.1.45
+#19 196.6    Compiling gix-sec v0.10.12
+#19 197.6    Compiling keyboard-types v0.7.0
+#19 198.0    Compiling toml_datetime v0.7.5+spec-1.1.0
+#19 198.5    Compiling toml_datetime v1.0.0+spec-1.1.0
+#19 201.2    Compiling serde_path_to_error v0.1.20
+#19 202.4    Compiling headers-core v0.3.0
+#19 202.6    Compiling is-terminal v0.4.17
+#19 202.7    Compiling inotify-sys v0.1.5
+#19 203.3    Compiling terminal-prompt v0.2.3
+#19 203.6    Compiling filetime v0.2.27
+#19 204.4    Compiling tracing-log v0.2.0
+#19 204.4    Compiling num-complex v0.4.6
+#19 204.5    Compiling euclid v0.22.13
+#19 204.5    Compiling is-docker v0.2.0
+#19 204.8    Compiling zune-inflate v0.2.54
+#19 205.7    Compiling schemars v0.8.22
+#19 205.8    Compiling self_update v0.42.0
+#19 205.9    Compiling target-lexicon v0.13.5
+#19 206.3    Compiling thin-vec v0.2.14
+#19 206.6    Compiling rustc-demangle v0.1.27
+#19 207.0    Compiling bitflags v1.3.2
+#19 207.1    Compiling nu-ansi-term v0.50.3
+#19 207.2    Compiling normpath v1.5.0
+#19 208.1    Compiling matchit v0.8.4
+#19 208.3    Compiling jpeg-decoder v0.3.2
+#19 208.8    Compiling keccak v0.1.6
+#19 209.0    Compiling bit_field v0.10.3
+#19 209.5    Compiling pathdiff v0.2.3
+#19 209.6    Compiling toml_writer v1.0.6+spec-1.1.0
+#19 209.8    Compiling vlq v0.5.1
+#19 210.1    Compiling owo-colors v4.3.0
+#19 210.1    Compiling precomputed-hash v0.1.1
+#19 210.6    Compiling lebe v0.5.3
+#19 210.6    Compiling byteorder-lite v0.1.0
+#19 211.0    Compiling color_quant v1.1.0
+#19 211.1    Compiling fixedbitset v0.4.2
+#19 211.3    Compiling num-modular v0.6.1
+#19 211.7    Compiling unicode-bom v2.0.3
+#19 211.8    Compiling shell-words v1.1.1
+#19 212.1    Compiling zune-core v0.4.12
+#19 212.4    Compiling codemap v0.1.3
+#19 212.7    Compiling dialoguer v0.11.0
+#19 212.9    Compiling num-order v1.2.0
+#19 213.0    Compiling zune-jpeg v0.4.21
+#19 213.7    Compiling grass_compiler v0.13.4
+#19 214.4    Compiling gix-config v0.44.0
+#19 214.4    Compiling gif v0.13.3
+#19 214.4    Compiling petgraph v0.6.5
+#19 214.9    Compiling image-webp v0.2.4
+#19 215.9    Compiling hayro-jpeg2000 v0.3.4
+#19 215.9    Compiling tiff v0.9.1
+#19 219.5    Compiling exr v1.74.0
+#19 220.7    Compiling zstd v0.13.3
+#19 220.8    Compiling cargo-util-schemas v0.8.2
+#19 221.2    Compiling toml v0.9.12+spec-1.1.0
+#19 221.5    Compiling compression-codecs v0.4.37
+#19 221.6    Compiling parcel_sourcemap v2.1.1
+#19 221.8    Compiling axum v0.8.8
+#19 222.3    Compiling sha3 v0.10.8
+#19 222.3    Compiling dioxus-html v0.7.4
+#19 223.3    Compiling async-compression v0.4.41
+#19 225.5    Compiling tower-http v0.6.8
+#19 227.4    Compiling rhai v1.21.0
+#19 227.6    Compiling remove_dir_all v1.0.0
+#19 228.2    Compiling tracing-subscriber v0.3.23
+#19 228.2    Compiling backtrace v0.3.76
+#19 229.7    Compiling png v0.17.16
+#19 237.9    Compiling reqwest v0.12.28
+#19 238.1    Compiling num v0.4.3
+#19 238.4    Compiling is-wsl v0.4.0
+#19 239.4    Compiling tar v0.4.44
+#19 240.0    Compiling inotify v0.11.1
+#19 240.5    Compiling supports-color v2.1.0
+#19 241.1    Compiling headers v0.4.1
+#19 241.9    Compiling toml v1.0.6+spec-1.1.0
+#19 242.1    Compiling ignore v0.4.25
+#19 242.8    Compiling schemars v1.2.1
+#19 244.2    Compiling manganis-macro v0.7.4
+#19 245.4    Compiling env_logger v0.11.9
+#19 245.5    Compiling const-str v0.3.2
+#19 246.5    Compiling lightningcss-derive v1.0.0-alpha.43
+#19 246.5    Compiling ravif v0.11.20
+#19 247.3    Compiling dioxus-autofmt v0.7.4
+#19 247.3    Compiling cargo_metadata v0.19.2
+#19 248.4    Compiling liquid v0.26.11
+#19 249.0    Compiling wasm-used v0.7.4
+#19 249.2    Compiling browserslist-rs v0.19.0
+#19 249.3    Compiling html_parser v0.7.0
+#19 249.8    Compiling sentry-core v0.42.0
+#19 251.1    Compiling enum-primitive-derive v0.3.0
+#19 251.8    Compiling derive_builder v0.20.2
+#19 252.0    Compiling jwalk v0.8.1
+#19 254.5    Compiling supports-color v3.0.2
+#19 254.9    Compiling cssparser-color v0.1.0
+#19 256.2    Compiling png v0.18.1
+#19 256.5    Compiling dashmap v5.5.3
+#19 257.0    Compiling schemars_derive v0.8.22
+#19 257.2    Compiling internment v0.8.6
+#19 257.7    Compiling notify-types v2.1.0
+#19 258.2    Compiling serde-content v0.1.2
+#19 259.9    Compiling htmlentity v1.3.2
+#19 260.1    Compiling enum-display-derive v0.1.1
+#19 260.5    Compiling self-replace v1.5.0
+#19 260.8    Compiling sanitize-filename v0.6.0
+#19 261.3    Compiling qoi v0.4.1
+#19 261.4    Compiling rustls-pemfile v2.2.0
+#19 262.2    Compiling nucleo-matcher v0.3.1
+#19 262.2    Compiling sha2 v0.10.9
+#19 263.3    Compiling md-5 v0.10.6
+#19 263.7    Compiling include_dir_macros v0.7.4
+#19 263.8    Compiling path-dedot v3.1.1
+#19 264.0    Compiling arc-swap v1.8.2
+#19 264.4    Compiling quick-xml v0.37.5
+#19 264.9    Compiling quick-xml v0.38.4
+#19 265.4    Compiling itertools v0.10.5
+#19 266.5    Compiling cfg-expr v0.17.2
+#19 267.0    Compiling scroll v0.11.0
+#19 267.1    Compiling urlencoding v2.1.3
+#19 267.5    Compiling dioxus-cli v0.7.4
+#19 267.9    Compiling pastey v0.1.1
+#19 268.0    Compiling home v0.5.11
+#19 268.1    Compiling simdutf8 v0.1.5
+#19 268.4    Compiling krates v0.17.5
+#19 268.7    Compiling ansi-to-tui v7.0.0
+#19 269.7    Compiling pdb v0.8.0
+#19 269.8    Compiling plist v1.8.0
+#19 270.4    Compiling dioxus-rsx-rosetta v0.7.4
+#19 270.6    Compiling lightningcss v1.0.0-alpha.71
+#19 270.6    Compiling axum-server v0.7.3
+#19 270.9    Compiling include_dir v0.7.4
+#19 271.2    Compiling path-absolutize v3.1.1
+#19 271.5    Compiling rpm v0.19.0
+#19 272.3    Compiling nucleo v0.5.0
+#19 273.1    Compiling image v0.25.6
+#19 273.8    Compiling notify v8.2.0
+#19 276.4    Compiling wasm-split-cli v0.7.4
+#19 276.7    Compiling icns v0.4.0
+#19 277.3    Compiling dioxus-rsx-hotreload v0.7.4
+#19 278.1    Compiling ctrlc v3.5.2
+#19 281.6    Compiling mozjpeg v0.10.13
+#19 281.9    Compiling dircpy v0.3.19
+#19 283.7    Compiling handlebars v6.4.0
+#19 284.1    Compiling sentry-backtrace v0.42.0
+#19 286.8    Compiling dioxus-dx-wire-format v0.7.4
+#19 289.3    Compiling dioxus-component-manifest v0.7.4
+#19 291.8    Compiling manganis v0.7.4
+#19 292.2    Compiling cargo-config2 v0.1.43
+#19 292.2    Compiling axum-extra v0.10.3
+#19 294.0    Compiling open v5.3.3
+#19 294.6    Compiling cargo_toml v0.22.3
+#19 295.1    Compiling throbber-widgets-tui v0.8.0
+#19 295.6    Compiling imagequant v4.4.1
+#19 296.2    Compiling dioxus-cli-telemetry v0.7.4
+#19 296.3    Compiling zip v4.6.1
+#19 297.3    Compiling tokio-stream v0.1.18
+#19 298.8    Compiling dioxus-devtools-types v0.7.4
+#19 299.3    Compiling manganis-core-07 v0.7.2
+#19 299.3    Compiling serde_json5 v0.2.1
+#19 301.4    Compiling ansi-to-html v0.2.2
+#19 302.6    Compiling depinfo v0.7.4
+#19 303.1    Compiling console v0.16.3
+#19 303.4    Compiling which v8.0.2
+#19 304.1    Compiling fs2 v0.4.3
+#19 304.3    Compiling ar v0.9.0
+#19 304.6    Compiling md5 v0.8.0
+#19 304.9    Compiling dioxus-cli-config v0.7.4
+#19 333.8    Compiling grass v0.13.4
+#19 357.8    Compiling git2 v0.20.4
+#19 364.5    Compiling auth-git2 v0.5.8
+#19 365.0    Compiling cargo-generate v0.23.3
+#19 460.1     Finished `release` profile [optimized] target(s) in 7m 07s
+#19 460.2   Installing /usr/local/cargo/bin/dx
+#19 460.2    Installed package `dioxus-cli v0.7.4` (executable `dx`)
+#19 460.7 [2m  0.00s[0m [32m INFO[0m Building project...
+#19 461.7 [33mwarning[0m: Waiting for cargo-metadata...
+#19 465.7 [33mwarning[0m: (Try 1) Taking a while...
+#19 467.7 [33mwarning[0m: (Try 2) Taking a while...
+#19 469.7 [33mwarning[0m: (Try 3) Taking a while...
+#19 470.9 [2m 10.16s[0m [32m INFO[0m Installing wasm-bindgen-cli@0.2.120...
+#19 472.3 [2m 11.56s[0m [32m INFO[0m wasm-bindgen-cli@0.2.120 was successfully installed from GitHub.
+#19 472.3 [2m 11.56s[0m [32m INFO[0m Installing esbuild v0.27.3 from https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.27.3.tgz...
+#19 472.9 [2m 12.15s[0m [32m INFO[0m esbuild v0.27.3 installed successfully
+#19 490.1 [2m 29.37s[0m [32m INFO[0m Compiled [  1/301]: cfg_if
+#19 490.1 [2m 29.41s[0m [32m INFO[0m Compiled [  2/301]: unicode_ident
+#19 490.2 [2m 29.44s[0m [32m INFO[0m Compiled [  3/301]: pin_project_lite
+#19 490.2 [2m 29.51s[0m [32m INFO[0m Compiled [  4/301]: unicode_ident
+#19 490.3 [2m 29.58s[0m [32m INFO[0m Compiled [  5/301]: scopeguard
+#19 490.3 [2m 29.61s[0m [32m INFO[0m Compiled [  6/301]: futures_sink
+#19 490.4 [2m 29.65s[0m [32m INFO[0m Compiled [  7/301]: futures_core
+#19 490.4 [2m 29.67s[0m [32m INFO[0m Compiled [  8/301]: build-script-build
+#19 490.4 [2m 29.67s[0m [32m INFO[0m Compiled [  9/301]: build-script-build
+#19 490.4 [2m 29.68s[0m [32m INFO[0m Compiled [ 10/301]: slab
+#19 490.4 [2m 29.70s[0m [32m INFO[0m Compiled [ 11/301]: futures_io
+#19 490.4 [2m 29.70s[0m [32m INFO[0m Compiled [ 12/301]: futures_task
+#19 490.5 [2m 29.74s[0m [32m INFO[0m Compiled [ 15/301]: once_cell
+#19 490.5 [2m 29.77s[0m [32m INFO[0m Compiled [ 17/301]: build-script-build
+#19 490.5 [2m 29.81s[0m [32m INFO[0m Compiled [ 18/301]: build-script-build
+#19 490.6 [2m 29.83s[0m [32m INFO[0m Compiled [ 21/301]: bumpalo
+#19 490.6 [2m 29.85s[0m [32m INFO[0m Compiled [ 22/301]: build-script-build
+#19 490.6 [2m 29.86s[0m [32m INFO[0m Compiled [ 23/301]: build-script-build
+#19 490.6 [2m 29.86s[0m [32m INFO[0m Compiled [ 24/301]: build-script-build
+#19 490.6 [2m 29.91s[0m [32m INFO[0m Compiled [ 26/301]: smallvec
+#19 490.7 [2m 29.93s[0m [32m INFO[0m Compiled [ 28/301]: unicode_xid
+#19 490.7 [2m 29.97s[0m [32m INFO[0m Compiled [ 29/301]: build-script-build
+#19 490.7 [2m 29.98s[0m [32m INFO[0m Compiled [ 30/301]: version_check
+#19 490.8 [2m 30.03s[0m [32m INFO[0m Compiled [ 31/301]: rustc_hash
+#19 490.8 [2m 30.07s[0m [32m INFO[0m Compiled [ 32/301]: konst_macro_rules
+#19 490.8 [2m 30.08s[0m [32m INFO[0m Compiled [ 33/301]: dioxus_core_types
+#19 490.8 [2m 30.09s[0m [32m INFO[0m Compiled [ 34/301]: cfg_aliases
+#19 490.8 [2m 30.09s[0m [32m INFO[0m Compiled [ 35/301]: longest_increasing_subsequence
+#19 490.9 [2m 30.14s[0m [32m INFO[0m Compiled [ 38/301]: lock_api
+#19 490.9 [2m 30.15s[0m [32m INFO[0m Compiled [ 39/301]: build-script-build
+#19 490.9 [2m 30.19s[0m [32m INFO[0m Compiled [ 41/301]: fnv
+#19 490.9 [2m 30.21s[0m [32m INFO[0m Compiled [ 42/301]: build-script-build
+#19 490.9 [2m 30.23s[0m [32m INFO[0m Compiled [ 43/301]: wasm_bindgen_shared
+#19 491.0 [2m 30.24s[0m [32m INFO[0m Compiled [ 44/301]: rustc_hash
+#19 491.0 [2m 30.26s[0m [32m INFO[0m Compiled [ 45/301]: build-script-build
+#19 491.0 [2m 30.27s[0m [32m INFO[0m Compiled [ 46/301]: ident_case
+#19 491.0 [2m 30.32s[0m [32m INFO[0m Compiled [ 47/301]: futures_channel
+#19 491.1 [2m 30.43s[0m [32m INFO[0m Compiled [ 50/301]: build-script-build
+#19 491.2 [2m 30.43s[0m [32m INFO[0m Compiled [ 51/301]: autocfg
+#19 491.2 [2m 30.51s[0m [32m INFO[0m Compiled [ 53/301]: build-script-build
+#19 491.3 [2m 30.58s[0m [32m INFO[0m Compiled [ 55/301]: build-script-build
+#19 491.3 [2m 30.59s[0m [32m INFO[0m Compiled [ 56/301]: parking_lot_core
+#19 491.4 [2m 30.67s[0m [32m INFO[0m Compiled [ 58/301]: build-script-build
+#19 491.4 [2m 30.68s[0m [32m INFO[0m Compiled [ 59/301]: lazy_js_bundle
+#19 491.5 [2m 30.81s[0m [32m INFO[0m Compiled [ 60/301]: itoa
+#19 491.6 [2m 30.83s[0m [32m INFO[0m Compiled [ 61/301]: build-script-build
+#19 491.6 [2m 30.83s[0m [32m INFO[0m Compiled [ 62/301]: build-script-build
+#19 491.6 [2m 30.86s[0m [32m INFO[0m Compiled [ 63/301]: lazy_static
+#19 491.7 [2m 30.93s[0m [32m INFO[0m Compiled [ 66/301]: konst
+#19 491.7 [2m 30.98s[0m [32m INFO[0m Compiled [ 68/301]: memchr
+#19 491.8 [2m 31.03s[0m [32m INFO[0m Compiled [ 69/301]: wasm_bindgen_shared
+#19 491.8 [2m 31.09s[0m [32m INFO[0m Compiled [ 70/301]: unicode_segmentation
+#19 491.9 [2m 31.15s[0m [32m INFO[0m Compiled [ 71/301]: build-script-build
+#19 491.9 [2m 31.17s[0m [32m INFO[0m Compiled [ 72/301]: rustversion
+#19 491.9 [2m 31.18s[0m [32m INFO[0m Compiled [ 73/301]: build-script-build
+#19 491.9 [2m 31.22s[0m [32m INFO[0m Compiled [ 74/301]: build-script-build
+#19 492.1 [2m 31.33s[0m [32m INFO[0m Compiled [ 76/301]: thread_local
+#19 492.1 [2m 31.40s[0m [32m INFO[0m Compiled [ 77/301]: zmij
+#19 492.2 [2m 31.43s[0m [32m INFO[0m Compiled [ 78/301]: build-script-build
+#19 492.3 [2m 31.54s[0m [32m INFO[0m Compiled [ 79/301]: build-script-build
+#19 492.3 [2m 31.55s[0m [32m INFO[0m Compiled [ 80/301]: unicode_width
+#19 492.3 [2m 31.56s[0m [32m INFO[0m Compiled [ 82/301]: equivalent
+#19 492.3 [2m 31.57s[0m [32m INFO[0m Compiled [ 83/301]: log
+#19 492.4 [2m 31.65s[0m [32m INFO[0m Compiled [ 84/301]: stable_deref_trait
+#19 492.4 [2m 31.66s[0m [32m INFO[0m Compiled [ 85/301]: bit_vec
+#19 492.4 [2m 31.73s[0m [32m INFO[0m Compiled [ 88/301]: ui_tokens
+#19 492.5 [2m 31.74s[0m [32m INFO[0m Compiled [ 90/301]: convert_case
+#19 492.5 [2m 31.78s[0m [32m INFO[0m Compiled [ 91/301]: quote
+#19 492.6 [2m 31.85s[0m [32m INFO[0m Compiled [ 92/301]: bit_set
+#19 492.6 [2m 31.85s[0m [32m INFO[0m Compiled [ 93/301]: foldhash
+#19 492.7 [2m 31.94s[0m [32m INFO[0m Compiled [ 94/301]: build-script-build
+#19 492.7 [2m 31.96s[0m [32m INFO[0m Compiled [ 95/301]: proc_macro2
+#19 492.7 [2m 31.96s[0m [32m INFO[0m Compiled [ 96/301]: dunce
+#19 492.7 [2m 31.99s[0m [32m INFO[0m Compiled [ 97/301]: anyhow
+#19 492.9 [2m 32.16s[0m [32m INFO[0m Compiled [ 99/301]: sharded_slab
+#19 492.9 [2m 32.19s[0m [32m INFO[0m Compiled [100/301]: tracing_core
+#19 493.0 [2m 32.26s[0m [32m INFO[0m Compiled [101/301]: profiling
+#19 493.0 [2m 32.27s[0m [32m INFO[0m Compiled [102/301]: build-script-build
+#19 493.0 [2m 32.29s[0m [32m INFO[0m Compiled [104/301]: send_wrapper
+#19 493.0 [2m 32.31s[0m [32m INFO[0m Compiled [105/301]: sledgehammer_utils
+#19 493.0 [2m 32.31s[0m [32m INFO[0m Compiled [106/301]: hexf_parse
+#19 493.1 [2m 32.34s[0m [32m INFO[0m Compiled [107/301]: arrayvec
+#19 493.1 [2m 32.39s[0m [32m INFO[0m Compiled [108/301]: dioxus_config_macros
+#19 493.2 [2m 32.47s[0m [32m INFO[0m Compiled [109/301]: static_assertions
+#19 493.2 [2m 32.49s[0m [32m INFO[0m Compiled [110/301]: parking_lot
+#19 493.4 [2m 32.68s[0m [32m INFO[0m Compiled [111/301]: ui_layout
+#19 493.4 [2m 32.69s[0m [32m INFO[0m Compiled [112/301]: dioxus_config_macro
+#19 493.4 [2m 32.72s[0m [32m INFO[0m Compiled [113/301]: ui_motion
+#19 493.5 [2m 32.76s[0m [32m INFO[0m Compiled [114/301]: build-script-build
+#19 493.5 [2m 32.82s[0m [32m INFO[0m Compiled [116/301]: raw_window_handle
+#19 493.5 [2m 32.82s[0m [32m INFO[0m Compiled [117/301]: hashbrown
+#19 493.8 [2m 33.08s[0m [32m INFO[0m Compiled [118/301]: build-script-build
+#19 493.8 [2m 33.10s[0m [32m INFO[0m Compiled [119/301]: build-script-build
+#19 493.8 [2m 33.12s[0m [32m INFO[0m Compiled [120/301]: utf8_iter
+#19 493.9 [2m 33.14s[0m [32m INFO[0m Compiled [122/301]: bytes
+#19 493.9 [2m 33.16s[0m [32m INFO[0m Compiled [123/301]: build-script-build
+#19 493.9 [2m 33.20s[0m [32m INFO[0m Compiled [124/301]: litemap
+#19 494.0 [2m 33.27s[0m [32m INFO[0m Compiled [127/301]: hashbrown
+#19 494.0 [2m 33.32s[0m [32m INFO[0m Compiled [128/301]: build-script-build
+#19 494.1 [2m 33.36s[0m [32m INFO[0m Compiled [130/301]: writeable
+#19 494.1 [2m 33.41s[0m [32m INFO[0m Compiled [131/301]: icu_normalizer_data
+#19 494.2 [2m 33.51s[0m [32m INFO[0m Compiled [132/301]: ui_core
+#19 494.3 [2m 33.56s[0m [32m INFO[0m Compiled [133/301]: build-script-build
+#19 494.3 [2m 33.59s[0m [32m INFO[0m Compiled [135/301]: build-script-build
+#19 494.3 [2m 33.61s[0m [32m INFO[0m Compiled [136/301]: litrs
+#19 494.4 [2m 33.64s[0m [32m INFO[0m Compiled [137/301]: cfg_if
+#19 494.4 [2m 33.64s[0m [32m INFO[0m Compiled [138/301]: ui_styles
+#19 494.4 [2m 33.71s[0m [32m INFO[0m Compiled [140/301]: cpufeatures
+#19 494.4 [2m 33.72s[0m [32m INFO[0m Compiled [141/301]: pulldown_cmark_escape
+#19 494.5 [2m 33.79s[0m [32m INFO[0m Compiled [142/301]: const_format_proc_macros
+#19 494.5 [2m 33.80s[0m [32m INFO[0m Compiled [143/301]: icu_properties_data
+#19 494.6 [2m 33.90s[0m [32m INFO[0m Compiled [144/301]: codespan_reporting
+#19 494.7 [2m 33.95s[0m [32m INFO[0m Compiled [145/301]: unicase
+#19 494.7 [2m 33.97s[0m [32m INFO[0m Compiled [146/301]: base16
+#19 494.8 [2m 34.09s[0m [32m INFO[0m Compiled [147/301]: slab
+#19 494.9 [2m 34.13s[0m [32m INFO[0m Compiled [148/301]: percent_encoding
+#19 494.9 [2m 34.17s[0m [32m INFO[0m Compiled [149/301]: urlencoding
+#19 495.1 [2m 34.38s[0m [32m INFO[0m Compiled [150/301]: form_urlencoded
+#19 495.2 [2m 34.48s[0m [32m INFO[0m Compiled [151/301]: document_features
+#19 495.2 [2m 34.50s[0m [32m INFO[0m Compiled [152/301]: indexmap
+#19 495.3 [2m 34.57s[0m [32m INFO[0m Compiled [153/301]: typenum
+#19 495.4 [2m 34.73s[0m [32m INFO[0m Compiled [154/301]: const_format
+#19 495.5 [2m 34.73s[0m [32m INFO[0m Compiled [155/301]: libm
+#19 495.5 [2m 34.76s[0m [32m INFO[0m Compiled [156/301]: base64
+#19 495.6 [2m 34.90s[0m [32m INFO[0m Compiled [157/301]: num_traits
+#19 496.3 [2m 35.61s[0m [32m INFO[0m Compiled [158/301]: generic_array
+#19 496.4 [2m 35.66s[0m [32m INFO[0m Compiled [159/301]: winnow
+#19 496.4 [2m 35.71s[0m [32m INFO[0m Compiled [160/301]: crypto_common
+#19 496.4 [2m 35.73s[0m [32m INFO[0m Compiled [161/301]: block_buffer
+#19 496.5 [2m 35.76s[0m [32m INFO[0m Compiled [162/301]: serde_core
+#19 496.7 [2m 35.93s[0m [32m INFO[0m Compiled [163/301]: digest
+#19 496.7 [2m 35.96s[0m [32m INFO[0m Compiled [164/301]: regex_syntax
+#19 496.7 [2m 35.96s[0m [32m INFO[0m Compiled [165/301]: euclid
+#19 496.8 [2m 36.10s[0m [32m INFO[0m Compiled [166/301]: serde_core
+#19 496.9 [2m 36.18s[0m [32m INFO[0m Compiled [167/301]: ui_composition
+#19 496.9 [2m 36.19s[0m [32m INFO[0m Compiled [168/301]: bitflags
+#19 497.0 [2m 36.30s[0m [32m INFO[0m Compiled [169/301]: ui_dom
+#19 497.1 [2m 36.34s[0m [32m INFO[0m Compiled [170/301]: ui_glass
+#19 497.1 [2m 36.39s[0m [32m INFO[0m Compiled [171/301]: sha2
+#19 497.4 [2m 36.68s[0m [32m INFO[0m Compiled [172/301]: winnow
+#19 497.6 [2m 36.88s[0m [32m INFO[0m Compiled [173/301]: keyboard_types
+#19 497.8 [2m 37.11s[0m [32m INFO[0m Compiled [174/301]: matchers
+#19 498.2 [2m 37.44s[0m [32m INFO[0m Compiled [175/301]: serde_json
+#19 499.4 [2m 38.64s[0m [32m INFO[0m Compiled [176/301]: regex_automata
+#19 499.7 [2m 39.00s[0m [32m INFO[0m Compiled [177/301]: proc_macro2_diagnostics
+#19 499.8 [2m 39.09s[0m [32m INFO[0m Compiled [178/301]: macro_string
+#19 500.1 [2m 39.35s[0m [32m INFO[0m Compiled [179/301]: syn
+#19 500.1 [2m 39.43s[0m [32m INFO[0m Compiled [180/301]: synstructure
+#19 500.1 [2m 39.43s[0m [32m INFO[0m Compiled [181/301]: pulldown_cmark
+#19 500.7 [2m 39.95s[0m [32m INFO[0m Compiled [182/301]: warnings_macro
+#19 500.8 [2m 40.12s[0m [32m INFO[0m Compiled [183/301]: dioxus_html_internal_macro
+#19 500.9 [2m 40.22s[0m [32m INFO[0m Compiled [184/301]: const_serialize_macro
+#19 501.3 [2m 40.54s[0m [32m INFO[0m Compiled [185/301]: const_serialize_macro
+#19 501.7 [2m 40.95s[0m [32m INFO[0m Compiled [186/301]: const_serialize
+#19 501.9 [2m 41.17s[0m [32m INFO[0m Compiled [187/301]: futures_macro
+#19 502.1 [2m 41.41s[0m [32m INFO[0m Compiled [188/301]: const_serialize
+#19 502.3 [2m 41.56s[0m [32m INFO[0m Compiled [189/301]: dioxus_stores_macro
+#19 502.4 [2m 41.73s[0m [32m INFO[0m Compiled [190/301]: displaydoc
+#19 502.6 [2m 41.86s[0m [32m INFO[0m Compiled [191/301]: async_trait
+#19 502.9 [2m 42.14s[0m [32m INFO[0m Compiled [192/301]: yoke_derive
+#19 502.9 [2m 42.18s[0m [32m INFO[0m Compiled [193/301]: zerovec_derive
+#19 503.0 [2m 42.29s[0m [32m INFO[0m Compiled [194/301]: dioxus_rsx
+#19 503.0 [2m 42.32s[0m [32m INFO[0m Compiled [195/301]: thiserror_impl
+#19 503.1 [2m 42.37s[0m [32m INFO[0m Compiled [196/301]: zerofrom_derive
+#19 503.1 [2m 42.38s[0m [32m INFO[0m Compiled [197/301]: pin_project_internal
+#19 503.1 [2m 42.41s[0m [32m INFO[0m Compiled [198/301]: thiserror
+#19 503.2 [2m 42.46s[0m [32m INFO[0m Compiled [199/301]: pin_project
+#19 503.2 [2m 42.52s[0m [32m INFO[0m Compiled [200/301]: tracing_attributes
+#19 503.3 [2m 42.55s[0m [32m INFO[0m Compiled [201/301]: zerofrom
+#19 503.3 [2m 42.58s[0m [32m INFO[0m Compiled [202/301]: bytemuck_derive
+#19 503.3 [2m 42.58s[0m [32m INFO[0m Compiled [203/301]: zerocopy_derive
+#19 503.3 [2m 42.62s[0m [32m INFO[0m Compiled [204/301]: sledgehammer_bindgen_macro
+#19 503.4 [2m 42.68s[0m [32m INFO[0m Compiled [205/301]: thiserror_impl
+#19 503.5 [2m 42.77s[0m [32m INFO[0m Compiled [206/301]: thiserror
+#19 503.6 [2m 42.89s[0m [32m INFO[0m Compiled [207/301]: yoke
+#19 503.8 [2m 43.08s[0m [32m INFO[0m Compiled [208/301]: warnings
+#19 503.8 [2m 43.13s[0m [32m INFO[0m Compiled [209/301]: dioxus_router_macro
+#19 503.9 [2m 43.13s[0m [32m INFO[0m Compiled [210/301]: bytemuck
+#19 503.9 [2m 43.18s[0m [32m INFO[0m Compiled [211/301]: tracing
+#19 504.0 [2m 43.31s[0m [32m INFO[0m Compiled [212/301]: darling_core
+#19 504.3 [2m 43.61s[0m [32m INFO[0m Compiled [213/301]: generational_box
+#19 504.5 [2m 43.74s[0m [32m INFO[0m Compiled [214/301]: zerotrie
+#19 504.5 [2m 43.77s[0m [32m INFO[0m Compiled [215/301]: darling_macro
+#19 504.5 [2m 43.83s[0m [32m INFO[0m Compiled [216/301]: darling
+#19 504.9 [2m 44.14s[0m [32m INFO[0m Compiled [217/301]: serde_derive
+#19 505.0 [2m 44.27s[0m [32m INFO[0m Compiled [218/301]: zerovec
+#19 505.1 [2m 44.36s[0m [32m INFO[0m Compiled [219/301]: potential_utf
+#19 505.1 [2m 44.39s[0m [32m INFO[0m Compiled [220/301]: wasm_bindgen_macro_support
+#19 505.2 [2m 44.47s[0m [32m INFO[0m Compiled [221/301]: tinystr
+#19 505.3 [2m 44.59s[0m [32m INFO[0m Compiled [222/301]: dioxus_core_macro
+#19 505.6 [2m 44.85s[0m [32m INFO[0m Compiled [223/301]: wasm_bindgen_macro
+#19 506.0 [2m 45.30s[0m [32m INFO[0m Compiled [224/301]: serde
+#19 506.2 [2m 45.46s[0m [32m INFO[0m Compiled [225/301]: tracing_subscriber
+#19 506.2 [2m 45.47s[0m [32m INFO[0m Compiled [226/301]: enumset_derive
+#19 506.2 [2m 45.49s[0m [32m INFO[0m Compiled [227/301]: icu_collections
+#19 506.3 [2m 45.53s[0m [32m INFO[0m Compiled [228/301]: subsecond_types
+#19 506.3 [2m 45.56s[0m [32m INFO[0m Compiled [229/301]: serde
+#19 506.4 [2m 45.69s[0m [32m INFO[0m Compiled [230/301]: const_serialize
+#19 506.6 [2m 45.86s[0m [32m INFO[0m Compiled [231/301]: enumset
+#19 506.7 [2m 45.97s[0m [32m INFO[0m Compiled [232/301]: ui_timeline
+#19 506.7 [2m 46.03s[0m [32m INFO[0m Compiled [233/301]: const_serialize
+#19 507.3 [2m 46.56s[0m [32m INFO[0m Compiled [234/301]: slotmap
+#19 507.4 [2m 46.69s[0m [32m INFO[0m Compiled [235/301]: icu_locale_core
+#19 507.5 [2m 46.74s[0m [32m INFO[0m Compiled [236/301]: icu_provider
+#19 507.7 [2m 46.96s[0m [32m INFO[0m Compiled [237/301]: manganis_core
+#19 507.8 [2m 47.08s[0m [32m INFO[0m Compiled [238/301]: futures_util
+#19 507.9 [2m 47.19s[0m [32m INFO[0m Compiled [239/301]: sledgehammer_bindgen
+#19 508.1 [2m 47.33s[0m [32m INFO[0m Compiled [240/301]: wasm_bindgen
+#19 508.1 [2m 47.34s[0m [32m INFO[0m Compiled [241/301]: dioxus_cli_config
+#19 508.6 [2m 47.85s[0m [32m INFO[0m Compiled [242/301]: icu_normalizer
+#19 508.6 [2m 47.90s[0m [32m INFO[0m Compiled [243/301]: uuid
+#19 508.6 [2m 47.92s[0m [32m INFO[0m Compiled [244/301]: tracing_wasm
+#19 508.7 [2m 48.00s[0m [32m INFO[0m Compiled [245/301]: dioxus_logger
+#19 508.9 [2m 48.15s[0m [32m INFO[0m Compiled [246/301]: idna_adapter
+#19 508.9 [2m 48.21s[0m [32m INFO[0m Compiled [247/301]: manganis_macro
+#19 509.2 [2m 48.43s[0m [32m INFO[0m Compiled [248/301]: manganis
+#19 509.3 [2m 48.61s[0m [32m INFO[0m Compiled [249/301]: icu_properties
+#19 509.8 [2m 49.08s[0m [32m INFO[0m Compiled [250/301]: manganis_core
+#19 510.3 [2m 49.60s[0m [32m INFO[0m Compiled [251/301]: zerocopy
+#19 510.5 [2m 49.82s[0m [32m INFO[0m Compiled [252/301]: idna
+#19 510.7 [2m 50.00s[0m [32m INFO[0m Compiled [253/301]: half
+#19 510.9 [2m 50.17s[0m [32m INFO[0m Compiled [254/301]: url
+#19 518.2 [2m 57.44s[0m [32m INFO[0m Compiled [255/301]: wasm_bindgen_futures
+#19 518.6 [2m 57.86s[0m [32m INFO[0m Compiled [256/301]: gloo_timers
+#19 518.9 [2m 58.22s[0m [32m INFO[0m Compiled [257/301]: serde_wasm_bindgen
+#19 520.2 [2m 59.45s[0m [32m INFO[0m Compiled [258/301]: js_sys
+#19 520.2 [2m 59.49s[0m [32m INFO[0m Compiled [259/301]: core_types
+#19 520.2 [2m 59.52s[0m [32m INFO[0m Compiled [260/301]: api_client
+#19 520.4 [2m 59.68s[0m [32m INFO[0m Compiled [261/301]: chrono
+#19 524.7 [2m 63.94s[0m [32m INFO[0m Compiled [262/301]: naga
+#19 540.9 [2m 80.22s[0m [32m INFO[0m Compiled [263/301]: gloo_events
+#19 541.0 [2m 80.28s[0m [32m INFO[0m Compiled [264/301]: dioxus_asset_resolver
+#19 541.0 [2m 80.28s[0m [32m INFO[0m Compiled [265/301]: gloo_utils
+#19 541.3 [2m 80.57s[0m [32m INFO[0m Compiled [266/301]: subsecond
+#19 541.3 [2m 80.58s[0m [32m INFO[0m Compiled [267/301]: platform_bridge
+#19 542.4 [2m 81.65s[0m [32m INFO[0m Compiled [268/301]: dioxus_interpreter_js
+#19 542.5 [2m 81.77s[0m [32m INFO[0m Compiled [269/301]: web_sys
+#19 543.0 [2m 82.29s[0m [32m INFO[0m Compiled [270/301]: glow
+#19 543.6 [2m 82.84s[0m [32m INFO[0m Compiled [271/301]: wasm_streams
+#19 543.8 [2m 83.04s[0m [32m INFO[0m Compiled [272/301]: wgpu_types
+#19 544.0 [2m 83.27s[0m [32m INFO[0m Compiled [273/301]: dioxus_devtools_types
+#19 544.1 [2m 83.37s[0m [32m INFO[0m Compiled [274/301]: dioxus_history
+#19 544.7 [2m 83.94s[0m [32m INFO[0m Compiled [275/301]: dioxus_signals
+#19 544.9 [2m 84.20s[0m [32m INFO[0m Compiled [276/301]: dioxus_devtools
+#19 545.0 [2m 84.24s[0m [32m INFO[0m Compiled [277/301]: dioxus_core
+#19 545.1 [2m 84.42s[0m [32m INFO[0m Compiled [278/301]: dioxus_hooks
+#19 545.4 [2m 84.64s[0m [32m INFO[0m Compiled [279/301]: dioxus_stores
+#19 545.6 [2m 84.85s[0m [32m INFO[0m Compiled [280/301]: wgpu_core_deps_wasm
+#19 547.1 [2m 86.35s[0m [32m INFO[0m Compiled [281/301]: dioxus_html
+#19 547.7 [2m 86.96s[0m [32m INFO[0m Compiled [282/301]: dioxus_document
+#19 547.7 [2m 87.01s[0m [32m INFO[0m Compiled [283/301]: dioxus_router
+#19 548.0 [2m 87.29s[0m [32m INFO[0m Compiled [284/301]: wgpu_hal
+#19 548.3 [2m 87.55s[0m [32m INFO[0m Compiled [285/301]: dioxus
+#19 548.6 [2m 87.87s[0m [32m INFO[0m Compiled [286/301]: ui_icons
+#19 548.9 [2m 88.15s[0m [32m INFO[0m Compiled [287/301]: dioxus_web
+#19 549.5 [2m 88.80s[0m [32m INFO[0m Compiled [288/301]: ui_runtime
+#19 555.7 [2m 94.96s[0m [32m INFO[0m Compiled [289/301]: wgpu_core
+#19 558.8 [2m 98.05s[0m [32m INFO[0m Compiled [290/301]: dioxus_free_icons
+#19 561.7 [2m101.04s[0m [32m INFO[0m Compiled [291/301]: ui_glass_engine
+#19 562.3 [2m101.63s[0m [32m INFO[0m Compiled [292/301]: ui_glass_dioxus
+#19 562.5 [2m101.82s[0m [32m INFO[0m Compiled [293/301]: wgpu
+#19 565.7 [2m104.96s[0m [32m INFO[0m Compiled [294/301]: kinetics
+#19 565.9 [2m105.16s[0m [32m INFO[0m Compiled [295/301]: ui_blocks
+#19 567.5 [2m106.77s[0m [32m INFO[0m Compiled [296/301]: ui_dioxus
+#19 568.7 [2m107.98s[0m [32m INFO[0m Compiled [297/301]: design_system
+#19 569.6 [2m108.88s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::video`: Use `set_video()` instead.[0m
+#19 569.6    [1m[94m--> [0mcrates/features-courses/src/live_room_broadcast.rs:663:17
+#19 569.6     [1m[94m|[0m
+#19 569.6 [1m[94m663[0m [1m[94m|[0m     constraints.video(&wasm_bindgen::JsValue::TRUE);
+#19 569.6     [1m[94m|[0m                 [1m[33m^^^^^[0m
+#19 569.6     [1m[94m|[0m
+#19 569.6     [1m[94m= [0m[1mnote[0m: `#[warn(deprecated)]` on by default
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.88s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::audio`: Use `set_audio()` instead.[0m
+#19 569.6    [1m[94m--> [0mcrates/features-courses/src/live_room_broadcast.rs:664:17
+#19 569.6     [1m[94m|[0m
+#19 569.6 [1m[94m664[0m [1m[94m|[0m     constraints.audio(&wasm_bindgen::JsValue::TRUE);
+#19 569.6     [1m[94m|[0m                 [1m[33m^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.91s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::audio`: Use `set_audio()` instead.[0m
+#19 569.6   [1m[94m--> [0mcrates/features-courses/src/live_room_audio_publisher.rs:18:17
+#19 569.6    [1m[94m|[0m
+#19 569.6 [1m[94m18[0m [1m[94m|[0m     constraints.audio(&wasm_bindgen::JsValue::TRUE);
+#19 569.6    [1m[94m|[0m                 [1m[33m^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.91s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::video`: Use `set_video()` instead.[0m
+#19 569.6   [1m[94m--> [0mcrates/features-courses/src/live_room_audio_publisher.rs:19:17
+#19 569.6    [1m[94m|[0m
+#19 569.6 [1m[94m19[0m [1m[94m|[0m     constraints.video(&wasm_bindgen::JsValue::FALSE);
+#19 569.6    [1m[94m|[0m                 [1m[33m^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.92s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcRtpTransceiverInit::direction`: Use `set_direction()` instead.[0m
+#19 569.6   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:52:22
+#19 569.6    [1m[94m|[0m
+#19 569.6 [1m[94m52[0m [1m[94m|[0m         t_init_video.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+#19 569.6    [1m[94m|[0m                      [1m[33m^^^^^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.92s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcRtpTransceiverInit::direction`: Use `set_direction()` instead.[0m
+#19 569.6   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:55:22
+#19 569.6    [1m[94m|[0m
+#19 569.6 [1m[94m55[0m [1m[94m|[0m         t_init_audio.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+#19 569.6    [1m[94m|[0m                      [1m[33m^^^^^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.92s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#19 569.6   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:85:14
+#19 569.6    [1m[94m|[0m
+#19 569.6 [1m[94m85[0m [1m[94m|[0m         init.method("POST");
+#19 569.6    [1m[94m|[0m              [1m[33m^^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.92s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::body`: Use `set_body()` instead.[0m
+#19 569.6   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:86:14
+#19 569.6    [1m[94m|[0m
+#19 569.6 [1m[94m86[0m [1m[94m|[0m         init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
+#19 569.6    [1m[94m|[0m              [1m[33m^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.92s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::headers`: Use `set_headers()` instead.[0m
+#19 569.6    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:101:14
+#19 569.6     [1m[94m|[0m
+#19 569.6 [1m[94m101[0m [1m[94m|[0m         init.headers(&headers);
+#19 569.6     [1m[94m|[0m              [1m[33m^^^^^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.6 [2m108.93s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcSessionDescriptionInit::sdp`: Use `set_sdp()` instead.[0m
+#19 569.6    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:123:21
+#19 569.6     [1m[94m|[0m
+#19 569.6 [1m[94m123[0m [1m[94m|[0m         answer_init.sdp(&answer_sdp);
+#19 569.6     [1m[94m|[0m                     [1m[33m^^^[0m
+#19 569.6 
+#19 569.6 
+#19 569.7 [2m108.94s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#19 569.7    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:162:22
+#19 569.7     [1m[94m|[0m
+#19 569.7 [1m[94m162[0m [1m[94m|[0m                 init.method("DELETE");
+#19 569.7     [1m[94m|[0m                      [1m[33m^^^^^^[0m
+#19 569.7 
+#19 569.7 
+#19 569.7 [2m108.94s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#19 569.7   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:82:14
+#19 569.7    [1m[94m|[0m
+#19 569.7 [1m[94m82[0m [1m[94m|[0m         init.method("POST");
+#19 569.7    [1m[94m|[0m              [1m[33m^^^^^^[0m
+#19 569.7 
+#19 569.7 
+#19 569.7 [2m108.94s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::body`: Use `set_body()` instead.[0m
+#19 569.7   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:83:14
+#19 569.7    [1m[94m|[0m
+#19 569.7 [1m[94m83[0m [1m[94m|[0m         init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
+#19 569.7    [1m[94m|[0m              [1m[33m^^^^[0m
+#19 569.7 
+#19 569.7 
+#19 569.7 [2m108.95s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::headers`: Use `set_headers()` instead.[0m
+#19 569.7   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:95:14
+#19 569.7    [1m[94m|[0m
+#19 569.7 [1m[94m95[0m [1m[94m|[0m         init.headers(&headers);
+#19 569.7    [1m[94m|[0m              [1m[33m^^^^^^^[0m
+#19 569.7 
+#19 569.7 
+#19 569.7 [2m108.95s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcSessionDescriptionInit::sdp`: Use `set_sdp()` instead.[0m
+#19 569.7    [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:118:21
+#19 569.7     [1m[94m|[0m
+#19 569.7 [1m[94m118[0m [1m[94m|[0m         answer_init.sdp(&answer_sdp);
+#19 569.7     [1m[94m|[0m                     [1m[33m^^^[0m
+#19 569.7 
+#19 569.7 
+#19 569.7 [2m108.96s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#19 569.7    [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:166:22
+#19 569.7     [1m[94m|[0m
+#19 569.7 [1m[94m166[0m [1m[94m|[0m                 init.method("DELETE");
+#19 569.7     [1m[94m|[0m                      [1m[33m^^^^^^[0m
+#19 569.7 
+#19 569.7 
+#19 570.8 [2m110.08s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcIceServer::urls`: Use `set_urls()` instead.[0m
+#19 570.8   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:30:20
+#19 570.8    [1m[94m|[0m
+#19 570.8 [1m[94m30[0m [1m[94m|[0m         ice_server.urls(&urls);
+#19 570.8    [1m[94m|[0m                    [1m[33m^^^^[0m
+#19 570.8 
+#19 570.8 
+#19 570.8 [2m110.08s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcConfiguration::ice_servers`: Use `set_ice_servers()` instead.[0m
+#19 570.8   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:33:13
+#19 570.8    [1m[94m|[0m
+#19 570.8 [1m[94m33[0m [1m[94m|[0m         cfg.ice_servers(&servers);
+#19 570.8    [1m[94m|[0m             [1m[33m^^^^^^^^^^^[0m
+#19 570.8 
+#19 570.8 
+#19 570.8 [2m110.08s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#19 570.8    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:193:26
+#19 570.8     [1m[94m|[0m
+#19 570.8 [1m[94m193[0m [1m[94m|[0m                     init.method("DELETE");
+#19 570.8     [1m[94m|[0m                          [1m[33m^^^^^^[0m
+#19 570.8 
+#19 570.8 
+#19 570.8 [2m110.08s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcIceServer::urls`: Use `set_urls()` instead.[0m
+#19 570.8   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:33:20
+#19 570.8    [1m[94m|[0m
+#19 570.8 [1m[94m33[0m [1m[94m|[0m         ice_server.urls(&urls);
+#19 570.8    [1m[94m|[0m                    [1m[33m^^^^[0m
+#19 570.8 
+#19 570.8 
+#19 570.8 [2m110.08s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcConfiguration::ice_servers`: Use `set_ice_servers()` instead.[0m
+#19 570.8   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:36:13
+#19 570.8    [1m[94m|[0m
+#19 570.8 [1m[94m36[0m [1m[94m|[0m         cfg.ice_servers(&servers);
+#19 570.8    [1m[94m|[0m             [1m[33m^^^^^^^^^^^[0m
+#19 570.8 
+#19 570.8 
+#19 570.8 [2m110.08s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#19 570.8    [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:205:26
+#19 570.8     [1m[94m|[0m
+#19 570.8 [1m[94m205[0m [1m[94m|[0m                     init.method("DELETE");
+#19 570.8     [1m[94m|[0m                          [1m[33m^^^^^^[0m
+#19 570.8 
+#19 570.8 
+#19 571.9 [2m111.24s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: variable does not need to be mutable[0m
+#19 571.9   [1m[94m--> [0mcrates/features-courses/src/lesson_files_editor.rs:56:41
+#19 571.9    [1m[94m|[0m
+#19 571.9 [1m[94m56[0m [1m[94m|[0m [1m[94m...[0m                   let mut reload_inner = reload;
+#19 571.9    [1m[94m|[0m                           [1m[94m----[0m[1m[33m^^^^^^^^^^^^[0m
+#19 571.9    [1m[94m|[0m                           [1m[94m|[0m
+#19 571.9    [1m[94m|[0m                           [1m[94mhelp: remove this `mut`[0m
+#19 571.9    [1m[94m|[0m
+#19 571.9    [1m[94m= [0m[1mnote[0m: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+#19 571.9 
+#19 571.9 
+#19 572.5 [2m111.76s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LessonAssignmentsCard` should have a snake case name[0m
+#19 572.5    [1m[94m--> [0mcrates/features-courses/src/lesson_outline_view.rs:190:8
+#19 572.5     [1m[94m|[0m
+#19 572.5 [1m[94m190[0m [1m[94m|[0m pub fn LessonAssignmentsCard(props: LessonAssignmentsCardProps) -> Element {
+#19 572.5     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `lesson_assignments_card`[0m
+#19 572.5     [1m[94m|[0m
+#19 572.5     [1m[94m= [0m[1mnote[0m: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.76s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomBroadcast` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_broadcast.rs:59:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m59[0m [1m[94m|[0m pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_broadcast`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.76s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomLobby` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_lobby.rs:12:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m12[0m [1m[94m|[0m pub fn LiveRoomLobby(props: LiveRoomLobbyProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_lobby`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.76s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomShell` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_shell.rs:61:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m61[0m [1m[94m|[0m pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_shell`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomView` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_view.rs:51:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m51[0m [1m[94m|[0m pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_view`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `AssignmentDetail` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/assignment_detail.rs:32:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m32[0m [1m[94m|[0m pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `assignment_detail`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `AssignmentEditor` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/assignment_editor.rs:62:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m62[0m [1m[94m|[0m pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `assignment_editor`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `AssignmentList` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/assignment_list.rs:17:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m17[0m [1m[94m|[0m pub fn AssignmentList(props: AssignmentListProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `assignment_list`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomChat` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_chat.rs:24:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m24[0m [1m[94m|[0m pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_chat`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomHandRaise` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_hand_raise.rs:24:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m24[0m [1m[94m|[0m pub fn LiveRoomHandRaise(props: LiveRoomHandRaiseProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_hand_raise`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomPresence` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_presence.rs:21:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m21[0m [1m[94m|[0m pub fn LiveRoomPresence(props: LiveRoomPresenceProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_presence`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.77s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomReplay` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/live_room_replay.rs:49:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m49[0m [1m[94m|[0m pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_replay`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.78s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionForm` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/submission_form.rs:14:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m14[0m [1m[94m|[0m pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submission_form`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.78s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionGradeModal` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/submission_grade_modal.rs:17:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m17[0m [1m[94m|[0m pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submission_grade_modal`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.78s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionView` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/submission_view.rs:55:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m55[0m [1m[94m|[0m pub fn SubmissionView(props: SubmissionViewProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submission_view`[0m
+#19 572.5 
+#19 572.5 
+#19 572.5 [2m111.78s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionsGradingTable` should have a snake case name[0m
+#19 572.5   [1m[94m--> [0mcrates/features-courses/src/submissions_grading_table.rs:20:8
+#19 572.5    [1m[94m|[0m
+#19 572.5 [1m[94m20[0m [1m[94m|[0m pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
+#19 572.5    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submissions_grading_table`[0m
+#19 572.5 
+#19 572.5 
+#19 574.6 [2m113.92s[0m [32m INFO[0m Compiled [298/301]: features_auth
+#19 581.4 [2m120.65s[0m [32m INFO[0m Compiled [299/301]: features_courses
+#19 587.9 [2m127.22s[0m [32m INFO[0m Compiled [300/301]: shell_web
+#19 588.3 [2m127.62s[0m [32m INFO[0m Compiled [301/301]: shell-web
+#19 589.2 [2m128.46s[0m [32m INFO[0m Bundling app...
+#19 589.2 [2m128.48s[0m [32m INFO[0m Running wasm-bindgen...
+#19 591.9 [2m131.20s[0m [32m INFO[0m Installing wasm-opt
+#19 600.5 [2m139.75s[0m [32m INFO[0m wasm-opt installed from Github
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (1/17): /app/crates/shell-web/public/assets/brand/aulalite-mark.svg
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (2/17): /app/crates/shell-web/public/assets/fonts/LICENSE.md
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (3/17): /app/crates/shell-web/public/assets/brand/aulalite-wordmark.svg
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (4/17): /app/crates/shell-web/public/assets/fonts/SourceSerif4-Variable.woff2
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (5/17): /app/crates/shell-web/public/assets/fonts/Inter-Variable.woff2
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (6/17): /app/crates/shell-web/public/assets/fonts/SourceSerif4-Italic-Variable.woff2
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (7/17): /app/target/dx/shell-web/release/web/public/wasm/shell-web_bg.wasm
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (8/17): /app/crates/shell-web/public/assets/tokens.css
+#19 608.0 [2m147.27s[0m [32m INFO[0m Copying asset (9/17): /app/crates/shell-web/public/assets/fonts/Inter-Italic-Variable.woff2
+#19 608.0 [2m147.28s[0m [32m INFO[0m Copying asset (10/17): /app/crates/shell-web/public/assets/firebase-bridge.js
+#19 608.0 [2m147.28s[0m [32m INFO[0m Copying asset (11/17): /app/crates/shell-web/public/assets/fcm-bridge.js
+#19 608.0 [2m147.28s[0m [32m INFO[0m Copying asset (12/17): /app/crates/shell-web/public/assets/components.css
+#19 608.0 [2m147.28s[0m [32m INFO[0m Copying asset (13/17): /app/crates/shell-web/public/assets/brand/course-cover-academy.png
+#19 608.0 [2m147.28s[0m [32m INFO[0m Copying asset (14/17): /app/crates/shell-web/public/firebase-messaging-sw.js
+#19 608.0 [2m147.29s[0m [32m INFO[0m Copying asset (15/17): /app/crates/shell-web/public/assets/brand/academy-hero.png
+#19 608.0 [2m147.30s[0m [32m INFO[0m Copying asset (16/17): /app/target/dx/shell-web/release/web/public/wasm/shell-web.js
+#19 608.1 [2m147.35s[0m [32m INFO[0m Copying asset (17/17): /app/crates/shell-web/public/vendor/hls.js
+#19 608.1 [2m147.35s[0m [32m INFO[0m Client build completed successfully! 🚀 path="/app/target/dx/shell-web/release/web/public"
+#19 DONE 608.2s
+
+#20 [stage-1 2/3] COPY --from=builder /tmp/frontend-dist/ /usr/share/nginx/html/
+#20 DONE 0.1s
+
+#21 [stage-1 3/3] RUN cat <<'EOF' > /etc/nginx/conf.d/default.conf
+#21 DONE 0.4s
+
+#22 exporting to image
+#22 exporting layers
+#22 exporting layers 0.4s done
+#22 exporting manifest sha256:19a8b9f7a8df31becbe8c748dfb5f1301e2b517391ac3ec6dff9263a8f50276b 0.0s done
+#22 exporting config sha256:a58c1330ab25a09220cb454b9d9dc7cf38d09716406ea9099f8e878d0ce44555 0.0s done
+#22 exporting attestation manifest sha256:66ef94003f0e4a8477a461004e5d434c3d6ef2f80031daccb339bc26eda70e96 0.0s done
+#22 exporting manifest list sha256:a47cdb1bf7c812c81990f26a9f9f71f5bae1000d1cbaf3e317ebbb9e51d30d98
+#22 exporting manifest list sha256:a47cdb1bf7c812c81990f26a9f9f71f5bae1000d1cbaf3e317ebbb9e51d30d98 0.0s done
+#22 naming to docker.io/library/aulalite-frontend:latest done
+#22 unpacking to docker.io/library/aulalite-frontend:latest 0.1s done
+#22 DONE 0.7s
+
+#23 resolving provenance for metadata file
+#23 DONE 0.0s
+ Image aulalite-frontend Built 

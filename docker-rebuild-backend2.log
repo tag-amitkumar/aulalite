@@ -1,0 +1,120 @@
+ Image aulalite-backend Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 685B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 1.76kB 0.0s done
+#2 DONE 0.0s
+
+#3 resolve image config for docker-image://docker.io/docker/dockerfile:1.7
+#3 ...
+
+#4 [auth] docker/dockerfile:pull token for registry-1.docker.io
+#4 DONE 0.0s
+
+#3 resolve image config for docker-image://docker.io/docker/dockerfile:1.7
+#3 DONE 0.9s
+
+#5 docker-image://docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+#5 resolve docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e 0.0s done
+#5 CACHED
+
+#6 [internal] load metadata for docker.io/library/rust:1.94-slim-bookworm
+#6 ...
+
+#7 [auth] library/rust:pull token for registry-1.docker.io
+#7 DONE 0.0s
+
+#8 [auth] library/debian:pull token for registry-1.docker.io
+#8 DONE 0.0s
+
+#9 [internal] load metadata for docker.io/library/debian:bookworm-slim
+#9 ...
+
+#6 [internal] load metadata for docker.io/library/rust:1.94-slim-bookworm
+#6 DONE 0.4s
+
+#9 [internal] load metadata for docker.io/library/debian:bookworm-slim
+#9 DONE 0.4s
+
+#10 [internal] load .dockerignore
+#10 transferring context: 124B done
+#10 DONE 0.0s
+
+#11 [stage-1 1/3] FROM docker.io/library/debian:bookworm-slim@sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb
+#11 resolve docker.io/library/debian:bookworm-slim@sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb 0.0s done
+#11 DONE 0.0s
+
+#12 [builder 1/8] FROM docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2
+#12 resolve docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 0.0s done
+#12 DONE 0.0s
+
+#13 [internal] load build context
+#13 transferring context: 139.19kB 0.1s done
+#13 DONE 0.1s
+
+#14 [builder 3/8] RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config libssl-dev ca-certificates git     && rm -rf /var/lib/apt/lists/*
+#14 CACHED
+
+#15 [builder 2/8] WORKDIR /app
+#15 CACHED
+
+#16 [builder 4/8] COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+#16 CACHED
+
+#17 [builder 5/8] COPY crates/ crates/
+#17 DONE 0.1s
+
+#18 [builder 6/8] COPY tools/ tools/
+#18 DONE 0.1s
+
+#19 [builder 7/8] COPY migrations/ migrations/
+#19 DONE 0.1s
+
+#20 [builder 8/8] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo build --release -p backend &&     cp /app/target/release/backend /usr/local/bin/backend &&     rm -f /root/.gitconfig
+#20 0.500 info: syncing channel updates for 1.94-x86_64-unknown-linux-gnu
+#20 2.430 info: latest update on 2026-03-26 for version 1.94.1 (e408947bf 2026-03-25)
+#20 2.430 info: downloading 6 components
+#20 26.68     Updating git repository `https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git`
+#20 28.69 From https://github.com/ChiranjibChaudhuri/dioxus-kinetics
+#20 28.69  * [new ref]         c915ca0df4cbdf367a21a217d840cce5e5ffd2d4 -> refs/commit/c915ca0df4cbdf367a21a217d840cce5e5ffd2d4
+#20 29.60    Compiling backend v0.1.0 (/app/crates/backend)
+#20 114.4     Finished `release` profile [optimized] target(s) in 1m 27s
+#20 DONE 115.0s
+
+#21 [stage-1 2/3] RUN apt-get update && apt-get install -y --no-install-recommends     ca-certificates ffmpeg     && rm -rf /var/lib/apt/lists/*
+#21 CACHED
+
+#22 [stage-1 3/3] COPY --from=builder /usr/local/bin/backend /usr/local/bin/backend
+#22 DONE 0.1s
+
+#23 exporting to image
+#23 exporting layers
+#23 exporting layers 2.1s done
+#23 exporting manifest sha256:84ad96e77fa864daf8b445878c4cb86d94a627a25fe08d48f16cb2646bc41425 0.0s done
+#23 exporting config sha256:e754b1c7933b3fc440130531e5dafe0756a7cd8987008c83e959dfc6e6f059f0 0.0s done
+#23 exporting attestation manifest sha256:210017871585816736bf69f72cfe11ca4e9a6850ec7099e231db06fa0b2fd5b9 0.1s done
+#23 exporting manifest list sha256:24c4f5b3701db7242627721ef86ff13ad06cc03ce9e3a3ecf07d67dac4ff4d40
+#23 exporting manifest list sha256:24c4f5b3701db7242627721ef86ff13ad06cc03ce9e3a3ecf07d67dac4ff4d40 0.0s done
+#23 naming to docker.io/library/aulalite-backend:latest done
+#23 unpacking to docker.io/library/aulalite-backend:latest
+#23 unpacking to docker.io/library/aulalite-backend:latest 0.3s done
+#23 DONE 2.7s
+
+#24 resolving provenance for metadata file
+#24 DONE 0.0s
+ Image aulalite-backend Built 
+ Container aulalite-redis-1 Running 
+ Container aulalite-minio-1 Running 
+ Container aulalite-postgres-1 Running 
+ Container aulalite-backend-1 Recreate 
+ Container aulalite-backend-1 Recreated 
+ Container aulalite-postgres-1 Waiting 
+ Container aulalite-redis-1 Waiting 
+ Container aulalite-minio-1 Waiting 
+ Container aulalite-postgres-1 Healthy 
+ Container aulalite-minio-1 Healthy 
+ Container aulalite-redis-1 Healthy 
+ Container aulalite-backend-1 Starting 
+ Container aulalite-backend-1 Started 

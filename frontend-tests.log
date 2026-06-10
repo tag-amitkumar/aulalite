@@ -1,0 +1,763 @@
+   Compiling futures-util v0.3.32
+   Compiling tokio v1.52.1
+   Compiling num-integer v0.1.46
+   Compiling generational-box v0.7.7
+   Compiling tao v0.34.8
+   Compiling naga v26.0.0
+   Compiling num-bigint v0.4.6
+   Compiling wgpu-types v26.0.0
+   Compiling num-rational v0.4.2
+   Compiling dioxus-core v0.7.7
+   Compiling js-sys v0.3.97
+   Compiling av1-grain v0.2.5
+   Compiling av-scenechange v0.14.1
+   Compiling webbrowser v1.2.1
+   Compiling dioxus-signals v0.7.7
+   Compiling rav1e v0.8.1
+   Compiling dioxus-hooks v0.7.7
+   Compiling dioxus-html v0.7.7
+   Compiling dioxus-devtools-types v0.7.7
+   Compiling dioxus-history v0.7.7
+   Compiling dioxus-devtools v0.7.7
+   Compiling wasm-bindgen-futures v0.4.70
+   Compiling web-sys v0.3.97
+   Compiling ravif v0.13.0
+   Compiling dioxus-document v0.7.7
+   Compiling gloo-timers v0.3.0
+   Compiling serde-wasm-bindgen v0.6.5
+   Compiling image v0.25.10
+   Compiling wgpu-hal v26.0.6
+   Compiling dioxus-stores v0.7.7
+   Compiling tokio-util v0.7.18
+   Compiling h2 v0.4.13
+   Compiling dioxus-interpreter-js v0.7.7
+   Compiling dioxus-asset-resolver v0.7.7
+   Compiling dioxus-desktop v0.7.7
+   Compiling wasm-streams v0.4.2
+   Compiling wgpu-core-deps-windows-linux-android v26.0.0
+   Compiling dioxus-web v0.7.7
+   Compiling wgpu-core v26.0.1
+   Compiling dioxus v0.7.4
+   Compiling ui-runtime v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling hyper v1.9.0
+   Compiling hyper-util v0.1.20
+   Compiling ui-icons v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling tower v0.5.3
+   Compiling wgpu v26.0.1
+   Compiling tokio-native-tls v0.3.1
+   Compiling tokio-rustls v0.26.4
+   Compiling tower-http v0.6.8
+   Compiling hyper-rustls v0.27.9
+   Compiling hyper-tls v0.6.0
+   Compiling dioxus-free-icons v0.10.0
+   Compiling dioxus-ssr v0.7.4
+   Compiling reqwest v0.12.28
+   Compiling dioxus-router v0.7.4
+   Compiling ui-glass-engine v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling ui-glass-dioxus v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling platform-bridge v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\platform-bridge)
+   Compiling ui-dioxus v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling sqlx-core v0.8.6
+   Compiling bigdecimal v0.4.10
+   Compiling tokio-stream v0.1.18
+   Compiling sqlx-postgres v0.8.6
+   Compiling ui-blocks v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling kinetics v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling sqlx-macros-core v0.8.6
+   Compiling sqlx-macros v0.8.6
+   Compiling sqlx v0.8.6
+   Compiling aulalite-admin v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\tools\aulalite-admin)
+   Compiling design-system v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\design-system)
+   Compiling features-courses v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\features-courses)
+warning: unused import: `ApiError`
+  --> crates\features-courses\src\file_picker.rs:57:24
+   |
+57 | use crate::api::{self, ApiError};
+   |                        ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ApiError`
+ --> crates\features-courses\src\lesson_files_editor.rs:2:36
+  |
+2 | use crate::api::{self, fetch_json, ApiError};
+  |                                    ^^^^^^^^
+
+warning: unused import: `dioxus::prelude::*`
+  --> crates\design-system\src\tooltip.rs:53:9
+   |
+53 |     use dioxus::prelude::*;
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `dioxus::prelude::*`
+   --> crates\features-courses\src\course_list.rs:121:9
+    |
+121 |     use dioxus::prelude::*;
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ApiError`
+  --> crates\features-courses\src\file_picker.rs:57:24
+   |
+57 | use crate::api::{self, ApiError};
+   |                        ^^^^^^^^
+
+warning: variable does not need to be mutable
+  --> crates\features-courses\src\lesson_files_editor.rs:56:41
+   |
+56 | ...                   let mut reload_inner = reload;
+   |                           ----^^^^^^^^^^^^
+   |                           |
+   |                           help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\features-courses\src\live_room_replay.rs:134:9
+    |
+134 |     let mut video_seconds_for_poll = video_seconds;
+    |         ----^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variants `Validating`, `Beginning`, `Uploading`, and `Completing` are never constructed
+  --> crates\features-courses\src\file_picker.rs:74:5
+   |
+72 | enum PickerState {
+   |      ----------- variants in this enum
+73 |     Idle,
+74 |     Validating,
+   |     ^^^^^^^^^^
+75 |     Beginning,
+   |     ^^^^^^^^^
+76 |     Uploading(f32),
+   |     ^^^^^^^^^
+77 |     Completing,
+   |     ^^^^^^^^^^
+   |
+   = note: `PickerState` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `RecordingChatMessageDto` is never constructed
+  --> crates\features-courses\src\live_room_replay.rs:27:8
+   |
+27 | struct RecordingChatMessageDto {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `RecordingChatWindow` is never constructed
+  --> crates\features-courses\src\live_room_replay.rs:37:8
+   |
+37 | struct RecordingChatWindow {
+   |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `LessonAssignmentsCard` should have a snake case name
+   --> crates\features-courses\src\lesson_outline_view.rs:190:8
+    |
+190 | pub fn LessonAssignmentsCard(props: LessonAssignmentsCardProps) -> Element {
+    |        ^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `lesson_assignments_card`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: function `LiveRoomBroadcast` should have a snake case name
+  --> crates\features-courses\src\live_room_broadcast.rs:59:8
+   |
+59 | pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_broadcast`
+
+warning: function `LiveRoomLobby` should have a snake case name
+  --> crates\features-courses\src\live_room_lobby.rs:12:8
+   |
+12 | pub fn LiveRoomLobby(props: LiveRoomLobbyProps) -> Element {
+   |        ^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_lobby`
+
+warning: function `LiveRoomShell` should have a snake case name
+  --> crates\features-courses\src\live_room_shell.rs:61:8
+   |
+61 | pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
+   |        ^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_shell`
+
+warning: function `LiveRoomView` should have a snake case name
+  --> crates\features-courses\src\live_room_view.rs:51:8
+   |
+51 | pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
+   |        ^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_view`
+
+warning: function `AssignmentDetail` should have a snake case name
+  --> crates\features-courses\src\assignment_detail.rs:32:8
+   |
+32 | pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `assignment_detail`
+
+warning: function `AssignmentEditor` should have a snake case name
+  --> crates\features-courses\src\assignment_editor.rs:62:8
+   |
+62 | pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `assignment_editor`
+
+warning: function `AssignmentList` should have a snake case name
+  --> crates\features-courses\src\assignment_list.rs:17:8
+   |
+17 | pub fn AssignmentList(props: AssignmentListProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `assignment_list`
+
+warning: function `LiveRoomChat` should have a snake case name
+  --> crates\features-courses\src\live_room_chat.rs:24:8
+   |
+24 | pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
+   |        ^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_chat`
+
+warning: function `LiveRoomHandRaise` should have a snake case name
+  --> crates\features-courses\src\live_room_hand_raise.rs:24:8
+   |
+24 | pub fn LiveRoomHandRaise(props: LiveRoomHandRaiseProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_hand_raise`
+
+warning: function `LiveRoomPresence` should have a snake case name
+  --> crates\features-courses\src\live_room_presence.rs:21:8
+   |
+21 | pub fn LiveRoomPresence(props: LiveRoomPresenceProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_presence`
+
+warning: function `LiveRoomReplay` should have a snake case name
+  --> crates\features-courses\src\live_room_replay.rs:49:8
+   |
+49 | pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_replay`
+
+warning: function `SubmissionForm` should have a snake case name
+  --> crates\features-courses\src\submission_form.rs:14:8
+   |
+14 | pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submission_form`
+
+warning: function `SubmissionGradeModal` should have a snake case name
+  --> crates\features-courses\src\submission_grade_modal.rs:17:8
+   |
+17 | pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submission_grade_modal`
+
+warning: function `SubmissionView` should have a snake case name
+  --> crates\features-courses\src\submission_view.rs:55:8
+   |
+55 | pub fn SubmissionView(props: SubmissionViewProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submission_view`
+
+warning: function `SubmissionsGradingTable` should have a snake case name
+  --> crates\features-courses\src\submissions_grading_table.rs:20:8
+   |
+20 | pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submissions_grading_table`
+
+   Compiling features-auth v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\features-auth)
+   Compiling shell-web v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\shell-web)
+warning: `design-system` (lib test) generated 1 warning (run `cargo fix --lib -p design-system --tests` to apply 1 suggestion)
+warning: `features-courses` (lib) generated 23 warnings (run `cargo fix --lib -p features-courses` to apply 4 suggestions)
+warning: `features-courses` (lib test) generated 24 warnings (22 duplicates) (run `cargo fix --lib -p features-courses --tests` to apply 2 suggestions)
+   Compiling shell-mobile v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\shell-mobile)
+   Compiling shell-desktop v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\shell-desktop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 48s
+     Running unittests src\lib.rs (target\debug\deps\api_client-a3acad0ee6cc1a32.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\aulalite_admin-76ec5e6f0a53f12b.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\help.rs (target\debug\deps\help-56012309c2d1ab8d.exe)
+
+running 1 test
+test help_lists_admin_commands ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+     Running unittests src\lib.rs (target\debug\deps\core_types-b9d65017d00c5fb0.exe)
+
+running 4 tests
+test live_room::tests::close_codes_match_design ... ok
+test live_room::tests::command_failed_round_trips_json ... ok
+test live_room::tests::unknown_fields_are_ignored_on_server_event ... ok
+test live_room::tests::hand_raise_changed_includes_display_name ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\design_system-5d936155299d9443.exe)
+
+running 96 tests
+test avatar::tests::initials_first_two_words ... ok
+test brand::tests::logo_renders_wordmark_by_default ... ok
+test avatar::tests::avatar_renders_img_when_image_url_set ... ok
+test card::tests::card_clickable_renders_class_when_on_click_set ... ok
+test avatar::tests::avatar_renders_initials_when_no_image ... ok
+test button::tests::link_variant_renders_class ... ok
+test button::tests::button_size_sm_renders_class ... ok
+test badge::tests::badge_premium_renders_class ... ok
+test brand::tests::logo_renders_compact_mark ... ok
+test button::tests::button_loading_renders_spinner_marker ... ok
+test badge::tests::badge_size_sm_renders_class ... ok
+test button::tests::renders_primary_label ... ok
+test button::tests::button_premium_variant_renders_class ... ok
+test button::tests::ghost_variant_renders_class ... ok
+test badge::tests::badge_live_tone_renders_class ... ok
+test button::tests::renders_disabled ... ok
+test card::tests::card_accent_variant_renders_class ... ok
+test card::tests::card_header_subcomponent_renders ... ok
+test badge::tests::badge_live_renders_pulse_dot ... ok
+test button::tests::button_trailing_icon_renders ... ok
+test card::tests::card_interactive_renders_class ... ok
+test card::tests::card_premium_variant_renders_class ... ok
+test card::tests::card_renders_default_class ... ok
+test card::tests::renders_children_inside_card_div ... ok
+test card_list::tests::card_list_columns_sets_css_var ... ok
+test card_list::tests::card_list_renders_with_class ... ok
+test checkbox::tests::radio_renders_with_name_and_value ... ok
+test checkbox::tests::checkbox_renders_default ... ok
+test dropdown_menu::tests::dropdown_hidden_when_closed ... ok
+test dropdown_menu::tests::dropdown_align_end_class ... ok
+test dropdown_menu::tests::dropdown_item_danger_tone_class ... ok
+test empty_state::tests::empty_state_accent_variant_renders_class ... ok
+test dropdown_menu::tests::dropdown_renders_content_when_open ... ok
+test empty_state::tests::empty_state_renders_illustration_when_provided ... ok
+test empty_state::tests::empty_state_renders_title_and_description ... ok
+test empty_state::tests::empty_state_subtle_variant_renders_class ... ok
+test file_card::tests::format_size_picks_unit ... ok
+test field::tests::field_renders_label_and_helper ... ok
+test field::tests::field_renders_error_overrides_helper ... ok
+test form_error::tests::renders_nothing_when_message_absent ... ok
+test form_error::tests::renders_when_message_present ... ok
+test icon::tests::icon_renders_svg ... ok
+test input::tests::input_addon_left_renders ... ok
+test input::tests::input_error_state_adds_error_class ... ok
+test input::tests::input_leading_icon_renders ... ok
+test input::tests::renders_with_placeholder ... ok
+test kinetics_styles::tests::every_referenced_color_token_is_defined ... ok
+test input::tests::input_renders_wrapped_when_slot_present ... ok
+test loading::tests::loading_block_layout_renders_class ... ok
+test loading::tests::loading_default_renders_inline_with_message ... ok
+test markdown_editor::tests::escapes_raw_block_and_inline_html ... ok
+test kinetics_styles::tests::css_contains_bridge_and_components ... ok
+test markdown_editor::tests::neutralizes_javascript_link_scheme ... ok
+test markdown_editor::tests::neutralizes_data_link_but_allows_data_image ... ok
+test markdown_editor::tests::renders_normal_markdown ... ok
+test modal::tests::modal_closed_renders_nothing ... ok
+test modal::tests::modal_large_size_renders_class ... ok
+test modal::tests::modal_open_wires_escape_and_focus_affordances ... ok
+test modal::tests::modal_small_size_renders_class ... ok
+test modal::tests::modal_renders_default_size ... ok
+test page_header::tests::page_header_as_h2_renders_h2 ... ok
+test page_header::tests::page_header_renders_kicker_subtitle_actions ... ok
+test page_header::tests::page_header_hero_variant_renders_class ... ok
+test page_header::tests::page_header_renders_title_only ... ok
+test progress_bar::tests::progress_bar_indeterminate_adds_class ... ok
+test progress_bar::tests::progress_bar_renders_default_variant ... ok
+test progress_bar::tests::progress_bar_renders_success_variant ... ok
+test select::tests::select_error_state_adds_error_class ... ok
+test sheet::tests::sheet_renders_nothing_when_closed ... ok
+test sheet::tests::sheet_left_side_class ... ok
+test skeleton::tests::skeleton_line_renders_with_class ... ok
+test skeleton::tests::skeleton_circle_renders_with_class ... ok
+test sheet::tests::sheet_renders_panel_when_open ... ok
+test spinner::tests::renders_with_role_status ... ok
+test skeleton::tests::skeleton_table_row_renders_n_cells ... ok
+test spinner::tests::spinner_default_is_md ... ok
+test spinner::tests::spinner_sm_renders_class ... ok
+test switch::tests::switch_omits_label_when_empty ... ok
+test switch::tests::switch_renders_checked_state ... ok
+test switch::tests::switch_renders_with_label ... ok
+test table::tests::table_compact_renders_class ... ok
+test table::tests::table_header_cell_sortable_emits_aria ... ok
+test table::tests::table_renders_default_class ... ok
+test table::tests::table_striped_renders_class ... ok
+test table::tests::table_sticky_header_renders_class ... ok
+test table::tests::table_toolbar_renders_above_head ... ok
+test tabs::tests::tabs_emit_tablist_role ... ok
+test toast::tests::push_stamps_4000ms_duration ... ok
+test tabs::tests::disabled_tab_renders_disabled_attribute ... ok
+test tabs::tests::tabs_pill_variant_renders_class ... ok
+test toast::tests::viewport_renders_empty_when_no_entries ... ok
+test toast::tests::viewport_has_position_class_top_right_when_provider_set ... ok
+test toast::tests::viewport_renders_entry_with_level_class ... ok
+test toast::tests::viewport_renders_premium_level_class ... ok
+test tooltip::tests::tooltip_renders_label_and_role ... ok
+test tooltip::tests::tooltip_side_bottom_class_applied ... ok
+
+test result: ok. 96 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (target\debug\deps\features_auth-10bf441fc211761d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\forgot.rs (target\debug\deps\forgot-cf4fc6b543d77a91.exe)
+
+running 1 test
+test forgot_password_renders_email_and_reset_control ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\login.rs (target\debug\deps\login-d7c326b2c59caf3f.exe)
+
+running 4 tests
+test local_login_failure_falls_back_to_firebase_success ... ok
+test both_failing_yields_error_with_firebase_message ... ok
+test local_login_success_yields_local_token ... ok
+test login_renders_email_password_and_submit_controls ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\signup.rs (target\debug\deps\signup-5e0679fd5403e808.exe)
+
+running 1 test
+test signup_renders_account_fields_and_submit_control ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\features_courses-60ede9b77d5cfc07.exe)
+
+running 111 tests
+test api::native_tests::native_api_base_url_resolves_env_then_default ... ok
+test api::tests::checkout_and_overage_bodies_use_contract_field_names ... ok
+test api::tests::member_invitation_dto_decodes_contract_field_names ... ok
+test api::tests::create_member_invitation_body_uses_contract_field_names ... ok
+test api::tests::branding_dto_decodes_contract_field_names ... ok
+test api::tests::create_parent_invitation_body_omits_blank_relationship ... ok
+test api::tests::patch_course_body_preserves_cover_asset_double_option_semantics ... ok
+test api::tests::billing_dto_decodes_contract_field_names ... ok
+test api::tests::create_tenant_body_uses_contract_field_names ... ok
+test api::tests::device_token_body_uses_contract_field_names ... ok
+test api::tests::patch_lesson_body_omits_unset_fields ... ok
+test api::tests::patch_module_body_omits_unset_fields ... ok
+test api::tests::notification_dto_decodes_contract_field_names ... ok
+test api::tests::patch_branding_body_omits_unset_fields ... ok
+test api::tests::pref_dto_round_trips_contract_field_names ... ok
+test api::tests::set_tenant_status_body_serializes_status_only ... ok
+test api::tests::tenant_summary_dto_decodes_contract_shape ... ok
+test api::tests::patch_pref_body_sends_all_three_toggles ... ok
+test api::tests::update_assignment_body_sends_present_values_for_double_option_clear ... ok
+test app_shell::ssr_tests::branding_override_css_emits_set_tokens_only ... ok
+test app_shell::ssr_tests::branding_override_css_none_when_no_colors ... ok
+test assignment_detail::tests::subtitle_empty_returns_none ... ok
+test assignment_detail::tests::subtitle_collapses_whitespace ... ok
+test assignment_detail::tests::subtitle_truncates_long_instructions ... ok
+test assignment_editor::tests::datetime_local_to_rfc3339_adds_seconds_and_zone ... ok
+test app_shell::ssr_tests::app_shell_with_branding_override_emits_primary_override ... ok
+test assignment_editor::tests::rfc3339_to_datetime_local_trims_to_minutes ... ok
+test attendance_panel::tests::duration_clamps_negative_to_zero ... ok
+test attendance_panel::tests::duration_formats_minutes_and_seconds ... ok
+test attendance_panel::tests::student_label_prefers_name_then_email_then_short_id ... ok
+test command_palette::tests::admin_group_hidden_for_student ... ok
+test command_palette::tests::admin_group_shown_for_org_admin ... ok
+test command_palette::tests::admin_group_shown_for_platform_admin_regardless_of_role ... ok
+test attendance_panel::tests::format_ts_falls_back_on_bad_input ... ok
+test command_palette::tests::navigate_group_destinations_present ... ok
+test command_palette::tests::first_id_picks_first_visible_item ... ok
+test command_palette::tests::filtered_groups_drops_empty_groups ... ok
+test command_palette::tests::query_filter_is_case_insensitive_contains ... ok
+test course_builder::tests::move_first_to_last ... ok
+test command_palette::tests::palette_renders_nothing_when_closed ... ok
+test course_builder::tests::move_last_to_first ... ok
+test course_builder::tests::target_index_clamped ... ok
+test course_builder::tests::renamable_title_renders_value_inside_clickable_button ... ok
+test command_palette::tests::palette_hides_admin_for_student_when_open ... ok
+test command_palette::tests::palette_renders_labels_when_forced_open ... ok
+test course_builder::tests::course_builder_renders_module_title_in_renamable_display ... ok
+test course_list::ssr_tests::create_button_hidden_when_not_allowed ... ok
+test course_builder::tests::course_builder_renders_lesson_title_in_renamable_display ... ok
+test course_list::ssr_tests::card_list_renders_when_courses_present ... ok
+test course_detail::ssr_tests::course_detail_renders_analytics_tab ... ok
+test assignment_editor::tests::saved_assignment_renders_reference_attachment_picker_and_ids ... ok
+test course_list::ssr_tests::page_header_renders_with_kicker_and_title ... ok
+test app_shell::ssr_tests::app_shell_renders_parent_menu ... ok
+test assignment_editor::tests::editor_renders_due_date_picker ... ok
+test assignment_editor::tests::new_assignment_prompts_to_save_before_attaching_reference_files ... ok
+test app_shell::ssr_tests::app_shell_renders_student_menu ... ok
+test app_shell::ssr_tests::app_shell_without_branding_renders_default_logo ... ok
+test error_messages::tests::maps_known_variants ... ok
+test app_shell::ssr_tests::app_shell_renders_global_search_box ... ok
+test assignment_editor::tests::published_assignment_shows_unpublish_not_publish ... ok
+test assignment_editor::tests::draft_assignment_shows_publish_button ... ok
+test file_picker::tests::cover_accepts_jpeg ... ok
+test error_messages::tests::falls_back_for_unknown ... ok
+test dashboard::ssr_tests::empty_state_renders_when_no_courses ... ok
+test file_picker::tests::attachment_rejects_executable ... ok
+test file_picker::tests::cover_rejects_svg ... ok
+test dashboard::ssr_tests::courses_list_renders ... ok
+test file_picker::tests::cover_rejects_oversized ... ok
+test file_picker::tests::video_accepts_mp4_under_cap ... ok
+test app_shell::ssr_tests::app_shell_renders_admin_menu_for_platform_admin ... ok
+test dashboard::ssr_tests::dashboard_renders_kinetics_metric_cards ... ok
+test dashboard::ssr_tests::hero_page_header_renders_kicker_and_title ... ok
+test live_room_session::tests::build_ws_url_urlencodes_token ... ok
+test live_room_session::tests::build_ws_url_picks_wss_for_https_origin ... ok
+test live_now_banner::tests::renders_title_and_join_button ... ok
+test dashboard::ssr_tests::setup_banner_renders_when_flagged_and_zero_courses ... ok
+test live_room_session::tests::close_is_idempotent ... ok
+test live_room_shell::tests::cancelled_for_any_role ... ok
+test dashboard::ssr_tests::setup_banner_absent_when_not_flagged ... ok
+test live_room_shell::tests::ended_for_any_role ... ok
+test live_room_shell::tests::student_live_renders_view ... ok
+test live_room_shell::tests::student_scheduled_renders_lobby ... ok
+test app_shell::ssr_tests::app_shell_renders_admin_menu ... ok
+test live_room_shell::tests::teacher_live_renders_broadcast ... ok
+test live_room_shell::tests::teacher_scheduled_renders_broadcast ... ok
+test live_room_socket::tests::backoff_sequence ... ok
+test live_room_socket::tests::onclose_1000_normal_close_classifies_as_reconnect ... ok
+test live_room_socket::tests::onclose_1006_triggers_plain_reconnect ... ok
+test live_room_socket::tests::onclose_4001_triggers_reconnect_with_fresh_token ... ok
+test live_room_socket::tests::onclose_4003_does_not_reconnect ... ok
+test live_room_socket::tests::parses_session_ended ... ok
+test live_room_socket::tests::parses_kicked ... ok
+test live_room_socket::tests::parses_chat_event ... ok
+test live_room_socket::tests::rejects_unknown_type ... ok
+test notification_bell::tests::relative_time_buckets ... ok
+test onboarding_wizard::ssr_tests::looks_like_email_basic ... ok
+test notification_bell::tests::bell_renders_trigger_with_aria_label ... ok
+test onboarding_wizard::ssr_tests::picker_value_coerces_invalid_hex ... ok
+test onboarding_wizard::ssr_tests::wizard_steps_are_ordered_and_labeled ... ok
+test schedule_view::tests::tone_cancelled_is_danger ... ok
+test schedule_view::tests::tone_completed_and_ended_are_success ... ok
+test schedule_view::tests::tone_live_takes_priority ... ok
+test schedule_view::tests::tone_scheduled_diverged_is_warning ... ok
+test schedule_view::tests::tone_unknown_status_is_neutral ... ok
+test start_now_button::tests::conflict_state_relabels_and_hides_caret ... ok
+test start_now_button::tests::submitting_state_disables_button ... ok
+test start_now_button::tests::idle_state_renders_primary_plus_caret ... ok
+test submissions_grading_table::tests::short_user_id_truncates_to_eight_chars ... ok
+test start_now_modal::tests::shows_starting_label_while_submitting ... ok
+test start_now_modal::tests::renders_initial_title_and_duration ... ok
+test onboarding_wizard::ssr_tests::wizard_renders_first_step_and_stepper ... ok
+
+test result: ok. 111 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests\assignments_ssr.rs (target\debug\deps\assignments_ssr-098e46ff871d0070.exe)
+
+running 4 tests
+test submission_view_hides_grade_when_unreleased ... ok
+test assignment_list_renders ... ok
+test assignment_detail_renders_loading ... ok
+test assignment_editor_renders ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\live_room_smoke.rs (target\debug\deps\live_room_smoke-ed0782392b56f4a9.exe)
+
+running 14 tests
+test presence_renders_count_for_student ... ok
+test cancelled_renders_cancelled_message ... ok
+test hand_raise_renders_button_for_student ... ok
+test ended_renders_ended_message_for_any_role ... ok
+test presence_renders_list_for_teacher ... ok
+test replay_renders_loading_initially ... ok
+test hand_raise_renders_queue_for_teacher ... ok
+test lobby_renders_class_will_begin ... ok
+test chat_renders_empty_state ... ok
+test chat_renders_messages ... ok
+test renders_command_failed_toast ... ok
+test teacher_scheduled_renders_broadcast_with_go_live ... ok
+test hand_raise_shows_real_display_name ... ok
+test live_renders_video_tag_for_webrtc ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\platform_bridge-880f1a7611c1a7b3.exe)
+
+running 5 tests
+test native::tests::compute_expires_at_defaults_on_garbage ... ok
+test native::tests::compute_expires_at_adds_seconds ... ok
+test native_trait_tests::native_bridge_implements_platform_bridge ... ok
+test native::tests::is_expired_respects_skew ... ok
+test native::tests::token_file_roundtrips_json ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\shell_desktop-689ed263536b8409.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\shell_mobile-04c0bbae533650a3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\shell_mobile-09adfbdc4f4d0986.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\shell_web-7b3872c8f00866de.exe)
+
+running 51 tests
+test routes::admin_billing::ssr_tests::fmt_price_formats_cents ... ok
+test routes::admin_billing::ssr_tests::usage_tone_thresholds ... ok
+test routes::admin_billing::ssr_tests::upgrade_targets_excludes_current ... ok
+test routes::admin_branding::ssr_tests::picker_value_coerces_invalid_hex_to_fallback ... ok
+test routes::admin_tenant::ssr_tests::invite_error_message_maps_seat_limit_conflict ... ok
+test routes::admin_billing::ssr_tests::usage_delta_words ... ok
+test routes::admin_tenant::ssr_tests::seat_state_blocks_only_when_block_and_at_cap ... ok
+test routes::admin_tenant::ssr_tests::student_options_filters_to_students_only ... ok
+test routes::admin_branding::ssr_tests::loading_grid_renders_skeleton ... ok
+test routes::admin_billing::ssr_tests::loading_grid_renders_skeletons ... ok
+test routes::admin_home::ssr_tests::admin_home_cards_render_links ... ok
+test routes::admin_tenant::ssr_tests::seat_indicator_shows_danger_badge_at_cap ... ok
+test routes::admin_tenant::ssr_tests::seat_indicator_no_cap_shows_active_count_only ... ok
+test routes::admin_branding::ssr_tests::preview_tints_sample_controls_with_chosen_colors ... ok
+test routes::admin_tenant::ssr_tests::invitations_table_renders_rows_with_student_name ... ok
+test routes::admin_tenant::ssr_tests::seat_indicator_shows_used_over_included ... ok
+test routes::admin_tenant::ssr_tests::member_invitations_table_renders_rows ... ok
+test routes::admin_billing::ssr_tests::plan_summary_renders_name_status_and_dates ... ok
+test routes::admin_tenant::ssr_tests::membership_table_renders_data_table ... ok
+test routes::admin_audit::ssr_tests::audit_table_renders_data_table ... ok
+test routes::admin_analytics::ssr_tests::overview_grid_renders_metric_cards ... ok
+test routes::admin_billing::ssr_tests::usage_grid_renders_metric_cards_with_used_over_included ... ok
+test routes::course_detail::tests::fmt_attendance_formats_minutes_and_seconds ... ok
+test routes::admin_analytics::ssr_tests::loading_grid_renders_skeletons ... ok
+test routes::course_detail::tests::default_lesson_type_matches_backend_contract ... ok
+test routes::admin_branding::ssr_tests::branding_form_renders_inputs_and_pickers ... ok
+test routes::course_detail::tests::owner_org_admin_and_platform_admin_are_course_admins ... ok
+test routes::course_detail::tests::tenant_teacher_without_ownership_is_not_course_admin ... ok
+test routes::course_detail::tests::course_detail_header_hides_edit_affordance_for_non_admin ... ok
+test routes::course_detail::tests::read_only_outline_omits_builder_edit_controls ... ok
+test routes::parent_home::ssr_tests::child_label_prefers_name_then_email_then_short_id ... ok
+test routes::notification_settings::ssr_tests::browser_push_section_renders_enable_affordance ... ok
+test routes::course_detail::tests::analytics_body_renders_metric_cards_and_data_table ... ok
+test routes::parent_home::ssr_tests::duration_formatters ... ok
+test routes::notification_settings::ssr_tests::pref_row_renders_title_help_and_switch ... ok
+test routes::course_detail::tests::course_detail_header_shows_edit_affordance_for_admin ... ok
+test routes::parent_home::ssr_tests::grade_display_prefers_numeric_then_letter_then_passfail ... ok
+test routes::course_detail::tests::course_edit_tab_renders_existing_course_values ... ok
+test routes::parent_home::ssr_tests::empty_state_renders_for_no_children ... ok
+test routes::notification_settings::ssr_tests::three_pref_rows_render_all_channels ... ok
+test routes::parent_home::ssr_tests::page_header_renders_title ... ok
+test routes::parent_home::ssr_tests::metric_grid_renders_cards ... ok
+test routes::platform::ssr_tests::platform_page_forbidden_for_org_admin ... ok
+test routes::parent_home::ssr_tests::grades_table_renders_data_table ... ok
+test routes::platform::ssr_tests::toggle_target_and_label_flip_on_status ... ok
+test routes::search::ssr_tests::assignments_section_renders_nested_links ... ok
+test routes::search::ssr_tests::courses_section_renders_links_and_badges ... ok
+test routes::platform::ssr_tests::platform_page_renders_provision_form_and_table_for_platform_admin ... ok
+test routes::search::ssr_tests::empty_sections_render_nothing ... ok
+test routes::search::ssr_tests::search_results_render_both_sections_together ... ok
+test routes::platform::ssr_tests::tenant_table_renders_columns_and_rows ... ok
+
+test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\main.rs (target\debug\deps\shell_web-7ce51e6cf3ea4ab2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\dashboard_smoke.rs (target\debug\deps\dashboard_smoke-75c48c3894aad172.exe)
+
+running 3 tests
+test renders_student_schedule_nav_to_frontend_route ... ok
+test renders_admin_nav_for_org_admin ... ok
+test renders_role_aware_dashboard_for_teacher ... FAILED
+
+failures:
+
+---- renders_role_aware_dashboard_for_teacher stdout ----
+
+thread 'renders_role_aware_dashboard_for_teacher' (14792) panicked at crates\shell-web\tests\dashboard_smoke.rs:44:5:
+expected dashboard stat cards in SSR output: <div class="app-shell-layout"><aside class="app-side"><div class="app-brand"><span class="app-brand-logo"><img class="aula-logo__image" src="/assets/brand/aulalite-wordmark.svg" alt="AulaLite Live Learning Academy"/></span></div><nav class="app-nav" aria-label="Primary navigation"><a class="nav-link" href="/"><svg class="ui-icon" height="18" width="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><title>Dashboard</title><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg><span>Dashboard</span></a><a class="nav-link" href="/courses"><svg class="ui-icon" height="18" width="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><title>My Courses</title><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span>My Courses</span></a><a class="nav-link" href="/settings/notifications"><svg class="ui-icon" height="18" width="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><title>Notifications</title><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg><span>Notifications</span></a></nav></aside><main class="app-main"><header class="app-topbar"><div class="app-topbar-title"><span class="topbar-kicker">Workspace</span><kbd class="topbar-cmdk-hint" title="Open command palette">Ctrl K</kbd></div><form class="topbar-search" role="search"><input class="topbar-search-input" type="search" name="q" placeholder="Search…" aria-label="Search" value=""/><button class="topbar-search-submit" type="submit">Search</button></form><div class="user-menu"><div class="notif-bell"><button class="notif-bell-trigger" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false"><svg class="notif-bell-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></button></div><div class="user-meta"><span class="user-name">Teach</span><span class="user-email">t@x</span></div><button class="linkish">Sign out</button></div></header><section class="app-content"><div class="dashboard page-stack motion-page"><header class="ds-page-header ds-page-header--hero"><div class="ds-page-header-text"><p class="ds-page-header-kicker">Command center</p><h1 class="ds-page-header-title">Welcome back, Teach</h1><p class="ds-page-header-subtitle">Courses, live sessions, assignments, and academy activity in one view.</p></div></header><div class="dashboard-metrics" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); margin-block: var(--space-5);"><article class="ui-metric-card ui-metric-card--info"><p class="ui-metric-card-label">Courses</p><strong class="ui-metric-card-value">0</strong><div class="ui-metric-card-sparkline" aria-hidden="true"></div></article><article class="ui-metric-card ui-metric-card--neutral"><p class="ui-metric-card-label">Upcoming sessions</p><strong class="ui-metric-card-value">0</strong><div class="ui-metric-card-sparkline" aria-hidden="true"></div></article><article class="ui-metric-card ui-metric-card--neutral"><p class="ui-metric-card-label">Teaching</p><strong class="ui-metric-card-value">0</strong><div class="ui-metric-card-sparkline" aria-hidden="true"></div></article></div><div class="dashboard-grid"><div class="ds-card"><div class="card-header"><h2>Your Courses</h2></div><div class="empty-state empty-state--accent"><h3 class="empty-state-title">No courses yet</h3><p class="empty-state-desc">Create one or redeem an enrollment code to get started.</p></div></div><div class="ds-card"><div class="card-header"><h2>Upcoming</h2></div><p class="dashboard-copy">0 session(s) in the next 30 days.</p><a class="primary-link" href="/schedule">View full schedule</a></div></div></div></section></main></div>
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    renders_role_aware_dashboard_for_teacher
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p shell-web --test dashboard_smoke`
+     Running tests\editorial_assets.rs (target\debug\deps\editorial_assets-f8e5b8f422006fd3.exe)
+
+running 8 tests
+test index_references_brand_metadata ... ok
+test brand_chromatic_ramps_are_complete ... ok
+test semantic_and_neutral_ramps_are_complete ... ok
+test shell_and_design_system_assets_stay_in_sync ... ok
+test tokens_define_modern_academy_theme_contract ... ok
+test brand_assets_exist_and_stay_in_sync ... ok
+test components_cover_editorial_web_surface ... ok
+test fonts_exist_and_stay_in_sync ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\shell_routes_smoke.rs (target\debug\deps\shell_routes_smoke-15304ac2e19b2d2c.exe)
+
+running 10 tests
+test unauthenticated_dashboard_does_not_panic ... ok
+test admin_audit_route_renders_for_admin ... ok
+test login_route_renders ... ok
+test assignment_list_route_renders ... ok
+test dashboard_route_renders_for_signed_in_user ... ok
+test course_detail_outline_route_renders ... ok
+test nav_links_do_not_point_at_unknown_dashboard_route ... ok
+test course_list_route_renders_for_teacher ... ok
+test course_detail_people_route_renders ... ok
+test course_detail_schedule_route_renders ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests api_client
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests core_types
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests design_system
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests features_auth
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests features_courses
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests platform_bridge
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shell_mobile
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shell_web
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p shell-web --test dashboard_smoke`

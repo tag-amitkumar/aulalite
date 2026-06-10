@@ -1,0 +1,1167 @@
+ Image aulalite-backend Building 
+ Image aulalite-frontend Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 1.29kB done
+#1 DONE 0.0s
+
+#2 [backend internal] load build definition from Dockerfile
+#2 transferring dockerfile: 1.76kB done
+#2 DONE 0.0s
+
+#3 [frontend internal] load build definition from Dockerfile
+#3 transferring dockerfile: 2.06kB done
+#3 DONE 0.0s
+
+#4 [auth] docker/dockerfile:pull token for registry-1.docker.io
+#4 DONE 0.0s
+
+#5 [frontend] resolve image config for docker-image://docker.io/docker/dockerfile:1.7
+#5 DONE 0.6s
+
+#6 [frontend] docker-image://docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+#6 resolve docker.io/docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e 0.0s done
+#6 CACHED
+
+#7 [backend internal] load metadata for docker.io/library/debian:bookworm-slim
+#7 ...
+
+#8 [auth] library/debian:pull token for registry-1.docker.io
+#8 DONE 0.0s
+
+#9 [auth] library/rust:pull token for registry-1.docker.io
+#9 DONE 0.0s
+
+#10 [auth] library/nginx:pull token for registry-1.docker.io
+#10 DONE 0.0s
+
+#11 [backend internal] load metadata for docker.io/library/rust:1.94-slim-bookworm
+#11 DONE 0.3s
+
+#12 [frontend internal] load metadata for docker.io/library/nginx:alpine
+#12 DONE 0.3s
+
+#13 [frontend internal] load metadata for docker.io/library/rust:1.94-slim
+#13 DONE 0.3s
+
+#7 [backend internal] load metadata for docker.io/library/debian:bookworm-slim
+#7 DONE 0.3s
+
+#14 [backend internal] load .dockerignore
+#14 transferring context: 124B done
+#14 DONE 0.0s
+
+#15 [frontend internal] load .dockerignore
+#15 transferring context: 124B done
+#15 DONE 0.0s
+
+#16 [backend internal] load build context
+#16 DONE 0.0s
+
+#17 [backend builder 1/8] FROM docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2
+#17 resolve docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2
+#17 resolve docker.io/library/rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 0.1s done
+#17 DONE 0.1s
+
+#18 [backend stage-1 1/3] FROM docker.io/library/debian:bookworm-slim@sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb
+#18 resolve docker.io/library/debian:bookworm-slim@sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb 0.1s done
+#18 DONE 0.1s
+
+#19 [frontend builder 1/9] FROM docker.io/library/rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+#19 resolve docker.io/library/rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a 0.1s done
+#19 DONE 0.1s
+
+#20 [frontend stage-1 1/3] FROM docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
+#20 resolve docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a 0.1s done
+#20 DONE 0.1s
+
+#16 [backend internal] load build context
+#16 transferring context: 51.47kB 0.0s done
+#16 DONE 0.1s
+
+#21 [backend builder 2/8] WORKDIR /app
+#21 CACHED
+
+#22 [backend builder 3/8] RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config libssl-dev ca-certificates git     && rm -rf /var/lib/apt/lists/*
+#22 CACHED
+
+#23 [backend builder 4/8] COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+#23 CACHED
+
+#24 [backend builder 5/8] COPY crates/ crates/
+#24 DONE 0.1s
+
+#25 [frontend internal] load build context
+#25 transferring context: 51.47kB 0.0s done
+#25 DONE 0.1s
+
+#26 [frontend builder 2/9] WORKDIR /app
+#26 CACHED
+
+#27 [frontend builder 3/9] RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config libssl-dev ca-certificates binaryen git     && rm -rf /var/lib/apt/lists/*
+#27 CACHED
+
+#28 [frontend builder 4/9] RUN rustup target add wasm32-unknown-unknown
+#28 CACHED
+
+#29 [frontend builder 5/9] COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+#29 CACHED
+
+#30 [frontend builder 6/9] COPY crates/ crates/
+#30 DONE 0.1s
+
+#31 [backend builder 6/8] COPY tools/ tools/
+#31 DONE 0.1s
+
+#32 [frontend builder 7/9] COPY tools/ tools/
+#32 DONE 0.1s
+
+#33 [backend builder 7/8] COPY migrations/ migrations/
+#33 DONE 0.1s
+
+#34 [frontend builder 8/9] COPY migrations/ migrations/
+#34 DONE 0.1s
+
+#35 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#35 0.541 info: syncing channel updates for 1.94-x86_64-unknown-linux-gnu
+#35 1.014 info: latest update on 2026-03-26 for version 1.94.1 (e408947bf 2026-03-25)
+#35 1.014 info: downloading 6 components
+#35 ...
+
+#36 [backend builder 8/8] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo build --release -p backend &&     cp /app/target/release/backend /usr/local/bin/backend &&     rm -f /root/.gitconfig
+#36 0.563 info: syncing channel updates for 1.94-x86_64-unknown-linux-gnu
+#36 1.013 info: latest update on 2026-03-26 for version 1.94.1 (e408947bf 2026-03-25)
+#36 1.013 info: downloading 6 components
+#36 20.69     Updating git repository `https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git`
+#36 ...
+
+#35 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#35 21.25     Updating crates.io index
+#35 21.75   Installing dioxus-cli v0.7.4
+#35 21.79     Updating crates.io index
+#35 ...
+
+#36 [backend builder 8/8] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,id=aulalite-backend-target-bookworm,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo build --release -p backend &&     cp /app/target/release/backend /usr/local/bin/backend &&     rm -f /root/.gitconfig
+#36 21.96 From https://github.com/ChiranjibChaudhuri/dioxus-kinetics
+#36 21.96  * [new ref]         c915ca0df4cbdf367a21a217d840cce5e5ffd2d4 -> refs/commit/c915ca0df4cbdf367a21a217d840cce5e5ffd2d4
+#36 22.53     Finished `release` profile [optimized] target(s) in 1.90s
+#36 DONE 23.8s
+
+#37 [backend stage-1 2/3] RUN apt-get update && apt-get install -y --no-install-recommends     ca-certificates ffmpeg     && rm -rf /var/lib/apt/lists/*
+#37 CACHED
+
+#38 [backend stage-1 3/3] COPY --from=builder /usr/local/bin/backend /usr/local/bin/backend
+#38 CACHED
+
+#39 [backend] exporting to image
+#39 exporting layers done
+#39 exporting manifest sha256:3f4902fbb5271ca0295c015c16b21030521f18fce44dde54e0057ac640fe93dd done
+#39 exporting config sha256:9c6017fa37f7f5a56e740c910a806fa9ced4586e538ebe17789067932bc90b69 done
+#39 exporting attestation manifest sha256:9ef3357094625665df268b2046d24504ab529929a302bb3a8efb359ae587fdc1 0.0s done
+#39 exporting manifest list sha256:a6861fbb563b14e50d10c3fee442f2c583d5290f62702219eed2ddbfc95c62e1
+#39 exporting manifest list sha256:a6861fbb563b14e50d10c3fee442f2c583d5290f62702219eed2ddbfc95c62e1 0.0s done
+#39 naming to docker.io/library/aulalite-backend:latest done
+#39 unpacking to docker.io/library/aulalite-backend:latest done
+#39 DONE 0.1s
+
+#40 [backend] resolving provenance for metadata file
+#40 DONE 0.0s
+
+#35 [frontend builder 9/9] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/app/target     --mount=type=secret,id=gh_token     if [ -s /run/secrets/gh_token ]; then       git config --global url."https://x-access-token:$(cat /run/secrets/gh_token)@github.com/".insteadOf "https://github.com/";     fi &&     cargo install dioxus-cli --version 0.7.4 --locked &&     cd crates/shell-web && dx build --release &&     mkdir -p /tmp/frontend-dist &&     cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ &&     rm -f /root/.gitconfig
+#35 25.18     Updating crates.io index
+#35 26.23    Compiling proc-macro2 v1.0.106
+#35 26.23    Compiling quote v1.0.45
+#35 26.23    Compiling unicode-ident v1.0.24
+#35 26.23    Compiling serde_core v1.0.228
+#35 26.23    Compiling libc v0.2.183
+#35 26.23    Compiling cfg-if v1.0.4
+#35 26.23    Compiling memchr v2.8.0
+#35 26.24    Compiling serde v1.0.228
+#35 26.24    Compiling log v0.4.29
+#35 26.24    Compiling portable-atomic v1.13.1
+#35 26.24    Compiling smallvec v1.15.1
+#35 26.24    Compiling version_check v0.9.5
+#35 26.25    Compiling itoa v1.0.17
+#35 26.26    Compiling parking_lot_core v0.9.12
+#35 26.26    Compiling scopeguard v1.2.0
+#35 26.27    Compiling autocfg v1.5.0
+#35 26.27    Compiling thiserror v2.0.18
+#35 26.27    Compiling equivalent v1.0.2
+#35 26.28    Compiling find-msvc-tools v0.1.9
+#35 26.29    Compiling shlex v1.3.0
+#35 26.37    Compiling zerocopy v0.8.42
+#35 26.43    Compiling lock_api v0.4.14
+#35 26.49    Compiling getrandom v0.3.4
+#35 26.56    Compiling allocator-api2 v0.2.21
+#35 26.56    Compiling regex-syntax v0.8.10
+#35 26.65    Compiling pin-project-lite v0.2.17
+#35 26.67    Compiling stable_deref_trait v1.2.1
+#35 26.69    Compiling hashbrown v0.16.1
+#35 26.72    Compiling futures-core v0.3.32
+#35 26.73    Compiling either v1.15.0
+#35 26.74    Compiling bytes v1.11.1
+#35 26.77    Compiling pkg-config v0.3.32
+#35 26.79    Compiling crossbeam-utils v0.8.21
+#35 26.83    Compiling zmij v1.0.21
+#35 26.87    Compiling serde_json v1.0.149
+#35 26.92    Compiling typenum v1.19.0
+#35 26.93    Compiling crunchy v0.2.4
+#35 26.98    Compiling generic-array v0.14.7
+#35 27.04    Compiling num-traits v0.2.19
+#35 27.06    Compiling rustversion v1.0.22
+#35 27.08    Compiling foldhash v0.1.5
+#35 27.13    Compiling tiny-keccak v2.0.2
+#35 27.30    Compiling simd-adler32 v0.3.8
+#35 27.34    Compiling futures-sink v0.3.32
+#35 27.43    Compiling aho-corasick v1.1.4
+#35 27.48    Compiling ident_case v1.0.1
+#35 27.49    Compiling fastrand v2.3.0
+#35 27.63    Compiling once_cell v1.21.4
+#35 27.76    Compiling futures-task v0.3.32
+#35 27.82    Compiling slab v0.4.12
+#35 27.85    Compiling futures-io v0.3.32
+#35 27.88    Compiling ahash v0.8.12
+#35 27.88    Compiling percent-encoding v2.3.2
+#35 27.96    Compiling crc32fast v1.5.0
+#35 28.13    Compiling tinyvec_macros v0.1.1
+#35 28.14    Compiling crossbeam-epoch v0.9.18
+#35 28.19    Compiling adler2 v2.0.1
+#35 28.30    Compiling tinyvec v1.10.0
+#35 28.32    Compiling syn v2.0.117
+#35 28.39    Compiling miniz_oxide v0.8.9
+#35 28.42    Compiling tracing-core v0.1.36
+#35 28.50    Compiling jobserver v0.1.34
+#35 28.51    Compiling getrandom v0.2.17
+#35 28.56    Compiling anyhow v1.0.102
+#35 28.57    Compiling rustix v1.1.4
+#35 28.59    Compiling http v1.4.0
+#35 28.61    Compiling rayon-core v1.13.0
+#35 28.75    Compiling crossbeam-deque v0.8.6
+#35 28.81    Compiling zlib-rs v0.6.3
+#35 28.81    Compiling const-random-macro v0.1.16
+#35 28.99    Compiling cc v1.2.56
+#35 29.16    Compiling linux-raw-sys v0.12.1
+#35 29.22    Compiling winnow v0.7.15
+#35 29.23    Compiling litemap v0.8.1
+#35 29.24    Compiling syn v1.0.109
+#35 29.25    Compiling cpufeatures v0.2.17
+#35 29.29    Compiling const-random v0.1.18
+#35 29.32    Compiling gix-trace v0.1.18
+#35 29.35    Compiling writeable v0.6.2
+#35 29.45    Compiling unicode-normalization v0.1.25
+#35 29.46    Compiling futures-channel v0.3.32
+#35 29.60    Compiling icu_normalizer_data v2.1.1
+#35 29.63    Compiling icu_properties_data v2.1.2
+#35 29.80    Compiling zeroize v1.8.2
+#35 29.84    Compiling strsim v0.11.1
+#35 29.98    Compiling errno v0.3.14
+#35 30.12    Compiling signal-hook-registry v1.4.8
+#35 30.19    Compiling mio v1.1.1
+#35 30.34    Compiling parking_lot v0.12.5
+#35 30.34    Compiling crypto-common v0.1.7
+#35 30.43    Compiling block-buffer v0.10.4
+#35 30.50    Compiling socket2 v0.6.3
+#35 30.54    Compiling fnv v1.0.7
+#35 30.59    Compiling thiserror v1.0.69
+#35 30.68    Compiling regex-automata v0.4.14
+#35 30.70    Compiling digest v0.10.7
+#35 30.73    Compiling rayon v1.11.0
+#35 31.05    Compiling sha1 v0.10.6
+#35 31.08    Compiling prodash v29.0.2
+#35 31.39    Compiling form_urlencoded v1.2.2
+#35 31.57    Compiling heck v0.5.0
+#35 31.95    Compiling vcpkg v0.2.15
+#35 31.97    Compiling rand_core v0.6.4
+#35 31.99    Compiling siphasher v1.0.2
+#35 32.02    Compiling ucd-trie v0.1.7
+#35 32.16    Compiling bitflags v2.11.0
+#35 32.29    Compiling indexmap v2.13.0
+#35 32.41    Compiling phf_shared v0.11.3
+#35 32.42    Compiling rand v0.8.5
+#35 32.43    Compiling httparse v1.10.1
+#35 32.67    Compiling num-conv v0.2.0
+#35 32.81    Compiling time-core v0.1.8
+#35 32.83    Compiling getrandom v0.4.2
+#35 32.93    Compiling same-file v1.0.6
+#35 33.01    Compiling powerfmt v0.2.0
+#35 33.12    Compiling walkdir v2.5.0
+#35 33.13    Compiling time-macros v0.2.27
+#35 33.30    Compiling phf_generator v0.11.3
+#35 33.31    Compiling deranged v0.5.8
+#35 33.43    Compiling semver v1.0.27
+#35 33.44    Compiling http-body v1.0.1
+#35 33.46    Compiling memmap2 v0.9.10
+#35 33.55    Compiling ahash v0.7.8
+#35 33.66    Compiling proc-macro2-diagnostics v0.10.1
+#35 33.78    Compiling flate2 v1.1.9
+#35 33.87    Compiling pest v2.8.6
+#35 34.20    Compiling base64 v0.22.1
+#35 34.28    Compiling unicode-segmentation v1.12.0
+#35 34.42    Compiling utf8_iter v1.0.4
+#35 34.43    Compiling static_assertions v1.1.0
+#35 34.85    Compiling ring v0.17.14
+#35 34.95    Compiling zstd-sys v2.0.16+zstd.1.5.7
+#35 34.96    Compiling gix-utils v0.3.1
+#35 35.04    Compiling rand_core v0.9.5
+#35 35.16    Compiling rustls-pki-types v1.14.0
+#35 35.41    Compiling byteorder v1.5.0
+#35 35.48    Compiling tower-service v0.3.3
+#35 35.52    Compiling synstructure v0.13.2
+#35 35.52    Compiling cfg_aliases v0.2.1
+#35 35.55    Compiling utf8parse v0.2.2
+#35 35.60    Compiling sha1_smol v1.0.1
+#35 35.61    Compiling httpdate v1.0.3
+#35 35.94    Compiling uuid v1.22.0
+#35 36.17    Compiling time v0.3.47
+#35 36.18    Compiling gix-features v0.42.1
+#35 36.32    Compiling pest_meta v2.8.6
+#35 36.62    Compiling openssl-sys v0.9.112
+#35 36.62    Compiling libz-sys v1.1.25
+#35 36.67    Compiling gix-utils v0.2.0
+#35 36.91    Compiling num-integer v0.1.46
+#35 37.02    Compiling slotmap v1.1.1
+#35 37.23    Compiling try-lock v0.2.5
+#35 37.27    Compiling rustc-hash v2.1.1
+#35 37.28    Compiling heapless v0.8.0
+#35 37.45    Compiling atomic-waker v1.1.2
+#35 37.53    Compiling bytemuck v1.25.0
+#35 37.62    Compiling paste v1.0.15
+#35 37.64    Compiling unicode-width v0.2.0
+#35 37.73    Compiling unicode-xid v0.2.6
+#35 37.91    Compiling ryu v1.0.23
+#35 37.96    Compiling pest_generator v2.8.6
+#35 38.05    Compiling const_format_proc_macros v0.2.34
+#35 38.16    Compiling bstr v1.12.1
+#35 38.20    Compiling regex v1.11.3
+#35 38.79    Compiling want v0.3.1
+#35 38.91    Compiling tempfile v3.19.1
+#35 39.40    Compiling hashbrown v0.12.3
+#35 39.42    Compiling serde_derive v1.0.228
+#35 39.73    Compiling thiserror-impl v2.0.18
+#35 39.94    Compiling zerocopy-derive v0.8.42
+#35 39.99    Compiling tracing-attributes v0.1.31
+#35 40.15    Compiling zerofrom-derive v0.1.6
+#35 40.70    Compiling yoke-derive v0.8.1
+#35 41.01    Compiling futures-macro v0.3.32
+#35 41.20    Compiling zerovec-derive v0.11.2
+#35 41.30    Compiling displaydoc v0.2.5
+#35 41.99    Compiling tokio-macros v2.6.1
+#35 42.16    Compiling thiserror-impl v1.0.69
+#35 42.33    Compiling const-serialize-macro v0.7.2
+#35 42.37    Compiling gix-validate v0.10.1
+#35 42.41    Compiling futures-util v0.3.32
+#35 42.53    Compiling pest_derive v2.8.6
+#35 42.56    Compiling tracing v0.1.44
+#35 42.66    Compiling hash32 v0.3.1
+#35 42.81    Compiling zerofrom v0.1.6
+#35 42.84    Compiling gix-path v0.10.22
+#35 42.88    Compiling libloading v0.8.9
+#35 42.93    Compiling colorchoice v1.0.5
+#35 43.00    Compiling yoke v0.8.1
+#35 43.08    Compiling pin-utils v0.1.0
+#35 43.16    Compiling mime v0.3.17
+#35 43.18    Compiling tokio v1.50.0
+#35 43.28    Compiling anstyle-query v1.1.5
+#35 43.29    Compiling zstd-safe v7.2.4
+#35 43.41    Compiling zerovec v0.11.5
+#35 43.43    Compiling zerotrie v0.2.3
+#35 43.45    Compiling alloc-no-stdlib v2.0.4
+#35 43.53    Compiling anstyle v1.0.14
+#35 43.63    Compiling untrusted v0.9.0
+#35 43.63    Compiling is_terminal_polyfill v1.70.2
+#35 43.70    Compiling alloc-stdlib v0.2.2
+#35 43.75    Compiling gix-features v0.41.1
+#35 43.91    Compiling generational-box v0.7.4
+#35 44.36    Compiling const_format v0.2.35
+#35 44.52    Compiling equator-macro v0.4.2
+#35 44.59    Compiling phf_macros v0.11.3
+#35 44.65    Compiling const-serialize-macro v0.8.0-alpha.0
+#35 44.87    Compiling num-bigint v0.4.6
+#35 45.04    Compiling tinystr v0.8.2
+#35 45.08    Compiling potential_utf v0.1.4
+#35 45.43    Compiling icu_collections v2.1.1
+#35 45.44    Compiling libssh2-sys v0.3.1
+#35 45.58    Compiling icu_locale_core v2.1.1
+#35 45.60    Compiling sha1-checked v0.10.0
+#35 45.72    Compiling sync_wrapper v1.0.2
+#35 45.81    Compiling rustls v0.23.37
+#35 45.92    Compiling arrayvec v0.7.6
+#35 46.04    Compiling jiff v0.2.23
+#35 46.07    Compiling longest-increasing-subsequence v0.1.0
+#35 46.10    Compiling ipnet v2.12.0
+#35 46.18    Compiling dioxus-core-types v0.7.4
+#35 46.24    Compiling tower-layer v0.3.3
+#35 46.33    Compiling signal-hook v0.3.18
+#35 46.54    Compiling phf v0.11.3
+#35 46.57    Compiling equator v0.4.2
+#35 46.59    Compiling brotli-decompressor v5.0.0
+#35 46.64    Compiling pin-project-internal v1.1.11
+#35 46.96    Compiling anstyle-parse v1.0.0
+#35 46.98    Compiling darling_core v0.23.0
+#35 47.13    Compiling darling_core v0.20.11
+#35 47.39    Compiling darling_core v0.21.3
+#35 47.60    Compiling http-body-util v0.1.3
+#35 47.78    Compiling icu_provider v2.1.1
+#35 48.28    Compiling hashbrown v0.15.5
+#35 48.48    Compiling subsecond-types v0.7.4
+#35 49.00    Compiling icu_normalizer v2.1.1
+#35 49.38    Compiling icu_properties v2.1.2
+#35 49.83    Compiling subsecond v0.7.4
+#35 50.60    Compiling num-rational v0.4.2
+#35 50.79    Compiling faster-hex v0.10.0
+#35 51.48    Compiling itertools v0.14.0
+#35 52.26    Compiling itertools v0.13.0
+#35 52.60    Compiling dioxus-core v0.7.4
+#35 53.43    Compiling indexmap v1.9.3
+#35 53.74    Compiling unicase v2.9.0
+#35 54.26    Compiling idna_adapter v1.2.1
+#35 54.33    Compiling typeid v1.0.3
+#35 54.63    Compiling idna v1.1.0
+#35 54.77    Compiling rustix v0.38.44
+#35 55.44    Compiling dunce v1.0.5
+#35 55.54    Compiling lazy_static v1.5.0
+#35 55.58    Compiling url v2.5.8
+#35 55.69    Compiling subtle v2.6.1
+#35 56.05    Compiling darling_macro v0.21.3
+#35 56.07    Compiling darling_macro v0.23.0
+#35 56.17    Compiling darling_macro v0.20.11
+#35 56.22    Compiling mime_guess v2.0.5
+#35 56.86    Compiling gix-hash v0.18.0
+#35 56.91    Compiling ppv-lite86 v0.2.21
+#35 56.94    Compiling pin-project v1.1.11
+#35 56.96    Compiling brotli v8.0.2
+#35 57.07    Compiling faster-hex v0.9.0
+#35 57.10    Compiling const-serialize v0.7.2
+#35 57.43    Compiling hashbrown v0.14.5
+#35 57.44    Compiling anstream v1.0.0
+#35 57.83    Compiling tokio-util v0.7.18
+#35 57.85    Compiling rand_chacha v0.9.0
+#35 57.92    Compiling rand_chacha v0.3.1
+#35 58.49    Compiling rand v0.9.2
+#35 59.44    Compiling tower v0.5.3
+#35 59.64    Compiling aligned-vec v0.6.4
+#35 60.20    Compiling gix-fs v0.15.0
+#35 60.31    Compiling warnings-macro v0.2.0
+#35 60.77    Compiling gix-date v0.9.4
+#35 60.86    Compiling h2 v0.4.13
+#35 61.14    Compiling terminal_size v0.4.3
+#35 61.17    Compiling nix v0.29.0
+#35 61.40    Compiling serde_derive_internals v0.29.1
+#35 61.87    Compiling libgit2-sys v0.18.3+1.9.2
+#35 61.87    Compiling nom v8.0.0
+#35 61.96    Compiling instability v0.3.11
+#35 62.14    Compiling data-encoding v2.10.0
+#35 62.48    Compiling camino v1.2.2
+#35 62.61    Compiling clap_lex v1.1.0
+#35 63.00    Compiling fallible-iterator v0.2.0
+#35 63.35    Compiling wasmparser v0.236.1
+#35 63.61    Compiling compression-core v0.4.31
+#35 63.68    Compiling built v0.7.7
+#35 63.70    Compiling linux-raw-sys v0.4.15
+#35 63.86    Compiling option-ext v0.2.0
+#35 63.93    Compiling dtoa v1.0.11
+#35 63.97    Compiling iana-time-zone v0.1.65
+#35 64.17    Compiling prettyplease v0.2.37
+#35 64.32    Compiling erased-serde v0.4.10
+#35 64.35    Compiling rav1e v0.7.1
+#35 64.64    Compiling chrono v0.4.44
+#35 64.67    Compiling dtoa-short v0.3.5
+#35 64.91    Compiling dirs-sys v0.5.0
+#35 65.22    Compiling clap_builder v4.5.61
+#35 65.35    Compiling gix-actor v0.34.0
+#35 65.60    Compiling warnings v0.2.1
+#35 65.75    Compiling gix-tempfile v17.1.0
+#35 65.76    Compiling signal-hook-mio v0.2.5
+#35 65.90    Compiling v_frame v0.3.9
+#35 65.97    Compiling gix-hashtable v0.8.1
+#35 66.19    Compiling dioxus-rsx v0.7.4
+#35 66.20    Compiling gix-hash v0.17.0
+#35 66.33    Compiling rustls-webpki v0.103.9
+#35 66.40    Compiling darling v0.20.11
+#35 67.20    Compiling darling v0.21.3
+#35 67.30    Compiling darling v0.23.0
+#35 67.52    Compiling kstring v2.0.2
+#35 67.53    Compiling toml_datetime v0.6.11
+#35 67.92    Compiling serde_spanned v0.6.9
+#35 68.08    Compiling serde_urlencoded v0.7.1
+#35 68.13    Compiling convert_case v0.8.0
+#35 68.71    Compiling gix-validate v0.9.4
+#35 68.74    Compiling clap_derive v4.5.61
+#35 68.88    Compiling liquid-derive v0.26.10
+#35 70.31    Compiling num-derive v0.4.2
+#35 70.39    Compiling strum_macros v0.26.4
+#35 70.48    Compiling cssparser-macros v0.6.1
+#35 70.61    Compiling profiling-procmacros v1.0.17
+#35 71.06    Compiling ptr_meta_derive v0.1.4
+#35 71.14    Compiling hyper v1.8.1
+#35 71.44    Compiling console v0.15.11
+#35 71.61    Compiling rgb v0.8.53
+#35 72.34    Compiling toml_parser v1.0.9+spec-1.1.0
+#35 72.66    Compiling phf_codegen v0.11.3
+#35 72.87    Compiling serde_spanned v1.0.4
+#35 73.21    Compiling castaway v0.2.4
+#35 73.44    Compiling fdeflate v0.3.7
+#35 73.81    Compiling smartstring v1.0.1
+#35 73.95    Compiling fs-err v3.1.3
+#35 74.17    Compiling utf-8 v0.7.6
+#35 74.24    Compiling unicode-width v0.1.14
+#35 74.49    Compiling ref-cast v1.0.25
+#35 74.60    Compiling openssl-probe v0.2.1
+#35 74.75    Compiling outref v0.1.0
+#35 74.85    Compiling object v0.37.3
+#35 75.10    Compiling indoc v2.0.7
+#35 75.17    Compiling toml_write v0.1.2
+#35 75.43    Compiling hyper-util v0.1.20
+#35 75.43    Compiling bumpalo v3.20.2
+#35 75.57    Compiling doc-comment v0.3.4
+#35 75.67    Compiling minimal-lexical v0.2.1
+#35 75.71    Compiling twox-hash v2.1.2
+#35 75.77    Compiling rkyv v0.7.46
+#35 75.78    Compiling hex v0.4.3
+#35 75.91    Compiling leb128 v0.2.5
+#35 75.93    Compiling anymap2 v0.13.0
+#35 75.99    Compiling zopfli v0.8.3
+#35 76.03    Compiling ruzstd v0.8.2
+#35 76.08    Compiling wasm-encoder v0.214.0
+#35 76.28    Compiling liquid-core v0.26.11
+#35 76.29    Compiling nom v7.1.3
+#35 76.37    Compiling toml_edit v0.22.27
+#35 78.11    Compiling simd-abstraction v0.7.1
+#35 78.47    Compiling tokio-rustls v0.26.4
+#35 79.08    Compiling rustls-native-certs v0.8.3
+#35 79.56    Compiling unicode-truncate v1.1.0
+#35 80.05    Compiling strum v0.26.3
+#35 80.25    Compiling tungstenite v0.28.0
+#35 81.06    Compiling clap v4.5.61
+#35 81.29    Compiling compact_str v0.8.1
+#35 81.30    Compiling parcel_selectors v0.28.2
+#35 82.01    Compiling ptr_meta v0.1.4
+#35 82.11    Compiling cssparser v0.33.0
+#35 82.12    Compiling profiling v1.0.17
+#35 82.30    Compiling av1-grain v0.2.5
+#35 82.32    Compiling gix-object v0.48.0
+#35 83.12    Compiling const-serialize v0.8.0-alpha.0
+#35 83.19    Compiling gimli v0.26.2
+#35 83.85    Compiling enumset_derive v0.14.0
+#35 85.66    Compiling derive_builder_core v0.20.2
+#35 85.77    Compiling gix-lock v17.1.0
+#35 86.10    Compiling crossterm v0.28.1
+#35 86.39    Compiling dioxus-signals v0.7.4
+#35 87.50    Compiling dirs v6.0.0
+#35 87.79    Compiling wasmparser v0.214.0
+#35 88.41    Compiling mozjpeg-sys v2.2.3
+#35 88.91    Compiling lru v0.12.5
+#35 88.95    Compiling debugid v0.8.0
+#35 89.00    Compiling gix-fs v0.14.0
+#35 89.44    Compiling walrus-macro v0.22.0
+#35 89.97    Compiling arg_enum_proc_macro v0.3.4
+#35 90.06    Compiling ref-cast-impl v1.0.25
+#35 90.16    Compiling static-self-derive v0.1.1
+#35 90.46    Compiling rkyv_derive v0.7.46
+#35 90.89    Compiling webpki-roots v1.0.6
+#35 90.92    Compiling id-arena v2.3.0
+#35 90.94    Compiling maybe-rayon v0.1.1
+#35 91.02    Compiling anstyle-parse v0.2.7
+#35 91.02    Compiling nix v0.31.2
+#35 91.09    Compiling ordered-float v2.10.1
+#35 91.13    Compiling simd_helpers v0.1.0
+#35 91.44    Compiling crossbeam-channel v0.5.15
+#35 91.48    Compiling crossbeam-queue v0.3.12
+#35 91.58    Compiling itertools v0.12.1
+#35 91.75    Compiling cvt v0.1.2
+#35 91.83    Compiling thread_local v1.1.9
+#35 91.86    Compiling quick-error v2.0.1
+#35 91.92    Compiling cassowary v0.3.0
+#35 91.99    Compiling zip v2.4.2
+#35 92.19    Compiling number_prefix v0.4.0
+#35 92.43    Compiling dyn-clone v1.0.20
+#35 92.48    Compiling imgref v1.12.0
+#35 92.66    Compiling gimli v0.32.3
+#35 92.68    Compiling seahash v4.1.0
+#35 93.06    Compiling openssl-probe v0.1.6
+#35 93.14    Compiling names v0.14.0
+#35 93.35    Compiling matches v0.1.10
+#35 93.43    Compiling noop_proc_macro v0.3.0
+#35 93.53    Compiling iri-string v0.7.10
+#35 93.66    Compiling wasmparser v0.235.0
+#35 93.74    Compiling new_debug_unreachable v1.0.6
+#35 93.85    Compiling weezl v0.1.12
+#35 94.54    Compiling bitstream-io v2.6.0
+#35 94.99    Compiling is_ci v1.2.0
+#35 95.25    Compiling http-range-header v0.4.2
+#35 96.39    Compiling data-url v0.1.1
+#35 96.49    Compiling loop9 v0.1.5
+#35 96.63    Compiling crossbeam v0.8.4
+#35 96.71    Compiling ratatui v0.29.0
+#35 96.74    Compiling indicatif v0.17.11
+#35 98.31    Compiling addr2line v0.25.1
+#35 98.65    Compiling manganis-core v0.7.4
+#35 98.84    Compiling fs_at v0.2.1
+#35 99.56    Compiling serde-value v0.7.0
+#35 99.75    Compiling anstream v0.6.21
+#35 100.9    Compiling hyper-rustls v0.27.7
+#35 101.0    Compiling static-self v0.1.2
+#35 101.1    Compiling dioxus-core-macro v0.7.4
+#35 101.1    Compiling gix-ref v0.51.0
+#35 101.2    Compiling sentry-types v0.42.0
+#35 101.5    Compiling dioxus-hooks v0.7.4
+#35 101.7    Compiling derive_builder_macro v0.20.2
+#35 102.1    Compiling enumset v1.1.10
+#35 102.8    Compiling serde-untagged v0.1.9
+#35 102.9    Compiling tokio-tungstenite v0.28.0
+#35 103.1    Compiling toml v0.8.23
+#35 103.7    Compiling walrus v0.23.3
+#35 103.8    Compiling liquid-lib v0.26.11
+#35 106.3    Compiling base64-simd v0.7.0
+#35 106.4    Compiling dioxus-html-internal-macro v0.7.4
+#35 106.5    Compiling browserslist-data v0.1.5
+#35 107.0    Compiling schemars_derive v1.2.1
+#35 107.0    Compiling lasso v0.7.3
+#35 107.3    Compiling half v2.7.1
+#35 107.9    Compiling sharded-slab v0.1.7
+#35 107.9    Compiling axum-core v0.5.6
+#35 108.9    Compiling tracing-serde v0.2.0
+#35 109.3    Compiling cargo-platform v0.1.9
+#35 109.5    Compiling avif-serialize v0.8.8
+#35 109.9    Compiling gix-glob v0.19.0
+#35 110.7    Compiling convert_case v0.6.0
+#35 111.3    Compiling gix-config-value v0.14.12
+#35 111.5    Compiling globset v0.4.18
+#35 112.1    Compiling async-trait v0.1.89
+#35 112.3    Compiling rhai_codegen v2.2.0
+#35 113.3    Compiling const-str-proc-macro v0.3.2
+#35 113.7    Compiling env_filter v1.0.0
+#35 114.2    Compiling matchers v0.2.0
+#35 114.4    Compiling fearless_simd v0.3.0
+#35 114.4    Compiling num-iter v0.1.45
+#35 114.7    Compiling xattr v1.6.1
+#35 114.7    Compiling macro-string v0.1.4
+#35 114.8    Compiling keyboard-types v0.7.0
+#35 115.5    Compiling gix-sec v0.10.12
+#35 116.3    Compiling toml_datetime v1.0.0+spec-1.1.0
+#35 116.6    Compiling serde_path_to_error v0.1.20
+#35 116.8    Compiling toml_datetime v0.7.5+spec-1.1.0
+#35 117.4    Compiling headers-core v0.3.0
+#35 117.6    Compiling terminal-prompt v0.2.3
+#35 117.8    Compiling is-terminal v0.4.17
+#35 117.8    Compiling filetime v0.2.27
+#35 117.9    Compiling inotify-sys v0.1.5
+#35 117.9    Compiling tracing-log v0.2.0
+#35 118.0    Compiling euclid v0.22.13
+#35 118.4    Compiling num-complex v0.4.6
+#35 118.4    Compiling is-docker v0.2.0
+#35 118.8    Compiling zune-inflate v0.2.54
+#35 118.8    Compiling schemars v0.8.22
+#35 119.3    Compiling unicode-bom v2.0.3
+#35 119.9    Compiling precomputed-hash v0.1.1
+#35 120.0    Compiling toml_writer v1.0.6+spec-1.1.0
+#35 120.0    Compiling bitflags v1.3.2
+#35 120.0    Compiling pathdiff v0.2.3
+#35 120.1    Compiling vlq v0.5.1
+#35 120.2    Compiling owo-colors v4.3.0
+#35 120.3    Compiling jpeg-decoder v0.3.2
+#35 120.3    Compiling bit_field v0.10.3
+#35 120.5    Compiling codemap v0.1.3
+#35 120.5    Compiling nu-ansi-term v0.50.3
+#35 120.6    Compiling rustc-demangle v0.1.27
+#35 120.6    Compiling zune-core v0.4.12
+#35 121.0    Compiling self_update v0.42.0
+#35 121.2    Compiling thin-vec v0.2.14
+#35 121.5    Compiling fixedbitset v0.4.2
+#35 121.9    Compiling matchit v0.8.4
+#35 122.1    Compiling lebe v0.5.3
+#35 122.5    Compiling target-lexicon v0.13.5
+#35 122.5    Compiling keccak v0.1.6
+#35 122.5    Compiling num-modular v0.6.1
+#35 122.8    Compiling normpath v1.5.0
+#35 123.3    Compiling shell-words v1.1.1
+#35 123.4    Compiling byteorder-lite v0.1.0
+#35 123.7    Compiling color_quant v1.1.0
+#35 123.9    Compiling cargo-util-schemas v0.8.2
+#35 124.0    Compiling gif v0.13.3
+#35 124.0    Compiling image-webp v0.2.4
+#35 124.1    Compiling hayro-jpeg2000 v0.3.4
+#35 124.4    Compiling num-order v1.2.0
+#35 125.2    Compiling dialoguer v0.11.0
+#35 125.6    Compiling remove_dir_all v1.0.0
+#35 126.0    Compiling sha3 v0.10.8
+#35 126.1    Compiling axum v0.8.8
+#35 126.3    Compiling exr v1.74.0
+#35 127.0    Compiling tiff v0.9.1
+#35 129.1    Compiling rhai v1.21.0
+#35 130.3    Compiling petgraph v0.6.5
+#35 131.2    Compiling backtrace v0.3.76
+#35 131.2    Compiling tracing-subscriber v0.3.23
+#35 131.8    Compiling zune-jpeg v0.4.21
+#35 132.1    Compiling grass_compiler v0.13.4
+#35 133.4    Compiling toml v0.9.12+spec-1.1.0
+#35 133.5    Compiling parcel_sourcemap v2.1.1
+#35 135.3    Compiling png v0.17.16
+#35 139.0    Compiling dioxus-html v0.7.4
+#35 140.9    Compiling num v0.4.3
+#35 140.9    Compiling gix-config v0.44.0
+#35 141.1    Compiling is-wsl v0.4.0
+#35 142.1    Compiling tar v0.4.44
+#35 142.7    Compiling inotify v0.11.1
+#35 143.4    Compiling supports-color v2.1.0
+#35 144.1    Compiling headers v0.4.1
+#35 145.0    Compiling toml v1.0.6+spec-1.1.0
+#35 146.2    Compiling manganis-macro v0.7.4
+#35 147.8    Compiling zstd v0.13.3
+#35 148.3    Compiling compression-codecs v0.4.37
+#35 148.5    Compiling const-str v0.3.2
+#35 148.7    Compiling env_logger v0.11.9
+#35 148.9    Compiling ignore v0.4.25
+#35 149.0    Compiling lightningcss-derive v1.0.0-alpha.43
+#35 149.2    Compiling schemars v1.2.1
+#35 149.9    Compiling async-compression v0.4.41
+#35 150.2    Compiling wasm-used v0.7.4
+#35 151.1    Compiling tower-http v0.6.8
+#35 151.1    Compiling sentry-core v0.42.0
+#35 151.1    Compiling ravif v0.11.20
+#35 151.4    Compiling cargo_metadata v0.19.2
+#35 152.2    Compiling dioxus-autofmt v0.7.4
+#35 153.9    Compiling liquid v0.26.11
+#35 154.3    Compiling browserslist-rs v0.19.0
+#35 156.9    Compiling reqwest v0.12.28
+#35 157.9    Compiling enum-primitive-derive v0.3.0
+#35 158.7    Compiling html_parser v0.7.0
+#35 158.7    Compiling derive_builder v0.20.2
+#35 160.4    Compiling jwalk v0.8.1
+#35 161.4    Compiling supports-color v3.0.2
+#35 161.8    Compiling cssparser-color v0.1.0
+#35 162.0    Compiling png v0.18.1
+#35 162.6    Compiling schemars_derive v0.8.22
+#35 163.2    Compiling dashmap v5.5.3
+#35 163.6    Compiling htmlentity v1.3.2
+#35 164.6    Compiling internment v0.8.6
+#35 164.6    Compiling notify-types v2.1.0
+#35 164.9    Compiling serde-content v0.1.2
+#35 165.6    Compiling self-replace v1.5.0
+#35 166.2    Compiling enum-display-derive v0.1.1
+#35 166.9    Compiling sanitize-filename v0.6.0
+#35 167.2    Compiling qoi v0.4.1
+#35 167.4    Compiling rustls-pemfile v2.2.0
+#35 168.1    Compiling nucleo-matcher v0.3.1
+#35 168.1    Compiling sha2 v0.10.9
+#35 168.7    Compiling md-5 v0.10.6
+#35 168.8    Compiling include_dir_macros v0.7.4
+#35 168.9    Compiling arc-swap v1.8.2
+#35 169.3    Compiling path-dedot v3.1.1
+#35 169.4    Compiling quick-xml v0.37.5
+#35 169.6    Compiling quick-xml v0.38.4
+#35 169.6    Compiling itertools v0.10.5
+#35 169.7    Compiling cfg-expr v0.17.2
+#35 170.8    Compiling home v0.5.11
+#35 171.0    Compiling pastey v0.1.1
+#35 171.1    Compiling scroll v0.11.0
+#35 171.4    Compiling simdutf8 v0.1.5
+#35 172.0    Compiling urlencoding v2.1.3
+#35 172.5    Compiling dioxus-cli v0.7.4
+#35 172.6    Compiling ansi-to-tui v7.0.0
+#35 172.7    Compiling pdb v0.8.0
+#35 172.9    Compiling plist v1.8.0
+#35 173.0    Compiling krates v0.17.5
+#35 174.3    Compiling include_dir v0.7.4
+#35 174.5    Compiling axum-server v0.7.3
+#35 174.7    Compiling path-absolutize v3.1.1
+#35 174.9    Compiling nucleo v0.5.0
+#35 175.1    Compiling dioxus-rsx-rosetta v0.7.4
+#35 175.3    Compiling rpm v0.19.0
+#35 175.6    Compiling lightningcss v1.0.0-alpha.71
+#35 175.8    Compiling image v0.25.6
+#35 176.0    Compiling notify v8.2.0
+#35 177.9    Compiling icns v0.4.0
+#35 179.5    Compiling dioxus-rsx-hotreload v0.7.4
+#35 179.7    Compiling dircpy v0.3.19
+#35 182.7    Compiling ctrlc v3.5.2
+#35 183.0    Compiling handlebars v6.4.0
+#35 185.0    Compiling wasm-split-cli v0.7.4
+#35 185.4    Compiling mozjpeg v0.10.13
+#35 185.6    Compiling dioxus-dx-wire-format v0.7.4
+#35 186.1    Compiling dioxus-component-manifest v0.7.4
+#35 186.6    Compiling sentry-backtrace v0.42.0
+#35 189.1    Compiling manganis v0.7.4
+#35 189.5    Compiling cargo-config2 v0.1.43
+#35 191.9    Compiling axum-extra v0.10.3
+#35 192.4    Compiling open v5.3.3
+#35 192.5    Compiling cargo_toml v0.22.3
+#35 192.8    Compiling throbber-widgets-tui v0.8.0
+#35 193.2    Compiling imagequant v4.4.1
+#35 193.3    Compiling dioxus-cli-telemetry v0.7.4
+#35 193.4    Compiling zip v4.6.1
+#35 194.0    Compiling dioxus-devtools-types v0.7.4
+#35 194.3    Compiling tokio-stream v0.1.18
+#35 194.4    Compiling manganis-core-07 v0.7.2
+#35 195.7    Compiling serde_json5 v0.2.1
+#35 196.2    Compiling ansi-to-html v0.2.2
+#35 198.7    Compiling depinfo v0.7.4
+#35 198.8    Compiling console v0.16.3
+#35 199.8    Compiling which v8.0.2
+#35 199.8    Compiling fs2 v0.4.3
+#35 199.9    Compiling dioxus-cli-config v0.7.4
+#35 200.2    Compiling ar v0.9.0
+#35 200.5    Compiling md5 v0.8.0
+#35 225.4    Compiling grass v0.13.4
+#35 248.2    Compiling git2 v0.20.4
+#35 270.4    Compiling auth-git2 v0.5.8
+#35 271.4    Compiling cargo-generate v0.23.3
+#35 382.8     Finished `release` profile [optimized] target(s) in 6m 01s
+#35 382.8   Installing /usr/local/cargo/bin/dx
+#35 382.8    Installed package `dioxus-cli v0.7.4` (executable `dx`)
+#35 383.3 [2m  0.00s[0m [32m INFO[0m Building project...
+#35 384.3 [33mwarning[0m: Waiting for cargo-metadata...
+#35 386.1 [2m  2.71s[0m [32m INFO[0m Installing wasm-bindgen-cli@0.2.120...
+#35 387.4 [2m  4.08s[0m [32m INFO[0m wasm-bindgen-cli@0.2.120 was successfully installed from GitHub.
+#35 387.4 [2m  4.08s[0m [32m INFO[0m Installing esbuild v0.27.3 from https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.27.3.tgz...
+#35 388.1 [2m  4.72s[0m [32m INFO[0m esbuild v0.27.3 installed successfully
+#35 407.4 [2m 24.09s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::video`: Use `set_video()` instead.[0m
+#35 407.4    [1m[94m--> [0mcrates/features-courses/src/live_room_broadcast.rs:664:17
+#35 407.4     [1m[94m|[0m
+#35 407.4 [1m[94m664[0m [1m[94m|[0m     constraints.video(&wasm_bindgen::JsValue::TRUE);
+#35 407.4     [1m[94m|[0m                 [1m[33m^^^^^[0m
+#35 407.4     [1m[94m|[0m
+#35 407.4     [1m[94m= [0m[1mnote[0m: `#[warn(deprecated)]` on by default
+#35 407.4 
+#35 407.4 
+#35 407.4 [2m 24.09s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::audio`: Use `set_audio()` instead.[0m
+#35 407.4    [1m[94m--> [0mcrates/features-courses/src/live_room_broadcast.rs:665:17
+#35 407.4     [1m[94m|[0m
+#35 407.4 [1m[94m665[0m [1m[94m|[0m     constraints.audio(&wasm_bindgen::JsValue::TRUE);
+#35 407.4     [1m[94m|[0m                 [1m[33m^^^^^[0m
+#35 407.4 
+#35 407.4 
+#35 407.5 [2m 24.14s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::audio`: Use `set_audio()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_audio_publisher.rs:18:17
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m18[0m [1m[94m|[0m     constraints.audio(&wasm_bindgen::JsValue::TRUE);
+#35 407.5    [1m[94m|[0m                 [1m[33m^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.14s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::MediaStreamConstraints::video`: Use `set_video()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_audio_publisher.rs:19:17
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m19[0m [1m[94m|[0m     constraints.video(&wasm_bindgen::JsValue::FALSE);
+#35 407.5    [1m[94m|[0m                 [1m[33m^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.15s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcRtpTransceiverInit::direction`: Use `set_direction()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:52:22
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m52[0m [1m[94m|[0m         t_init_video.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+#35 407.5    [1m[94m|[0m                      [1m[33m^^^^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.15s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcRtpTransceiverInit::direction`: Use `set_direction()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:55:22
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m55[0m [1m[94m|[0m         t_init_audio.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+#35 407.5    [1m[94m|[0m                      [1m[33m^^^^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.16s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:82:14
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m82[0m [1m[94m|[0m         init.method("POST");
+#35 407.5    [1m[94m|[0m              [1m[33m^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.16s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::body`: Use `set_body()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:83:14
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m83[0m [1m[94m|[0m         init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
+#35 407.5    [1m[94m|[0m              [1m[33m^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.16s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::headers`: Use `set_headers()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:96:14
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m96[0m [1m[94m|[0m         init.headers(&headers);
+#35 407.5    [1m[94m|[0m              [1m[33m^^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.16s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcSessionDescriptionInit::sdp`: Use `set_sdp()` instead.[0m
+#35 407.5    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:118:21
+#35 407.5     [1m[94m|[0m
+#35 407.5 [1m[94m118[0m [1m[94m|[0m         answer_init.sdp(&answer_sdp);
+#35 407.5     [1m[94m|[0m                     [1m[33m^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.18s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#35 407.5    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:157:22
+#35 407.5     [1m[94m|[0m
+#35 407.5 [1m[94m157[0m [1m[94m|[0m                 init.method("DELETE");
+#35 407.5     [1m[94m|[0m                      [1m[33m^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.19s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:79:14
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m79[0m [1m[94m|[0m         init.method("POST");
+#35 407.5    [1m[94m|[0m              [1m[33m^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.19s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::body`: Use `set_body()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:80:14
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m80[0m [1m[94m|[0m         init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
+#35 407.5    [1m[94m|[0m              [1m[33m^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.19s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::headers`: Use `set_headers()` instead.[0m
+#35 407.5   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:92:14
+#35 407.5    [1m[94m|[0m
+#35 407.5 [1m[94m92[0m [1m[94m|[0m         init.headers(&headers);
+#35 407.5    [1m[94m|[0m              [1m[33m^^^^^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.5 [2m 24.19s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcSessionDescriptionInit::sdp`: Use `set_sdp()` instead.[0m
+#35 407.5    [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:115:21
+#35 407.5     [1m[94m|[0m
+#35 407.5 [1m[94m115[0m [1m[94m|[0m         answer_init.sdp(&answer_sdp);
+#35 407.5     [1m[94m|[0m                     [1m[33m^^^[0m
+#35 407.5 
+#35 407.5 
+#35 407.6 [2m 24.21s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#35 407.6    [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:163:22
+#35 407.6     [1m[94m|[0m
+#35 407.6 [1m[94m163[0m [1m[94m|[0m                 init.method("DELETE");
+#35 407.6     [1m[94m|[0m                      [1m[33m^^^^^^[0m
+#35 407.6 
+#35 407.6 
+#35 408.9 [2m 25.52s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcIceServer::urls`: Use `set_urls()` instead.[0m
+#35 408.9   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:30:20
+#35 408.9    [1m[94m|[0m
+#35 408.9 [1m[94m30[0m [1m[94m|[0m         ice_server.urls(&urls);
+#35 408.9    [1m[94m|[0m                    [1m[33m^^^^[0m
+#35 408.9 
+#35 408.9 
+#35 408.9 [2m 25.52s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcConfiguration::ice_servers`: Use `set_ice_servers()` instead.[0m
+#35 408.9   [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:33:13
+#35 408.9    [1m[94m|[0m
+#35 408.9 [1m[94m33[0m [1m[94m|[0m         cfg.ice_servers(&servers);
+#35 408.9    [1m[94m|[0m             [1m[33m^^^^^^^^^^^[0m
+#35 408.9 
+#35 408.9 
+#35 408.9 [2m 25.52s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#35 408.9    [1m[94m--> [0mcrates/features-courses/src/live_room_whep.rs:188:26
+#35 408.9     [1m[94m|[0m
+#35 408.9 [1m[94m188[0m [1m[94m|[0m                     init.method("DELETE");
+#35 408.9     [1m[94m|[0m                          [1m[33m^^^^^^[0m
+#35 408.9 
+#35 408.9 
+#35 408.9 [2m 25.53s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcIceServer::urls`: Use `set_urls()` instead.[0m
+#35 408.9   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:33:20
+#35 408.9    [1m[94m|[0m
+#35 408.9 [1m[94m33[0m [1m[94m|[0m         ice_server.urls(&urls);
+#35 408.9    [1m[94m|[0m                    [1m[33m^^^^[0m
+#35 408.9 
+#35 408.9 
+#35 408.9 [2m 25.53s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RtcConfiguration::ice_servers`: Use `set_ice_servers()` instead.[0m
+#35 408.9   [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:36:13
+#35 408.9    [1m[94m|[0m
+#35 408.9 [1m[94m36[0m [1m[94m|[0m         cfg.ice_servers(&servers);
+#35 408.9    [1m[94m|[0m             [1m[33m^^^^^^^^^^^[0m
+#35 408.9 
+#35 408.9 
+#35 408.9 [2m 25.53s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: use of deprecated method `web_sys::RequestInit::method`: Use `set_method()` instead.[0m
+#35 408.9    [1m[94m--> [0mcrates/features-courses/src/live_room_whip.rs:202:26
+#35 408.9     [1m[94m|[0m
+#35 408.9 [1m[94m202[0m [1m[94m|[0m                     init.method("DELETE");
+#35 408.9     [1m[94m|[0m                          [1m[33m^^^^^^[0m
+#35 408.9 
+#35 408.9 
+#35 410.0 [2m 26.70s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: variable does not need to be mutable[0m
+#35 410.0   [1m[94m--> [0mcrates/features-courses/src/lesson_files_editor.rs:56:41
+#35 410.0    [1m[94m|[0m
+#35 410.0 [1m[94m56[0m [1m[94m|[0m [1m[94m...[0m                   let mut reload_inner = reload;
+#35 410.0    [1m[94m|[0m                           [1m[94m----[0m[1m[33m^^^^^^^^^^^^[0m
+#35 410.0    [1m[94m|[0m                           [1m[94m|[0m
+#35 410.0    [1m[94m|[0m                           [1m[94mhelp: remove this `mut`[0m
+#35 410.0    [1m[94m|[0m
+#35 410.0    [1m[94m= [0m[1mnote[0m: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+#35 410.0 
+#35 410.0 
+#35 410.6 [2m 27.24s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LessonAssignmentsCard` should have a snake case name[0m
+#35 410.6    [1m[94m--> [0mcrates/features-courses/src/lesson_outline_view.rs:190:8
+#35 410.6     [1m[94m|[0m
+#35 410.6 [1m[94m190[0m [1m[94m|[0m pub fn LessonAssignmentsCard(props: LessonAssignmentsCardProps) -> Element {
+#35 410.6     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `lesson_assignments_card`[0m
+#35 410.6     [1m[94m|[0m
+#35 410.6     [1m[94m= [0m[1mnote[0m: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.24s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomBroadcast` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_broadcast.rs:59:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m59[0m [1m[94m|[0m pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_broadcast`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.24s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomLobby` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_lobby.rs:12:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m12[0m [1m[94m|[0m pub fn LiveRoomLobby(props: LiveRoomLobbyProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_lobby`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.24s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomShell` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_shell.rs:61:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m61[0m [1m[94m|[0m pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_shell`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.24s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomView` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_view.rs:51:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m51[0m [1m[94m|[0m pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_view`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `AssignmentDetail` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/assignment_detail.rs:32:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m32[0m [1m[94m|[0m pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `assignment_detail`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `AssignmentEditor` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/assignment_editor.rs:62:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m62[0m [1m[94m|[0m pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `assignment_editor`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `AssignmentList` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/assignment_list.rs:17:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m17[0m [1m[94m|[0m pub fn AssignmentList(props: AssignmentListProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `assignment_list`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomChat` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_chat.rs:24:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m24[0m [1m[94m|[0m pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_chat`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomHandRaise` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_hand_raise.rs:24:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m24[0m [1m[94m|[0m pub fn LiveRoomHandRaise(props: LiveRoomHandRaiseProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_hand_raise`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomPresence` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_presence.rs:21:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m21[0m [1m[94m|[0m pub fn LiveRoomPresence(props: LiveRoomPresenceProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_presence`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `LiveRoomReplay` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/live_room_replay.rs:49:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m49[0m [1m[94m|[0m pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `live_room_replay`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionForm` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/submission_form.rs:14:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m14[0m [1m[94m|[0m pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submission_form`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionGradeModal` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/submission_grade_modal.rs:17:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m17[0m [1m[94m|[0m pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submission_grade_modal`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.25s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionView` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/submission_view.rs:55:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m55[0m [1m[94m|[0m pub fn SubmissionView(props: SubmissionViewProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submission_view`[0m
+#35 410.6 
+#35 410.6 
+#35 410.6 [2m 27.26s[0m [32m INFO[0m  [1m[33mwarning[0m[1m: function `SubmissionsGradingTable` should have a snake case name[0m
+#35 410.6   [1m[94m--> [0mcrates/features-courses/src/submissions_grading_table.rs:20:8
+#35 410.6    [1m[94m|[0m
+#35 410.6 [1m[94m20[0m [1m[94m|[0m pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
+#35 410.6    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^^^[0m [1m[33mhelp: convert the identifier to snake case: `submissions_grading_table`[0m
+#35 410.6 
+#35 410.6 
+#35 412.8 [2m 29.46s[0m [32m INFO[0m Compiled [298/301]: features_auth
+#35 420.5 [2m 37.11s[0m [32m INFO[0m Compiled [299/301]: features_courses
+#35 428.5 [2m 45.19s[0m [32m INFO[0m Compiled [300/301]: shell_web
+#35 428.9 [2m 45.56s[0m [32m INFO[0m Compiled [301/301]: shell-web
+#35 429.6 [2m 46.27s[0m [32m INFO[0m Bundling app...
+#35 429.6 [2m 46.29s[0m [32m INFO[0m Running wasm-bindgen...
+#35 432.7 [2m 49.35s[0m [32m INFO[0m Installing wasm-opt
+#35 441.8 [2m 58.41s[0m [32m INFO[0m wasm-opt installed from Github
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (1/17): /app/crates/shell-web/public/assets/brand/aulalite-wordmark.svg
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (2/17): /app/crates/shell-web/public/assets/brand/aulalite-mark.svg
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (3/17): /app/crates/shell-web/public/assets/fonts/LICENSE.md
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (4/17): /app/crates/shell-web/public/assets/fonts/Inter-Variable.woff2
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (5/17): /app/crates/shell-web/public/assets/fonts/SourceSerif4-Italic-Variable.woff2
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (6/17): /app/crates/shell-web/public/assets/fonts/SourceSerif4-Variable.woff2
+#35 450.8 [2m 67.44s[0m [32m INFO[0m Copying asset (7/17): /app/crates/shell-web/public/assets/fonts/Inter-Italic-Variable.woff2
+#35 450.8 [2m 67.45s[0m [32m INFO[0m Copying asset (8/17): /app/crates/shell-web/public/assets/tokens.css
+#35 450.8 [2m 67.45s[0m [32m INFO[0m Copying asset (9/17): /app/target/dx/shell-web/release/web/public/wasm/shell-web_bg.wasm
+#35 450.8 [2m 67.45s[0m [32m INFO[0m Copying asset (10/17): /app/crates/shell-web/public/assets/fcm-bridge.js
+#35 450.8 [2m 67.45s[0m [32m INFO[0m Copying asset (11/17): /app/crates/shell-web/public/assets/brand/course-cover-academy.png
+#35 450.8 [2m 67.45s[0m [32m INFO[0m Copying asset (12/17): /app/crates/shell-web/public/firebase-messaging-sw.js
+#35 450.8 [2m 67.46s[0m [32m INFO[0m Copying asset (13/17): /app/crates/shell-web/public/assets/components.css
+#35 450.8 [2m 67.46s[0m [32m INFO[0m Copying asset (14/17): /app/crates/shell-web/public/assets/firebase-bridge.js
+#35 450.8 [2m 67.46s[0m [32m INFO[0m Copying asset (15/17): /app/crates/shell-web/public/assets/brand/academy-hero.png
+#35 450.8 [2m 67.47s[0m [32m INFO[0m Copying asset (16/17): /app/target/dx/shell-web/release/web/public/wasm/shell-web.js
+#35 450.9 [2m 67.52s[0m [32m INFO[0m Copying asset (17/17): /app/crates/shell-web/public/vendor/hls.js
+#35 450.9 [2m 67.52s[0m [32m INFO[0m Client build completed successfully! 🚀 path="/app/target/dx/shell-web/release/web/public"
+#35 DONE 451.0s
+
+#20 [frontend stage-1 1/3] FROM docker.io/library/nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
+#20 CACHED
+
+#41 [frontend stage-1 2/3] COPY --from=builder /tmp/frontend-dist/ /usr/share/nginx/html/
+#41 DONE 0.1s
+
+#42 [frontend stage-1 3/3] RUN cat <<'EOF' > /etc/nginx/conf.d/default.conf
+#42 DONE 0.4s
+
+#43 [frontend] exporting to image
+#43 exporting layers
+#43 exporting layers 0.7s done
+#43 exporting manifest sha256:254827a99117fa04b17a74a4303139063cfdfaf28178e940adc7bef9d3345146 0.0s done
+#43 exporting config sha256:b0a2fe3ac6a5ffba53aeb93f04792ef1c8dc74643afbcf8b102032d6977ce59e 0.0s done
+#43 exporting attestation manifest sha256:56a4ca5320630eb9c861a1f8af17b2fdf200ff52afe48394d199e8af37f37ae7 0.0s done
+#43 exporting manifest list sha256:31a78f2166d51f5aba4f64cad9b68ed5b855c10454fc24d0028750548d4fdffd 0.0s done
+#43 naming to docker.io/library/aulalite-frontend:latest
+#43 naming to docker.io/library/aulalite-frontend:latest done
+#43 unpacking to docker.io/library/aulalite-frontend:latest 0.1s done
+#43 DONE 1.1s
+
+#44 [frontend] resolving provenance for metadata file
+#44 DONE 0.0s
+ Image aulalite-backend Built 
+ Image aulalite-frontend Built 
+ Container aulalite-redis-1 Running 
+ Container aulalite-postgres-1 Running 
+ Container aulalite-minio-1 Running 
+ Container aulalite-backend-1 Recreate 
+ Container aulalite-backend-1 Recreated 
+ Container aulalite-frontend-1 Recreate 
+ Container aulalite-frontend-1 Recreated 
+ Container aulalite-redis-1 Waiting 
+ Container aulalite-minio-1 Waiting 
+ Container aulalite-postgres-1 Waiting 
+ Container aulalite-postgres-1 Healthy 
+ Container aulalite-redis-1 Healthy 
+ Container aulalite-minio-1 Healthy 
+ Container aulalite-backend-1 Starting 
+ Container aulalite-backend-1 Started 
+ Container aulalite-frontend-1 Starting 
+ Container aulalite-frontend-1 Started 

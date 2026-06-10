@@ -1,0 +1,2709 @@
+   Compiling tokio v1.52.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling sqlx-postgres v0.8.6
+   Compiling etcetera v0.8.0
+   Compiling half v2.7.1
+   Compiling num-bigint-dig v0.8.6
+   Compiling dioxus-html v0.7.7
+   Compiling tower-http v0.5.2
+   Compiling dioxus-devtools v0.7.7
+   Compiling qoi v0.4.1
+   Compiling tao v0.34.8
+   Compiling webbrowser v1.2.1
+   Compiling ordered-float v5.0.0
+   Compiling dioxus-stores v0.7.7
+   Compiling exr v1.74.0
+   Compiling tiff v0.11.3
+   Compiling naga v26.0.0
+   Compiling rsa v0.9.10
+   Compiling dioxus-logger v0.7.7
+   Compiling dioxus-document v0.7.7
+   Compiling dioxus-interpreter-js v0.7.7
+   Compiling dioxus-router v0.7.4
+   Compiling image v0.25.10
+   Compiling dioxus-web v0.7.7
+   Compiling sqlx-macros-core v0.8.6
+   Compiling tokio-util v0.7.18
+   Compiling tokio-rustls v0.26.4
+   Compiling tower v0.5.3
+   Compiling tokio-native-tls v0.3.1
+   Compiling aws-smithy-async v1.2.14
+   Compiling tokio-rustls v0.24.1
+   Compiling tokio-stream v0.1.18
+   Compiling tokio-tungstenite v0.24.0
+   Compiling dioxus-asset-resolver v0.7.7
+   Compiling sqlx-core v0.8.6
+   Compiling h2 v0.4.13
+   Compiling aws-smithy-types v1.4.7
+   Compiling h2 v0.3.27
+   Compiling fred v10.1.0
+   Compiling tower-http v0.6.8
+   Compiling sqlx-macros v0.8.6
+   Compiling aws-smithy-runtime-api v1.12.0
+   Compiling aws-smithy-eventstream v0.60.20
+   Compiling aws-smithy-query v0.60.15
+   Compiling aws-smithy-json v0.62.5
+   Compiling aws-smithy-json v0.61.9
+   Compiling dioxus-desktop v0.7.7
+   Compiling aws-credential-types v1.2.14
+   Compiling aws-smithy-http v0.63.6
+   Compiling aws-smithy-observability v0.2.6
+   Compiling aws-smithy-http v0.62.6
+   Compiling aws-sigv4 v1.4.3
+   Compiling aws-types v1.3.15
+   Compiling aws-smithy-checksums v0.63.12
+   Compiling hyper v1.9.0
+   Compiling wgpu-hal v26.0.6
+   Compiling hyper v0.14.32
+   Compiling dioxus v0.7.4
+   Compiling ui-runtime v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling ui-icons v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling dioxus-free-icons v0.10.0
+   Compiling hyper-util v0.1.20
+   Compiling hyper-rustls v0.27.9
+   Compiling hyper-tls v0.6.0
+   Compiling axum v0.7.9
+   Compiling sqlx v0.8.6
+   Compiling reqwest v0.12.28
+   Compiling hyper-rustls v0.24.2
+   Compiling aws-smithy-http-client v1.1.12
+   Compiling wgpu-core-deps-windows-linux-android v26.0.0
+   Compiling wgpu-core v26.0.1
+   Compiling platform-bridge v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\platform-bridge)
+   Compiling aulalite-admin v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\tools\aulalite-admin)
+   Compiling aws-smithy-runtime v1.11.1
+   Compiling aws-runtime v1.7.3
+   Compiling aws-sdk-sts v1.103.0
+   Compiling aws-sdk-s3 v1.119.0
+   Compiling wgpu v26.0.1
+   Compiling aws-config v1.8.16
+   Compiling ui-glass-engine v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling ui-glass-dioxus v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling ui-dioxus v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling ui-blocks v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling kinetics v0.1.0 (https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0d)
+   Compiling design-system v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\design-system)
+   Compiling features-courses v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\features-courses)
+warning: unused import: `ApiError`
+  --> crates\features-courses\src\file_picker.rs:57:24
+   |
+57 | use crate::api::{self, ApiError};
+   |                        ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ApiError`
+ --> crates\features-courses\src\lesson_files_editor.rs:2:36
+  |
+2 | use crate::api::{self, fetch_json, ApiError};
+  |                                    ^^^^^^^^
+
+warning: unused import: `dioxus::prelude::*`
+  --> crates\design-system\src\tooltip.rs:53:9
+   |
+53 |     use dioxus::prelude::*;
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `dioxus::prelude::*`
+   --> crates\features-courses\src\course_list.rs:121:9
+    |
+121 |     use dioxus::prelude::*;
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ApiError`
+  --> crates\features-courses\src\file_picker.rs:57:24
+   |
+57 | use crate::api::{self, ApiError};
+   |                        ^^^^^^^^
+
+   Compiling backend v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\backend)
+warning: variable does not need to be mutable
+  --> crates\features-courses\src\lesson_files_editor.rs:56:41
+   |
+56 | ...                   let mut reload_inner = reload;
+   |                           ----^^^^^^^^^^^^
+   |                           |
+   |                           help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\features-courses\src\live_room_replay.rs:134:9
+    |
+134 |     let mut video_seconds_for_poll = video_seconds;
+    |         ----^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variants `Validating`, `Beginning`, `Uploading`, and `Completing` are never constructed
+  --> crates\features-courses\src\file_picker.rs:74:5
+   |
+72 | enum PickerState {
+   |      ----------- variants in this enum
+73 |     Idle,
+74 |     Validating,
+   |     ^^^^^^^^^^
+75 |     Beginning,
+   |     ^^^^^^^^^
+76 |     Uploading(f32),
+   |     ^^^^^^^^^
+77 |     Completing,
+   |     ^^^^^^^^^^
+   |
+   = note: `PickerState` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `RecordingChatMessageDto` is never constructed
+  --> crates\features-courses\src\live_room_replay.rs:27:8
+   |
+27 | struct RecordingChatMessageDto {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `RecordingChatWindow` is never constructed
+  --> crates\features-courses\src\live_room_replay.rs:37:8
+   |
+37 | struct RecordingChatWindow {
+   |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `LessonAssignmentsCard` should have a snake case name
+   --> crates\features-courses\src\lesson_outline_view.rs:190:8
+    |
+190 | pub fn LessonAssignmentsCard(props: LessonAssignmentsCardProps) -> Element {
+    |        ^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `lesson_assignments_card`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: function `LiveRoomBroadcast` should have a snake case name
+  --> crates\features-courses\src\live_room_broadcast.rs:59:8
+   |
+59 | pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_broadcast`
+
+warning: function `LiveRoomLobby` should have a snake case name
+  --> crates\features-courses\src\live_room_lobby.rs:12:8
+   |
+12 | pub fn LiveRoomLobby(props: LiveRoomLobbyProps) -> Element {
+   |        ^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_lobby`
+
+warning: function `LiveRoomShell` should have a snake case name
+  --> crates\features-courses\src\live_room_shell.rs:61:8
+   |
+61 | pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
+   |        ^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_shell`
+
+warning: function `LiveRoomView` should have a snake case name
+  --> crates\features-courses\src\live_room_view.rs:51:8
+   |
+51 | pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
+   |        ^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_view`
+
+warning: function `AssignmentDetail` should have a snake case name
+  --> crates\features-courses\src\assignment_detail.rs:32:8
+   |
+32 | pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `assignment_detail`
+
+warning: function `AssignmentEditor` should have a snake case name
+  --> crates\features-courses\src\assignment_editor.rs:62:8
+   |
+62 | pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `assignment_editor`
+
+warning: function `AssignmentList` should have a snake case name
+  --> crates\features-courses\src\assignment_list.rs:17:8
+   |
+17 | pub fn AssignmentList(props: AssignmentListProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `assignment_list`
+
+warning: function `LiveRoomChat` should have a snake case name
+  --> crates\features-courses\src\live_room_chat.rs:24:8
+   |
+24 | pub fn LiveRoomChat(props: LiveRoomChatProps) -> Element {
+   |        ^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_chat`
+
+warning: function `LiveRoomHandRaise` should have a snake case name
+  --> crates\features-courses\src\live_room_hand_raise.rs:24:8
+   |
+24 | pub fn LiveRoomHandRaise(props: LiveRoomHandRaiseProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_hand_raise`
+
+warning: function `LiveRoomPresence` should have a snake case name
+  --> crates\features-courses\src\live_room_presence.rs:21:8
+   |
+21 | pub fn LiveRoomPresence(props: LiveRoomPresenceProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_presence`
+
+warning: function `LiveRoomReplay` should have a snake case name
+  --> crates\features-courses\src\live_room_replay.rs:49:8
+   |
+49 | pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `live_room_replay`
+
+warning: function `SubmissionForm` should have a snake case name
+  --> crates\features-courses\src\submission_form.rs:14:8
+   |
+14 | pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submission_form`
+
+warning: function `SubmissionGradeModal` should have a snake case name
+  --> crates\features-courses\src\submission_grade_modal.rs:17:8
+   |
+17 | pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submission_grade_modal`
+
+warning: function `SubmissionView` should have a snake case name
+  --> crates\features-courses\src\submission_view.rs:55:8
+   |
+55 | pub fn SubmissionView(props: SubmissionViewProps) -> Element {
+   |        ^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submission_view`
+
+warning: function `SubmissionsGradingTable` should have a snake case name
+  --> crates\features-courses\src\submissions_grading_table.rs:20:8
+   |
+20 | pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `submissions_grading_table`
+
+   Compiling features-auth v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\features-auth)
+   Compiling shell-web v0.1.0 (C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\crates\shell-web)
+warning: `features-courses` (lib) generated 23 warnings (run `cargo fix --lib -p features-courses` to apply 4 suggestions)
+warning: `design-system` (lib test) generated 1 warning (run `cargo fix --lib -p design-system --tests` to apply 1 suggestion)
+memory allocation of 1081360 bytes failed
+memory allocation of 1572864 bytes failed
+stack backtrace:
+stack backtrace:
+rustc-LLVM ERROR: out of memory
+Allocation failed
+memory allocation of 1638416 bytes failed
+stack backtrace:
+   0:     0x7ffd4b4e43e2 - std::sys::backtrace::impl$0::print::impl$0::fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:44
+   1:     0x7ffd4b4f96a1 - core::fmt::write
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\core\src\fmt\mod.rs:0
+   2:     0x7ffd4b4aba54 - std::io::Write::write_fmt<std::sys::stdio::windows::Stderr>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\io\mod.rs:1994
+   3:     0x7ffd4b4c9bef - std::alloc::default_alloc_error_hook
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:397
+   4:     0x7ffd4b4c9cac - std::alloc::rust_oom::closure$0
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:428
+memory allocation of 1179664 bytes failed
+stack backtrace:
+   5:     0x7ffd4b4c48cf - std::sys::backtrace::__rust_end_short_backtrace<std::alloc::rust_oom::closure_env$0,never$>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:182
+   6:     0x7ffd4b4c9c7b - std::alloc::rust_oom
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:424
+   7:     0x7ffd4b4a6078 - std::alloc::_::__rust_alloc_error_handler
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:423
+   8:     0x7ffd4f719f17 - alloc::alloc::handle_alloc_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\alloc.rs:550
+   9:     0x7ffd4b4eac55 - hashbrown::raw::Fallibility::alloc_err
+                               at /rust/deps\hashbrown-0.16.1/src\raw\mod.rs:46
+  10:     0x7ffd4ca542ae - RINvMs6_NtCsg1V9peYwXvD_9hashbrown3rawINtB6_8RawTableTTPuNtNtCs1EdUzFNlO8e_21rustc_data_structures13stable_hasher15HashingControlsENtNtBX_11fingerprint11FingerprintEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_B25_NtCs6G3odSDmLNm_10rustc_hash13FxBuildHas
+  11:     0x7ffd4cb6f60e - <<rustc_middle[a59449566375ede2]::ty::context::TyCtxt>::expand_abstract_consts::Expander as rustc_type_ir[da9d56e2471baca9]::fold::TypeFolder<rustc_middle[a59449566375ede2]::ty::context::TyCtxt>>::fold_const
+  12:     0x7ffd4cae88cf - <rustc_middle[a59449566375ede2]::ty::context::CtxtInterners>::intern_ty
+  13:     0x7ffd4c7afe2b - <rustc_metadata[6f764ed474b13eba]::rmeta::encoder::EncodeContext as rustc_middle[a59449566375ede2]::ty::codec::TyEncoder>::encode_alloc_id
+  14:     0x7ffd4c7c4348 - <rustc_metadata[6f764ed474b13eba]::rmeta::decoder::MetadataDecodeContext as rustc_span[3dcdddd7de23e4e5]::SpanDecoder>::decode_syntax_context
+  15:     0x7ffd4c7b087b - <rustc_metadata[6f764ed474b13eba]::rmeta::encoder::EncodeContext as rustc_middle[a59449566375ede2]::ty::codec::TyEncoder>::encode_alloc_id
+  16:     0x7ffd4c7c46d9 - <rustc_metadata[6f764ed474b13eba]::rmeta::decoder::MetadataDecodeContext as rustc_span[3dcdddd7de23e4e5]::SpanDecoder>::decode_syntax_context
+  17:     0x7ffd4c6f4082 - RINvCs5SoN8CknfKZ_11rustc_arena7outlineNCINvMs6_B2_NtB2_13DroplessArena15alloc_from_iterNtNtCs5iYTimXG8FR_10rustc_span6def_id8CrateNumINtNtNtNtCs4TwWhthMkYr_4core4iter8adapters10filter_map9FilterMapIB29_INtNtB2d_3map3MapINtNtB2d_9enumerate9EnumerateINtNtNt
+  18:     0x7ffd4b1d1458 - rustc_metadata[6f764ed474b13eba]::rmeta::encoder::encode_metadata
+  19:     0x7ffd4af2ae6e - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  20:     0x7ffd4b06b96d - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  21:     0x7ffd4afad078 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtCs1EdUzFNlO8e_21rustc_data_structures9vec_cache8VecCacheNtNtCs5iYTimXG8FR_10rustc_span6def_id8CrateNumINtNtNtCsedndjjZtLTa_12r
+  22:     0x7ffd4b003be5 - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  23:     0x7ffd4c47812b - rustc_codegen_ssa[b8e305c3b4a22566]::back::symbol_export::upstream_monomorphizations_provider
+  24:     0x7ffd4af2b114 - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  25:     0x7ffd4af3e72a - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches11SingleCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj8_EEKb0_KB3r_KB3r_ENtNtB1f_8plumbing9QueryCtxt
+  26:     0x7ffd4ebe05c8 - RNvMsn_NtCs9AfwiE7sh8x_5alloc4syncINtB5_3ArcINtNtCshuZPPBDOE2K_8indexmap3map8IndexMapNtNtCs9xSiocm2Lo9_13rustc_session6config9CrateTypeINtNtCs6vsO8hvnknf_11rustc_index3vec8IndexVecNtNtCs5iYTimXG8FR_10rustc_span6def_id8CrateNumNtNtNtCsedndjjZtLTa_12rustc_mi
+  27:     0x7ffd4c479c7f - rustc_codegen_ssa[b8e305c3b4a22566]::back::symbol_export::upstream_monomorphizations_for_provider
+  28:     0x7ffd4af2b880 - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  29:     0x7ffd4c322276 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches10DefIdCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj8_EEKb0_KB3q_KB3q_ENtNtB1f_8plumbing9QueryCtxtK
+  30:     0x7ffd4b008be7 - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  31:     0x7ffd4b09061c - rustc_codegen_ssa[b8e305c3b4a22566]::back::symbol_export::upstream_drop_glue_for_provider
+  32:     0x7ffd4af2a5fb - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  33:     0x7ffd4af89032 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches12DefaultCacheRINtNtNtCsedndjjZtLTa_12rustc_middle2ty4list7RawListuNtNtB2y_12generic_args10GenericArgEINtNtNtB2A_5qu
+  34:     0x7ffd4b000fa2 - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  35:     0x7ffd4ca82df8 - <rustc_middle[a59449566375ede2]::ty::instance::Instance>::upstream_monomorphization
+  36:     0x7ffd4b956130 - rustc_monomorphize[5e32dbf456959ea3]::collector::should_codegen_locally
+  37:     0x7ffd4b950a50 - rustc_monomorphize[5e32dbf456959ea3]::collector::items_of_instance
+  38:     0x7ffd4b94572d - rustc_monomorphize[5e32dbf456959ea3]::partitioning::collect_and_partition_mono_items
+  39:     0x7ffd4acca52f - RINvNtNtNtNtCs4TwWhthMkYr_4core5slice4sort6stable9quicksort9quicksortNtNtNtCsedndjjZtLTa_12rustc_middle3mir4mono11CodegenUnitNCINvMNtCs9AfwiE7sh8x_5alloc5sliceSB15_7sort_byNCNvNtCs85pS746IMnf_18rustc_monomorphize12partitioning19merge_codegen_unitss4_0E0EB2
+  40:     0x7ffd4b935074 - rustc_monomorphize[5e32dbf456959ea3]::partitioning::collect_and_partition_mono_items
+  41:     0x7ffd4af2b947 - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  42:     0x7ffd4b0708ad - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  43:     0x7ffd4af372ae - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches11SingleCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj18_EEKb0_KB3s_KB3s_ENtNtB1f_8plumbing9QueryCtx
+  44:     0x7ffd4ebe1cb3 - RNvMsn_NtCs9AfwiE7sh8x_5alloc4syncINtB5_3ArcINtNtCshuZPPBDOE2K_8indexmap3map8IndexMapNtNtCs9xSiocm2Lo9_13rustc_session6config9CrateTypeINtNtCs6vsO8hvnknf_11rustc_index3vec8IndexVecNtNtCs5iYTimXG8FR_10rustc_span6def_id8CrateNumNtNtNtCsedndjjZtLTa_12rustc_mi
+  45:     0x7ffd48ae0534 - rustc_interface[5a766bad804168c2]::interface::parse_cfg
+  46:     0x7ffd48b4103e - <rustc_codegen_llvm[e9916bcf1f83d7c6]::LlvmCodegenBackend as rustc_codegen_ssa[b8e305c3b4a22566]::traits::backend::CodegenBackend>::codegen_crate
+  47:     0x7ffd48aa2bcc - <rustc_interface[5a766bad804168c2]::queries::Linker>::codegen_and_build_linker
+  48:     0x7ffd48a4c2fc - std[2194e99ba9242378]::sys::backtrace::__rust_begin_short_backtrace::<std[2194e99ba9242378]::thread::lifecycle::spawn_unchecked<ctrlc[864879ef4cff5a46]::set_handler_inner<rustc_driver_impl[a1b1c6148a1ee804]::install_ctrlc_handler::{closure#0}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
+  49:     0x7ffd48a448df - RINvNtNtCs2SKMtlA5baC_3std3sys9backtrace28___rust_begin_short_backtraceNCNCINvNtCs7LwS3WNFTna_15rustc_interface4util26run_in_thread_with_globalsNCINvB1e_31run_in_thread_pool_with_globalsNCINvNtB1g_9interface12run_compileruNCNvCsdSH84QsoCJ4_17rustc_driver_i
+  50:     0x7ffd48a52bc9 - std[2194e99ba9242378]::sys::backtrace::__rust_begin_short_backtrace::<std[2194e99ba9242378]::thread::lifecycle::spawn_unchecked<ctrlc[864879ef4cff5a46]::set_handler_inner<rustc_driver_impl[a1b1c6148a1ee804]::install_ctrlc_handler::{closure#0}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
+  51:     0x7ffd4b4bc448 - std::sys::thread::windows::impl$0::new::thread_start
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\thread\windows.rs:58
+  52:     0x7ffe60fee957 - <unknown>
+  53:     0x7ffe623a427c - RtlUserThreadStart
+   0:     0x7ffd4b4e43e2 - std::backtrace_rs::backtrace::win64::trace
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\..\..\backtrace\src\backtrace\win64.rs:85
+   1:     0x7ffd4b4e43e2 - std::backtrace_rs::backtrace::trace_unsynchronized
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\..\..\backtrace\src\backtrace\mod.rs:66
+   2:     0x7ffd4b4e43e2 - std::sys::backtrace::_print_fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:74
+   3:     0x7ffd4b4e43e2 - std::sys::backtrace::impl$0::print::impl$0::fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:44
+   4:     0x7ffd4b4f96a1 - core::fmt::write
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\core\src\fmt\mod.rs:0
+   5:     0x7ffd4b4aba54 - std::io::default_write_fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\io\mod.rs:639
+   6:     0x7ffd4b4aba54 - std::io::Write::write_fmt<std::sys::stdio::windows::Stderr>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\io\mod.rs:1994
+   7:     0x7ffd4b4c9bef - std::sys::backtrace::BacktraceLock::print
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:47
+   8:     0x7ffd4b4c9bef - std::alloc::default_alloc_error_hook
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:397
+   9:     0x7ffd4b4c9cac - std::alloc::rust_oom::closure$0
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:428
+  10:     0x7ffd4b4c48cf - std::sys::backtrace::__rust_end_short_backtrace<std::alloc::rust_oom::closure_env$0,never$>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:182
+  11:     0x7ffd4b4c9c7b - std::alloc::rust_oom
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:424
+  12:     0x7ffd4b4a6078 - std::alloc::_::__rust_alloc_error_handler
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:423
+  13:     0x7ffd4f719f17 - alloc::alloc::handle_alloc_error::rt_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\alloc.rs:544
+  14:     0x7ffd4f719f17 - alloc::alloc::handle_alloc_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\alloc.rs:550
+  15:     0x7ffd4b2d1485 - llvm::capturesAnything
+  16:     0x7ffd4ca4e8da - RINvMs6_NtCsXhP1XNDhmx_9hashbrown3rawINtB6_8RawTableTINtNtNtCsedndjjZtLTa_12rustc_middle2ty7context13InternedInSetINtNtCsiLGbxUhmf5l_13rustc_type_ir7ty_info18WithCachedTypeInfoINtNtB1T_6binder6BinderNtBS_6TyCtxtINtNtB1T_14predicate_kind13PredicateKindB3b_E
+  17:     0x7ffd4cae604f - <rustc_middle[a59449566375ede2]::ty::context::CtxtInterners>::intern_predicate
+  18:     0x7ffd4cba21a3 - <rustc_middle[a59449566375ede2]::ty::predicate::Predicate as rustc_type_ir[da9d56e2471baca9]::upcast::UpcastFrom<rustc_middle[a59449566375ede2]::ty::context::TyCtxt, rustc_type_ir[da9d56e2471baca9]::binder::Binder<rustc_middle[a59449566375ede2]::ty::context::TyCtxt, rustc_type_ir[da9d56e2471baca9]::predicate::TraitRef<rustc_middle[a59449566375ede2]::ty::context::TyCtxt>>>>::upcast_from
+  19:     0x7ffd4b126d48 - rustc_trait_selection[a6770d5330b2a5da]::traits::vtable::own_existential_vtable_entries
+  20:     0x7ffd4c5dd093 - rustc_trait_selection[a6770d5330b2a5da]::traits::project::normalize_projection_term
+  21:     0x7ffd4c488190 - rustc_codegen_ssa[b8e305c3b4a22566]::debuginfo::type_names::compute_debuginfo_type_name
+  22:     0x7ffd4c596d18 - <rustc_trait_selection[a6770d5330b2a5da]::traits::select::SelectionContext>::evaluate_root_obligation
+  23:     0x7ffd4bdb6af9 - rustc_traits[87d0da645802c085]::evaluate_obligation::evaluate_obligation
+  24:     0x7ffd4c2f8e6e - RINvMs6_NtCsg1V9peYwXvD_9hashbrown3rawINtB6_8RawTableTNtNtNtCsfin8TsRpNAf_18rustc_query_system9dep_graph8dep_node7DepNodeTNtNtCs5iYTimXG8FR_10rustc_span6def_id5DefIdNtNtCsiLGbxUhmf5l_13rustc_type_ir5solve14SizedTraitKindEEE14reserve_rehashNCINvNtB8_3map11m
+  25:     0x7ffd4c350658 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches12DefaultCacheINtNtCsiLGbxUhmf5l_13rustc_type_ir9canonical19CanonicalQueryInputNtNtNtCsedndjjZtLTa_12rustc_middle2ty
+  26:     0x7ffd4c3bc683 - rustc_query_impl[8fd5b0f5c34238e]::plumbing::query_key_hash_verify_all
+  27:     0x7ffd4c601abb - <rustc_infer[a6fe57bda1e4cf4c]::infer::InferCtxt as rustc_trait_selection[a6770d5330b2a5da]::traits::query::evaluate_obligation::InferCtxtExt>::evaluate_obligation_no_overflow
+  28:     0x7ffd4c601439 - <rustc_infer[a6fe57bda1e4cf4c]::infer::InferCtxt as rustc_trait_selection[a6770d5330b2a5da]::traits::query::evaluate_obligation::InferCtxtExt>::predicate_may_hold
+  29:     0x7ffd4b66a4e8 - <hashbrown[464cccc52c68902]::raw::RawTable<usize>>::reserve_rehash::<indexmap[cbd53425b158cfcc]::map::core::get_hash<(rustc_middle[a59449566375ede2]::ty::predicate::Predicate, rustc_middle[a59449566375ede2]::traits::ObligationCause), ()>::{closure#0}>
+  30:     0x7ffd4b7aea56 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  31:     0x7ffd4b7c1996 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  32:     0x7ffd4b716a42 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  33:     0x7ffd4b6d06e3 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  34:     0x7ffd4b6ecdf5 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  35:     0x7ffd4b6c7af7 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  36:     0x7ffd4b6ecad0 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  37:     0x7ffd4b6f179e - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  38:     0x7ffd4b6ed3ea - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  39:     0x7ffd4b7524b1 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  40:     0x7ffd4b754e56 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  41:     0x7ffd4b6ecd4a - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  42:     0x7ffd4b755096 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  43:     0x7ffd4b6ecd4a - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  44:     0x7ffd4b755096 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  45:     0x7ffd4b6ecd4a - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  46:     0x7ffd4b7da7bc - rustc_hir_typeck[8c25dd82c710fa92]::intrinsicck::check_transmutes
+  47:     0x7ffd4b688f2b - <hashbrown[464cccc52c68902]::raw::RawTable<usize>>::reserve_rehash::<indexmap[cbd53425b158cfcc]::map::core::get_hash<(rustc_middle[a59449566375ede2]::ty::predicate::Predicate, rustc_middle[a59449566375ede2]::traits::ObligationCause), ()>::{closure#0}>
+  48:     0x7ffd4b69b270 - rustc_hir_typeck[8c25dd82c710fa92]::typeck
+  49:     0x7ffd4c2fa20b - RINvMs6_NtCsg1V9peYwXvD_9hashbrown3rawINtB6_8RawTableTNtNtNtCsfin8TsRpNAf_18rustc_query_system9dep_graph8dep_node7DepNodeTNtNtCs5iYTimXG8FR_10rustc_span6def_id5DefIdNtNtCsiLGbxUhmf5l_13rustc_type_ir5solve14SizedTraitKindEEE14reserve_rehashNCINvNtB8_3map11m
+  50:     0x7ffd4c38f034 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtCs1EdUzFNlO8e_21rustc_data_structures9vec_cache8VecCacheNtNtCs5iYTimXG8FR_10rustc_span6def_id10LocalDefIdINtNtNtCsedndjjZtLTa_
+  51:     0x7ffd4c3c2da2 - rustc_query_impl[8fd5b0f5c34238e]::plumbing::query_key_hash_verify_all
+  52:     0x7ffd4b8382cd - rustc_hir_analysis[5b0caf071dd43103]::check_crate
+  53:     0x7ffd4b52f452 - rustc_interface[5a766bad804168c2]::passes::analysis
+  54:     0x7ffd4af2be5a - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  55:     0x7ffd4af330ef - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches11SingleCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj0_EEKb0_KB3r_KB3r_ENtNtB1f_8plumbing9QueryCtxt
+   0:     0x7ffd4b4e43e2 - std::sys::backtrace::impl$0::print::impl$0::fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:44
+   1:     0x7ffd4b4f96a1 - core::fmt::write
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\core\src\fmt\mod.rs:0
+  56:     0x7ffd4b00c30c - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+   2:     0x7ffd4b4aba54 - std::io::Write::write_fmt<std::sys::stdio::windows::Stderr>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\io\mod.rs:1994
+   3:     0x7ffd4b4c9bef - std::alloc::default_alloc_error_hook
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:397
+   4:     0x7ffd4b4c9cac - std::alloc::rust_oom::closure$0
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:428
+   5:     0x7ffd4b4c48cf - std::sys::backtrace::__rust_end_short_backtrace<std::alloc::rust_oom::closure_env$0,never$>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:182
+   6:     0x7ffd4b4c9c7b - std::alloc::rust_oom
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:424
+   7:     0x7ffd4b4a6078 - std::alloc::_::__rust_alloc_error_handler
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:423
+   8:     0x7ffd4f719f17 - alloc::alloc::handle_alloc_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\alloc.rs:550
+   9:     0x7ffd4f719f5c - alloc::raw_vec::handle_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\raw_vec\mod.rs:861
+  57:     0x7ffd48a4c26f - std[2194e99ba9242378]::sys::backtrace::__rust_begin_short_backtrace::<std[2194e99ba9242378]::thread::lifecycle::spawn_unchecked<ctrlc[864879ef4cff5a46]::set_handler_inner<rustc_driver_impl[a1b1c6148a1ee804]::install_ctrlc_handler::{closure#0}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
+  58:     0x7ffd48a448df - RINvNtNtCs2SKMtlA5baC_3std3sys9backtrace28___rust_begin_short_backtraceNCNCINvNtCs7LwS3WNFTna_15rustc_interface4util26run_in_thread_with_globalsNCINvB1e_31run_in_thread_pool_with_globalsNCINvNtB1g_9interface12run_compileruNCNvCsdSH84QsoCJ4_17rustc_driver_i
+  59:     0x7ffd48a52bc9 - std[2194e99ba9242378]::sys::backtrace::__rust_begin_short_backtrace::<std[2194e99ba9242378]::thread::lifecycle::spawn_unchecked<ctrlc[864879ef4cff5a46]::set_handler_inner<rustc_driver_impl[a1b1c6148a1ee804]::install_ctrlc_handler::{closure#0}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
+  10:     0x7ffd4cc2c795 - <rustc_arena[447539fa4a50fee7]::DroplessArena>::grow
+  60:     0x7ffd4b4bc448 - std::sys::thread::windows::impl$0::new::thread_start
+  11:     0x7ffd4cae905f - <rustc_middle[a59449566375ede2]::ty::context::CtxtInterners>::intern_ty
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\thread\windows.rs:58
+  12:     0x7ffd4c7afe2b - <rustc_metadata[6f764ed474b13eba]::rmeta::encoder::EncodeContext as rustc_middle[a59449566375ede2]::ty::codec::TyEncoder>::encode_alloc_id
+  13:     0x7ffd4c7b007e - <rustc_metadata[6f764ed474b13eba]::rmeta::encoder::EncodeContext as rustc_middle[a59449566375ede2]::ty::codec::TyEncoder>::encode_alloc_id
+  14:     0x7ffd4c7658a5 - <rustc_metadata[6f764ed474b13eba]::creader::CStore>::set_used_recursively
+  61:     0x7ffe60fee957 - <unknown>
+  15:     0x7ffd4c2f8a78 - RINvMs6_NtCsg1V9peYwXvD_9hashbrown3rawINtB6_8RawTableTNtNtNtCsfin8TsRpNAf_18rustc_query_system9dep_graph8dep_node7DepNodeTNtNtCs5iYTimXG8FR_10rustc_span6def_id5DefIdNtNtCsiLGbxUhmf5l_13rustc_type_ir5solve14SizedTraitKindEEE14reserve_rehashNCINvNtB8_3map11m
+  16:     0x7ffd4c304983 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches10DefIdCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj18_EEKb0_KB3r_KB3r_ENtNtB1f_8plumbing9QueryCtxt
+  17:     0x7ffd4c3bac7a - rustc_query_impl[8fd5b0f5c34238e]::plumbing::query_key_hash_verify_all
+  18:     0x7ffd4c5b193d - rustc_trait_selection[a6770d5330b2a5da]::traits::specialize::specialization_graph_provider
+  19:     0x7ffd4af2ac1b - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  20:     0x7ffd4c322276 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches10DefIdCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj8_EEKb0_KB3q_KB3q_ENtNtB1f_8plumbing9QueryCtxtK
+  21:     0x7ffd4b002f17 - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+warning: `features-courses` (lib test) generated 24 warnings (22 duplicates) (run `cargo fix --lib -p features-courses --tests` to apply 2 suggestions)
+error: could not compile `features-courses` (lib test); 24 warnings emitted
+
+Caused by:
+  process didn't exit successfully: `C:\Users\Chiranjib Chaudhuri\.rustup\toolchains\1.94-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name features_courses --edition=2021 crates\features-courses\src\lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 --test --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=a502b3cff608823c -C extra-filename=-aa83461d832fa209 --out-dir "C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" -C "incremental=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\incremental" -L "dependency=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" --extern "api_client=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libapi_client-899620504f800aca.rlib" --extern "chrono=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libchrono-cf7a6a85ec909e6a.rlib" --extern "core_types=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libcore_types-ffcd1f3b1a616de1.rlib" --extern "design_system=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdesign_system-155cc949f1a6fcf4.rlib" --extern "dioxus=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus-3e8ffb475466ca05.rlib" --extern "dioxus_ssr=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus_ssr-e66cb07070b7f358.rlib" --extern "platform_bridge=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libplatform_bridge-c592ed5ac2e94ac7.rlib" --extern "pulldown_cmark=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libpulldown_cmark-3b3c4c5bd1f47eaa.rlib" --extern "reqwest=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libreqwest-0e442ca71a6d3cf0.rlib" --extern "serde=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libserde-16db41245c5191c8.rlib" --extern "serde_json=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libserde_json-bd50503af62d7d3c.rlib" --extern "tracing=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libtracing-3cce231cae6b5890.rlib" --extern "urlencoding=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\liburlencoding-94e02348a3e5d1f1.rlib" --extern "uuid=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libuuid-e932d0197c7c62ea.rlib" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\webview2-com-sys-0ef67398655324a6\out\x64" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\aws-lc-sys-052afbfdd5bb6e4f\out" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\ring-78b1f1f6b38a9297\out" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.52.6\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.53.1\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.48.5\lib" -L "native=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.43.34808\atlmfc\lib\x64"` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+warning: build failed, waiting for other jobs to finish...
+  62:     0x7ffe623a427c - RtlUserThreadStart
+  22:     0x7ffd4b87f553 - <rustc_hir_analysis[5b0caf071dd43103]::autoderef::Autoderef>::new
+  23:     0x7ffd4af27a0b - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  24:     0x7ffd4c30b23c - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches10DefIdCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj1_EEKb0_KB3q_KB3q_ENtNtB1f_8plumbing9QueryCtxtK
+  25:     0x7ffd4aff216e - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  26:     0x7ffd4b8a4b7d - rustc_hir_analysis[5b0caf071dd43103]::hir_ty_lowering::generics::check_generic_arg_count_for_call
+  27:     0x7ffd4b8ceb60 - rustc_hir_analysis[5b0caf071dd43103]::check::check::check_abi
+  28:     0x7ffd4c2f89cb - RINvMs6_NtCsg1V9peYwXvD_9hashbrown3rawINtB6_8RawTableTNtNtNtCsfin8TsRpNAf_18rustc_query_system9dep_graph8dep_node7DepNodeTNtNtCs5iYTimXG8FR_10rustc_span6def_id5DefIdNtNtCsiLGbxUhmf5l_13rustc_type_ir5solve14SizedTraitKindEEE14reserve_rehashNCINvNtB8_3map11m
+  29:     0x7ffd4c387bf0 - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtCs1EdUzFNlO8e_21rustc_data_structures9vec_cache8VecCacheNtNtCs5iYTimXG8FR_10rustc_span6def_id10LocalDefIdINtNtNtCsedndjjZtLTa_
+  30:     0x7ffd4c3ba839 - rustc_query_impl[8fd5b0f5c34238e]::plumbing::query_key_hash_verify_all
+  31:     0x7ffd4b8c865c - rustc_hir_analysis[5b0caf071dd43103]::check::check::check_abi
+  32:     0x7ffd4af2780b - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  33:     0x7ffd4af3966e - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches11SingleCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj1_EEKb0_KB3r_KB3r_ENtNtB1f_8plumbing9QueryCtxt
+  34:     0x7ffd4aff09e9 - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  35:     0x7ffd4b837d00 - rustc_hir_analysis[5b0caf071dd43103]::check_crate
+  36:     0x7ffd4b52f452 - rustc_interface[5a766bad804168c2]::passes::analysis
+  37:     0x7ffd4af2be5a - <rustc_lint[98874a15d888c01f]::builtin::SpecialModuleName as rustc_lint[98874a15d888c01f]::passes::EarlyLintPass>::check_crate
+  38:     0x7ffd4af330ef - RINvNtNtCsfin8TsRpNAf_18rustc_query_system5query8plumbing17try_execute_queryINtCsLQOlhJ6oH2_16rustc_query_impl13DynamicConfigINtNtB4_6caches11SingleCacheINtNtNtCsedndjjZtLTa_12rustc_middle5query5erase6ErasedAhj0_EEKb0_KB3r_KB3r_ENtNtB1f_8plumbing9QueryCtxt
+  39:     0x7ffd4b00c30c - rustc_query_impl[8fd5b0f5c34238e]::profiling_support::alloc_self_profile_query_strings
+  40:     0x7ffd48a4c26f - std[2194e99ba9242378]::sys::backtrace::__rust_begin_short_backtrace::<std[2194e99ba9242378]::thread::lifecycle::spawn_unchecked<ctrlc[864879ef4cff5a46]::set_handler_inner<rustc_driver_impl[a1b1c6148a1ee804]::install_ctrlc_handler::{closure#0}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
+  41:     0x7ffd48a448df - RINvNtNtCs2SKMtlA5baC_3std3sys9backtrace28___rust_begin_short_backtraceNCNCINvNtCs7LwS3WNFTna_15rustc_interface4util26run_in_thread_with_globalsNCINvB1e_31run_in_thread_pool_with_globalsNCINvNtB1g_9interface12run_compileruNCNvCsdSH84QsoCJ4_17rustc_driver_i
+  42:     0x7ffd48a52bc9 - std[2194e99ba9242378]::sys::backtrace::__rust_begin_short_backtrace::<std[2194e99ba9242378]::thread::lifecycle::spawn_unchecked<ctrlc[864879ef4cff5a46]::set_handler_inner<rustc_driver_impl[a1b1c6148a1ee804]::install_ctrlc_handler::{closure#0}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
+  43:     0x7ffd4b4bc448 - std::sys::thread::windows::impl$0::new::thread_start
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\thread\windows.rs:58
+  44:     0x7ffe60fee957 - <unknown>
+  45:     0x7ffe623a427c - RtlUserThreadStart
+error: could not compile `features-auth` (test "login")
+
+Caused by:
+  process didn't exit successfully: `C:\Users\Chiranjib Chaudhuri\.rustup\toolchains\1.94-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name login --edition=2021 crates\features-auth\tests\login.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 --test --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=386f33d0b8b28200 -C extra-filename=-ccd1f4af7bca8333 --out-dir "C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" -C "incremental=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\incremental" -L "dependency=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" --extern "core_types=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libcore_types-ffcd1f3b1a616de1.rlib" --extern "design_system=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdesign_system-155cc949f1a6fcf4.rlib" --extern "dioxus=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus-3e8ffb475466ca05.rlib" --extern "dioxus_ssr=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus_ssr-e66cb07070b7f358.rlib" --extern "features_auth=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libfeatures_auth-e560b79de43ba666.rlib" --extern "features_courses=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libfeatures_courses-876e3098bf377004.rlib" --extern "platform_bridge=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libplatform_bridge-c592ed5ac2e94ac7.rlib" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\webview2-com-sys-0ef67398655324a6\out\x64" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\aws-lc-sys-052afbfdd5bb6e4f\out" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\ring-78b1f1f6b38a9297\out" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.52.6\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.53.1\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.48.5\lib" -L "native=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.43.34808\atlmfc\lib\x64"` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+   0:     0x7ffd4b4e43e2 - std::backtrace_rs::backtrace::win64::trace
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\..\..\backtrace\src\backtrace\win64.rs:85
+   1:     0x7ffd4b4e43e2 - std::backtrace_rs::backtrace::trace_unsynchronized
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\..\..\backtrace\src\backtrace\mod.rs:66
+   2:     0x7ffd4b4e43e2 - std::sys::backtrace::_print_fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:74
+   3:     0x7ffd4b4e43e2 - std::sys::backtrace::impl$0::print::impl$0::fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:44
+   4:     0x7ffd4b4f96a1 - core::fmt::write
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\core\src\fmt\mod.rs:0
+   5:     0x7ffd4b4aba54 - std::io::default_write_fmt
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\io\mod.rs:639
+   6:     0x7ffd4b4aba54 - std::io::Write::write_fmt<std::sys::stdio::windows::Stderr>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\io\mod.rs:1994
+   7:     0x7ffd4b4c9bef - std::sys::backtrace::BacktraceLock::print
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:47
+   8:     0x7ffd4b4c9bef - std::alloc::default_alloc_error_hook
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:397
+   9:     0x7ffd4b4c9cac - std::alloc::rust_oom::closure$0
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:428
+  10:     0x7ffd4b4c48cf - std::sys::backtrace::__rust_end_short_backtrace<std::alloc::rust_oom::closure_env$0,never$>
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\backtrace.rs:182
+  11:     0x7ffd4b4c9c7b - std::alloc::rust_oom
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:424
+  12:     0x7ffd4b4a6078 - std::alloc::_::__rust_alloc_error_handler
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\alloc.rs:423
+  13:     0x7ffd4f719f17 - alloc::alloc::handle_alloc_error::rt_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\alloc.rs:544
+  14:     0x7ffd4f719f17 - alloc::alloc::handle_alloc_error
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\alloc\src\alloc.rs:550
+  15:     0x7ffd4b4eac55 - hashbrown::raw::Fallibility::alloc_err
+                               at /rust/deps\hashbrown-0.16.1/src\raw\mod.rs:46
+  16:     0x7ffd4ca52b8f - std::`dynamic initializer for 'initlocks''
+  17:     0x7ffd4c7b214d - std::`dynamic initializer for 'initlocks''
+  18:     0x7ffd4c7c4348 - std::`dynamic initializer for 'initlocks''
+  19:     0x7ffd4c6f4082 - std::`dynamic initializer for 'initlocks''
+  20:     0x7ffd4b1d1458 - _LNan_C
+  21:     0x7ffd4af2ae6e - _LNan_C
+  22:     0x7ffd4b06b96d - _LNan_C
+  23:     0x7ffd4afad078 - _LNan_C
+  24:     0x7ffd4b003be5 - _LNan_C
+  25:     0x7ffd4c47812b - std::`dynamic initializer for 'initlocks''
+  26:     0x7ffd4af2b114 - _LNan_C
+  27:     0x7ffd4af3e72a - _LNan_C
+  28:     0x7ffd4ebe05c8 - strncpy
+  29:     0x7ffd4c479c7f - std::`dynamic initializer for 'initlocks''
+  30:     0x7ffd4af2b880 - _LNan_C
+  31:     0x7ffd4c322276 - std::`dynamic initializer for 'initlocks''
+  32:     0x7ffd4b008be7 - _LNan_C
+  33:     0x7ffd4b09061c - _LNan_C
+  34:     0x7ffd4af2a5fb - _LNan_C
+  35:     0x7ffd4af89032 - _LNan_C
+  36:     0x7ffd4b000fa2 - _LNan_C
+  37:     0x7ffd4ca82df8 - std::`dynamic initializer for 'initlocks''
+  38:     0x7ffd4b956130 - std::`dynamic initializer for 'initlocks''
+  39:     0x7ffd4b950a50 - std::`dynamic initializer for 'initlocks''
+  40:     0x7ffd4b94572d - std::`dynamic initializer for 'initlocks''
+  41:     0x7ffd4acca52f - _LNan_C
+  42:     0x7ffd4b935074 - std::`dynamic initializer for 'initlocks''
+  43:     0x7ffd4af2b947 - _LNan_C
+  44:     0x7ffd4b0708ad - _LNan_C
+  45:     0x7ffd4af372ae - _LNan_C
+  46:     0x7ffd4ebe1cb3 - strncpy
+  47:     0x7ffd48ae0534 - _LNan_C
+  48:     0x7ffd48b4103e - _LNan_C
+  49:     0x7ffd48aa2bcc - _LNan_C
+  50:     0x7ffd48a4c2fc - _LNan_C
+  51:     0x7ffd48a448df - _LNan_C
+  52:     0x7ffd48a52bc9 - _LNan_C
+  53:     0x7ffd4b4bc448 - std::sys::thread::windows::impl$0::new::thread_start
+                               at /rustc/e408947bfd200af42db322daf0fadfe7e26d3bd1/library\std\src\sys\thread\windows.rs:58
+  54:     0x7ffe60fee957 - <unknown>
+  55:     0x7ffe623a427c - RtlUserThreadStart
+error: could not compile `features-auth` (lib test)
+
+Caused by:
+  process didn't exit successfully: `C:\Users\Chiranjib Chaudhuri\.rustup\toolchains\1.94-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name features_auth --edition=2021 crates\features-auth\src\lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 --test --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=147fc5ab391b6abb -C extra-filename=-e37f59be9cc3ce31 --out-dir "C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" -C "incremental=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\incremental" -L "dependency=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" --extern "core_types=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libcore_types-ffcd1f3b1a616de1.rlib" --extern "design_system=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdesign_system-155cc949f1a6fcf4.rlib" --extern "dioxus=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus-3e8ffb475466ca05.rlib" --extern "dioxus_ssr=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus_ssr-e66cb07070b7f358.rlib" --extern "features_courses=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libfeatures_courses-876e3098bf377004.rlib" --extern "platform_bridge=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libplatform_bridge-c592ed5ac2e94ac7.rlib" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\webview2-com-sys-0ef67398655324a6\out\x64" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\aws-lc-sys-052afbfdd5bb6e4f\out" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\ring-78b1f1f6b38a9297\out" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.52.6\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.53.1\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.48.5\lib" -L "native=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.43.34808\atlmfc\lib\x64"` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+error: could not compile `shell-web` (lib)
+
+Caused by:
+  process didn't exit successfully: `C:\Users\Chiranjib Chaudhuri\.rustup\toolchains\1.94-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name shell_web --edition=2021 crates\shell-web\src\lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=d0a69659a52551a2 -C extra-filename=-0b60de27c9b46b21 --out-dir "C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" -C "incremental=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\incremental" -L "dependency=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" --extern "chrono=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libchrono-cf7a6a85ec909e6a.rmeta" --extern "core_types=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libcore_types-ffcd1f3b1a616de1.rmeta" --extern "design_system=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdesign_system-155cc949f1a6fcf4.rmeta" --extern "dioxus=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus-3e8ffb475466ca05.rmeta" --extern "dioxus_router=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus_router-ba9626e118090ffd.rmeta" --extern "features_auth=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libfeatures_auth-e560b79de43ba666.rmeta" --extern "features_courses=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libfeatures_courses-876e3098bf377004.rmeta" --extern "platform_bridge=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libplatform_bridge-c592ed5ac2e94ac7.rmeta" --extern "serde=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libserde-16db41245c5191c8.rmeta" --extern "serde_json=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libserde_json-bd50503af62d7d3c.rmeta" --extern "tracing=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libtracing-3cce231cae6b5890.rmeta" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\webview2-com-sys-0ef67398655324a6\out\x64" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\aws-lc-sys-052afbfdd5bb6e4f\out" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\ring-78b1f1f6b38a9297\out" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.52.6\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.53.1\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.48.5\lib" -L "native=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.43.34808\atlmfc\lib\x64"` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+error: crate `dioxus_free_icons` required to be available in rlib format, but was not found in this form
+
+error: crate `naga` required to be available in rlib format, but was not found in this form
+
+error: crate `spirv` required to be available in rlib format, but was not found in this form
+
+error: could not compile `features-courses` (test "assignments_ssr")
+
+Caused by:
+  process didn't exit successfully: `C:\Users\Chiranjib Chaudhuri\.rustup\toolchains\1.94-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name assignments_ssr --edition=2021 crates\features-courses\tests\assignments_ssr.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 --test --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=9f20afeb6062e032 -C extra-filename=-e5fe345e2a5d49e0 --out-dir "C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" -C "incremental=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\incremental" -L "dependency=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps" --extern "api_client=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libapi_client-899620504f800aca.rlib" --extern "chrono=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libchrono-cf7a6a85ec909e6a.rlib" --extern "core_types=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libcore_types-ffcd1f3b1a616de1.rlib" --extern "design_system=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdesign_system-155cc949f1a6fcf4.rlib" --extern "dioxus=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus-3e8ffb475466ca05.rlib" --extern "dioxus_ssr=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libdioxus_ssr-e66cb07070b7f358.rlib" --extern "features_courses=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libfeatures_courses-876e3098bf377004.rlib" --extern "platform_bridge=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libplatform_bridge-c592ed5ac2e94ac7.rlib" --extern "pulldown_cmark=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libpulldown_cmark-3b3c4c5bd1f47eaa.rlib" --extern "reqwest=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libreqwest-0e442ca71a6d3cf0.rlib" --extern "serde=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libserde-16db41245c5191c8.rlib" --extern "serde_json=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libserde_json-bd50503af62d7d3c.rlib" --extern "tracing=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libtracing-3cce231cae6b5890.rlib" --extern "urlencoding=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\liburlencoding-94e02348a3e5d1f1.rlib" --extern "uuid=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\deps\libuuid-e932d0197c7c62ea.rlib" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\webview2-com-sys-0ef67398655324a6\out\x64" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\aws-lc-sys-052afbfdd5bb6e4f\out" -L "native=C:\Users\Chiranjib Chaudhuri\Documents\Chiranjib\Elementors_Aula\target\debug\build\ring-78b1f1f6b38a9297\out" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.52.6\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.53.1\lib" -L "native=C:\Users\Chiranjib Chaudhuri\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\windows_x86_64_msvc-0.48.5\lib" -L "native=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.43.34808\atlmfc\lib\x64"` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+error: could not compile `features-auth` (test "forgot") due to 3 previous errors
+error[E0463]: can't find crate for `features_courses`
+ --> crates\shell-web\src\contexts.rs:4:5
+  |
+4 | use features_courses::api::UserDto;
+  |     ^^^^^^^^^^^^^^^^ can't find crate
+
+error[E0463]: can't find crate for `design_system`
+ --> crates\shell-web\src\routes\course_detail.rs:3:5
+  |
+3 | use design_system::kinetics_ui::{
+  |     ^^^^^^^^^^^^^ can't find crate
+
+error[E0463]: can't find crate for `design_system`
+  --> crates\shell-web\src\routes\login.rs:57:17
+   |
+57 |                 features_auth::Login { on_success: on_success }
+   |                 ^^^^^^^^^^^^^ can't find crate
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\login.rs:33:5
+   |
+33 | /     rsx! {
+34 | |         div { class: "auth-composite motion-page",
+35 | |             section { class: "auth-hero-visual",
+36 | |                 div { class: "auth-hero-copy",
+...  |
+60 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+ --> crates\shell-web\src\routes\forgot.rs:6:5
+  |
+6 | /     rsx! {
+7 | |         features_auth::ForgotPassword {}
+8 | |     }
+  | |_____^ cannot infer type
+  |
+  = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\signup.rs:33:5
+   |
+33 | /     rsx! {
+34 | |         features_auth::Signup { on_success: on_success }
+35 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+  --> crates\shell-web\src\routes\dashboard.rs:23:9
+   |
+23 |     let courses_resource = use_resource({
+   |         ^^^^^^^^^^^^^^^^
+...
+56 |             Some(Ok(cs)) => Ok(cs
+   |                                -- type must be known at this point
+   |
+help: consider giving `courses_resource` an explicit type, where the placeholders `_` are specified
+   |
+23 |     let courses_resource: Resource<std::result::Result<T, E>> = use_resource({
+   |                         +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+  --> crates\shell-web\src\routes\dashboard.rs:30:9
+   |
+30 |     let schedule_resource = use_resource({
+   |         ^^^^^^^^^^^^^^^^^
+...
+74 |             Some(Ok(s)) => Ok(s.len()),
+   |                               - type must be known at this point
+   |
+help: consider giving `schedule_resource` an explicit type, where the placeholders `_` are specified
+   |
+30 |     let schedule_resource: Resource<std::result::Result<T, E>> = use_resource({
+   |                          +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\dashboard.rs:87:47
+   |
+87 |           (Ok(enrolled), Ok(upcoming_count)) => rsx! {
+   |  _______________________________________________^
+88 | |             DashboardView {
+89 | |                 display_name: display_name.clone(),
+90 | |                 courses: enrolled.clone(),
+...  |
+94 | |         },
+   | |_________^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\dashboard.rs:90:26
+   |
+90 |                 courses: enrolled.clone(),
+   |                          ^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dashboard.rs:104:5
+    |
+104 | /     rsx! {
+105 | |         AppShell {
+106 | |             user: user,
+107 | |             on_signout: move |_| {
+...   |
+119 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\onboarding.rs:61:21
+   |
+61 |                 let name_res = api::patch_my_tenant(&api, &body).await;
+   |                     ^^^^^^^^
+...
+66 |                 let name_ok = name_res.is_ok();
+   |                               -------- type must be known at this point
+   |
+help: consider giving `name_res` an explicit type
+   |
+61 |                 let name_res: /* Type */ = api::patch_my_tenant(&api, &body).await;
+   |                             ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\onboarding.rs:63:21
+   |
+63 |                 let brand_res =
+   |                     ^^^^^^^^^
+...
+67 |                 let branding_ok = brand_res.is_ok();
+   |                                   --------- type must be known at this point
+   |
+help: consider giving `brand_res` an explicit type
+   |
+63 |                 let brand_res: /* Type */ =
+   |                              ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\onboarding.rs:143:5
+    |
+143 | /     rsx! {
+144 | |         AppShell {
+145 | |             user: shell_user,
+146 | |             on_signout: move |_| {
+...   |
+162 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+  --> crates\shell-web\src\routes\course_list.rs:27:9
+   |
+27 |     let courses = use_resource({
+   |         ^^^^^^^
+...
+37 |         Some(Ok(rows)) => Ok(rows
+   |                              ---- type must be known at this point
+   |
+help: consider giving `courses` an explicit type, where the placeholders `_` are specified
+   |
+27 |     let courses: Resource<std::result::Result<T, E>> = use_resource({
+   |                +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\course_list.rs:62:22
+   |
+62 |           Ok(items) => rsx! {
+   |  ______________________^
+63 | |             CourseListView {
+64 | |                 courses: items,
+65 | |                 can_create: can_create,
+...  |
+68 | |         },
+   | |_________^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\course_list.rs:73:5
+   |
+73 | /     rsx! {
+74 | |         AppShell {
+75 | |             user: shell_user,
+76 | |             on_signout: move |_| {
+...  |
+88 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\course_new.rs:51:5
+   |
+51 | /     rsx! {
+52 | |         AppShell {
+53 | |             user: shell_user,
+54 | |             on_signout: move |_| {
+...  |
+69 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:205:9
+    |
+205 | /         rsx! {
+206 | |             StartNowButton {
+207 | |                 state: start_state,
+208 | |                 on_quick_start: on_quick_start,
+...   |
+224 | |         }
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:230:17
+    |
+230 | /                 rsx! {
+231 | |                     LiveNowBanner {
+232 | |                         title,
+233 | |                         on_join: move |_| on_join_active(active_id.clone()),
+234 | |                     }
+235 | |                 }
+    | |_________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:336:21
+    |
+336 |                 let all = api::list_courses(&api).await?;
+    |                     ^^^
+337 |                 all.into_iter()
+    |                 --- type must be known at this point
+    |
+help: consider giving `all` an explicit type
+    |
+336 |                 let all: /* Type */ = api::list_courses(&api).await?;
+    |                        ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:418:13
+    |
+418 | /             rsx! {
+419 | |                 CourseDetailView {
+420 | |                     course_title: title,
+421 | |                     course_status: status,
+...   |
+442 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:449:5
+    |
+449 | /     rsx! {
+450 | |         AppShell {
+451 | |             user: shell_user,
+452 | |             on_signout: move |_| {
+...   |
+462 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:515:5
+    |
+515 | /     rsx! {
+516 | |         form { class: "course-edit-tab", onsubmit: on_submit,
+517 | |             h2 { "Course settings" }
+518 | |             Field { label: "Title".to_string(),
+...   |
+599 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\course_detail.rs:606:9
+    |
+606 |     let outline = use_resource({
+    |         ^^^^^^^
+...
+621 |             let lesson_to_module: Vec<(String, String)> = modules
+    |                                                           ------- type must be known at this point
+    |
+help: consider giving `outline` an explicit type, where the placeholders `_` are specified
+    |
+606 |     let outline: Resource<std::result::Result<T, E>> = use_resource({
+    |                +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:630:17
+    |
+630 | /                 rsx! {
+631 | |                     CourseBuilder {
+632 | |                         modules,
+633 | |                         on_add_module: {
+...   |
+794 | |                 }
+    | |_________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:642:40
+    |
+642 | ...                   if api::create_module(&api, &course_id, &body).await.is_ok() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:662:40
+    |
+662 | ...                   if api::create_lesson(&api, &course_id, &module_id, &body).await.is_ok() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:677:52
+    |
+677 | ...                   module_id: module_id.clone(),
+    |                                  ^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:692:40
+    |
+692 | ...                   if api::reorder_modules(&api, &course_id, &body).await.is_ok() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:707:40
+    |
+707 | ...                   if api::reorder_lessons(&api, &course_id, &module_id, &body).await.is_ok() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:896:83
+    |
+896 |           (Some(Ok(members_data)), Some(Ok(invites_data)), Some(Ok(codes_data))) => rsx! {
+    |  ___________________________________________________________________________________^
+897 | |             CoursePeopleView {
+898 | |                 members: map_members(members_data.clone()),
+899 | |                 pending_invites: map_invites(invites_data.clone()),
+...   |
+937 | |         },
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\course_detail.rs:850:9
+    |
+850 |     let mut members = use_resource({
+    |         ^^^^^^^^^^^
+...
+898 |                 members: map_members(members_data.clone()),
+    |                                      ------------ type must be known at this point
+    |
+help: consider giving `members` an explicit type, where the placeholders `_` are specified
+    |
+850 |     let mut members: Resource<std::result::Result<T, E>> = use_resource({
+    |                    +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\course_detail.rs:859:9
+    |
+859 |     let mut invites = use_resource({
+    |         ^^^^^^^^^^^
+...
+899 |                 pending_invites: map_invites(invites_data.clone()),
+    |                                              ------------ type must be known at this point
+    |
+help: consider giving `invites` an explicit type, where the placeholders `_` are specified
+    |
+859 |     let mut invites: Resource<std::result::Result<T, E>> = use_resource({
+    |                    +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\course_detail.rs:868:9
+    |
+868 |     let mut codes = use_resource({
+    |         ^^^^^^^^^
+...
+900 |                 active_codes: map_codes(codes_data.clone()),
+    |                                         ---------- type must be known at this point
+    |
+help: consider giving `codes` an explicit type, where the placeholders `_` are specified
+    |
+868 |     let mut codes: Resource<std::result::Result<T, E>> = use_resource({
+    |                  +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:917:32
+    |
+917 | ...                   if api::revoke_course_invitation(&api, &course_id, &invitation_id).await.is_ok() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\course_detail.rs:930:32
+    |
+930 | ...                   if api::revoke_enrollment_code(&api, &course_id, &code_id).await.is_ok() {
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:953:5
+     |
+ 953 | /     rsx! {
+ 954 | |         { content }
+ 955 | |         InviteModal {
+ 956 | |             open: invite_open_val,
+...    |
+1059 | |     }
+     | |_____^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1029:44
+     |
+1029 | ...                   let code = v
+     |                                  ^ cannot infer type
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1031:48
+     |
+1031 | ...                   .and_then(|x| x.as_str())
+     |                                  ^  - type must be known at this point
+     |
+help: consider giving this closure parameter an explicit type
+     |
+1031 |                                     .and_then(|x: /* Type */| x.as_str())
+     |                                                 ++++++++++++
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1088:36
+     |
+1088 |           Some(Ok(sessions_data)) => rsx! {
+     |  ____________________________________^
+1089 | |             ScheduleView {
+1090 | |                 entries: map_sessions(sessions_data.clone(), can_edit),
+1091 | |                 on_cancel: {
+...    |
+1128 | |         },
+     | |_________^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+    --> crates\shell-web\src\routes\course_detail.rs:1065:9
+     |
+1065 |     let mut sessions = use_resource({
+     |         ^^^^^^^^^^^^
+...
+1090 |                 entries: map_sessions(sessions_data.clone(), can_edit),
+     |                                       ------------- type must be known at this point
+     |
+help: consider giving `sessions` an explicit type, where the placeholders `_` are specified
+     |
+1065 |     let mut sessions: Resource<std::result::Result<T, E>> = use_resource({
+     |                     +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1134:5
+     |
+1134 | /     rsx! {
+1135 | |         div { class: "course-schedule-tab",
+1136 | |             if can_edit {
+1137 | |                 SeriesScheduler {
+...    |
+1292 | |     }
+     | |_____^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1336:5
+     |
+1336 | /     rsx! {
+1337 | |         DataTable {
+1338 | |             columns,
+1339 | |             rows: table_rows,
+...    |
+1342 | |     }
+     | |_____^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1349:5
+     |
+1349 | /     rsx! {
+1350 | |         div { class: "course-analytics-tab",
+1351 | |             div { class: "course-analytics-metrics",
+1352 | |                 MetricCard {
+...    |
+1376 | |     }
+     | |_____^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1381:5
+     |
+1381 | /     rsx! {
+1382 | |         div { class: "course-analytics-tab",
+1383 | |             div { class: "course-analytics-metrics",
+1384 | |                 for _ in 0..4 {
+...    |
+1390 | |     }
+     | |_____^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1592:13
+     |
+1592 | /             rsx! {
+1593 | |                 features_courses::course_detail::CourseDetail {
+1594 | |                     course_title: "Math".to_string(),
+1595 | |                     course_status: "draft".to_string(),
+...    |
+1602 | |             }
+     | |_____________^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+    --> crates\shell-web\src\routes\course_detail.rs:1680:13
+     |
+1680 | /             rsx! {
+1681 | |                 features_courses::course_detail::CourseDetail {
+1682 | |                     course_title: "Math".to_string(),
+1683 | |                     course_status: "draft".to_string(),
+...    |
+1690 | |             }
+     | |_____________^ cannot infer type
+     |
+     = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\accept_invite.rs:30:32
+   |
+30 |                 Ok(courses) => courses
+   |                                ^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\accept_invite.rs:44:5
+   |
+44 | /     rsx! {
+45 | |         AcceptInviteView { state: state.read().clone() }
+46 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+  --> crates\shell-web\src\routes\my_schedule.rs:33:9
+   |
+33 |     let courses = use_resource({
+   |         ^^^^^^^
+...
+44 |         Some(Ok(cs)) => cs
+   |                         -- type must be known at this point
+   |
+help: consider giving `courses` an explicit type, where the placeholders `_` are specified
+   |
+33 |     let courses: Resource<std::result::Result<T, E>> = use_resource({
+   |                +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+  --> crates\shell-web\src\routes\my_schedule.rs:26:9
+   |
+26 |     let schedule = use_resource({
+   |         ^^^^^^^^
+...
+54 |         Some(Ok(rows)) => rows
+   |                           ---- type must be known at this point
+   |
+help: consider giving `schedule` an explicit type, where the placeholders `_` are specified
+   |
+26 |     let schedule: Resource<std::result::Result<T, E>> = use_resource({
+   |                 +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\my_schedule.rs:82:5
+    |
+ 82 | /     rsx! {
+ 83 | |         AppShell {
+ 84 | |             user: shell_user,
+ 85 | |             on_signout: move |_| {
+...   |
+105 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\redeem.rs:35:40
+   |
+35 |                         Ok(courses) => courses
+   |                                        ^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\redeem.rs:67:5
+   |
+67 | /     rsx! {
+68 | |         AppShell {
+69 | |             user: shell_user,
+70 | |             on_signout: move |_| {
+...  |
+84 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\live_session.rs:161:5
+    |
+161 | /     rsx! {
+162 | |         LiveRoomShell {
+163 | |             session_id: session_id.clone(),
+164 | |             course_slug: slug.clone(),
+...   |
+177 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_detail.rs:31:5
+   |
+31 | /     rsx! {
+32 | |         AppShell {
+33 | |             user: shell_user,
+34 | |             on_signout: move |_| {
+...  |
+50 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_edit.rs:32:21
+   |
+32 |                 let all = api::list_courses(&api).await?;
+   |                     ^^^
+33 |                 all.into_iter()
+   |                 --- type must be known at this point
+   |
+help: consider giving `all` an explicit type
+   |
+32 |                 let all: /* Type */ = api::list_courses(&api).await?;
+   |                        ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_edit.rs:52:39
+   |
+52 |           (Some(Ok(c)), Some(Ok(a))) => rsx! {
+   |  _______________________________________^
+53 | |             AssignmentEditor {
+54 | |                 api: api.clone(),
+55 | |                 course_slug: slug.clone(),
+...  |
+59 | |         },
+   | |_________^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_edit.rs:57:31
+   |
+57 |                 initial: Some(a.clone()),
+   |                               ^ cannot infer type
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_edit.rs:74:5
+   |
+74 | /     rsx! {
+75 | |         AppShell {
+76 | |             user: shell_user,
+77 | |             on_signout: move |_| {
+...  |
+87 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_grade.rs:44:24
+   |
+44 |           Some(Ok(a)) => rsx! {
+   |  ________________________^
+45 | |             SubmissionsGradingTable {
+46 | |                 api: api.clone(),
+47 | |                 assignment: a.clone(),
+48 | |             }
+49 | |         },
+   | |_________^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+  --> crates\shell-web\src\routes\assignments_grade.rs:32:9
+   |
+32 |     let assignment = use_resource({
+   |         ^^^^^^^^^^
+...
+47 |                 assignment: a.clone(),
+   |                             - type must be known at this point
+   |
+help: consider giving `assignment` an explicit type, where the placeholders `_` are specified
+   |
+32 |     let assignment: Resource<std::result::Result<T, E>> = use_resource({
+   |                   +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_grade.rs:62:5
+   |
+62 | /     rsx! {
+63 | |         AppShell {
+64 | |             user: shell_user,
+65 | |             on_signout: move |_| {
+...  |
+75 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_list.rs:32:21
+   |
+32 |                 let all = api::list_courses(&api).await?;
+   |                     ^^^
+33 |                 all.into_iter()
+   |                 --- type must be known at this point
+   |
+help: consider giving `all` an explicit type
+   |
+32 |                 let all: /* Type */ = api::list_courses(&api).await?;
+   |                        ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_list.rs:42:24
+   |
+42 |           Some(Ok(c)) => rsx! {
+   |  ________________________^
+43 | |             AssignmentListView {
+44 | |                 api: api.clone(),
+45 | |                 course_slug: slug.clone(),
+...  |
+49 | |         },
+   | |_________^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_list.rs:62:5
+   |
+62 | /     rsx! {
+63 | |         AppShell {
+64 | |             user: shell_user,
+65 | |             on_signout: move |_| {
+...  |
+75 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_new.rs:32:21
+   |
+32 |                 let all = api::list_courses(&api).await?;
+   |                     ^^^
+33 |                 all.into_iter()
+   |                 --- type must be known at this point
+   |
+help: consider giving `all` an explicit type
+   |
+32 |                 let all: /* Type */ = api::list_courses(&api).await?;
+   |                        ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_new.rs:42:24
+   |
+42 |           Some(Ok(c)) => rsx! {
+   |  ________________________^
+43 | |             AssignmentEditor {
+44 | |                 api: api.clone(),
+45 | |                 course_slug: slug.clone(),
+...  |
+49 | |         },
+   | |_________^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\assignments_new.rs:62:5
+   |
+62 | /     rsx! {
+63 | |         AppShell {
+64 | |             user: shell_user,
+65 | |             on_signout: move |_| {
+...  |
+75 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\lesson_edit.rs:38:21
+   |
+38 |                 let all = api::list_courses(&api).await?;
+   |                     ^^^
+39 |                 all.into_iter()
+   |                 --- type must be known at this point
+   |
+help: consider giving `all` an explicit type
+   |
+38 |                 let all: /* Type */ = api::list_courses(&api).await?;
+   |                        ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\lesson_edit.rs:55:32
+   |
+55 |                     .and_then(|r| r.as_ref().ok())
+   |                                ^  - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+55 |                     .and_then(|r: /* Type */| r.as_ref().ok())
+   |                                 ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\lesson_edit.rs:71:26
+   |
+71 |             let lesson = modules
+   |                          ^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\lesson_edit.rs:82:21
+    |
+ 82 | /                     rsx! {
+ 83 | |                         LessonEditor {
+ 84 | |                             lesson_id: l.id.clone(),
+ 85 | |                             r#type: l.r#type.clone(),
+...   |
+150 | |                     }
+    | |_____________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\lesson_edit.rs:169:5
+    |
+169 | /     rsx! {
+170 | |         AppShell {
+171 | |             user: shell_user,
+172 | |             on_signout: move |_| {
+...   |
+182 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\recordings_list.rs:36:21
+   |
+36 |                 let all = api::list_courses(&api).await?;
+   |                     ^^^
+37 |                 all.into_iter()
+   |                 --- type must be known at this point
+   |
+help: consider giving `all` an explicit type
+   |
+36 |                 let all: /* Type */ = api::list_courses(&api).await?;
+   |                        ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\recordings_list.rs:52:32
+   |
+52 |                     .and_then(|r| r.as_ref().ok())
+   |                                ^  - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+52 |                     .and_then(|r: /* Type */| r.as_ref().ok())
+   |                                 ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\recordings_list.rs:70:16
+   |
+70 |             if rows.is_empty() {
+   |                ^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\recordings_list.rs:133:5
+    |
+133 | /     rsx! {
+134 | |         AppShell {
+135 | |             user: shell_user,
+136 | |             on_signout: move |_| {
+...   |
+146 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_home.rs:73:16
+    |
+ 73 |       let body = rsx! {
+    |  ________________^
+ 74 | |         div { class: "admin-home-page",
+ 75 | |             PageHeader {
+ 76 | |                 title: "Admin console".to_string(),
+...   |
+107 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_home.rs:116:5
+    |
+116 | /     rsx! {
+117 | |         AppShell {
+118 | |             user: shell_user,
+119 | |             on_signout: move |_| {
+...   |
+129 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_analytics.rs:23:5
+   |
+23 | /     rsx! {
+24 | |         div { class: "admin-analytics-grid",
+25 | |             MetricCard {
+26 | |                 label: "Courses".to_string(),
+...  |
+65 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_analytics.rs:70:5
+   |
+70 | /     rsx! {
+71 | |         div { class: "admin-analytics-grid",
+72 | |             for _ in 0..7 {
+73 | |                 SkeletonCard { height: "120px".to_string() }
+...  |
+76 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_analytics.rs:122:16
+    |
+122 |       let body = rsx! {
+    |  ________________^
+123 | |         div { class: "admin-analytics-page",
+124 | |             PageHeader {
+125 | |                 title: "Analytics".to_string(),
+...   |
+131 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_analytics.rs:140:5
+    |
+140 | /     rsx! {
+141 | |         AppShell {
+142 | |             user: shell_user,
+143 | |             on_signout: move |_| {
+...   |
+153 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:90:5
+    |
+ 90 | /     rsx! {
+ 91 | |         div { class: "admin-billing-usage-grid",
+ 92 | |             MetricCard {
+ 93 | |                 label: "Seats".to_string(),
+...   |
+111 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:119:5
+    |
+119 | /     rsx! {
+120 | |         Card {
+121 | |             div { class: "billing-plan-summary",
+122 | |                 div { class: "billing-plan-summary-head",
+...   |
+140 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:156:5
+    |
+156 | /     rsx! {
+157 | |         div { class: "admin-billing-usage-grid",
+158 | |             for _ in 0..3 {
+159 | |                 SkeletonCard { height: "120px".to_string() }
+...   |
+162 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:229:33
+    |
+229 | / ...                   rsx! {
+230 | | ...                       Card {
+231 | | ...                           div { class: "admin-billing-plan-card", key: "{plan_id}",
+232 | | ...                               h3 { class: "admin-billing-plan-card-name", "{plan_name}" }
+...   |
+266 | | ...                   }
+    | |_______________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:278:44
+    |
+278 |               let overage_section: Element = rsx! {
+    |  ____________________________________________^
+279 | |                 div { class: "admin-billing-overage",
+280 | |                     p { class: "muted",
+281 | |                         "Choose what happens when usage exceeds your plan's soft caps."
+...   |
+356 | |             };
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:388:16
+    |
+388 |       let body = rsx! {
+    |  ________________^
+389 | |         div { class: "admin-billing-page",
+390 | |             PageHeader {
+391 | |                 title: "Billing".to_string(),
+...   |
+397 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_billing.rs:406:5
+    |
+406 | /     rsx! {
+407 | |         AppShell {
+408 | |             user: shell_user,
+409 | |             on_signout: move |_| {
+...   |
+419 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_branding.rs:60:5
+   |
+60 | /     rsx! {
+61 | |         div { class: "admin-branding-preview", style: "{style}",
+62 | |             div { class: "admin-branding-swatches",
+63 | |                 div {
+...  |
+83 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_branding.rs:88:5
+   |
+88 | /     rsx! {
+89 | |         div { class: "admin-branding-loading",
+90 | |             SkeletonCard { height: "200px".to_string() }
+91 | |         }
+92 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_branding.rs:170:13
+    |
+170 | /             rsx! {
+171 | |                 Card {
+172 | |                     form {
+173 | |                         class: "admin-branding-form",
+...   |
+273 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_branding.rs:284:16
+    |
+284 |       let body = rsx! {
+    |  ________________^
+285 | |         div { class: "admin-branding-page",
+286 | |             PageHeader {
+287 | |                 title: "Branding".to_string(),
+...   |
+293 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_branding.rs:302:5
+    |
+302 | /     rsx! {
+303 | |         AppShell {
+304 | |             user: shell_user,
+305 | |             on_signout: move |_| {
+...   |
+315 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_branding.rs:374:13
+    |
+374 | /             rsx! {
+375 | |                 form { class: "admin-branding-form",
+376 | |                     label { class: "admin-branding-label", "Logo URL" }
+377 | |                     Input {
+...   |
+403 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_audit.rs:50:5
+   |
+50 | /     rsx! {
+51 | |         DataTable {
+52 | |             columns,
+53 | |             rows,
+...  |
+56 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_audit.rs:197:5
+    |
+197 | /     rsx! {
+198 | |         AppShell {
+199 | |             user: shell_user,
+200 | |             on_signout: move |_| {
+...   |
+210 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_tenant.rs:57:26
+   |
+57 |                 .filter(|s| !s.is_empty())
+   |                          ^   - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+57 |                 .filter(|s: /* Type */| !s.is_empty())
+   |                           ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_tenant.rs:71:5
+   |
+71 | /     rsx! {
+72 | |         DataTable {
+73 | |             columns,
+74 | |             rows,
+...  |
+77 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\admin_tenant.rs:84:18
+   |
+84 |         .filter(|s| !s.is_empty())
+   |                  ^   - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+84 |         .filter(|s: /* Type */| !s.is_empty())
+   |                   ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:119:26
+    |
+119 |                 .filter(|s| !s.is_empty())
+    |                          ^   - type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+119 |                 .filter(|s: /* Type */| !s.is_empty())
+    |                           ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:132:5
+    |
+132 | /     rsx! {
+133 | |         DataTable {
+134 | |             columns,
+135 | |             rows,
+...   |
+138 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:206:5
+    |
+206 | /     rsx! {
+207 | |         div { class: "member-invite-seat-indicator",
+208 | |             MetricCard {
+209 | |                 label: "Seats".to_string(),
+...   |
+218 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:237:5
+    |
+237 | /     rsx! {
+238 | |         DataTable {
+239 | |             columns,
+240 | |             rows,
+...   |
+243 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:383:46
+    |
+383 | ...                   .filter(|s| !s.is_empty())
+    |                                ^   - type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+383 |                                     .filter(|s: /* Type */| !s.is_empty())
+    |                                               ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:390:33
+    |
+390 | / ...                   rsx! {
+391 | | ...                       div { class: "membership-editor-row", key: "{user_id}",
+392 | | ...                           span { class: "membership-editor-name", "{name}" }
+393 | | ...                           Select {
+...   |
+458 | | ...                   }
+    | |_______________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\admin_tenant.rs:300:9
+    |
+300 |     let mut parent_invites = use_resource({
+    |         ^^^^^^^^^^^^^^^^^^
+...
+497 |         Some(Ok(invs)) if invs.is_empty() => rsx! {
+    |                           ---- type must be known at this point
+    |
+help: consider giving `parent_invites` an explicit type, where the placeholders `_` are specified
+    |
+300 |     let mut parent_invites: Resource<std::result::Result<T, E>> = use_resource({
+    |                           +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:516:29
+    |
+516 | / ...                   rsx! {
+517 | | ...                       div { class: "parent-invite-revoke-row", key: "{id}",
+518 | | ...                           span { class: "parent-invite-revoke-email", "{parent_email}" }
+519 | | ...                           Button {
+...   |
+548 | | ...                   }
+    | |_______________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:563:43
+    |
+563 |       let parent_invites_section: Element = rsx! {
+    |  ___________________________________________^
+564 | |         section { class: "parent-invitations-section",
+565 | |             h2 { "Parent invitations" }
+566 | |             p { class: "muted",
+...   |
+643 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\admin_tenant.rs:309:9
+    |
+309 |     let mut member_invites = use_resource({
+    |         ^^^^^^^^^^^^^^^^^^
+...
+664 |         Some(Ok(invs)) if invs.is_empty() => rsx! {
+    |                           ---- type must be known at this point
+    |
+help: consider giving `member_invites` an explicit type, where the placeholders `_` are specified
+    |
+309 |     let mut member_invites: Resource<std::result::Result<T, E>> = use_resource({
+    |                           +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:678:29
+    |
+678 | / ...                   rsx! {
+679 | | ...                       div { class: "member-invite-revoke-row", key: "{id}",
+680 | | ...                           span { class: "member-invite-revoke-email", "{email}" }
+681 | | ...                           Button {
+...   |
+710 | | ...                   }
+    | |_______________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:725:43
+    |
+725 |       let member_invites_section: Element = rsx! {
+    |  ___________________________________________^
+726 | |         section { class: "member-invitations-section",
+727 | |             h2 { "Invite members" }
+728 | |             p { class: "muted",
+...   |
+815 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_tenant.rs:927:5
+    |
+927 | /     rsx! {
+928 | |         AppShell {
+929 | |             user: shell_user,
+930 | |             on_signout: move |_| {
+...   |
+940 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\admin_files.rs:125:5
+    |
+125 | /     rsx! {
+126 | |         AppShell {
+127 | |             user: shell_user,
+128 | |             on_signout: move |_| {
+...   |
+138 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\parent_home.rs:30:57
+   |
+30 |     if let Some(name) = c.display_name.as_ref().filter(|s| !s.is_empty()) {
+   |                                                         ^   - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+30 |     if let Some(name) = c.display_name.as_ref().filter(|s: /* Type */| !s.is_empty()) {
+   |                                                          ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\parent_home.rs:31:16
+   |
+31 |         return name.clone();
+   |                ^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\parent_home.rs:33:51
+   |
+33 |     if let Some(email) = c.email.as_ref().filter(|s| !s.is_empty()) {
+   |                                                   ^   - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+33 |     if let Some(email) = c.email.as_ref().filter(|s: /* Type */| !s.is_empty()) {
+   |                                                    ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\parent_home.rs:34:16
+   |
+34 |         return email.clone();
+   |                ^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\parent_home.rs:67:59
+   |
+67 |     if let Some(letter) = g.letter_grade.as_ref().filter(|s| !s.is_empty()) {
+   |                                                           ^   - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+67 |     if let Some(letter) = g.letter_grade.as_ref().filter(|s: /* Type */| !s.is_empty()) {
+   |                                                            ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\parent_home.rs:68:16
+   |
+68 |         return letter.clone();
+   |                ^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:96:5
+    |
+ 96 | /     rsx! {
+ 97 | |         div { class: "parent-metric-grid admin-analytics-grid",
+ 98 | |             MetricCard {
+ 99 | |                 label: "Released grades".to_string(),
+...   |
+120 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:137:26
+    |
+137 |                 .filter(|s| !s.is_empty())
+    |                          ^   - type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+137 |                 .filter(|s: /* Type */| !s.is_empty())
+    |                           ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:150:5
+    |
+150 | /     rsx! {
+151 | |         DataTable { columns, rows, caption: "Grades" }
+152 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:170:26
+    |
+170 |                 .filter(|s| !s.is_empty())
+    |                          ^   - type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+170 |                 .filter(|s: /* Type */| !s.is_empty())
+    |                           ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:175:26
+    |
+175 |                 .filter(|s| !s.is_empty())
+    |                          ^   - type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+175 |                 .filter(|s: /* Type */| !s.is_empty())
+    |                           ++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:186:5
+    |
+186 | /     rsx! {
+187 | |         DataTable { columns, rows, caption: "Attendance" }
+188 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:213:5
+    |
+213 | /     rsx! {
+214 | |         DataTable { columns, rows, caption: "Upcoming schedule" }
+215 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:220:5
+    |
+220 | /     rsx! {
+221 | |         div { class: "system-state system-state--loading",
+222 | |             SkeletonLine { width: "70%".to_string() }
+223 | |             SkeletonLine { width: "55%".to_string() }
+224 | |         }
+225 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:252:20
+    |
+252 |           let body = rsx! {
+    |  ____________________^
+253 | |             div { class: "parent-dashboard-page",
+254 | |                 PageHeader {
+255 | |                     title: "Parent dashboard".to_string(),
+...   |
+262 | |         };
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:263:16
+    |
+263 |           return rsx! {
+    |  ________________^
+264 | |             AppShell {
+265 | |                 user: shell_user,
+266 | |                 on_signout: move |_| {
+...   |
+276 | |         };
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\parent_home.rs:279:9
+    |
+279 |     let children = use_resource({
+    |         ^^^^^^^^
+...
+295 |             if let Some(first) = list.first() {
+    |                                  ---- type must be known at this point
+    |
+help: consider giving `children` an explicit type, where the placeholders `_` are specified
+    |
+279 |     let children: Resource<std::result::Result<T, E>> = use_resource({
+    |                 +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:302:17
+    |
+302 |           None => rsx! {
+    |  _________________^
+303 | |             div { class: "parent-dashboard-page",
+304 | |                 PageHeader {
+305 | |                     title: "Parent dashboard".to_string(),
+...   |
+311 | |         },
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:312:25
+    |
+312 |           Some(Err(e)) => rsx! {
+    |  _________________________^
+313 | |             div { class: "parent-dashboard-page",
+314 | |                 PageHeader {
+315 | |                     title: "Parent dashboard".to_string(),
+...   |
+320 | |         },
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:321:27
+    |
+321 |         Some(Ok(list)) if list.is_empty() => rsx! {
+    |                           ^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:321:46
+    |
+321 |           Some(Ok(list)) if list.is_empty() => rsx! {
+    |  ______________________________________________^
+322 | |             div { class: "parent-dashboard-page",
+323 | |                 PageHeader {
+324 | |                     title: "Parent dashboard".to_string(),
+...   |
+332 | |         },
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:334:46
+    |
+334 |             let options: Vec<SelectOption> = list
+    |                                              ^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:348:13
+    |
+348 | /             rsx! {
+349 | |                 div { class: "parent-dashboard-page",
+350 | |                     PageHeader {
+351 | |                         title: "Parent dashboard".to_string(),
+...   |
+377 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:382:5
+    |
+382 | /     rsx! {
+383 | |         AppShell {
+384 | |             user: shell_user,
+385 | |             on_signout: move |_| {
+...   |
+395 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:451:14
+    |
+451 |           _ => rsx! {
+    |  ______________^
+452 | |             div { class: "admin-analytics-grid",
+453 | |                 for _ in 0..4 {
+454 | |                     SkeletonCard { height: "100px".to_string() }
+...   |
+457 | |         },
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:463:24
+    |
+463 |         Some(Ok(g)) if g.is_empty() => rsx! {
+    |                        ^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:472:24
+    |
+472 |         Some(Ok(a)) if a.is_empty() => rsx! {
+    |                        ^ cannot infer type
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\parent_home.rs:430:9
+    |
+430 |     let schedule = use_resource({
+    |         ^^^^^^^^
+...
+481 |         Some(Ok(s)) if s.is_empty() => rsx! {
+    |                        - type must be known at this point
+    |
+help: consider giving `schedule` an explicit type, where the placeholders `_` are specified
+    |
+430 |     let schedule: Resource<std::result::Result<T, E>> = use_resource({
+    |                 +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:624:13
+    |
+624 | /             rsx! {
+625 | |                 EmptyState {
+626 | |                     title: "No linked children yet.".to_string(),
+627 | |                     description: "desc".to_string(),
+628 | |                 }
+629 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\parent_home.rs:641:13
+    |
+641 | /             rsx! {
+642 | |                 PageHeader {
+643 | |                     title: "Parent dashboard".to_string(),
+644 | |                     kicker: "Family".to_string(),
+645 | |                 }
+646 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\platform.rs:40:50
+   |
+40 |             let plan = t.plan_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into());
+   |                                                  ^   - type must be known at this point
+   |
+help: consider giving this closure parameter an explicit type
+   |
+40 |             let plan = t.plan_id.clone().filter(|s: /* Type */| !s.is_empty()).unwrap_or_else(|| "—".into());
+   |                                                   ++++++++++++
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\platform.rs:54:5
+   |
+54 | /     rsx! {
+55 | |         DataTable {
+56 | |             columns,
+57 | |             rows,
+...  |
+60 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed for `Resource<std::result::Result<_, _>>`
+   --> crates\shell-web\src\routes\platform.rs:106:9
+    |
+106 |     let mut tenants = use_resource({
+    |         ^^^^^^^^^^^
+...
+122 |         Some(Ok(list)) if list.is_empty() => rsx! {
+    |                           ---- type must be known at this point
+    |
+help: consider giving `tenants` an explicit type, where the placeholders `_` are specified
+    |
+106 |     let mut tenants: Resource<std::result::Result<T, E>> = use_resource({
+    |                    +++++++++++++++++++++++++++++++++++++
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\platform.rs:145:29
+    |
+145 | / ...                   rsx! {
+146 | | ...                       div { class: "platform-tenant-action-row", key: "{id}",
+147 | | ...                           span { class: "platform-tenant-action-name", "{name}" }
+148 | | ...                           span { class: "platform-tenant-action-status muted", "{status}" }
+...   |
+180 | | ...                   }
+    | |_______________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\platform.rs:194:35
+    |
+194 |       let provision_form: Element = rsx! {
+    |  ___________________________________^
+195 | |         section { class: "platform-provision-section",
+196 | |             h2 { "Provision tenant" }
+197 | |             p { class: "muted",
+...   |
+267 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\platform.rs:269:5
+    |
+269 | /     rsx! {
+270 | |         div { class: "platform-page",
+271 | |             PageHeader {
+272 | |                 title: "Platform — Elementors".to_string(),
+...   |
+282 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\platform.rs:311:5
+    |
+311 | /     rsx! {
+312 | |         AppShell {
+313 | |             user: shell_user,
+314 | |             on_signout: move |_| {
+...   |
+324 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\platform.rs:435:13
+    |
+435 | /             rsx! {
+436 | |                 ToastProvider {
+437 | |                     PlatformConsole {}
+438 | |                 }
+439 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\notification_settings.rs:26:5
+   |
+26 | /     rsx! {
+27 | |         div { class: "notif-pref-row",
+28 | |             div { class: "notif-pref-row-text",
+29 | |                 span { class: "notif-pref-row-title", "{title}" }
+...  |
+37 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\notification_settings.rs:45:5
+   |
+45 | /     rsx! {
+46 | |         div { class: "notif-pref-row",
+47 | |             div { class: "notif-pref-row-text",
+48 | |                 span { class: "notif-pref-row-title", "Browser notifications" }
+...  |
+60 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\notification_settings.rs:215:13
+    |
+215 | /             rsx! {
+216 | |                 Card {
+217 | |                     div { class: "notif-pref-list",
+218 | |                         {pref_row(
+...   |
+248 | |             }
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\notification_settings.rs:253:25
+    |
+253 |           (None, None) => rsx! {
+    |  _________________________^
+254 | |             SkeletonCard { height: "200px".to_string() }
+255 | |         },
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\notification_settings.rs:258:16
+    |
+258 |       let body = rsx! {
+    |  ________________^
+259 | |         div { class: "notif-settings-page",
+260 | |             PageHeader {
+261 | |                 title: "Notifications".to_string(),
+...   |
+267 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\notification_settings.rs:276:5
+    |
+276 | /     rsx! {
+277 | |         AppShell {
+278 | |             user: shell_user,
+279 | |             on_signout: move |_| {
+...   |
+289 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\search.rs:41:5
+   |
+41 | /     rsx! {
+42 | |         section { class: "search-section",
+43 | |             h2 { class: "search-section-title", "Courses" }
+44 | |             ul { class: "search-result-list",
+...  |
+55 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+  --> crates\shell-web\src\routes\search.rs:65:5
+   |
+65 | /     rsx! {
+66 | |         section { class: "search-section",
+67 | |             h2 { class: "search-section-title", "Assignments" }
+68 | |             ul { class: "search-result-list",
+...  |
+81 | |     }
+   | |_____^ cannot infer type
+   |
+   = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\search.rs:115:21
+    |
+115 |                     api::search(&api, &q, SEARCH_LIMIT).await.map(Some)
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot infer type
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\search.rs:130:31
+    |
+130 |               Some(Ok(None)) => rsx! {
+    |  _______________________________^
+131 | |                 EmptyState {
+132 | |                     title: "Search your workspace".to_string(),
+133 | |                     description: "Find courses and assignments by title.".to_string(),
+134 | |                 }
+135 | |             },
+    | |_____________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\search.rs:139:21
+    |
+139 | /                     rsx! {
+140 | |                         EmptyState {
+141 | |                             title: "No results".to_string(),
+142 | |                             description: "No courses or assignments matched your search.".to_string(),
+143 | |                         }
+144 | |                     }
+    | |_____________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\search.rs:165:16
+    |
+165 |       let body = rsx! {
+    |  ________________^
+166 | |         div { class: "search-page",
+167 | |             PageHeader {
+168 | |                 title: "Search".to_string(),
+...   |
+187 | |     };
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\search.rs:196:5
+    |
+196 | /     rsx! {
+197 | |         AppShell {
+198 | |             user: shell_user,
+199 | |             on_signout: move |_| {
+...   |
+209 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:22:9
+    |
+ 22 | /         rsx! {
+ 23 | |             div { class: "ds-page-enter", style: "max-width: 960px; margin: 32px auto; padding: 0 24px; display: grid; gap: 32px;",
+...   |
+276 | |         }
+    | |_________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:126:39
+    |
+126 |                           toolbar: Some(rsx! {
+    |  _______________________________________^
+127 | |                             div { style: "display: flex; gap: 8px; flex: 1;",
+128 | |                                 Input { value: "".to_string(), placeholder: "Search".to_string(), on_input: |_| {} }
+129 | |                                 Button { label: "Filter".to_string(), variant: ButtonVariant::Secondary, on_click: |_| {} }
+130 | |                             }
+131 | |                         }),
+    | |_________________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:132:31
+    |
+132 |   ...   head: rsx! {
+    |  _____________^
+133 | | ...       tr {
+134 | | ...           TableHeaderCell { sortable: true, sort_dir: Some(SortDir::Asc), on_sort: Some(EventHandler::new(|_| {})), "Name" }
+135 | | ...           TableHeaderCell { "Email" }
+...   |
+138 | | ...   },
+    | |_______^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:139:31
+    |
+139 |   ...   body: rsx! {
+    |  _____________^
+140 | | ...       tr { td { "Ada Lovelace" } td { "ada@example.com" } td { Badge { label: "Owner".to_string(), tone: BadgeTone::Primary }...
+141 | | ...       tr { td { "Alan Turing" }  td { "alan@example.com" } td { Badge { label: "Editor".to_string() } } }
+142 | | ...       tr { td { "Grace Hopper" } td { "grace@example.com" } td { Badge { label: "Viewer".to_string() } } }
+143 | | ...   },
+    | |_______^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:177:25
+    |
+177 | /                         rsx! {
+178 | |                             DropdownMenu {
+179 | |                                 open,
+180 | |                                 align: DropdownAlign::Start,
+...   |
+194 | |                         }
+    | |_________________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:181:42
+    |
+181 |   ...                   trigger: rsx! {
+    |  ________________________________^
+182 | | ...                       Button {
+183 | | ...                           label: "Open menu \u{25be}".to_string(),
+184 | | ...                           variant: ButtonVariant::Secondary,
+...   |
+187 | | ...                   },
+    | |_______________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:203:25
+    |
+203 | /                         rsx! {
+204 | |                             Button { label: "Open sheet".to_string(), on_click: move |_| { open.set(true); } }
+205 | |                             Sheet {
+206 | |                                 open,
+...   |
+218 | |                         }
+    | |_________________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\routes\dev_components.rs:244:25
+    |
+244 | /                         rsx! {
+245 | |                             div { style: "display: flex; gap: 8px; flex-wrap: wrap;",
+246 | |                                 Button {
+247 | |                                     label: "Fire info".to_string(),
+...   |
+272 | |                         }
+    | |_________________________^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0282]: type annotations needed
+   --> crates\shell-web\src\lib.rs:187:5
+    |
+187 | /     rsx! {
+188 | |         design_system::KineticsStyles {}
+189 | |         ToastProvider {
+190 | |             Router::<route_enum::Route> {}
+191 | |         }
+192 | |     }
+    | |_____^ cannot infer type
+    |
+    = note: this error originates in the macro `rsx` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+Some errors have detailed explanations: E0282, E0463.
+For more information about an error, try `rustc --explain E0282`.
+error: could not compile `shell-web` (lib test) due to 177 previous errors
