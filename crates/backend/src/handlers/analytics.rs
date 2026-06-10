@@ -81,6 +81,32 @@ impl From<db::analytics::AssignmentProgressRow> for AssignmentProgressDto {
 }
 
 #[derive(Serialize)]
+pub struct DailyActivityDto {
+    /// ISO date (YYYY-MM-DD).
+    pub day: String,
+    pub sessions: i64,
+    pub attendance_joins: i64,
+    pub submissions: i64,
+    pub lessons_completed: i64,
+}
+
+#[derive(Serialize)]
+pub struct ProgressFunnelDto {
+    pub enrolled: i64,
+    pub started: i64,
+    pub half: i64,
+    pub completed: i64,
+}
+
+#[derive(Serialize)]
+pub struct QuizScoreDistributionDto {
+    pub under_50: i64,
+    pub from_50_to_69: i64,
+    pub from_70_to_89: i64,
+    pub from_90_up: i64,
+}
+
+#[derive(Serialize)]
 pub struct CourseAnalyticsDto {
     pub course_id: Uuid,
     pub enrolled_students: i64,
@@ -89,6 +115,13 @@ pub struct CourseAnalyticsDto {
     pub unique_attendees: i64,
     pub avg_attendance_seconds: f64,
     pub assignments: Vec<AssignmentProgressDto>,
+    pub funnel: ProgressFunnelDto,
+    pub quiz_scores: QuizScoreDistributionDto,
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct ActivityQuery {
+    pub days: Option<i32>,
 }
 
 // --- routers ---
@@ -96,6 +129,7 @@ pub struct CourseAnalyticsDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/analytics/overview", routing::get(overview))
+        .route("/v1/analytics/activity", routing::get(activity))
         .route("/v1/courses/:cid/analytics", routing::get(course))
 }
 
@@ -103,6 +137,7 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/analytics/overview", routing::get(overview_t))
+        .route("/v1/analytics/activity", routing::get(activity_t))
         .route("/v1/courses/:cid/analytics", routing::get(course_t))
         .with_state(TestState { pool })
 }
@@ -138,6 +173,37 @@ async fn overview_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(OverviewDto::from(row)))
+}
+
+async fn activity_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    q: ActivityQuery,
+) -> Result<Json<Vec<DailyActivityDto>>, ApiError> {
+    if !is_org_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let days = q.days.unwrap_or(30);
+    if !(1..=90).contains(&days) {
+        return Err(ApiError::BadRequest("days must be between 1 and 90".into()));
+    }
+    let rows = db::analytics::daily_activity(pool, tenant_id, days)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| DailyActivityDto {
+                day: r.day.to_string(),
+                sessions: r.sessions,
+                attendance_joins: r.attendance_joins,
+                submissions: r.submissions,
+                lessons_completed: r.lessons_completed,
+            })
+            .collect(),
+    ))
 }
 
 async fn course_inner(
@@ -184,6 +250,12 @@ async fn course_inner(
     let progress = db::analytics::assignment_progress(pool, tenant_id, cid)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let funnel = db::analytics::progress_funnel(pool, tenant_id, cid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let quiz_scores = db::analytics::quiz_score_distribution(pool, tenant_id, cid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(CourseAnalyticsDto {
         course_id: rollup.course_id,
@@ -196,6 +268,18 @@ async fn course_inner(
             .into_iter()
             .map(AssignmentProgressDto::from)
             .collect(),
+        funnel: ProgressFunnelDto {
+            enrolled: funnel.enrolled,
+            started: funnel.started,
+            half: funnel.half,
+            completed: funnel.completed,
+        },
+        quiz_scores: QuizScoreDistributionDto {
+            under_50: quiz_scores.under_50,
+            from_50_to_69: quiz_scores.from_50_to_69,
+            from_70_to_89: quiz_scores.from_70_to_89,
+            from_90_up: quiz_scores.from_90_up,
+        },
     }))
 }
 
@@ -206,6 +290,14 @@ async fn overview(
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<OverviewDto>, ApiError> {
     overview_inner(&s.pool, &ctx).await
+}
+
+async fn activity(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Query(q): axum::extract::Query<ActivityQuery>,
+) -> Result<Json<Vec<DailyActivityDto>>, ApiError> {
+    activity_inner(&s.pool, &ctx, q).await
 }
 
 async fn course(
@@ -223,6 +315,14 @@ async fn overview_t(
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<OverviewDto>, ApiError> {
     overview_inner(&ts.pool, &ctx).await
+}
+
+async fn activity_t(
+    State(ts): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Query(q): axum::extract::Query<ActivityQuery>,
+) -> Result<Json<Vec<DailyActivityDto>>, ApiError> {
+    activity_inner(&ts.pool, &ctx, q).await
 }
 
 async fn course_t(

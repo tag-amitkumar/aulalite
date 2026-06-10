@@ -222,6 +222,60 @@ async fn overview_returns_sane_counts_for_org_admin() {
 }
 
 #[tokio::test]
+async fn activity_returns_zero_filled_days_for_org_admin_and_403s_students() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+
+    let app = build_test_app(
+        backend::handlers::analytics::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+
+    // Default window: 30 zero-filled rows for a fresh tenant, oldest first.
+    let (s, body) = fire(&app, "GET", "/v1/analytics/activity", None).await;
+    assert_eq!(s, 200, "{body}");
+    let rows = body.as_array().unwrap();
+    assert_eq!(rows.len(), 30);
+    assert_eq!(rows[0]["sessions"], 0);
+    assert_eq!(rows[29]["lessons_completed"], 0);
+    assert!(rows[0]["day"].as_str().unwrap() < rows[29]["day"].as_str().unwrap());
+
+    // Window is validated.
+    let (s, _b) = fire(&app, "GET", "/v1/analytics/activity?days=7", None).await;
+    assert_eq!(s, 200);
+    let (s, _b) = fire(&app, "GET", "/v1/analytics/activity?days=0", None).await;
+    assert_eq!(s, 400);
+    let (s, _b) = fire(&app, "GET", "/v1/analytics/activity?days=365", None).await;
+    assert_eq!(s, 400);
+
+    // Students are forbidden.
+    let (student, sfb, sem) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let student_app = build_test_app(
+        backend::handlers::analytics::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: sfb,
+            email: sem,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+    let (s, _) = fire(&student_app, "GET", "/v1/analytics/activity", None).await;
+    assert_eq!(s, 403);
+}
+
+#[tokio::test]
 async fn overview_forbidden_for_student() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
@@ -292,6 +346,14 @@ async fn course_analytics_returns_enrolled_and_progress_for_staff() {
     assert_eq!(assignments[0]["submitted_count"], 1);
     assert_eq!(assignments[0]["graded_count"], 1);
     assert_eq!(assignments[0]["avg_numeric_grade"].as_f64().unwrap(), 80.0);
+
+    // Cycle 7 additions: lesson-progress funnel + graded-quiz distribution.
+    // This course has no lessons or quizzes, so the funnel counts enrollment
+    // only and the distribution is all-zero.
+    assert_eq!(body["funnel"]["enrolled"], 1);
+    assert_eq!(body["funnel"]["started"], 0);
+    assert_eq!(body["funnel"]["completed"], 0);
+    assert_eq!(body["quiz_scores"]["from_90_up"], 0);
 }
 
 #[tokio::test]

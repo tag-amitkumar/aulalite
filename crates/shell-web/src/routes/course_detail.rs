@@ -1,7 +1,8 @@
 // crates/shell-web/src/routes/course_detail.rs
 use core_types::TenantRole;
 use design_system::kinetics_ui::{
-    DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone,
+    BarChart, ChartSeries, ChartTone, DataTable, DataTableColumn, DataTableRow, DonutGauge,
+    MetricCard, MetricTone,
 };
 use design_system::{
     use_toast_sender, Button, ButtonVariant, DateTimePicker, Field, Input, Modal, Select,
@@ -1407,10 +1408,124 @@ fn analytics_assignments_table(rows: &[api::AssignmentProgressDto]) -> Element {
     }
 }
 
-/// Render the loaded analytics body: a row of metric cards plus the
-/// assignment-progress table. Pure so it's SSR-testable.
+/// Truncate an assignment title for a chart axis label.
+fn axis_label(title: &str) -> String {
+    if title.chars().count() > 12 {
+        let cut: String = title.chars().take(11).collect();
+        format!("{cut}…")
+    } else {
+        title.to_string()
+    }
+}
+
+/// Assignment activity chart (Submitted vs Graded per assignment) with the
+/// detailed table in a "View data" expander. Pure so it's SSR-testable.
+fn analytics_assignments_chart(rows: &[api::AssignmentProgressDto]) -> Element {
+    if rows.is_empty() {
+        return rsx! {
+            p { class: "muted", "No assignments yet — charts appear once coursework exists." }
+        };
+    }
+    let series = vec![
+        ChartSeries::new(
+            "Submitted",
+            rows.iter().map(|r| r.submitted_count as f32).collect(),
+        ),
+        ChartSeries::new(
+            "Graded",
+            rows.iter().map(|r| r.graded_count as f32).collect(),
+        ),
+    ];
+    let x_labels: Vec<String> = rows.iter().map(|r| axis_label(&r.title)).collect();
+    rsx! {
+        BarChart {
+            label: "Assignment activity".to_string(),
+            series,
+            x_labels,
+        }
+        details { class: "chart-data-expander",
+            summary { "View data" }
+            { analytics_assignments_table(rows) }
+        }
+    }
+}
+
+/// Lesson-progress funnel chart + completion gauge. Pure so it's SSR-testable.
+fn analytics_funnel(f: &api::ProgressFunnelDto) -> Element {
+    let series = vec![ChartSeries::new(
+        "Students",
+        vec![
+            f.enrolled as f32,
+            f.started as f32,
+            f.half as f32,
+            f.completed as f32,
+        ],
+    )];
+    let completion = if f.enrolled > 0 {
+        f.completed as f32 / f.enrolled as f32
+    } else {
+        0.0
+    };
+    rsx! {
+        div { class: "analytics-funnel-row",
+            BarChart {
+                label: "Progress funnel".to_string(),
+                series,
+                x_labels: vec![
+                    "Enrolled".to_string(),
+                    "Started".to_string(),
+                    "50%+".to_string(),
+                    "Completed".to_string(),
+                ],
+                show_legend: false,
+            }
+            DonutGauge {
+                label: "Course completion".to_string(),
+                value: completion,
+                description: format!("{} of {} students finished all lessons", f.completed, f.enrolled),
+                tone: ChartTone::Success,
+            }
+        }
+    }
+}
+
+/// Graded-quiz score distribution chart. Renders nothing when no graded
+/// attempts exist. Pure so it's SSR-testable.
+fn analytics_quiz_distribution(q: &api::QuizScoreDistributionDto) -> Element {
+    let total = q.under_50 + q.from_50_to_69 + q.from_70_to_89 + q.from_90_up;
+    if total == 0 {
+        return rsx! {};
+    }
+    let series = vec![ChartSeries::new(
+        "Attempts",
+        vec![
+            q.under_50 as f32,
+            q.from_50_to_69 as f32,
+            q.from_70_to_89 as f32,
+            q.from_90_up as f32,
+        ],
+    )];
+    rsx! {
+        BarChart {
+            label: "Quiz score distribution".to_string(),
+            series,
+            x_labels: vec![
+                "<50%".to_string(),
+                "50–69%".to_string(),
+                "70–89%".to_string(),
+                "90%+".to_string(),
+            ],
+            show_legend: false,
+        }
+    }
+}
+
+/// Render the loaded analytics body: metric cards, then the chart sections
+/// (each with an accessible data fallback). Pure so it's SSR-testable.
 fn analytics_body(a: &api::CourseAnalyticsDto) -> Element {
-    let assignments = analytics_assignments_table(&a.assignments);
+    let assignments = analytics_assignments_chart(&a.assignments);
+    let funnel = analytics_funnel(&a.funnel);
+    let quiz_distribution = analytics_quiz_distribution(&a.quiz_scores);
     rsx! {
         div { class: "course-analytics-tab",
             div { class: "course-analytics-metrics",
@@ -1436,6 +1551,8 @@ fn analytics_body(a: &api::CourseAnalyticsDto) -> Element {
                     tone: MetricTone::Neutral,
                 }
             }
+            { funnel }
+            { quiz_distribution }
             { assignments }
         }
     }
@@ -1710,6 +1827,18 @@ mod tests {
                     avg_numeric_grade: None,
                 },
             ],
+            funnel: api::ProgressFunnelDto {
+                enrolled: 42,
+                started: 30,
+                half: 18,
+                completed: 9,
+            },
+            quiz_scores: api::QuizScoreDistributionDto {
+                under_50: 3,
+                from_50_to_69: 6,
+                from_70_to_89: 12,
+                from_90_up: 8,
+            },
         }
     }
 
@@ -1742,6 +1871,34 @@ mod tests {
         assert!(html.contains("87.5"));
         assert!(html.contains("—"));
         assert!(html.contains("Assignment"));
+        // Charts: assignment bars + funnel + quiz distribution, with the
+        // detailed table behind a "View data" expander.
+        assert!(html.contains("ui-chart--bar"), "bar charts missing: {html}");
+        assert!(html.contains("Progress funnel"));
+        assert!(html.contains("Quiz score distribution"));
+        assert!(html.contains("ui-donut-gauge"), "completion gauge missing: {html}");
+        assert!(html.contains("9 of 42 students finished all lessons"));
+        assert!(html.contains("chart-data-expander"), "expander missing: {html}");
+    }
+
+    #[test]
+    fn quiz_distribution_hidden_when_no_graded_attempts() {
+        fn app_inner(q: api::QuizScoreDistributionDto) -> Element {
+            analytics_quiz_distribution(&q)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, api::QuizScoreDistributionDto::default());
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            !html.contains("Quiz score distribution"),
+            "should hide with zero attempts: {html}"
+        );
+    }
+
+    #[test]
+    fn axis_label_truncates_long_titles() {
+        assert_eq!(axis_label("Short"), "Short");
+        assert_eq!(axis_label("A very long assignment title"), "A very long…");
     }
 
     #[test]

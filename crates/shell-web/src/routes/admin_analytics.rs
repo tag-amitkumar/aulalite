@@ -6,12 +6,15 @@
 // the tenant. Follows the project-wide four-state UX: loading skeletons,
 // error, (no empty state — the overview always returns numbers), and loaded.
 use core_types::TenantRole;
-use design_system::kinetics_ui::{MetricCard, MetricTone};
-use design_system::{PageHeader, SkeletonCard};
+use design_system::kinetics_ui::{
+    ChartSeries, ChartTone, DataTable, DataTableColumn, DataTableRow, DonutGauge, LineChart,
+    MetricCard, MetricTone,
+};
+use design_system::{Card, PageHeader, SkeletonCard};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
-use features_courses::api::OverviewDto;
+use features_courses::api::{DailyActivityDto, OverviewDto};
 use features_courses::app_shell::{AppShell, ShellUser};
 
 use crate::route_enum::Route;
@@ -65,6 +68,114 @@ fn overview_grid(o: &OverviewDto) -> Element {
     }
 }
 
+/// Sparse x-axis labels for a daily series: first, last, and every 7th day as
+/// `MM-DD`, everything else empty so the axis stays readable at 30 points.
+fn sparse_day_labels(rows: &[DailyActivityDto]) -> Vec<String> {
+    let n = rows.len();
+    rows.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            if i == 0 || i + 1 == n || i % 7 == 0 {
+                r.day.get(5..).unwrap_or(&r.day).to_string()
+            } else {
+                String::new()
+            }
+        })
+        .collect()
+}
+
+/// The engagement-over-time chart (primary) with its accessible data table in
+/// a "View data" expander. Pure so it's SSR-testable.
+fn activity_section(rows: &[DailyActivityDto]) -> Element {
+    let series = vec![
+        ChartSeries::new(
+            "Attendance joins",
+            rows.iter().map(|r| r.attendance_joins as f32).collect(),
+        ),
+        ChartSeries::new(
+            "Lessons completed",
+            rows.iter().map(|r| r.lessons_completed as f32).collect(),
+        ),
+        ChartSeries::new(
+            "Submissions",
+            rows.iter().map(|r| r.submissions as f32).collect(),
+        ),
+    ];
+    let x_labels = sparse_day_labels(rows);
+
+    let columns = vec![
+        DataTableColumn::new("day", "Day"),
+        DataTableColumn::new("sessions", "Sessions"),
+        DataTableColumn::new("attendance", "Attendance joins"),
+        DataTableColumn::new("lessons", "Lessons completed"),
+        DataTableColumn::new("submissions", "Submissions"),
+    ];
+    let table_rows: Vec<DataTableRow> = rows
+        .iter()
+        .map(|r| {
+            DataTableRow::new(
+                r.day.clone(),
+                vec![
+                    r.day.clone(),
+                    r.sessions.to_string(),
+                    r.attendance_joins.to_string(),
+                    r.lessons_completed.to_string(),
+                    r.submissions.to_string(),
+                ],
+            )
+        })
+        .collect();
+
+    rsx! {
+        Card {
+            LineChart {
+                label: "Engagement — last 30 days".to_string(),
+                series,
+                x_labels,
+                show_area: true,
+            }
+            details { class: "chart-data-expander",
+                summary { "View data" }
+                DataTable {
+                    columns,
+                    rows: table_rows,
+                    caption: "Daily activity".to_string(),
+                }
+            }
+        }
+    }
+}
+
+/// Coverage gauges derived from the overview rollup. Pure so it's SSR-testable.
+fn gauges_row(o: &OverviewDto) -> Element {
+    let grading = if o.submissions_total > 0 {
+        o.submissions_graded as f32 / o.submissions_total as f32
+    } else {
+        0.0
+    };
+    let published = if o.courses_total > 0 {
+        o.courses_published as f32 / o.courses_total as f32
+    } else {
+        0.0
+    };
+    rsx! {
+        div { class: "analytics-gauges-row",
+            DonutGauge {
+                label: "Grading coverage".to_string(),
+                value: grading,
+                description: format!("{} of {} submissions graded", o.submissions_graded, o.submissions_total),
+                tone: ChartTone::Success,
+            }
+            DonutGauge {
+                label: "Courses published".to_string(),
+                value: published,
+                description: format!("{} of {} courses live", o.courses_published, o.courses_total),
+                tone: ChartTone::Info,
+            }
+        }
+    }
+}
+
 /// Skeleton placeholder grid shown while the overview loads.
 fn loading_grid() -> Element {
     rsx! {
@@ -108,6 +219,13 @@ pub fn AdminAnalytics() -> Element {
             async move { api::get_analytics_overview(&api).await }
         }
     });
+    let activity = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::get_analytics_activity(&api, 30).await }
+        }
+    });
 
     let snap = overview.read_unchecked();
     let grid: Element = match snap.as_ref() {
@@ -117,7 +235,25 @@ pub fn AdminAnalytics() -> Element {
         },
         None => loading_grid(),
     };
+    let gauges: Element = match snap.as_ref() {
+        Some(Ok(o)) => gauges_row(o),
+        _ => rsx! {},
+    };
     drop(snap);
+
+    let activity_snap = activity.read_unchecked();
+    let charts: Element = match activity_snap.as_ref() {
+        Some(Ok(rows)) if rows.iter().any(|r| {
+            r.sessions + r.attendance_joins + r.submissions + r.lessons_completed > 0
+        }) => activity_section(rows),
+        // No activity yet / error / loading: the KPI grid carries the page.
+        Some(Ok(_)) => rsx! {
+            p { class: "muted", "Activity charts appear once your workspace has sessions, lessons, or submissions." }
+        },
+        Some(Err(_)) => rsx! {},
+        None => rsx! { SkeletonCard { height: "220px".to_string() } },
+    };
+    drop(activity_snap);
 
     let body = rsx! {
         div { class: "admin-analytics-page",
@@ -127,6 +263,8 @@ pub fn AdminAnalytics() -> Element {
                 subtitle: "Tenant-wide rollup of courses, members, sessions, and coursework.".to_string(),
             }
             { grid }
+            { charts }
+            { gauges }
         }
     };
 
@@ -190,6 +328,82 @@ mod ssr_tests {
         assert!(html.contains("340"));
         assert!(html.contains("Sessions (30d)"));
         assert!(html.contains("720 graded"));
+    }
+
+    fn day(d: &str, att: i64, lessons: i64, subs: i64) -> DailyActivityDto {
+        DailyActivityDto {
+            day: d.into(),
+            sessions: 1,
+            attendance_joins: att,
+            submissions: subs,
+            lessons_completed: lessons,
+        }
+    }
+
+    #[test]
+    fn activity_section_renders_line_chart_with_data_expander() {
+        fn app_inner(rows: Vec<DailyActivityDto>) -> Element {
+            activity_section(&rows)
+        }
+        let rows = vec![
+            day("2026-06-01", 5, 3, 2),
+            day("2026-06-02", 8, 1, 0),
+            day("2026-06-03", 2, 6, 4),
+        ];
+        let mut vdom = VirtualDom::new_with_props(app_inner, rows);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-chart--line"), "chart missing: {html}");
+        assert!(html.contains("Engagement"), "label missing: {html}");
+        // Accessible fallback table behind the expander.
+        assert!(html.contains("chart-data-expander"), "expander missing: {html}");
+        assert!(html.contains("View data"), "summary missing: {html}");
+        assert!(html.contains("ui-data-table"), "table missing: {html}");
+        assert!(html.contains("2026-06-02"), "table data missing: {html}");
+    }
+
+    #[test]
+    fn sparse_day_labels_keep_first_last_and_weekly() {
+        let rows: Vec<DailyActivityDto> =
+            (1..=10).map(|i| day(&format!("2026-06-{i:02}"), 0, 0, 0)).collect();
+        let labels = sparse_day_labels(&rows);
+        assert_eq!(labels[0], "06-01");
+        assert_eq!(labels[9], "06-10");
+        assert_eq!(labels[7], "06-08"); // every 7th
+        assert_eq!(labels[3], ""); // in-between days stay blank
+    }
+
+    #[test]
+    fn gauges_row_renders_donuts_and_survives_zero_denominators() {
+        fn app_inner(o: OverviewDto) -> Element {
+            gauges_row(&o)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, sample());
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("ui-donut-gauge"), "gauge missing: {html}");
+        assert!(html.contains("Grading coverage"));
+        assert!(html.contains("720 of 980 submissions graded"));
+
+        // All-zero overview must not divide by zero.
+        let zero = OverviewDto {
+            courses_total: 0,
+            courses_published: 0,
+            members_students: 0,
+            members_teachers: 0,
+            members_tas: 0,
+            members_parents: 0,
+            sessions_last_30d: 0,
+            sessions_ended_total: 0,
+            recordings_available: 0,
+            assignments_total: 0,
+            submissions_total: 0,
+            submissions_graded: 0,
+        };
+        let mut vdom = VirtualDom::new_with_props(app_inner, zero);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("0%"), "zero state should render 0%: {html}");
     }
 
     #[test]

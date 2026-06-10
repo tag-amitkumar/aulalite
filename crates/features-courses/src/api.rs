@@ -1595,12 +1595,59 @@ pub struct CourseAnalyticsDto {
     pub unique_attendees: i64,
     pub avg_attendance_seconds: f64,
     pub assignments: Vec<AssignmentProgressDto>,
+    #[serde(default)]
+    pub funnel: ProgressFunnelDto,
+    #[serde(default)]
+    pub quiz_scores: QuizScoreDistributionDto,
+}
+
+/// Mirrors the backend `ProgressFunnelDto` (lesson-progress funnel).
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Default)]
+pub struct ProgressFunnelDto {
+    pub enrolled: i64,
+    pub started: i64,
+    pub half: i64,
+    pub completed: i64,
+}
+
+/// Mirrors the backend `QuizScoreDistributionDto` (graded attempts by % bucket).
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Default)]
+pub struct QuizScoreDistributionDto {
+    pub under_50: i64,
+    pub from_50_to_69: i64,
+    pub from_70_to_89: i64,
+    pub from_90_up: i64,
+}
+
+/// Mirrors the backend `DailyActivityDto` (tenant activity per day).
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct DailyActivityDto {
+    pub day: String,
+    pub sessions: i64,
+    pub attendance_joins: i64,
+    pub submissions: i64,
+    pub lessons_completed: i64,
 }
 
 /// `GET /v1/analytics/overview` — tenant-wide rollup. Org-admin / platform-admin
 /// only (403 otherwise).
 pub async fn get_analytics_overview(ctx: &ApiContext) -> Result<OverviewDto, ApiError> {
     fetch_json(ctx, "GET", "/v1/analytics/overview", None::<&()>).await
+}
+
+/// `GET /v1/analytics/activity?days=N` — tenant activity per day for charts.
+/// Org-admin / platform-admin only (403 otherwise).
+pub async fn get_analytics_activity(
+    ctx: &ApiContext,
+    days: i32,
+) -> Result<Vec<DailyActivityDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/analytics/activity?days={days}"),
+        None::<&()>,
+    )
+    .await
 }
 
 /// `GET /v1/courses/{course_id}/analytics` — per-course rollup. Course-staff /

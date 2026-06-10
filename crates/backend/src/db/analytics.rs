@@ -147,6 +147,151 @@ pub async fn course_analytics(
     Ok(row)
 }
 
+/// One day of tenant-wide activity for the overview charts.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct DailyActivityRow {
+    pub day: chrono::NaiveDate,
+    pub sessions: i64,
+    pub attendance_joins: i64,
+    pub submissions: i64,
+    pub lessons_completed: i64,
+}
+
+/// Daily activity counts for the last `days` days (inclusive of today), one
+/// row per day, zero-filled via generate_series. Each metric is a small
+/// correlated subquery — at 30-90 rows this stays trivially cheap.
+pub async fn daily_activity(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    days: i32,
+) -> sqlx::Result<Vec<DailyActivityRow>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    let rows = sqlx::query_as::<_, DailyActivityRow>(
+        "SELECT d::date AS day,
+            (SELECT count(*) FROM live_sessions s
+              WHERE s.tenant_id = $1 AND s.starts_at::date = d::date) AS sessions,
+            (SELECT count(*) FROM attendance a
+              WHERE a.tenant_id = $1 AND a.first_joined_at::date = d::date)
+                AS attendance_joins,
+            (SELECT count(*) FROM submissions sub
+              WHERE sub.tenant_id = $1 AND sub.submitted_at::date = d::date)
+                AS submissions,
+            (SELECT count(*) FROM lesson_completions lc
+              WHERE lc.tenant_id = $1 AND lc.completed_at::date = d::date)
+                AS lessons_completed
+         FROM generate_series(
+            CURRENT_DATE - ($2::int - 1) * interval '1 day',
+            CURRENT_DATE,
+            interval '1 day') d
+         ORDER BY day ASC",
+    )
+    .bind(tenant_id)
+    .bind(days)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Lesson-progress funnel for a course: how many enrolled students have
+/// started (≥1 lesson), reached half, and completed all lessons.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ProgressFunnelRow {
+    pub enrolled: i64,
+    pub started: i64,
+    pub half: i64,
+    pub completed: i64,
+}
+
+pub async fn progress_funnel(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    course_id: Uuid,
+) -> sqlx::Result<ProgressFunnelRow> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    let row = sqlx::query_as::<_, ProgressFunnelRow>(
+        "WITH totals AS (
+            SELECT count(*) AS total_lessons FROM lessons WHERE course_id = $1
+         ),
+         per_student AS (
+            SELECT cm.user_id, count(lc.lesson_id) AS done
+              FROM course_memberships cm
+              LEFT JOIN lesson_completions lc
+                ON lc.user_id = cm.user_id AND lc.course_id = cm.course_id
+             WHERE cm.course_id = $1 AND cm.role = 'student' AND cm.status = 'active'
+             GROUP BY cm.user_id
+         )
+         SELECT count(*) AS enrolled,
+                count(*) FILTER (WHERE done > 0) AS started,
+                count(*) FILTER (
+                    WHERE total_lessons > 0 AND done * 2 >= total_lessons) AS half,
+                count(*) FILTER (
+                    WHERE total_lessons > 0 AND done >= total_lessons) AS completed
+           FROM per_student, totals",
+    )
+    .bind(course_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// Graded-quiz score distribution for a course, bucketed by percentage.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct QuizScoreDistributionRow {
+    /// Submitted graded attempts scoring under 50%.
+    pub under_50: i64,
+    pub from_50_to_69: i64,
+    pub from_70_to_89: i64,
+    pub from_90_up: i64,
+}
+
+pub async fn quiz_score_distribution(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    course_id: Uuid,
+) -> sqlx::Result<QuizScoreDistributionRow> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    let row = sqlx::query_as::<_, QuizScoreDistributionRow>(
+        "SELECT
+            count(*) FILTER (WHERE pct < 0.5) AS under_50,
+            count(*) FILTER (WHERE pct >= 0.5 AND pct < 0.7) AS from_50_to_69,
+            count(*) FILTER (WHERE pct >= 0.7 AND pct < 0.9) AS from_70_to_89,
+            count(*) FILTER (WHERE pct >= 0.9) AS from_90_up
+         FROM (
+            SELECT qa.score_points::float8 / NULLIF(qa.max_points, 0) AS pct
+              FROM quiz_attempts qa
+              JOIN quizzes q ON q.id = qa.quiz_id
+             WHERE q.course_id = $1 AND q.mode = 'graded'
+               AND qa.submitted_at IS NOT NULL
+               AND qa.score_points IS NOT NULL AND qa.max_points > 0
+         ) scored",
+    )
+    .bind(course_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row)
+}
+
 /// Per-assignment progress rows for a course. LEFT JOIN so assignments with
 /// zero submissions still appear (with zero counts / NULL average).
 pub async fn assignment_progress(

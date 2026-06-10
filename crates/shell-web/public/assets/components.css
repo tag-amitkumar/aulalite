@@ -3565,3 +3565,34 @@ body .ui-data-table-th { color: var(--color-green-800); }
   margin: var(--space-6) 0 var(--space-3);
   font-size: var(--text-lg);
 }
+
+/* ---- Analytics charts (learning-suite Cycle 7) ---- */
+.chart-data-expander { margin-top: var(--space-3); }
+.chart-data-expander > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+.chart-data-expander[open] > summary { margin-bottom: var(--space-3); }
+.analytics-gauges-row,
+.analytics-funnel-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  align-items: center;
+}
+.admin-analytics-page .ui-chart,
+.course-analytics-tab .ui-chart { width: 100%; }
+.course-analytics-tab > .ui-chart { margin-top: var(--space-4); }
+
+/* ---- Course builder reorder mode (learning-suite Cycle 7) ---- */
+.builder-reorder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.builder-reorder-module-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
