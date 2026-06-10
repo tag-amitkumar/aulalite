@@ -54,6 +54,11 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
             disabled: false,
         },
         Tab {
+            key: "flashcards".to_string(),
+            label: "Flashcards".to_string(),
+            disabled: false,
+        },
+        Tab {
             key: "schedule".to_string(),
             label: "Schedule".to_string(),
             disabled: false,

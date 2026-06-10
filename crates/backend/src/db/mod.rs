@@ -7,6 +7,7 @@ pub mod billing;
 pub mod branding;
 pub mod certificates;
 pub mod course_detail;
+pub mod flashcards;
 pub mod courses;
 pub mod enrollments;
 pub mod file_assets;

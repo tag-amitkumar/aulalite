@@ -2637,6 +2637,252 @@ pub async fn verify_certificate(
     .await
 }
 
+// --- Flashcards (learning-suite Cycle 6) ---
+//
+// Field names mirror the backend flashcards DTOs exactly. SM-2 scheduling is
+// server-authoritative; the response carries the new state for display only.
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct FlashcardDeckDto {
+    pub id: String,
+    pub course_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub card_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct FlashcardCardDto {
+    pub id: String,
+    pub deck_id: String,
+    pub position: i32,
+    pub front: String,
+    pub back: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ReviewCardDto {
+    pub id: String,
+    pub front: String,
+    pub back: String,
+    pub repetitions: Option<i32>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ReviewOutcomeDto {
+    pub card_id: String,
+    pub ease: f32,
+    pub interval_days: f32,
+    pub repetitions: i32,
+}
+
+pub async fn list_flashcard_decks(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<FlashcardDeckDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/decks"),
+        None::<&()>,
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct CreateDeckBody<'a> {
+    title: &'a str,
+    description: Option<&'a str>,
+}
+
+pub async fn create_flashcard_deck(
+    ctx: &ApiContext,
+    course_id: &str,
+    title: &str,
+    description: Option<&str>,
+) -> Result<FlashcardDeckDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/decks"),
+        Some(&CreateDeckBody { title, description }),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct PatchDeckBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'a str>,
+}
+
+pub async fn patch_flashcard_deck(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    status: Option<&str>,
+) -> Result<FlashcardDeckDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}"),
+        Some(&PatchDeckBody {
+            title,
+            description,
+            status,
+        }),
+    )
+    .await
+}
+
+pub async fn delete_flashcard_deck(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn list_flashcards(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+) -> Result<Vec<FlashcardCardDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}/cards"),
+        None::<&()>,
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct CardBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    front: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    back: Option<&'a str>,
+}
+
+pub async fn create_flashcard(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+    front: &str,
+    back: &str,
+) -> Result<FlashcardCardDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}/cards"),
+        Some(&CardBody {
+            front: Some(front),
+            back: Some(back),
+        }),
+    )
+    .await
+}
+
+pub async fn patch_flashcard(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+    card_id: &str,
+    front: Option<&str>,
+    back: Option<&str>,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}/cards/{card_id}"),
+        Some(&CardBody { front, back }),
+    )
+    .await
+}
+
+pub async fn delete_flashcard(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+    card_id: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}/cards/{card_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn get_review_queue(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+) -> Result<Vec<ReviewCardDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}/review"),
+        None::<&()>,
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct RatingBody<'a> {
+    rating: &'a str,
+}
+
+pub async fn record_flashcard_review(
+    ctx: &ApiContext,
+    course_id: &str,
+    deck_id: &str,
+    card_id: &str,
+    rating: &str,
+) -> Result<ReviewOutcomeDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/decks/{deck_id}/review/{card_id}"),
+        Some(&RatingBody { rating }),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct DueCountDto {
+    pub due: i64,
+}
+
+pub async fn get_flashcards_due_count(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<DueCountDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/flashcards/due-count"),
+        None::<&()>,
+    )
+    .await
+}
+
 // --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
 //
 // Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The

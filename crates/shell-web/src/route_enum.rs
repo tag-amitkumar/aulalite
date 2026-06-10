@@ -9,7 +9,8 @@ use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CertificateVerifyPage, CourseAnalytics, CourseCertificatesPage, CourseDetail, CourseEdit,
-    CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
+    CourseFlashcardsPage, CourseLeaderboardPage, CourseList, CourseNew, CoursePeople,
+    CourseRecordings, CourseSchedule,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCertificatesPage, MySchedule,
     NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
     QuizTakePage, Redeem, Search, Signup,
@@ -64,6 +65,8 @@ pub enum Route {
     CourseLeaderboardPage { slug: String },
     #[route("/courses/:slug/certificates")]
     CourseCertificatesPage { slug: String },
+    #[route("/courses/:slug/flashcards")]
+    CourseFlashcardsPage { slug: String },
     #[route("/certificates")]
     MyCertificatesPage {},
     #[route("/verify/:credential_id")]

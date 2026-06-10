@@ -28,6 +28,7 @@ pub mod series_scheduler;
 pub use file_asset_image::FileAssetImage;
 pub mod certificates_panel;
 pub mod file_picker;
+pub mod flashcards_panel;
 pub mod gamify_panel;
 pub mod lesson_outline_view;
 pub use lesson_outline_view::{LessonOutlineView, LessonView};

@@ -424,6 +424,12 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                         course_id: course_id.clone(),
                     }
                 },
+                "flashcards" => rsx! {
+                    features_courses::flashcards_panel::CourseFlashcardsTab {
+                        course_id: course_id.clone(),
+                        can_edit: can_admin,
+                    }
+                },
                 _ => rsx! { p { "Unknown course tab." } },
             };
             rsx! {
@@ -446,6 +452,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             "quizzes" => { nav.push(Route::QuizListPage { slug }); }
                             "leaderboard" => { nav.push(Route::CourseLeaderboardPage { slug }); }
                             "certificates" => { nav.push(Route::CourseCertificatesPage { slug }); }
+                            "flashcards" => { nav.push(Route::CourseFlashcardsPage { slug }); }
                             _ => {}
                         };
                     },
@@ -1640,6 +1647,11 @@ pub fn CourseLeaderboardPage(slug: String) -> Element {
 #[component]
 pub fn CourseCertificatesPage(slug: String) -> Element {
     render_with_tab(slug, "certificates")
+}
+
+#[component]
+pub fn CourseFlashcardsPage(slug: String) -> Element {
+    render_with_tab(slug, "flashcards")
 }
 
 #[cfg(test)]

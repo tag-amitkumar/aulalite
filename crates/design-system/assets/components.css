@@ -3954,3 +3954,50 @@ body .ui-data-table-th { color: var(--color-green-800); }
   }
   .certificate-actions, .certificate-verify-status { display: none; }
 }
+
+/* ---- Flashcards (learning-suite Cycle 6) ---- */
+.flashcards-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.flashcard-deck-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.flashcard-deck-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+.flashcard-deck-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
+}
+.flashcard-deck-desc { margin: var(--space-1) 0 0; }
+.flashcard-deck-actions { display: flex; gap: var(--space-2); }
+.flashcard-card-list {
+  list-style: none;
+  margin: 0 0 var(--space-4);
+  padding: 0;
+}
+.flashcard-card-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.flashcard-card-front { flex: 1; font-weight: 600; }
+.flashcard-card-back { flex: 1; }
+.flashcard-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.flashcard-review { max-width: 560px; }

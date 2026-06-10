@@ -9,6 +9,7 @@ pub mod dev_login;
 pub mod dev_seed;
 pub mod enrollments;
 pub mod file_assets;
+pub mod flashcards;
 pub mod health;
 pub mod lessons;
 pub mod live_sessions;
