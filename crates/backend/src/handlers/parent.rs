@@ -77,6 +77,15 @@ pub struct ScheduleQuery {
 }
 
 #[derive(Serialize)]
+pub struct ChildGamificationDto {
+    pub total_xp: i64,
+    pub level: u32,
+    pub current_streak_days: i32,
+    pub longest_streak_days: i32,
+    pub streak_active_today: bool,
+}
+
+#[derive(Serialize)]
 pub struct ParentInvitationDto {
     pub id: Uuid,
     pub parent_email: String,
@@ -193,6 +202,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/parent/children/:student_id/schedule",
             routing::get(child_schedule),
         )
+        .route(
+            "/v1/parent/children/:student_id/gamification",
+            routing::get(child_gamification),
+        )
         // Admin parent-invitation endpoints (org-admin / platform-admin).
         .route(
             "/v1/admin/parent-invitations",
@@ -228,6 +241,10 @@ pub fn router_for_tests(
         .route(
             "/v1/parent/children/:student_id/schedule",
             routing::get(child_schedule_t),
+        )
+        .route(
+            "/v1/parent/children/:student_id/gamification",
+            routing::get(child_gamification_t),
         )
         .route(
             "/v1/admin/parent-invitations",
@@ -281,6 +298,14 @@ async fn child_schedule(
     Query(q): Query<ScheduleQuery>,
 ) -> Result<Json<Vec<ChildScheduleItemDto>>, ApiError> {
     child_schedule_inner(&s.pool, &ctx, student_id, q).await
+}
+
+async fn child_gamification(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(student_id): Path<Uuid>,
+) -> Result<Json<ChildGamificationDto>, ApiError> {
+    child_gamification_inner(&s.pool, &ctx, student_id).await
 }
 
 async fn create_parent_invitation(
@@ -348,6 +373,14 @@ async fn child_schedule_t(
     Query(q): Query<ScheduleQuery>,
 ) -> Result<Json<Vec<ChildScheduleItemDto>>, ApiError> {
     child_schedule_inner(&s.pool, &ctx, student_id, q).await
+}
+
+async fn child_gamification_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(student_id): Path<Uuid>,
+) -> Result<Json<ChildGamificationDto>, ApiError> {
+    child_gamification_inner(&s.pool, &ctx, student_id).await
 }
 
 async fn create_parent_invitation_t(
@@ -477,6 +510,36 @@ async fn child_schedule_inner(
             })
             .collect(),
     ))
+}
+
+/// Child XP/streak summary for the parent dashboard. Same linked-child gate as
+/// the other child reads; the GUC tx is scoped to the child's tenant so the
+/// RLS policies on `learner_stats` apply.
+async fn child_gamification_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    student_id: Uuid,
+) -> Result<Json<ChildGamificationDto>, ApiError> {
+    require_linked_child(pool, ctx, student_id).await?;
+    let tenant_id = resolve_child_tenant(pool, ctx, student_id).await?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let stats = db::gamification::learner_stats(&mut tx, tenant_id, student_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let active_today = db::gamification::active_today(&mut tx, tenant_id, student_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let total_xp = stats.as_ref().map(|s| s.total_xp).unwrap_or(0);
+    let (level, _, _) = db::gamification::level_for_xp(total_xp);
+    Ok(Json(ChildGamificationDto {
+        total_xp,
+        level,
+        current_streak_days: stats.as_ref().map(|s| s.current_streak_days).unwrap_or(0),
+        longest_streak_days: stats.as_ref().map(|s| s.longest_streak_days).unwrap_or(0),
+        streak_active_today: active_today,
+    }))
 }
 
 async fn create_parent_invitation_inner(

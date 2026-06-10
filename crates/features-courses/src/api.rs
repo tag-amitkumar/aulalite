@@ -1716,6 +1716,29 @@ pub async fn get_child_schedule(
     .await
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct ChildGamificationDto {
+    pub total_xp: i64,
+    pub level: u32,
+    pub current_streak_days: i32,
+    pub longest_streak_days: i32,
+    pub streak_active_today: bool,
+}
+
+/// `GET /v1/parent/children/{student_id}/gamification` — child XP/streak.
+pub async fn get_child_gamification(
+    ctx: &ApiContext,
+    student_id: &str,
+) -> Result<ChildGamificationDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/parent/children/{student_id}/gamification"),
+        None::<&()>,
+    )
+    .await
+}
+
 // --- Admin: parent invitations ---
 //
 // Org-admin / platform-admin only. Links a parent (by email) to a student so
@@ -2380,6 +2403,79 @@ pub async fn get_quiz_results(
         "GET",
         &format!("/v1/courses/{course_id}/quizzes/{quiz_id}/results"),
         None::<&()>,
+    )
+    .await
+}
+
+// --- Gamification (learning-suite Cycle 4) ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AchievementUnlockDto {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub seen: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct GamificationDto {
+    pub total_xp: i64,
+    pub level: u32,
+    pub xp_into_level: i64,
+    pub level_span: i64,
+    pub current_streak_days: i32,
+    pub longest_streak_days: i32,
+    pub streak_active_today: bool,
+    pub unlocks: Vec<AchievementUnlockDto>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct LeaderboardRowDto {
+    pub user_id: String,
+    pub display_name: String,
+    pub course_xp: i64,
+    pub is_me: bool,
+}
+
+pub async fn get_my_gamification(ctx: &ApiContext) -> Result<GamificationDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/gamification", None::<&()>).await
+}
+
+pub async fn mark_gamification_seen(ctx: &ApiContext) -> Result<serde_json::Value, ApiError> {
+    fetch_json(ctx, "POST", "/v1/me/gamification/seen", None::<&()>).await
+}
+
+pub async fn get_course_leaderboard(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<LeaderboardRowDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/leaderboard"),
+        None::<&()>,
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct LeaderboardOptOutDto {
+    pub opted_out: bool,
+}
+
+pub async fn get_leaderboard_opt_out(ctx: &ApiContext) -> Result<LeaderboardOptOutDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/leaderboard-opt-out", None::<&()>).await
+}
+
+pub async fn put_leaderboard_opt_out(
+    ctx: &ApiContext,
+    opted_out: bool,
+) -> Result<LeaderboardOptOutDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PUT",
+        "/v1/me/leaderboard-opt-out",
+        Some(&LeaderboardOptOutDto { opted_out }),
     )
     .await
 }

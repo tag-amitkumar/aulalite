@@ -100,6 +100,7 @@ pub fn Dashboard() -> Element {
         }
     };
     let resume_strip: Element = rsx! {
+        features_courses::gamify_panel::GamifyStrip {}
         features_courses::course_progress::ResumeLearningStrip {
             progress: my_progress,
             on_resume: move |(slug, lesson_id): (String, String)| {

@@ -151,9 +151,25 @@ async fn set_completion(
         return Err(ApiError::NotFound);
     }
     if completed {
-        db::progress::mark_complete(&mut tx, tenant_id, course_id, lesson_id, ctx.user_id)
+        let newly = db::progress::mark_complete(&mut tx, tenant_id, course_id, lesson_id, ctx.user_id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
+        // Best-effort XP award (idempotent across unmark/remark via dedup).
+        if newly {
+            if let Err(e) = db::gamification::award(
+                &mut tx,
+                tenant_id,
+                ctx.user_id,
+                Some(course_id),
+                "lesson_completed",
+                db::gamification::XP_LESSON_COMPLETED,
+                &format!("lesson:{lesson_id}:{}", ctx.user_id),
+            )
+            .await
+            {
+                tracing::warn!(?e, %lesson_id, "lesson XP award failed");
+            }
+        }
     } else {
         db::progress::unmark_complete(&mut tx, lesson_id, ctx.user_id)
             .await

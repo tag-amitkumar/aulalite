@@ -3548,3 +3548,20 @@ body .ui-data-table-th { color: var(--color-green-800); }
 .quiz-editor-accepted { min-height: 80px; width: 100%; }
 .quiz-editor-actions { display: flex; gap: var(--space-3); align-items: center; }
 .quiz-editor-status { color: var(--color-success); font-weight: 600; }
+
+/* ---- Gamification (learning-suite Cycle 4) ---- */
+.gamify-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+}
+.gamify-strip .ui-xp-bar { flex: 1; min-width: 240px; }
+.course-leaderboard { max-width: 640px; }
+.course-leaderboard-controls { margin-bottom: var(--space-4); }
+.parent-gamify-strip { margin-bottom: var(--space-2); }
+.notif-settings-section-title {
+  margin: var(--space-6) 0 var(--space-3);
+  font-size: var(--text-lg);
+}

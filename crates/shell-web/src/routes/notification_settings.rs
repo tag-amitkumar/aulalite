@@ -138,6 +138,54 @@ pub fn NotificationSettings() -> Element {
         }
     };
 
+    // Leaderboard visibility (gamification opt-out, tenant-wide). Loaded
+    // separately from notification prefs; saved on toggle with optimistic
+    // update + revert-on-failure, mirroring the channel switches.
+    let mut lb_visible = use_signal(|| None::<bool>);
+    let mut lb_error = use_signal(|| None::<String>);
+    use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move {
+                match api::get_leaderboard_opt_out(&api).await {
+                    Ok(o) => lb_visible.set(Some(!o.opted_out)),
+                    Err(e) => lb_error.set(Some(format!("{e}"))),
+                }
+            }
+        }
+    });
+    let save_lb = {
+        let api = api.clone();
+        move |visible: bool| {
+            let api = api.clone();
+            let mut lb_visible = lb_visible;
+            let mut toast = toast;
+            let prev = *lb_visible.read();
+            lb_visible.set(Some(visible));
+            spawn(async move {
+                match api::put_leaderboard_opt_out(&api, !visible).await {
+                    Ok(saved) => {
+                        lb_visible.set(Some(!saved.opted_out));
+                        toast.push(
+                            ToastLevel::Success,
+                            "Preference saved",
+                            if visible {
+                                "You will appear on course leaderboards."
+                            } else {
+                                "You are now hidden from all leaderboards."
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        lb_visible.set(prev);
+                        toast.push(ToastLevel::Danger, "Could not save", format!("{err}"));
+                    }
+                }
+            });
+        }
+    };
+
     // Browser-push enrollment state + handler. On wasm, clicking "Enable
     // browser notifications" drives the FCM JS bridge (register SW + request
     // permission + fetch token) and registers the token with the backend.
@@ -255,6 +303,29 @@ pub fn NotificationSettings() -> Element {
         },
     };
 
+    // Privacy section: leaderboard visibility. Hidden entirely while loading
+    // or on error — it's a secondary control with its own home on the
+    // leaderboard tab, so a failure here shouldn't degrade the page.
+    let privacy_section: Element = match (*lb_visible.read(), lb_error.read().clone()) {
+        (Some(visible), _) => {
+            let save_lb = save_lb.clone();
+            rsx! {
+                h2 { class: "notif-settings-section-title", "Privacy" }
+                Card {
+                    div { class: "notif-pref-list",
+                        {pref_row(
+                            "Show me on leaderboards",
+                            "Appear in course leaderboards. Turning this off hides you across all courses.",
+                            visible,
+                            EventHandler::new(move |v: bool| save_lb(v)),
+                        )}
+                    }
+                }
+            }
+        }
+        _ => rsx! {},
+    };
+
     let body = rsx! {
         div { class: "notif-settings-page",
             PageHeader {
@@ -263,6 +334,7 @@ pub fn NotificationSettings() -> Element {
                 subtitle: "Choose how you'd like to be notified.".to_string(),
             }
             { content }
+            { privacy_section }
         }
     };
 

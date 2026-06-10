@@ -738,6 +738,39 @@ async fn submit_attempt_inner(
     db::quizzes::submit_attempt(&mut tx, attempt_id, score, max_points, &stored)
         .await
         .map_err(internal)?;
+
+    // Best-effort XP awards: first submission on this quiz, plus a perfect
+    // bonus (each once per quiz/user via dedup keys).
+    if let Some(tenant_id) = ctx.tenant_id {
+        if let Err(e) = db::gamification::award(
+            &mut tx,
+            tenant_id,
+            ctx.user_id,
+            Some(course_id),
+            "quiz_submitted",
+            db::gamification::XP_QUIZ_SUBMITTED,
+            &format!("quiz:{quiz_id}:{}", ctx.user_id),
+        )
+        .await
+        {
+            tracing::warn!(?e, %quiz_id, "quiz XP award failed");
+        }
+        if max_points > 0 && score == max_points {
+            if let Err(e) = db::gamification::award(
+                &mut tx,
+                tenant_id,
+                ctx.user_id,
+                Some(course_id),
+                "quiz_perfect",
+                db::gamification::XP_QUIZ_PERFECT,
+                &format!("quizperfect:{quiz_id}:{}", ctx.user_id),
+            )
+            .await
+            {
+                tracing::warn!(?e, %quiz_id, "perfect-quiz XP award failed");
+            }
+        }
+    }
     tx.commit().await.map_err(internal)?;
 
     Ok(Json(SubmitResult {

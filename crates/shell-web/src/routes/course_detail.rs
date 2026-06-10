@@ -413,6 +413,11 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                         course_id: course_id.clone(),
                     }
                 },
+                "leaderboard" => rsx! {
+                    features_courses::gamify_panel::CourseLeaderboard {
+                        course_id: course_id.clone(),
+                    }
+                },
                 _ => rsx! { p { "Unknown course tab." } },
             };
             rsx! {
@@ -433,6 +438,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             "analytics" => { nav.push(Route::CourseAnalytics { slug }); }
                             "assignments" => { nav.push(Route::AssignmentList { slug }); }
                             "quizzes" => { nav.push(Route::QuizListPage { slug }); }
+                            "leaderboard" => { nav.push(Route::CourseLeaderboardPage { slug }); }
                             _ => {}
                         };
                     },
@@ -1501,6 +1507,11 @@ pub fn CourseEdit(slug: String) -> Element {
 #[component]
 pub fn CourseSchedule(slug: String) -> Element {
     render_with_tab(slug, "schedule")
+}
+
+#[component]
+pub fn CourseLeaderboardPage(slug: String) -> Element {
+    render_with_tab(slug, "leaderboard")
 }
 
 #[cfg(test)]

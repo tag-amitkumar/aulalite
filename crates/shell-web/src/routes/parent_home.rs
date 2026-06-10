@@ -12,13 +12,15 @@
 // error / empty / loaded).
 use core_types::TenantRole;
 use design_system::kinetics_ui::{
-    DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone,
+    DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone, StreakBadge,
 };
 use design_system::{EmptyState, PageHeader, Select, SelectOption, SkeletonCard, SkeletonLine};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
-use features_courses::api::{ChildAttendanceDto, ChildDto, ChildGradeDto, ChildScheduleItemDto};
+use features_courses::api::{
+    ChildAttendanceDto, ChildDto, ChildGamificationDto, ChildGradeDto, ChildScheduleItemDto,
+};
 use features_courses::app_shell::{AppShell, ShellUser};
 
 use crate::route_enum::Route;
@@ -71,6 +73,29 @@ fn grade_display(g: &ChildGradeDto) -> String {
         Some(true) => "Pass".to_string(),
         Some(false) => "Fail".to_string(),
         None => g.status.clone(),
+    }
+}
+
+/// The child's XP/level/streak chips row. Renders nothing when the child has
+/// no XP yet (fresh accounts, courses without gamified activity). Pure so it's
+/// SSR-testable.
+fn gamify_chips(g: &ChildGamificationDto) -> Element {
+    if g.total_xp == 0 {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "gamify-strip parent-gamify-strip",
+            MetricCard {
+                label: "Level".to_string(),
+                value: g.level.to_string(),
+                delta: format!("{} XP total", g.total_xp),
+                tone: MetricTone::Info,
+            }
+            StreakBadge {
+                days: g.current_streak_days.max(0) as u32,
+                active: g.streak_active_today,
+            }
+        }
     }
 }
 
@@ -436,6 +461,15 @@ fn ChildDetail(props: ChildDetailProps) -> Element {
             async move { api::get_child_schedule(&api, &sid).await }
         }
     });
+    let gamification = use_resource({
+        let api = api.clone();
+        let sid = student_id.clone();
+        move || {
+            let api = api.clone();
+            let sid = sid.clone();
+            async move { api::get_child_gamification(&api, &sid).await }
+        }
+    });
 
     let grades_snap = grades.read_unchecked();
     let attendance_snap = attendance.read_unchecked();
@@ -484,10 +518,19 @@ fn ChildDetail(props: ChildDetailProps) -> Element {
         Some(Ok(s)) => schedule_table(s),
     };
 
+    // XP/streak chips are decorative — loading and error states just hide them.
+    let gamify_snap = gamification.read_unchecked();
+    let gamify_section: Element = match gamify_snap.as_ref() {
+        Some(Ok(g)) => gamify_chips(g),
+        _ => rsx! {},
+    };
+    drop(gamify_snap);
+
     let name = props.child_name.clone();
 
     rsx! {
         section { class: "parent-child-detail",
+            { gamify_section }
             { metrics }
 
             h2 { class: "parent-section-title", "Grades" }
@@ -582,6 +625,32 @@ mod ssr_tests {
             ..c.clone()
         };
         assert_eq!(child_label(&c3), "01234567");
+    }
+
+    #[test]
+    fn gamify_chips_render_level_and_streak_but_hide_at_zero_xp() {
+        fn app_inner(g: ChildGamificationDto) -> Element {
+            gamify_chips(&g)
+        }
+        let g = ChildGamificationDto {
+            total_xp: 250,
+            level: 2,
+            current_streak_days: 3,
+            longest_streak_days: 5,
+            streak_active_today: true,
+        };
+        let mut vdom = VirtualDom::new_with_props(app_inner, g.clone());
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Level"), "got: {html}");
+        assert!(html.contains("250 XP total"), "got: {html}");
+        assert!(html.contains("ui-streak-badge"), "streak badge missing: {html}");
+
+        let zero = ChildGamificationDto { total_xp: 0, ..g };
+        let mut vdom = VirtualDom::new_with_props(app_inner, zero);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(!html.contains("Level"), "should hide at 0 XP: {html}");
     }
 
     #[test]

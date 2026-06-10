@@ -27,7 +27,7 @@ pub use course_new::CourseNew;
 
 pub mod course_detail;
 pub use course_detail::{
-    CourseAnalytics, CourseDetail, CourseEdit, CoursePeople, CourseSchedule,
+    CourseAnalytics, CourseDetail, CourseEdit, CourseLeaderboardPage, CoursePeople, CourseSchedule,
 };
 
 pub mod accept_invite;

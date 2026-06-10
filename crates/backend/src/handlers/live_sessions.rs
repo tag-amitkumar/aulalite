@@ -2276,6 +2276,27 @@ async fn run_socket(
     if let Err(e) = db::attendance::record_join(&pool, tenant_id, session_id, user_id).await {
         tracing::warn!(?e, %session_id, %user_id, "attendance record_join failed");
     }
+    // Best-effort attendance XP for students (once per session via dedup).
+    if !is_teacher {
+        let award_result = async {
+            let mut tx = db::begin_with_context(&pool, user_id, Some(tenant_id)).await?;
+            db::gamification::award(
+                &mut tx,
+                tenant_id,
+                user_id,
+                Some(course_id),
+                "session_attended",
+                db::gamification::XP_SESSION_ATTENDED,
+                &format!("session:{session_id}:{user_id}"),
+            )
+            .await?;
+            tx.commit().await
+        }
+        .await;
+        if let Err(e) = award_result {
+            tracing::warn!(?e, %session_id, %user_id, "attendance XP award failed");
+        }
+    }
     let count = broker.presence_count(session_id).await.unwrap_or(0);
     let _ = broker
         .publish(session_id, BrokerEvent::PresenceCount { count })
