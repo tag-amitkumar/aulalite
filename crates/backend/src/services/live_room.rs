@@ -93,6 +93,15 @@ pub enum BrokerEvent {
     WhiteboardStroke {
         stroke: WhiteboardStroke,
     },
+    /// Full board state, sent point-to-point to a socket right after it
+    /// subscribes so late joiners and reconnects see existing strokes.
+    WhiteboardSnapshot {
+        strokes: Vec<WhiteboardStroke>,
+    },
+    /// A single stroke was removed (teacher undo).
+    WhiteboardStrokeRemoved {
+        stroke_id: String,
+    },
     WhiteboardClear,
     Kicked {
         user_id: Uuid,
@@ -235,7 +244,31 @@ pub trait LiveRoomBroker: Send + Sync {
         ttl: Duration,
     ) -> Result<(), BrokerError>;
     async fn is_kicked(&self, session_id: Uuid, user_id: Uuid) -> Result<bool, BrokerError>;
+    /// Append a validated stroke to the session's board history (capped at
+    /// `MAX_WHITEBOARD_STROKES`; older strokes are dropped first).
+    async fn whiteboard_append(
+        &self,
+        session_id: Uuid,
+        stroke: WhiteboardStroke,
+    ) -> Result<(), BrokerError>;
+    /// Remove the most recent stroke (teacher undo). Returns its id, or
+    /// `None` when the board is empty.
+    async fn whiteboard_remove_last(&self, session_id: Uuid)
+        -> Result<Option<String>, BrokerError>;
+    /// The current board history, oldest stroke first.
+    async fn whiteboard_strokes(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<WhiteboardStroke>, BrokerError>;
+    /// Drop the board history (teacher clear).
+    async fn whiteboard_clear(&self, session_id: Uuid) -> Result<(), BrokerError>;
+    /// Drop all per-room state (board history, presence, hand queue) once a
+    /// session ends so nothing lingers in the broker store.
+    async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError>;
 }
+
+/// Board history cap, matching the frontend `MAX_STROKES`.
+pub const MAX_WHITEBOARD_STROKES: usize = 256;
 
 pub struct BrokerSubscription {
     pub rx: mpsc::Receiver<BrokerEvent>,
@@ -258,6 +291,7 @@ struct MockBrokerInner {
     presence: HashMap<Uuid, HashMap<Uuid, PresenceEntry>>,
     queue: HashMap<Uuid, VecDeque<HandRaiseEntry>>,
     kicks: HashMap<Uuid, HashSet<Uuid>>,
+    whiteboard: HashMap<Uuid, Vec<WhiteboardStroke>>,
 }
 
 impl MockLiveRoomBroker {
@@ -421,11 +455,134 @@ impl LiveRoomBroker for MockLiveRoomBroker {
             .get(&session_id)
             .is_some_and(|s| s.contains(&user_id)))
     }
+
+    async fn whiteboard_append(
+        &self,
+        session_id: Uuid,
+        stroke: WhiteboardStroke,
+    ) -> Result<(), BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        let board = g.whiteboard.entry(session_id).or_default();
+        board.push(stroke);
+        let len = board.len();
+        if len > MAX_WHITEBOARD_STROKES {
+            board.drain(..len - MAX_WHITEBOARD_STROKES);
+        }
+        Ok(())
+    }
+
+    async fn whiteboard_remove_last(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<String>, BrokerError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .whiteboard
+            .get_mut(&session_id)
+            .and_then(|b| b.pop())
+            .map(|s| s.id))
+    }
+
+    async fn whiteboard_strokes(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<WhiteboardStroke>, BrokerError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .whiteboard
+            .get(&session_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn whiteboard_clear(&self, session_id: Uuid) -> Result<(), BrokerError> {
+        self.inner.lock().unwrap().whiteboard.remove(&session_id);
+        Ok(())
+    }
+
+    async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        g.whiteboard.remove(&session_id);
+        g.presence.remove(&session_id);
+        g.queue.remove(&session_id);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stroke(id: &str) -> WhiteboardStroke {
+        WhiteboardStroke {
+            id: id.to_string(),
+            points: vec![
+                WhiteboardPoint { x: 0.1, y: 0.1 },
+                WhiteboardPoint { x: 0.2, y: 0.2 },
+            ],
+            color: "#111827".into(),
+            width: 4.0,
+            tool: WhiteboardTool::Pen,
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_broker_whiteboard_history_appends_caps_and_removes() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+
+        // Appends keep insertion order and cap at MAX_WHITEBOARD_STROKES
+        // (oldest dropped first).
+        for i in 0..MAX_WHITEBOARD_STROKES + 5 {
+            broker
+                .whiteboard_append(session, stroke(&format!("s{i}")))
+                .await
+                .unwrap();
+        }
+        let strokes = broker.whiteboard_strokes(session).await.unwrap();
+        assert_eq!(strokes.len(), MAX_WHITEBOARD_STROKES);
+        assert_eq!(strokes.first().unwrap().id, "s5");
+
+        // Undo pops the most recent stroke and returns its id.
+        let removed = broker.whiteboard_remove_last(session).await.unwrap();
+        assert_eq!(removed.as_deref(), Some("s260"));
+
+        // Clear empties the board; remove on empty returns None.
+        broker.whiteboard_clear(session).await.unwrap();
+        assert!(broker.whiteboard_strokes(session).await.unwrap().is_empty());
+        assert_eq!(broker.whiteboard_remove_last(session).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn mock_broker_clear_room_state_drops_all_room_keys() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        let user = Uuid::new_v4();
+        broker.whiteboard_append(session, stroke("a")).await.unwrap();
+        broker
+            .presence_join(
+                session,
+                PresenceEntry {
+                    user_id: user,
+                    display_name: "T".into(),
+                    role: "teacher".into(),
+                    last_seen_ms: 0,
+                },
+            )
+            .await
+            .unwrap();
+        broker.hand_raise(session, user).await.unwrap();
+
+        broker.clear_room_state(session).await.unwrap();
+
+        assert!(broker.whiteboard_strokes(session).await.unwrap().is_empty());
+        assert_eq!(broker.presence_count(session).await.unwrap(), 0);
+        assert!(broker.hand_queue(session).await.unwrap().is_empty());
+    }
 
     #[test]
     fn wildcard_matches_single_segment() {

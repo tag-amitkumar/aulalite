@@ -14,6 +14,7 @@
 
 use super::live_room::{
     BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker, PresenceEntry,
+    WhiteboardStroke,
 };
 use async_trait::async_trait;
 use fred::clients::SubscriberClient;
@@ -44,6 +45,10 @@ fn presence_key(session_id: Uuid) -> String {
 
 fn queue_key(session_id: Uuid) -> String {
     format!("aulalite:room:{}:hand_queue", simple(session_id))
+}
+
+fn whiteboard_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:whiteboard", simple(session_id))
 }
 
 fn kicks_key(session_id: Uuid, user_id: Uuid) -> String {
@@ -335,5 +340,97 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(count > 0)
+    }
+
+    // ── whiteboard history ───────────────────────────────────────────────────
+
+    async fn whiteboard_append(
+        &self,
+        session_id: Uuid,
+        stroke: WhiteboardStroke,
+    ) -> Result<(), BrokerError> {
+        let key = whiteboard_key(session_id);
+        let payload =
+            serde_json::to_string(&stroke).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        let _: i64 = self
+            .client
+            .rpush(key.clone(), payload)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        // Keep only the newest MAX_WHITEBOARD_STROKES entries.
+        let _: () = self
+            .client
+            .ltrim(
+                key,
+                -(crate::services::live_room::MAX_WHITEBOARD_STROKES as i64),
+                -1,
+            )
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn whiteboard_remove_last(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<String>, BrokerError> {
+        let key = whiteboard_key(session_id);
+        let raw: Option<fred::prelude::Value> = self
+            .client
+            .rpop(key, None)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let Some(raw) = raw else { return Ok(None) };
+        let s = raw
+            .into_string()
+            .ok_or_else(|| BrokerError::Payload("non-string rpop element".into()))?;
+        let stroke: WhiteboardStroke = serde_json::from_str(&s)
+            .map_err(|e| BrokerError::Payload(format!("whiteboard decode: {e}")))?;
+        Ok(Some(stroke.id))
+    }
+
+    async fn whiteboard_strokes(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<WhiteboardStroke>, BrokerError> {
+        let key = whiteboard_key(session_id);
+        let raw: Vec<fred::prelude::Value> = self
+            .client
+            .lrange(key, 0, -1)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let mut strokes = Vec::with_capacity(raw.len());
+        for v in raw {
+            let s = v
+                .into_string()
+                .ok_or_else(|| BrokerError::Payload("non-string lrange element".into()))?;
+            let stroke: WhiteboardStroke = serde_json::from_str(&s)
+                .map_err(|e| BrokerError::Payload(format!("whiteboard decode: {e}")))?;
+            strokes.push(stroke);
+        }
+        Ok(strokes)
+    }
+
+    async fn whiteboard_clear(&self, session_id: Uuid) -> Result<(), BrokerError> {
+        let _: i64 = self
+            .client
+            .del(whiteboard_key(session_id))
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError> {
+        let keys = vec![
+            whiteboard_key(session_id),
+            presence_key(session_id),
+            queue_key(session_id),
+        ];
+        let _: i64 = self
+            .client
+            .del(keys)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
     }
 }

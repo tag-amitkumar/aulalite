@@ -1152,6 +1152,7 @@ pub struct EndClassResponse {
 async fn end_class_inner(
     pool: &PgPool,
     mediamtx_client: &dyn MediaMtxClient,
+    broker: &dyn crate::services::live_room::LiveRoomBroker,
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<EndClassResponse>, ApiError> {
@@ -1215,6 +1216,23 @@ async fn end_class_inner(
         }
     }
 
+    // Tell every connected socket the class is over (they render the
+    // "session ended" state and close), then drop the per-room broker state
+    // (whiteboard history, presence, hand queue) so nothing lingers in
+    // Redis. Both best-effort: the class is already ended in the DB.
+    if let Err(e) = broker
+        .publish(
+            session_id,
+            crate::services::live_room::BrokerEvent::SessionEnded,
+        )
+        .await
+    {
+        tracing::warn!(?e, %session_id, "SessionEnded broadcast failed");
+    }
+    if let Err(e) = broker.clear_room_state(session_id).await {
+        tracing::warn!(?e, %session_id, "room state cleanup failed");
+    }
+
     Ok(Json(EndClassResponse {
         session_id,
         status: row.status,
@@ -1226,7 +1244,14 @@ async fn end_class(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<EndClassResponse>, ApiError> {
-    end_class_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
+    end_class_inner(
+        &s.pool,
+        s.mediamtx.as_ref(),
+        s.live_room.as_ref(),
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 async fn end_class_t(
@@ -1234,10 +1259,23 @@ async fn end_class_t(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<EndClassResponse>, ApiError> {
-    end_class_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
+    end_class_inner(
+        &s.pool,
+        s.mediamtx.as_ref(),
+        s.broker.as_ref(),
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
-const VIEWER_JWT_TTL: StdDuration = StdDuration::from_secs(15 * 60);
+/// Viewer (read) JWT lifetime. Must comfortably cover a full class: MediaMTX
+/// re-validates the token on every HLS segment request and on each WHEP
+/// (re)connect, so a short TTL silently kills playback mid-lecture — students
+/// on HLS lost video after 15 minutes and WHEP reconnects 403'd. Aligned with
+/// the 4-hour publish-nonce TTL; access is still gated by enrollment at join
+/// time and the token only carries read permissions for this session's paths.
+const VIEWER_JWT_TTL: StdDuration = StdDuration::from_secs(4 * 60 * 60);
 const JOIN_WINDOW_BEFORE: i64 = 5; // minutes
 const JOIN_WINDOW_AFTER_END: i64 = 15; // minutes
 
@@ -2180,6 +2218,7 @@ enum ClientEnvelope {
     WhiteboardStroke {
         stroke: crate::services::live_room::WhiteboardStroke,
     },
+    WhiteboardUndo,
     WhiteboardClear,
     Kick {
         user_id: Uuid,
@@ -2241,6 +2280,24 @@ async fn run_socket(
     let _ = broker
         .publish(session_id, BrokerEvent::PresenceCount { count })
         .await;
+
+    // Hydrate this socket with the current whiteboard so late joiners and
+    // reconnects see existing strokes. Point-to-point (not broadcast): only
+    // this socket needs it. Sent even when empty so a reconnecting client
+    // can drop strokes that were cleared while it was away.
+    match broker.whiteboard_strokes(session_id).await {
+        Ok(strokes) => {
+            let _ = sender
+                .send(axum::extract::ws::Message::Text(
+                    serde_json::to_string(&BrokerEvent::WhiteboardSnapshot { strokes })
+                        .expect("BrokerEvent::WhiteboardSnapshot must serialize"),
+                ))
+                .await;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, %session_id, "whiteboard snapshot hydrate failed");
+        }
+    }
 
     let mut chat_bucket = TokenBucket::new(1, Duration::from_secs(2));
     let mut hand_bucket = TokenBucket::new(5, Duration::from_secs(60));
@@ -2706,9 +2763,45 @@ async fn handle_client_envelope(
                 send_command_failed(sender, "whiteboard_stroke", reason).await;
                 return;
             }
+            // Record in the board history first so late joiners hydrate a
+            // board consistent with what subscribers saw broadcast.
+            if let Err(e) = broker.whiteboard_append(session_id, stroke.clone()).await {
+                tracing::warn!(error = %e, command = "whiteboard_stroke", "history append failed");
+            }
             let _ = broker
                 .publish(session_id, BrokerEvent::WhiteboardStroke { stroke })
                 .await;
+        }
+        ClientEnvelope::WhiteboardUndo => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "whiteboard_undo",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            match broker.whiteboard_remove_last(session_id).await {
+                Ok(Some(stroke_id)) => {
+                    let _ = broker
+                        .publish(
+                            session_id,
+                            BrokerEvent::WhiteboardStrokeRemoved { stroke_id },
+                        )
+                        .await;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "whiteboard_undo", "command failed");
+                    send_command_failed(
+                        sender,
+                        "whiteboard_undo",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                }
+            }
         }
         ClientEnvelope::WhiteboardClear => {
             if !is_teacher {
@@ -2719,6 +2812,9 @@ async fn handle_client_envelope(
                 )
                 .await;
                 return;
+            }
+            if let Err(e) = broker.whiteboard_clear(session_id).await {
+                tracing::warn!(error = %e, command = "whiteboard_clear", "history clear failed");
             }
             let _ = broker
                 .publish(session_id, BrokerEvent::WhiteboardClear)

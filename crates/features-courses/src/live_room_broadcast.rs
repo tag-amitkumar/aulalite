@@ -40,6 +40,10 @@ struct BroadcastSidebarState {
     /// Last server-side command failure reason, surfaced as a
     /// `.system-state--error` toast above the teacher's sidebars.
     command_error: Option<String>,
+    /// The teacher's whiteboard, maintained from server events (snapshot on
+    /// connect, echoed strokes, undo removals, clears) so a reload or
+    /// reconnect restores the board instead of starting blank.
+    whiteboard: crate::live_room_whiteboard::WhiteboardState,
 }
 
 // ---------------------------------------------------------------------------
@@ -69,7 +73,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     });
 
     let sidebar_state = use_signal(BroadcastSidebarState::default);
-    let whiteboard_state = use_signal(crate::live_room_whiteboard::WhiteboardState::default);
+
+    // Mic / camera toggles. They flip `enabled` on the captured tracks —
+    // the WHIP publish keeps running, so muting is instant and reversible
+    // without renegotiation. Reset to on whenever a new stream is captured.
+    let mic_enabled = use_signal(|| true);
+    let cam_enabled = use_signal(|| true);
 
     // The teacher's own camera/mic stream, captured by `go_live_flow` via
     // getUserMedia. Held here so the broadcast UI can render a local
@@ -104,6 +113,21 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         media_el.set_muted(true);
                     }
                 }
+            }
+        });
+    }
+
+    // A freshly captured stream starts with all tracks enabled — reflect that
+    // in the toggle state (e.g. after re-entering Live for a new class).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let stream_eff = self_stream;
+        let mut mic = mic_enabled;
+        let mut cam = cam_enabled;
+        use_effect(move || {
+            if stream_eff.read().is_some() {
+                mic.set(true);
+                cam.set(true);
             }
         });
     }
@@ -304,6 +328,19 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
     };
 
+    let on_whiteboard_undo = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |_| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(r#"{"type":"whiteboard_undo"}"#);
+                }
+            }
+        }
+    };
+
     let session_id = props.session_id.clone();
     let on_go_live = {
         let session_id = session_id.clone();
@@ -428,6 +465,36 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             }
                             span { class: "broadcast-self-tag", "You" }
                         }
+                        // Mic / camera toggles: flip `enabled` on the captured
+                        // tracks (no renegotiation, instant for viewers).
+                        div { class: "broadcast-av-toggles",
+                            Button {
+                                label: if mic_enabled() { "Mute mic".to_string() } else { "Unmute mic".to_string() },
+                                variant: if mic_enabled() { ButtonVariant::Secondary } else { ButtonVariant::Danger },
+                                on_click: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let mut mic_enabled = mic_enabled;
+                                        let next = !mic_enabled();
+                                        set_tracks_enabled(&self_stream, TrackKind::Audio, next);
+                                        mic_enabled.set(next);
+                                    }
+                                },
+                            }
+                            Button {
+                                label: if cam_enabled() { "Camera off".to_string() } else { "Camera on".to_string() },
+                                variant: if cam_enabled() { ButtonVariant::Secondary } else { ButtonVariant::Danger },
+                                on_click: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let mut cam_enabled = cam_enabled;
+                                        let next = !cam_enabled();
+                                        set_tracks_enabled(&self_stream, TrackKind::Video, next);
+                                        cam_enabled.set(next);
+                                    }
+                                },
+                            }
+                        }
                         if screen_active {
                             div { class: "broadcast-screen-wrap",
                                 video {
@@ -512,10 +579,11 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             }
 
             crate::live_room_whiteboard::LiveRoomWhiteboard {
-                state: whiteboard_state.read().clone(),
+                state: sidebar_state.read().whiteboard.clone(),
                 is_teacher: true,
                 on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
                 on_clear: EventHandler::new(on_whiteboard_clear),
+                on_undo: EventHandler::new(on_whiteboard_undo),
             }
 
             // Teacher sidebars — is_teacher = true
@@ -739,17 +807,71 @@ fn apply_event_to_broadcast_state(
             // as a `.system-state--error` toast above the teacher's sidebars.
             state.command_error = Some(format!("{command}: {reason}"));
         }
+        ServerEvent::WhiteboardStroke { stroke } => {
+            // Echo of the teacher's own stroke (or another co-teacher tab).
+            // `append_stroke` is idempotent in effect here: the component's
+            // local board is replaced by this state on the next props sync,
+            // and the stroke appears exactly once.
+            let mapped = crate::live_room_view::map_socket_stroke(stroke);
+            let _ = crate::live_room_whiteboard::append_stroke(&mut state.whiteboard, mapped);
+        }
+        ServerEvent::WhiteboardSnapshot { strokes } => {
+            let mapped = strokes
+                .into_iter()
+                .map(crate::live_room_view::map_socket_stroke)
+                .collect();
+            crate::live_room_whiteboard::apply_snapshot(&mut state.whiteboard, mapped);
+        }
+        ServerEvent::WhiteboardStrokeRemoved { stroke_id } => {
+            crate::live_room_whiteboard::remove_stroke(&mut state.whiteboard, &stroke_id);
+        }
+        ServerEvent::WhiteboardClear => {
+            crate::live_room_whiteboard::clear_board(&mut state.whiteboard);
+        }
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }
         | ServerEvent::Demoted { .. }
         | ServerEvent::StudentPublishing { .. }
-        | ServerEvent::WhiteboardStroke { .. }
-        | ServerEvent::WhiteboardClear
         | ServerEvent::Kicked { .. }
         | ServerEvent::SessionEnded
         | ServerEvent::RateLimited { .. }
         | ServerEvent::Error { .. } => {
             // No-op for teacher sidebar state; handle in a future toast layer.
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mic / camera track toggling — wasm32 only
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq)]
+enum TrackKind {
+    Audio,
+    Video,
+}
+
+/// Flip `enabled` on every captured track of the given kind. Disabling an
+/// outgoing track makes WebRTC send silence/black frames — viewers see the
+/// mute instantly and re-enabling needs no renegotiation.
+#[cfg(target_arch = "wasm32")]
+fn set_tracks_enabled(
+    stream: &Signal<Option<web_sys::MediaStream>>,
+    kind: TrackKind,
+    enabled: bool,
+) {
+    use wasm_bindgen::JsCast;
+    let Some(stream) = stream.read().clone() else {
+        return;
+    };
+    let tracks = match kind {
+        TrackKind::Audio => stream.get_audio_tracks(),
+        TrackKind::Video => stream.get_video_tracks(),
+    };
+    for i in 0..tracks.length() {
+        if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+            track.set_enabled(enabled);
         }
     }
 }

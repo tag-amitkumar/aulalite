@@ -79,6 +79,15 @@ pub enum ServerEvent {
     WhiteboardStroke {
         stroke: WhiteboardStroke,
     },
+    /// Full board state, sent right after this socket subscribes so late
+    /// joiners and reconnects hydrate the existing drawing.
+    WhiteboardSnapshot {
+        strokes: Vec<WhiteboardStroke>,
+    },
+    /// A single stroke was removed (teacher undo).
+    WhiteboardStrokeRemoved {
+        stroke_id: String,
+    },
     WhiteboardClear,
     Kicked {
         user_id: String,

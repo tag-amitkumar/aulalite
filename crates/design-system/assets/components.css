@@ -3316,3 +3316,125 @@ body .ui-data-table-th { color: var(--color-green-800); }
   color: var(--color-text);
   box-shadow: var(--shadow-xs);
 }
+
+/* ---- Live room: whiteboard toolbar, ended state, video error ---- */
+.whiteboard-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+.whiteboard-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-full);
+  background: var(--surface-muted);
+}
+
+.whiteboard-toolbar-spacer { flex: 1; }
+
+.whiteboard-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  border: 2px solid transparent;
+  background: var(--swatch-color);
+  cursor: pointer;
+  padding: 0;
+}
+
+.whiteboard-swatch--active {
+  border-color: var(--color-gold);
+  box-shadow: var(--ring);
+}
+
+.whiteboard-width {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.whiteboard-width--active { background: var(--surface-card); box-shadow: var(--shadow-xs); }
+
+.whiteboard-width-dot {
+  width: var(--dot-size, 6px);
+  height: var(--dot-size, 6px);
+  border-radius: var(--radius-full);
+  background: var(--color-text);
+}
+
+.whiteboard-tool {
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.whiteboard-tool:hover { color: var(--color-text); }
+.whiteboard-tool--active { background: var(--surface-card); color: var(--color-text); box-shadow: var(--shadow-xs); }
+
+/* The whiteboard stays a light "paper" surface in both themes (like a real
+ * whiteboard); eraser strokes paint with the surface color. Pointer events
+ * must pass through strokes, otherwise drawing over an existing stroke
+ * retargets the mouse event to the <polyline> and corrupts coordinates. */
+.whiteboard-canvas { --whiteboard-surface: #fffdf8; }
+.whiteboard-canvas polyline { pointer-events: none; }
+.whiteboard-stroke--eraser { stroke: var(--whiteboard-surface); }
+
+.live-room-stage--ended {
+  display: grid;
+  place-items: center;
+  min-height: 280px;
+}
+
+.live-room-ended { text-align: center; padding: var(--space-6); }
+.live-room-ended-title {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  margin: 0 0 var(--space-2);
+}
+.live-room-ended-copy { color: var(--color-text-muted); margin: 0; }
+
+.live-video-error {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-state-error-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-state-error-bg);
+}
+
+.live-video-error-copy { margin: 0; font-size: var(--text-sm); }
+
+.live-video-error-retry {
+  border: 1px solid var(--color-rule-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  padding: 6px 14px;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.broadcast-av-toggles {
+  display: flex;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+}

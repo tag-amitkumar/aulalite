@@ -30,6 +30,9 @@ pub struct LiveRoomState {
     /// Last server-side command failure reason, surfaced as a
     /// `.system-state--error` toast. `None` clears the toast.
     pub command_error: Option<String>,
+    /// Set when the teacher ends the class. The stage swaps to a "session
+    /// has ended" panel and the socket stops reconnecting.
+    pub session_ended: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -185,20 +188,42 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         }
     };
 
+    let session_ended = state.read().session_ended;
+
     rsx! {
         div { class: "live-room-view",
             div { class: "live-room-status-row",
-                Badge {
-                    label: "\u{25cf} LIVE".to_string(),
-                    tone: BadgeTone::Live,
+                if session_ended {
+                    Badge {
+                        label: "Ended".to_string(),
+                        tone: BadgeTone::Neutral,
+                    }
+                } else {
+                    Badge {
+                        label: "\u{25cf} LIVE".to_string(),
+                        tone: BadgeTone::Live,
+                    }
                 }
             }
 
-            {banner_body}
+            if !session_ended {
+                {banner_body}
+            }
 
             // Main video area
-            div { class: "live-room-video-area live-room-stage",
-                {video_body}
+            if session_ended {
+                div { class: "live-room-video-area live-room-stage live-room-stage--ended",
+                    div { class: "live-room-ended",
+                        h3 { class: "live-room-ended-title", "This session has ended" }
+                        p { class: "live-room-ended-copy",
+                            "Thanks for joining. A recording will appear in the course's recordings page once processing finishes."
+                        }
+                    }
+                }
+            } else {
+                div { class: "live-room-video-area live-room-stage",
+                    {video_body}
+                }
             }
 
             crate::live_room_whiteboard::LiveRoomWhiteboard {
@@ -368,18 +393,31 @@ fn use_persistent_socket(
         let session_cb = session;
         let viewer_jwt_cb = viewer_jwt.clone();
         let socket_evt = socket_for_effect.clone();
+        let closed_cb = closed_for_effect.clone();
         let on_event: Rc<dyn Fn(crate::live_room_socket::ServerEvent)> = Rc::new(move |evt| {
-            let mut state_w = state_cb;
-            let mut current = state_w.write();
-            apply_event_to_state(
-                &mut current,
-                evt,
-                &socket_evt,
-                publisher_cb,
-                banner_cb,
-                session_cb,
-                viewer_jwt_cb.clone(),
-            );
+            let is_session_end =
+                matches!(evt, crate::live_room_socket::ServerEvent::SessionEnded);
+            {
+                let mut state_w = state_cb;
+                let mut current = state_w.write();
+                apply_event_to_state(
+                    &mut current,
+                    evt,
+                    &socket_evt,
+                    publisher_cb,
+                    banner_cb,
+                    session_cb,
+                    viewer_jwt_cb.clone(),
+                );
+            }
+            // The class ended on purpose — stop the reconnect loop so the
+            // server's close isn't retried (and surfaced) as a failure.
+            if is_session_end {
+                closed_cb.set(true);
+                if let Some(mut s) = socket_evt.borrow_mut().take() {
+                    s.close();
+                }
+            }
         });
 
         let refresh: Rc<
@@ -532,8 +570,16 @@ fn apply_event_to_state(
                 });
             }
         }
-        ServerEvent::Kicked { .. } | ServerEvent::SessionEnded => {
+        ServerEvent::Kicked { .. } => {
             // Server closes the socket; nothing more to do client-side.
+        }
+        ServerEvent::SessionEnded => {
+            // Swap the stage to the ended panel and stop the reconnect loop —
+            // without the flag the socket driver would treat the server's
+            // close as a drop and show "Disconnected — reload to rejoin",
+            // which reads as a failure rather than the class simply ending.
+            state.session_ended = true;
+            banner.set(None);
         }
         ServerEvent::StudentPublishing { user_id, path, .. } => {
             // Ask the session aggregate (if provided by the route shell) to
@@ -574,29 +620,21 @@ fn apply_event_to_state(
             });
         }
         ServerEvent::WhiteboardStroke { stroke } => {
-            let mapped = crate::live_room_whiteboard::WhiteboardStroke {
-                id: stroke.id,
-                points: stroke
-                    .points
-                    .into_iter()
-                    .map(|p| crate::live_room_whiteboard::WhiteboardPoint { x: p.x, y: p.y })
-                    .collect(),
-                color: stroke.color,
-                width: stroke.width,
-                tool: match stroke.tool {
-                    crate::live_room_socket::WhiteboardTool::Pen => {
-                        crate::live_room_whiteboard::WhiteboardTool::Pen
-                    }
-                    crate::live_room_socket::WhiteboardTool::Eraser => {
-                        crate::live_room_whiteboard::WhiteboardTool::Eraser
-                    }
-                },
-            };
+            let mapped = map_socket_stroke(stroke);
             if let Err(e) =
                 crate::live_room_whiteboard::append_stroke(&mut state.whiteboard, mapped)
             {
                 state.command_error = Some(format!("whiteboard_stroke: {e}"));
             }
+        }
+        ServerEvent::WhiteboardSnapshot { strokes } => {
+            // Socket hydration: replace the board so late joiners and
+            // reconnects see what was drawn before they arrived.
+            let mapped = strokes.into_iter().map(map_socket_stroke).collect();
+            crate::live_room_whiteboard::apply_snapshot(&mut state.whiteboard, mapped);
+        }
+        ServerEvent::WhiteboardStrokeRemoved { stroke_id } => {
+            crate::live_room_whiteboard::remove_stroke(&mut state.whiteboard, &stroke_id);
         }
         ServerEvent::WhiteboardClear => {
             crate::live_room_whiteboard::clear_board(&mut state.whiteboard);
@@ -613,6 +651,31 @@ fn apply_event_to_state(
     }
 }
 
+/// Map a socket-layer stroke into the whiteboard component vocabulary.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn map_socket_stroke(
+    stroke: crate::live_room_socket::WhiteboardStroke,
+) -> crate::live_room_whiteboard::WhiteboardStroke {
+    crate::live_room_whiteboard::WhiteboardStroke {
+        id: stroke.id,
+        points: stroke
+            .points
+            .into_iter()
+            .map(|p| crate::live_room_whiteboard::WhiteboardPoint { x: p.x, y: p.y })
+            .collect(),
+        color: stroke.color,
+        width: stroke.width,
+        tool: match stroke.tool {
+            crate::live_room_socket::WhiteboardTool::Pen => {
+                crate::live_room_whiteboard::WhiteboardTool::Pen
+            }
+            crate::live_room_socket::WhiteboardTool::Eraser => {
+                crate::live_room_whiteboard::WhiteboardTool::Eraser
+            }
+        },
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Private video-branch helpers (unchanged from Task 23 baseline)
 // ---------------------------------------------------------------------------
@@ -621,6 +684,13 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
     let screen_url = props.screen_url.clone().unwrap_or_default();
     let viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
+
+    // Surfaced when the WHEP attach fails (expired viewer token after sitting
+    // in the lobby, backend restart invalidating the signer, ICE failure…).
+    // Previously these errors only hit the console and the student stared at
+    // a black rectangle. Retrying reloads the route, which re-joins and mints
+    // a fresh viewer JWT.
+    let mut video_error: Signal<Option<String>> = use_signal(|| None);
 
     // When the route wraps us in a `LiveSessionShell`, hand the viewer off to
     // the session so it owns the WHEP connection and can close it on route
@@ -649,6 +719,7 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
                         .await
                     {
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
+                        video_error.set(Some(format!("Couldn't connect to the video stream ({e})")));
                         return;
                     }
                     if !screen_url.is_empty() {
@@ -712,6 +783,7 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
                     }
                     Err(e) => {
                         web_sys::console::error_1(&format!("WHEP failed: {e}").into());
+                        video_error.set(Some(format!("Couldn't connect to the video stream ({e})")));
                     }
                 }
             });
@@ -722,8 +794,29 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
         }
     });
 
+    let error_overlay: Element = match video_error.read().as_ref() {
+        Some(msg) => rsx! {
+            div { class: "live-video-error",
+                p { class: "live-video-error-copy", "{msg}" }
+                button {
+                    r#type: "button",
+                    class: "live-video-error-retry",
+                    onclick: move |_| {
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some(win) = web_sys::window() {
+                            let _ = win.location().reload();
+                        }
+                    },
+                    "Retry"
+                }
+            }
+        },
+        None => rsx! {},
+    };
+
     rsx! {
         div { class: "live-room-video-grid",
+            {error_overlay}
             video {
                 id: "live-room-main-video",
                 autoplay: true,
