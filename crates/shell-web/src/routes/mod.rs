@@ -52,7 +52,9 @@ pub use assignments_list::AssignmentList;
 pub use assignments_new::AssignmentNew;
 
 pub mod lesson_edit;
+pub mod lesson_view;
 pub use lesson_edit::LessonEdit;
+pub use lesson_view::LessonPage;
 
 pub mod recordings_list;
 pub use recordings_list::CourseRecordings;

@@ -9,8 +9,9 @@ use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
-    CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LiveSession, Login, MySchedule,
-    NotificationSettings, Onboarding, ParentHome, Platform, Redeem, Search, Signup,
+    CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
+    Login, MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, Redeem, Search,
+    Signup,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -50,6 +51,8 @@ pub enum Route {
     CourseAnalytics { slug: String },
     #[route("/courses/:slug/modules/:module_id/lessons/:lesson_id/edit")]
     LessonEdit { slug: String, module_id: String, lesson_id: String },
+    #[route("/courses/:slug/lessons/:lesson_id")]
+    LessonPage { slug: String, lesson_id: String },
     #[route("/courses/:slug/assignments")]
     AssignmentList { slug: String },
     #[route("/courses/:slug/assignments/new")]

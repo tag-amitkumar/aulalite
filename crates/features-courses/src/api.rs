@@ -2060,6 +2060,101 @@ pub async fn patch_my_preferences(
     fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
 }
 
+// --- Lesson progress (learning-suite Cycle 2) ---
+
+/// The caller's progress in one course. Mirrors the backend
+/// `CourseProgressResponse`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CourseProgressDto {
+    pub course_id: String,
+    pub completed_lesson_ids: Vec<String>,
+    pub completed: i64,
+    pub total: i64,
+    pub resume_lesson_id: Option<String>,
+    pub resume_lesson_title: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct LessonCompletionDto {
+    pub lesson_id: String,
+    pub completed: bool,
+}
+
+/// Per-course progress rollup for every course the caller is an active
+/// student of. Mirrors the backend `MyCourseProgress`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct MyCourseProgressDto {
+    pub course_id: String,
+    pub slug: String,
+    pub title: String,
+    pub completed: i64,
+    pub total: i64,
+    pub last_activity_at: Option<String>,
+    pub resume_lesson_id: Option<String>,
+    pub resume_lesson_title: Option<String>,
+}
+
+/// Teacher rollup row. Mirrors the backend `StudentProgressRow`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct StudentProgressDto {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub email: String,
+    pub completed: i64,
+    pub total: i64,
+}
+
+/// `PUT|DELETE /v1/courses/:cid/lessons/:lid/completion` — mark or unmark a
+/// lesson complete for the caller (enrolled students).
+pub async fn set_lesson_completion(
+    ctx: &ApiContext,
+    course_id: &str,
+    lesson_id: &str,
+    completed: bool,
+) -> Result<LessonCompletionDto, ApiError> {
+    let method = if completed { "PUT" } else { "DELETE" };
+    fetch_json(
+        ctx,
+        method,
+        &format!("/v1/courses/{course_id}/lessons/{lesson_id}/completion"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `GET /v1/courses/:cid/progress` — the caller's own progress in a course.
+pub async fn get_course_progress(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<CourseProgressDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/progress"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `GET /v1/me/progress` — progress in every enrolled course.
+pub async fn get_my_progress(ctx: &ApiContext) -> Result<Vec<MyCourseProgressDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/progress", None::<&()>).await
+}
+
+/// `GET /v1/courses/:cid/progress/students` — staff: per-student rollup.
+pub async fn get_course_student_progress(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<StudentProgressDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/progress/students"),
+        None::<&()>,
+    )
+    .await
+}
+
 // --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
 //
 // Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The

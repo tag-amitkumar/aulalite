@@ -12,6 +12,7 @@ pub mod course_create;
 pub mod course_detail;
 pub mod course_list;
 pub mod course_people;
+pub mod course_progress;
 pub mod dashboard;
 pub mod error_messages;
 pub mod file_asset_image;

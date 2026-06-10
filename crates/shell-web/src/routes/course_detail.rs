@@ -794,8 +794,9 @@ fn OutlineTab(course_id: String, course_slug: String, can_edit: bool) -> Element
                 }
             } else {
                 rsx! {
-                    ReadOnlyOutline {
-                        modules,
+                    StudentOutlineTab {
+                        course_id: course_id.clone(),
+                        course_slug: course_slug.clone(),
                     }
                 }
             }
@@ -804,6 +805,63 @@ fn OutlineTab(course_id: String, course_slug: String, can_edit: bool) -> Element
         None => rsx! { p { "Loading outline…" } },
     };
     drop(snap);
+
+    content
+}
+
+/// Student outline: the kinetics progress card + outline tree, with lesson
+/// selection navigating to the lesson page. Falls back to the static
+/// `ReadOnlyOutline` while progress is loading or when it fails (e.g. an
+/// org-admin browsing a course they're not enrolled in).
+#[component]
+fn StudentOutlineTab(course_id: String, course_slug: String) -> Element {
+    let api = use_api();
+    let nav = use_navigator();
+    let modules = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::get_course_outline(&api, &course_id).await }
+        }
+    });
+    let progress = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::get_course_progress(&api, &course_id).await }
+        }
+    });
+
+    let modules_snap = modules.read_unchecked();
+    let progress_snap = progress.read_unchecked();
+    let content = match (modules_snap.as_ref(), progress_snap.as_ref()) {
+        (Some(Ok(modules_data)), Some(Ok(progress_data))) => {
+            let slug = course_slug.clone();
+            rsx! {
+                features_courses::course_progress::StudentCourseOutline {
+                    modules: modules_data.clone(),
+                    progress: progress_data.clone(),
+                    on_select: move |lesson_id: String| {
+                        nav.push(Route::LessonPage {
+                            slug: slug.clone(),
+                            lesson_id,
+                        });
+                    },
+                }
+            }
+        }
+        (Some(Ok(modules_data)), Some(Err(_))) => rsx! {
+            ReadOnlyOutline { modules: map_modules(modules_data.clone()) }
+        },
+        (Some(Err(e)), _) => rsx! { p { class: "error", "Could not load course outline: {e}" } },
+        _ => rsx! { p { "Loading outline…" } },
+    };
+    drop(modules_snap);
+    drop(progress_snap);
 
     content
 }

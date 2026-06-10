@@ -34,6 +34,15 @@ pub fn Dashboard() -> Element {
             async move { api::list_my_schedule(&api).await }
         }
     });
+    // Lesson progress for the resume strip. Best-effort: a failure (e.g. a
+    // teacher with no student enrollments) just hides the strip.
+    let progress_resource = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::get_my_progress(&api).await }
+        }
+    });
 
     let user = match user_ctx.read().as_ref() {
         Some(u) => ShellUser {
@@ -83,8 +92,25 @@ pub fn Dashboard() -> Element {
     let is_admin =
         user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
 
+    let my_progress: Vec<api::MyCourseProgressDto> = {
+        let snap = progress_resource.read_unchecked();
+        match snap.as_ref() {
+            Some(Ok(p)) => p.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let resume_strip: Element = rsx! {
+        features_courses::course_progress::ResumeLearningStrip {
+            progress: my_progress,
+            on_resume: move |(slug, lesson_id): (String, String)| {
+                nav.push(Route::LessonPage { slug, lesson_id });
+            },
+        }
+    };
+
     let dashboard_body: Element = match (&courses_state, &schedule_state) {
         (Ok(enrolled), Ok(upcoming_count)) => rsx! {
+            {resume_strip}
             DashboardView {
                 display_name: display_name.clone(),
                 courses: enrolled.clone(),
