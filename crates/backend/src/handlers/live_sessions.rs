@@ -1842,18 +1842,43 @@ async fn mediamtx_auth_publish_inner(
                     }
                 })
                 .or_else(|| extract_jwt_from_query(&body.query));
-            let token = candidate_jwt.ok_or(ApiError::Forbidden)?;
-            let claims = signer
-                .verify_viewer_jwt(&token)
-                .map_err(|_| ApiError::Forbidden)?;
+            let token = match candidate_jwt {
+                Some(t) => t,
+                None => {
+                    tracing::warn!(
+                        path = %body.path,
+                        has_password = body.password.is_some(),
+                        "mediamtx read auth denied: no viewer JWT supplied (password/query empty)"
+                    );
+                    return Err(ApiError::Forbidden);
+                }
+            };
+            let claims = match signer.verify_viewer_jwt(&token) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(
+                        path = %body.path,
+                        error = %e,
+                        "mediamtx read auth denied: viewer JWT verification failed \
+                         (stale token after a backend restart, wrong signer, or expired?)"
+                    );
+                    return Err(ApiError::Forbidden);
+                }
+            };
             // Wildcard-aware match (Phase 1b-γ).
             let allowed = claims.mediamtx_permissions.iter().any(|p| {
                 p.action == "read"
                     && crate::services::live_room::matches_wildcard_path(&p.path, &body.path)
             });
             if allowed {
+                tracing::debug!(path = %body.path, "mediamtx read auth allowed");
                 Ok(axum::http::StatusCode::OK)
             } else {
+                tracing::warn!(
+                    path = %body.path,
+                    "mediamtx read auth denied: viewer JWT valid but carries no read \
+                     permission matching the requested path"
+                );
                 Err(ApiError::Forbidden)
             }
         }
