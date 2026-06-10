@@ -4,6 +4,8 @@
 // the tenant. Mutation actions (delete) are deferred to a follow-up; this
 // page is a read-only inventory.
 use core_types::TenantRole;
+use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
+use design_system::{EmptyState, PageHeader, SkeletonCard};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -21,6 +23,48 @@ fn human_size(bytes: i64) -> String {
         format!("{:.1} KB", bytes as f64 / 1_000.0)
     } else {
         format!("{} B", bytes)
+    }
+}
+
+/// Format an RFC3339 timestamp as `MMM D, YYYY h:mm AM/PM`, falling back to
+/// the raw string when parsing fails.
+fn format_ts(raw: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(dt) => dt.format("%b %-d, %Y %-I:%M %p").to_string(),
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// The file inventory as a kinetics DataTable. Pure so it's SSR-testable.
+fn files_table(assets: &[api::FileAssetSummaryDto]) -> Element {
+    let columns = vec![
+        DataTableColumn::new("uploaded", "Uploaded"),
+        DataTableColumn::new("type", "Type"),
+        DataTableColumn::new("size", "Size"),
+        DataTableColumn::new("linked", "Linked entity"),
+        DataTableColumn::new("id", "Asset ID"),
+    ];
+    let rows: Vec<DataTableRow> = assets
+        .iter()
+        .map(|a| {
+            let linked = match (&a.linked_entity_type, &a.linked_entity_id) {
+                (Some(t), Some(id)) => format!("{t}/{id}"),
+                _ => "(unlinked)".to_string(),
+            };
+            DataTableRow::new(
+                a.asset_id.clone(),
+                vec![
+                    format_ts(&a.created_at),
+                    a.content_type.clone(),
+                    human_size(a.size_bytes),
+                    linked,
+                    a.asset_id.clone(),
+                ],
+            )
+        })
+        .collect();
+    rsx! {
+        DataTable { columns, rows, caption: "File assets".to_string() }
     }
 }
 
@@ -58,60 +102,32 @@ pub fn AdminFiles() -> Element {
     });
 
     let snap = assets.read_unchecked();
-    let body: Element = match snap.as_ref() {
+    let content: Element = match snap.as_ref() {
+        Some(Ok(resp)) if resp.assets.is_empty() => rsx! {
+            EmptyState {
+                title: "No files uploaded yet.".to_string(),
+                description: "Files uploaded to courses, assignments, and submissions will appear here.".to_string(),
+            }
+        },
         Some(Ok(resp)) => {
-            if resp.assets.is_empty() {
-                rsx! {
-                    div { class: "admin-files-page",
-                        h1 { "Files" }
-                        p { class: "muted", "No files uploaded yet." }
-                    }
-                }
-            } else {
-                let assets = resp.assets.clone();
-                rsx! {
-                    div { class: "admin-files-page",
-                        h1 { "Files" }
-                        p { class: "muted",
-                            "Most recent {assets.len()} files in this tenant."
-                        }
-                        table { class: "files-table",
-                            thead {
-                                tr {
-                                    th { "Uploaded" }
-                                    th { "Type" }
-                                    th { "Size" }
-                                    th { "Linked entity" }
-                                    th { "Asset ID" }
-                                }
-                            }
-                            tbody {
-                                for a in assets.iter() {
-                                    {
-                                        let linked = match (&a.linked_entity_type, &a.linked_entity_id) {
-                                            (Some(t), Some(id)) => format!("{t}/{id}"),
-                                            _ => "(unlinked)".to_string(),
-                                        };
-                                        let size = human_size(a.size_bytes);
-                                        rsx! {
-                                            tr { key: "{a.asset_id}",
-                                                td { "{a.created_at}" }
-                                                td { "{a.content_type}" }
-                                                td { "{size}" }
-                                                td { "{linked}" }
-                                                td { class: "monospace", "{a.asset_id}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            let n = resp.assets.len();
+            rsx! {
+                p { class: "muted", "Most recent {n} files in this tenant." }
+                { files_table(&resp.assets) }
             }
         }
         Some(Err(e)) => rsx! { p { class: "error", "Could not load files: {e}" } },
-        None => rsx! { p { "Loading files…" } },
+        None => rsx! { SkeletonCard { height: "220px".to_string() } },
+    };
+    let body = rsx! {
+        div { class: "admin-files-page",
+            PageHeader {
+                title: "Files".to_string(),
+                kicker: "Workspace administration".to_string(),
+                subtitle: "Read-only inventory of the tenant's uploaded file assets.".to_string(),
+            }
+            { content }
+        }
     };
     drop(snap);
 
