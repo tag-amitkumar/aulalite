@@ -208,7 +208,15 @@ async fn course_progress_inner(
     let completed_lesson_ids = db::progress::completed_lesson_ids(&mut tx, course_id, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let total = db::progress::lesson_count(&mut tx, course_id)
+    // Course items = lessons + published module-attached quizzes. A quiz
+    // counts as complete once it has at least one submitted attempt.
+    let lesson_total = db::progress::lesson_count(&mut tx, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let quiz_total = db::quizzes::module_quiz_count(&mut tx, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let quiz_completed = db::quizzes::completed_module_quiz_count(&mut tx, course_id, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let resume = db::progress::first_incomplete_lesson(&mut tx, course_id, ctx.user_id)
@@ -217,9 +225,9 @@ async fn course_progress_inner(
 
     Ok(Json(CourseProgressResponse {
         course_id,
-        completed: completed_lesson_ids.len() as i64,
+        completed: completed_lesson_ids.len() as i64 + quiz_completed,
         completed_lesson_ids,
-        total,
+        total: lesson_total + quiz_total,
         resume_lesson_id: resume.as_ref().map(|(id, _)| *id),
         resume_lesson_title: resume.map(|(_, title)| title),
     }))
@@ -319,7 +327,18 @@ async fn my_progress_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mut out = Vec::with_capacity(rows.len());
-    for (course_id, slug, title, total, completed, last_activity_at) in rows {
+    for (course_id, slug, title, lesson_total, lesson_completed, last_activity_at) in rows {
+        // Fold published module-attached quizzes into the item counts (a
+        // quiz is complete once any attempt is submitted).
+        let quiz_total = db::quizzes::module_quiz_count(&mut tx, course_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let quiz_completed =
+            db::quizzes::completed_module_quiz_count(&mut tx, course_id, ctx.user_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let total = lesson_total + quiz_total;
+        let completed = lesson_completed + quiz_completed;
         let resume = if completed < total {
             db::progress::first_incomplete_lesson(&mut tx, course_id, ctx.user_id)
                 .await

@@ -432,6 +432,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             "recordings" => { nav.push(Route::CourseRecordings { slug }); }
                             "analytics" => { nav.push(Route::CourseAnalytics { slug }); }
                             "assignments" => { nav.push(Route::AssignmentList { slug }); }
+                            "quizzes" => { nav.push(Route::QuizListPage { slug }); }
                             _ => {}
                         };
                     },

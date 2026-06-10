@@ -2155,6 +2155,235 @@ pub async fn get_course_student_progress(
     .await
 }
 
+// --- Quizzes (learning-suite Cycle 3) ---
+//
+// The prompt/answer JSON is the shared `core_types::quiz` vocabulary
+// (tagged `kind` for prompts, `{type, value}` for answers). Students get
+// `student_questions` (keys stripped); staff get `questions` with keys.
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct QuizDto {
+    pub id: String,
+    pub course_id: String,
+    pub module_id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub mode: String,
+    pub time_limit_seconds: Option<i32>,
+    pub max_attempts: Option<i32>,
+    pub status: String,
+    pub question_count: i64,
+    pub my_submitted_attempts: i64,
+    pub my_best_score: Option<i32>,
+    pub my_best_max: Option<i32>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AuthoringQuestionDto {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub prompt_text: String,
+    pub prompt: core_types::quiz::QuizPrompt,
+    #[serde(default)]
+    pub explanation: String,
+    pub points: i32,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct StudentQuestionDto {
+    pub id: String,
+    pub prompt_text: String,
+    pub prompt: core_types::quiz::StudentQuizPrompt,
+    pub points: i32,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct QuizDetailDto {
+    #[serde(flatten)]
+    pub quiz: QuizDto,
+    #[serde(default)]
+    pub questions: Option<Vec<AuthoringQuestionDto>>,
+    #[serde(default)]
+    pub student_questions: Option<Vec<StudentQuestionDto>>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct QuizAttemptDto {
+    pub id: String,
+    pub quiz_id: String,
+    pub started_at: String,
+    pub submitted_at: Option<String>,
+    pub score_points: Option<i32>,
+    pub max_points: Option<i32>,
+    pub deadline: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct QuizSubmitResultDto {
+    pub attempt_id: String,
+    pub score_points: i32,
+    pub max_points: i32,
+    pub per_question: Vec<QuizPerQuestionDto>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct QuizPerQuestionDto {
+    pub question_id: String,
+    pub correct: bool,
+    pub points_awarded: i32,
+    pub points: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateQuizBody {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_limit_seconds: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<i32>,
+}
+
+pub async fn list_quizzes(ctx: &ApiContext, course_id: &str) -> Result<Vec<QuizDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/quizzes"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn get_quiz(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+) -> Result<QuizDetailDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn create_quiz(
+    ctx: &ApiContext,
+    course_id: &str,
+    body: &CreateQuizBody,
+) -> Result<QuizDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/quizzes"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn patch_quiz(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+    body: &serde_json::Value,
+) -> Result<QuizDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn delete_quiz(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn replace_quiz_questions(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+    questions: &[AuthoringQuestionDto],
+) -> Result<serde_json::Value, ApiError> {
+    fetch_json(
+        ctx,
+        "PUT",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}/questions"),
+        Some(&questions),
+    )
+    .await
+}
+
+pub async fn start_quiz_attempt(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+) -> Result<QuizAttemptDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}/attempts"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn submit_quiz_attempt(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+    attempt_id: &str,
+    answers: &serde_json::Value,
+) -> Result<QuizSubmitResultDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}/attempts/{attempt_id}/submit"),
+        Some(answers),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct QuizResultRowDto {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub email: String,
+    pub attempts: i64,
+    pub best_score: Option<i32>,
+    pub best_max: Option<i32>,
+}
+
+pub async fn get_quiz_results(
+    ctx: &ApiContext,
+    course_id: &str,
+    quiz_id: &str,
+) -> Result<Vec<QuizResultRowDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/quizzes/{quiz_id}/results"),
+        None::<&()>,
+    )
+    .await
+}
+
 // --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
 //
 // Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The

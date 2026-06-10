@@ -17,6 +17,7 @@ pub mod modules;
 pub mod notifications;
 pub mod parent;
 pub mod progress;
+pub mod quizzes;
 pub mod platform;
 pub mod search;
 pub mod submissions;

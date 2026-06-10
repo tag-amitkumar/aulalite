@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod live_room;
+pub mod quiz;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

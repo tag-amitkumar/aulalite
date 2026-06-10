@@ -10,8 +10,8 @@ use crate::routes::{
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
     CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
-    Login, MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, Redeem, Search,
-    Signup,
+    Login, MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage,
+    QuizListPage, QuizTakePage, Redeem, Search, Signup,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -53,6 +53,12 @@ pub enum Route {
     LessonEdit { slug: String, module_id: String, lesson_id: String },
     #[route("/courses/:slug/lessons/:lesson_id")]
     LessonPage { slug: String, lesson_id: String },
+    #[route("/courses/:slug/quizzes")]
+    QuizListPage { slug: String },
+    #[route("/courses/:slug/quizzes/:quiz_id")]
+    QuizTakePage { slug: String, quiz_id: String },
+    #[route("/courses/:slug/quizzes/:quiz_id/edit")]
+    QuizEditPage { slug: String, quiz_id: String },
     #[route("/courses/:slug/assignments")]
     AssignmentList { slug: String },
     #[route("/courses/:slug/assignments/new")]
