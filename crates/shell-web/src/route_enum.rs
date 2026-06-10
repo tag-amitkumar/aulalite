@@ -8,10 +8,11 @@ use dioxus_router::Routable;
 use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
-    CourseAnalytics, CourseDetail, CourseEdit, CourseList, CourseNew, CoursePeople,
-    CourseLeaderboardPage, CourseRecordings, CourseSchedule, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
-    Login, MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage,
-    QuizListPage, QuizTakePage, Redeem, Search, Signup,
+    CertificateVerifyPage, CourseAnalytics, CourseCertificatesPage, CourseDetail, CourseEdit,
+    CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
+    Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCertificatesPage, MySchedule,
+    NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
+    QuizTakePage, Redeem, Search, Signup,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -61,6 +62,12 @@ pub enum Route {
     QuizEditPage { slug: String, quiz_id: String },
     #[route("/courses/:slug/leaderboard")]
     CourseLeaderboardPage { slug: String },
+    #[route("/courses/:slug/certificates")]
+    CourseCertificatesPage { slug: String },
+    #[route("/certificates")]
+    MyCertificatesPage {},
+    #[route("/verify/:credential_id")]
+    CertificateVerifyPage { credential_id: String },
     #[route("/courses/:slug/assignments")]
     AssignmentList { slug: String },
     #[route("/courses/:slug/assignments/new")]

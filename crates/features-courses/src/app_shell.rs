@@ -136,6 +136,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             ("Dashboard", "/", UiIcon::Dashboard),
             ("My Courses", "/courses", UiIcon::Courses),
             ("My Schedule", "/schedule", UiIcon::Schedule),
+            ("My Certificates", "/certificates", UiIcon::File),
             ("Redeem Code", "/redeem", UiIcon::Redeem),
         ],
         Some(core_types::TenantRole::Parent) => {

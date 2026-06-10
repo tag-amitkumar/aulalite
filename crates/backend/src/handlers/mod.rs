@@ -3,6 +3,7 @@ pub mod admin;
 pub mod analytics;
 pub mod assignments;
 pub mod billing;
+pub mod certificates;
 pub mod courses;
 pub mod dev_login;
 pub mod dev_seed;

@@ -169,6 +169,14 @@ async fn set_completion(
             {
                 tracing::warn!(?e, %lesson_id, "lesson XP award failed");
             }
+            // Best-effort certificate eligibility (idempotent): this lesson
+            // may have been the last completion requirement.
+            if let Err(e) =
+                db::certificates::sync_eligibility(&mut tx, tenant_id, course_id, ctx.user_id)
+                    .await
+            {
+                tracing::warn!(?e, %course_id, "certificate eligibility sync failed");
+            }
         }
     } else {
         db::progress::unmark_complete(&mut tx, lesson_id, ctx.user_id)

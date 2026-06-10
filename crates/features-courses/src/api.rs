@@ -2545,6 +2545,98 @@ pub async fn put_leaderboard_opt_out(
     .await
 }
 
+// --- Certificates (learning-suite Cycle 5) ---
+//
+// Field names mirror the backend `CertificateDto`/`VerifyDto` exactly.
+// `/v1/verify/:credential_id` is PUBLIC — it works without a bearer token.
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CertificateDto {
+    pub id: String,
+    pub course_id: String,
+    pub user_id: String,
+    pub credential_id: Option<String>,
+    pub status: String,
+    pub recipient_name: Option<String>,
+    pub course_title: Option<String>,
+    pub student_display_name: Option<String>,
+    pub student_email: String,
+    pub issued_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CertificateVerifyDto {
+    pub credential_id: String,
+    pub status: String,
+    pub recipient_name: Option<String>,
+    pub course_title: Option<String>,
+    pub issued_at: Option<String>,
+}
+
+/// `GET /v1/courses/{course_id}/certificates` — staff: eligible + issued list.
+pub async fn get_course_certificates(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<CertificateDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/certificates"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `POST /v1/courses/{course_id}/certificates/{user_id}/issue` — staff.
+pub async fn issue_certificate(
+    ctx: &ApiContext,
+    course_id: &str,
+    user_id: &str,
+) -> Result<CertificateDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/certificates/{user_id}/issue"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `POST /v1/courses/{course_id}/certificates/{user_id}/revoke` — staff.
+pub async fn revoke_certificate(
+    ctx: &ApiContext,
+    course_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/certificates/{user_id}/revoke"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `GET /v1/me/certificates` — the caller's own certificates.
+pub async fn get_my_certificates(ctx: &ApiContext) -> Result<Vec<CertificateDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/certificates", None::<&()>).await
+}
+
+/// `GET /v1/verify/{credential_id}` — public credential verification.
+pub async fn verify_certificate(
+    ctx: &ApiContext,
+    credential_id: &str,
+) -> Result<CertificateVerifyDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/verify/{credential_id}"),
+        None::<&()>,
+    )
+    .await
+}
+
 // --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
 //
 // Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The

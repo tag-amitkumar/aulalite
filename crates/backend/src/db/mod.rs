@@ -5,6 +5,7 @@ pub mod attendance;
 pub mod audit;
 pub mod billing;
 pub mod branding;
+pub mod certificates;
 pub mod course_detail;
 pub mod courses;
 pub mod enrollments;

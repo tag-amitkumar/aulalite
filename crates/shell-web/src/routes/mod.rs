@@ -27,8 +27,12 @@ pub use course_new::CourseNew;
 
 pub mod course_detail;
 pub use course_detail::{
-    CourseAnalytics, CourseDetail, CourseEdit, CourseLeaderboardPage, CoursePeople, CourseSchedule,
+    CourseAnalytics, CourseCertificatesPage, CourseDetail, CourseEdit, CourseLeaderboardPage,
+    CoursePeople, CourseSchedule,
 };
+
+pub mod certificates;
+pub use certificates::{CertificateVerifyPage, MyCertificatesPage};
 
 pub mod accept_invite;
 pub mod my_schedule;

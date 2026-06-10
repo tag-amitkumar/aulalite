@@ -116,6 +116,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::progress::routes())
         .merge(handlers::quizzes::routes())
         .merge(handlers::gamification::routes())
+        .merge(handlers::certificates::routes())
         .merge(handlers::assignments::routes())
         .merge(handlers::submissions::routes())
         .merge(handlers::enrollments::routes())
@@ -148,6 +149,10 @@ pub fn router(state: AppState) -> Router {
         // mediamtx callbacks (also outside the require_auth layer). The handler
         // authenticates via the Stripe signature header instead.
         .merge(handlers::billing::webhook_routes())
+        // Certificate verification: PUBLIC by design — anyone with a
+        // credential id can check validity (returns only public fields via a
+        // SECURITY DEFINER lookup).
+        .merge(handlers::certificates::public_routes())
         .with_state(state.clone());
 
     // CORS: lock to `app_origin`. Browsers will only attach credentials and

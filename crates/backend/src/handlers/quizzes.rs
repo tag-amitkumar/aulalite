@@ -770,6 +770,13 @@ async fn submit_attempt_inner(
                 tracing::warn!(?e, %quiz_id, "perfect-quiz XP award failed");
             }
         }
+        // Best-effort certificate eligibility (idempotent): a graded-quiz
+        // submission may have been the last completion requirement.
+        if let Err(e) =
+            db::certificates::sync_eligibility(&mut tx, tenant_id, course_id, ctx.user_id).await
+        {
+            tracing::warn!(?e, %course_id, "certificate eligibility sync failed");
+        }
     }
     tx.commit().await.map_err(internal)?;
 

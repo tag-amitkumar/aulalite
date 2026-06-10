@@ -419,6 +419,11 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                         course_id: course_id.clone(),
                     }
                 },
+                "certificates" => rsx! {
+                    features_courses::certificates_panel::CourseCertificatesTab {
+                        course_id: course_id.clone(),
+                    }
+                },
                 _ => rsx! { p { "Unknown course tab." } },
             };
             rsx! {
@@ -440,6 +445,7 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                             "assignments" => { nav.push(Route::AssignmentList { slug }); }
                             "quizzes" => { nav.push(Route::QuizListPage { slug }); }
                             "leaderboard" => { nav.push(Route::CourseLeaderboardPage { slug }); }
+                            "certificates" => { nav.push(Route::CourseCertificatesPage { slug }); }
                             _ => {}
                         };
                     },
@@ -1629,6 +1635,11 @@ pub fn CourseSchedule(slug: String) -> Element {
 #[component]
 pub fn CourseLeaderboardPage(slug: String) -> Element {
     render_with_tab(slug, "leaderboard")
+}
+
+#[component]
+pub fn CourseCertificatesPage(slug: String) -> Element {
+    render_with_tab(slug, "certificates")
 }
 
 #[cfg(test)]
