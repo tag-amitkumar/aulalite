@@ -176,10 +176,15 @@ fn tokens_define_modern_academy_theme_contract() {
         "tokens.css must reference Inter in --font-body"
     );
 
-    // Dark-mode placeholder selector reserved for future plan.
+    // Dark theme keyed on the kinetics ThemeProvider attribute, with token
+    // overrides only (semantic aliases flip; chromatic ramps stay invariant).
     assert!(
-        css.contains("[data-theme=\"dark\"]"),
-        "tokens.css must reserve the [data-theme=\"dark\"] selector"
+        css.contains("[data-ui-theme=\"dark\"]"),
+        "tokens.css must define the [data-ui-theme=\"dark\"] theme block"
+    );
+    assert!(
+        css.contains("color-scheme: dark"),
+        "dark theme must opt native widgets into dark rendering"
     );
 }
 

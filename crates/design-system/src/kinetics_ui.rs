@@ -61,3 +61,32 @@ pub use kinetics::prelude::{
 pub use kinetics::prelude::{
     use_animation_value, use_reduced_motion, SceneClock, SceneDriver, SceneState,
 };
+
+// ── Reactive theming (ui-runtime) ──────────────────────────────────────────
+// ThemeProvider resolves `prefers-color-scheme` + `data-ui-theme`/`data-ui-density`
+// attributes reactively; the hooks read the resolved mode/density from context.
+pub use kinetics::prelude::{use_density, use_theme_mode, ThemeProvider};
+
+// ── Charts ─────────────────────────────────────────────────────────────────
+pub use kinetics::prelude::{BarChart, ChartSeries, ChartTone, DonutGauge, LineChart, Sparkline};
+
+// ── Sortable (drag-to-reorder, keyboard accessible) ────────────────────────
+pub use kinetics::prelude::{
+    apply_kanban_move, KanbanBoard, KanbanColumn, KanbanMove, SortableItem, SortableList,
+};
+
+// ── Guided tour / spotlight onboarding ─────────────────────────────────────
+pub use kinetics::prelude::{Tour, TourPlacement, TourStep};
+
+// ── Learning surfaces (ui-learn) ───────────────────────────────────────────
+// Course structure & progress, quizzes, flashcards (SM-2), gamification, and
+// certificates. Pure helpers (`grade_answer`, `next_review`, `course_progress`)
+// are re-exported for frontend previews; the backend re-implements grading and
+// scheduling authoritatively.
+pub use kinetics::prelude::{
+    course_progress, grade_answer, next_review, normalize_short_answer, AchievementUnlock,
+    CertificateCard, CourseLesson, CourseModule, CourseOutline, CourseProgressCard, Flashcard,
+    FlashcardDeck, FlipCard, Leaderboard, LeaderboardEntry, LessonState, QuestionCard, QuizAnswer,
+    QuizChoice, QuizPrompt, QuizQuestion, QuizResults, QuizTimer, ResumeLearning, ReviewRating,
+    ReviewState, StreakBadge, XpBar,
+};

@@ -318,20 +318,87 @@ a:hover {
   color: var(--color-navy);
 }
 
-/* ---- Dark mode placeholder ----
- * Structurally reserved for a future plan. Filling in values here will
- * activate dark mode for any component that already references token names
- * (which is the requirement enforced in Plan B and Plan D). Do not put
- * component CSS in this block; only token overrides.
+/* ---- Dark theme: Elite Academy after hours ----
+ * Keyed on `data-ui-theme` (the dioxus-kinetics ThemeProvider attribute) so a
+ * single attribute on <html> drives both AulaLite token CSS and kinetics
+ * components. The attribute is always resolved to an explicit "light"/"dark"
+ * value (an inline boot script in index.html + the theme runtime handle the
+ * "system" preference), so no prefers-color-scheme media block is needed here.
+ * Only token overrides in this block — never component CSS. Raw chromatic
+ * ramps (green/gold/navy/…-N) are theme-invariant; only aliases flip.
  */
-[data-theme="dark"] {
-  /* Intentionally empty — fill in when the dark theme is designed. */
+[data-ui-theme="dark"] {
+  color-scheme: dark;
+
+  /* Brand aliases — solid fills keep mid greens (white ink stays readable);
+   * text/link accents lighten to hold AA contrast on deep green-charcoal. */
+  --color-primary: var(--color-green-500);
+  --color-primary-hover: var(--color-green-400);
+  --color-accent: var(--color-green-400);
+  --color-accent-strong: var(--color-green-200);
+  --color-accent-soft: var(--color-green-800);
+  --color-navy: var(--color-navy-300);
+  --color-gold: var(--color-gold-500);
+  --color-gold-soft: var(--color-gold-900);
+  --color-oxblood: var(--color-oxblood-300);
+  --color-live: var(--color-oxblood-400);
+
+  --color-info: var(--color-info-400);
+  --color-success: var(--color-success-400);
+  --color-warning: var(--color-warning-400);
+  --color-danger: var(--color-danger-400);
+
+  /* Surfaces — deep green-charcoal paper, cream ink. */
+  --color-paper: #0e1512;
+  --color-paper-warm: #131c18;
+  --color-surface: #17221d;
+  --color-surface-subtle: #1d2a24;
+  --color-ink: var(--color-neutral-100);
+  --color-text: #f1ead9;
+  --color-text-muted: #ada48f;
+  --color-rule: rgba(241, 234, 217, 0.14);
+  --color-rule-strong: rgba(241, 234, 217, 0.26);
+  --color-focus: rgba(201, 164, 92, 0.42);
+
+  --color-banner-warm: #271f12;
+  --color-banner-warm-border: rgba(201, 164, 92, 0.30);
+  --color-state-error-bg: #2c1614;
+  --color-state-error-border: rgba(210, 122, 116, 0.35);
+
+  /* Shadows — deeper, on true black. */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.42), 0 2px 4px rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 16px 32px rgba(0, 0, 0, 0.48), 0 6px 12px rgba(0, 0, 0, 0.34);
+  --shadow-xl: 0 30px 60px rgba(0, 0, 0, 0.54), 0 12px 24px rgba(0, 0, 0, 0.38);
+  --shadow-2xl: 0 50px 100px rgba(0, 0, 0, 0.60), 0 20px 40px rgba(0, 0, 0, 0.42);
+  --shadow-gold: 0 18px 44px rgba(201, 164, 92, 0.12);
+  --shadow-press: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-warm-hover: 0 6px 18px rgba(201, 164, 92, 0.08),
+                       0 1px 0 rgba(0, 0, 0, 0.30),
+                       0 0 0 1px var(--color-rule);
+
+  /* Design System v1 surface tokens */
+  --surface-card: var(--color-surface);
+  --surface-card-hover: #1b2721;
+  --surface-muted: var(--color-surface-subtle);
+  --surface-overlay: rgba(0, 0, 0, 0.62);
+  --surface-popover: #1a2620;
+
+  --brand-primary: var(--color-green-500);
+  --brand-primary-hover: var(--color-green-400);
+  --brand-primary-active: var(--color-green-600);
+  --accent-info: var(--color-navy-300);
+  --accent-live: var(--color-oxblood-400);
 }
 
-/* When the dark theme is shipped, the runtime should honour the OS preference
- * by default. Uncomment and fill the body when ready:
- *
- * @media (prefers-color-scheme: dark) {
- *   :root:not([data-theme="light"]) { ... }
- * }
- */
+html[data-ui-theme="dark"] {
+  background: var(--color-paper);
+}
+
+html[data-ui-theme="dark"] body {
+  background:
+    linear-gradient(180deg, rgba(16, 24, 21, 0.94), rgba(14, 21, 18, 0.97)),
+    radial-gradient(circle at 10% 0%, rgba(201, 164, 92, 0.10), transparent 34%),
+    var(--color-paper);
+}

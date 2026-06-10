@@ -2,7 +2,10 @@
 use crate::api::{self, ApiContext, BrandingDto};
 use crate::command_palette::CommandPalette;
 use crate::notification_bell::NotificationBell;
-use design_system::{AulaLogo, UiIcon, UiIconView};
+use design_system::{
+    apply_density_preference, apply_theme_preference, AulaLogo, ThemePreference, ThemeToggle,
+    UiIcon, UiIconView,
+};
 use dioxus::prelude::*;
 
 /// Build the `:root` token-override CSS for a tenant's branding, or `None` when
@@ -155,6 +158,35 @@ pub fn AppShell(props: AppShellProps) -> Element {
         }
     });
 
+    // --- Theme / density preference ---
+    // The boot script in index.html already painted the localStorage-mirrored
+    // theme; once authed, the backend preference is authoritative. Fetch it,
+    // apply it to <html>, and keep the toggle in sync. Changing the toggle
+    // applies instantly and persists via PATCH (best-effort: a failed PATCH
+    // leaves the local theme applied; next load falls back to the stored one).
+    let mut theme_pref = use_signal(ThemePreference::default);
+    use_future(move || {
+        let api = api;
+        async move {
+            let ctx = api.read().clone();
+            if let Ok(prefs) = api::get_my_preferences(&ctx).await {
+                let pref = ThemePreference::parse(&prefs.theme);
+                theme_pref.set(pref);
+                apply_theme_preference(pref);
+                apply_density_preference(&prefs.density);
+            }
+        }
+    });
+    let on_theme_change = move |pref: ThemePreference| {
+        theme_pref.set(pref);
+        apply_theme_preference(pref);
+        let api = api;
+        spawn(async move {
+            let ctx = api.read().clone();
+            let _ = api::patch_my_preferences(&ctx, Some(pref.as_str().to_string()), None).await;
+        });
+    };
+
     // On fetch error / no branding → default theme + logo unchanged.
     let branding_dto: Option<BrandingDto> = {
         let snap = branding.read_unchecked();
@@ -239,6 +271,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                         button { class: "topbar-search-submit", r#type: "submit", "Search" }
                     }
                     div { class: "user-menu",
+                        ThemeToggle { value: theme_pref(), on_change: on_theme_change }
                         NotificationBell {}
                         div { class: "user-meta",
                             span { class: "user-name", "{props.user.display_name}" }

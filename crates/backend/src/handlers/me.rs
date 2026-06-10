@@ -218,9 +218,88 @@ pub async fn my_schedule(
     ))
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct PreferencesResponse {
+    pub theme: String,
+    pub density: String,
+}
+
+#[derive(Deserialize)]
+pub struct PreferencesPatch {
+    pub theme: Option<String>,
+    pub density: Option<String>,
+}
+
+const THEMES: [&str; 3] = ["system", "light", "dark"];
+const DENSITIES: [&str; 3] = ["compact", "comfortable", "spacious"];
+
+fn validate_preference(
+    value: &Option<String>,
+    allowed: &[&str],
+    field: &str,
+) -> Result<(), ApiError> {
+    match value {
+        Some(v) if !allowed.contains(&v.as_str()) => Err(ApiError::BadRequest(format!(
+            "invalid {field} preference `{v}`; expected one of {allowed:?}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+pub async fn my_preferences(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    let (theme, density): (String, String) =
+        sqlx::query_as("SELECT theme_preference, density_preference FROM users WHERE id = $1")
+            .bind(ctx.user_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(PreferencesResponse { theme, density }))
+}
+
+pub async fn patch_my_preferences(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(patch): Json<PreferencesPatch>,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    validate_preference(&patch.theme, &THEMES, "theme")?;
+    validate_preference(&patch.density, &DENSITIES, "density")?;
+    let (theme, density): (String, String) = sqlx::query_as(
+        "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
+         density_preference = COALESCE($3, density_preference) \
+         WHERE id = $1 RETURNING theme_preference, density_preference",
+    )
+    .bind(ctx.user_id)
+    .bind(patch.theme)
+    .bind(patch.density)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(PreferencesResponse { theme, density }))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::normalize_schedule_days;
+    use super::{normalize_schedule_days, validate_preference, DENSITIES, THEMES};
+
+    #[test]
+    fn preference_validation_accepts_known_values_and_none() {
+        for theme in ["system", "light", "dark"] {
+            assert!(validate_preference(&Some(theme.into()), &THEMES, "theme").is_ok());
+        }
+        for density in ["compact", "comfortable", "spacious"] {
+            assert!(validate_preference(&Some(density.into()), &DENSITIES, "density").is_ok());
+        }
+        assert!(validate_preference(&None, &THEMES, "theme").is_ok());
+    }
+
+    #[test]
+    fn preference_validation_rejects_unknown_values() {
+        assert!(validate_preference(&Some("midnight".into()), &THEMES, "theme").is_err());
+        assert!(validate_preference(&Some("dense".into()), &DENSITIES, "density").is_err());
+    }
 
     #[test]
     fn schedule_days_defaults_to_thirty() {

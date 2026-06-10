@@ -107,6 +107,28 @@ const KINETICS_TOKEN_BRIDGE: &str = r#"
   --ui-weight-semibold: 600;
   --ui-weight-bold: 700;
 }
+
+/* Dark theme — most --ui-* tokens flip for free because they alias AulaLite
+ * --color-*/--shadow-* tokens, which are overridden in tokens.css under
+ * [data-ui-theme="dark"]. Only the raw literal values need counterparts. */
+[data-ui-theme="dark"] {
+  --ui-glass: rgba(18, 28, 23, 0.72);
+  --ui-glass-highlight: rgba(255, 255, 255, 0.10);
+  --ui-glass-highlight-bottom: rgba(255, 255, 255, 0.04);
+}
+
+/* Density variants (kinetics data-ui-density contract). The default
+ * (comfortable) values live on :root above. */
+[data-ui-density="compact"] {
+  --ui-control-height: var(--control-h-sm);
+  --ui-space-3: 10px;
+  --ui-space-4: 12px;
+}
+[data-ui-density="spacious"] {
+  --ui-control-height: var(--control-h-lg);
+  --ui-space-3: 14px;
+  --ui-space-4: 20px;
+}
 "#;
 
 /// Returns the full kinetics stylesheet (token bridge + component CSS),
@@ -114,7 +136,13 @@ const KINETICS_TOKEN_BRIDGE: &str = r#"
 pub fn kinetics_css() -> &'static str {
     static CSS: OnceLock<String> = OnceLock::new();
     CSS.get_or_init(|| {
-        let component_css = kinetics::prelude::COMPONENT_CSS;
+        // `library_css()` = base_css() + COMPONENT_CSS + the per-family sheets
+        // (scene player, charts, sortable, tour, voice, learn). The facade only
+        // exports the aggregate, so strip the `base_css()` prefix to keep the
+        // no-global-overrides policy while picking up every family sheet.
+        let library = kinetics::prelude::library_css();
+        let base_len = kinetics::prelude::base_css().len();
+        let component_css = library[base_len..].trim_start();
         let mut s = String::with_capacity(KINETICS_TOKEN_BRIDGE.len() + component_css.len() + 1);
         s.push_str(KINETICS_TOKEN_BRIDGE);
         s.push('\n');
@@ -147,6 +175,18 @@ mod tests {
         assert!(css.contains(".ui-metric-card"));
         assert!(css.contains(".ui-command-menu"));
         assert!(css.contains(".ui-assistant-panel"));
+        // ui-learn surfaces shipped with the `learn` feature.
+        assert!(css.contains(".ui-course-outline"));
+        assert!(css.contains(".ui-certificate"));
+    }
+
+    #[test]
+    fn dark_theme_and_density_bridge_blocks_present() {
+        let css = kinetics_css();
+        assert!(css.contains("[data-ui-theme=\"dark\"]"));
+        assert!(css.contains("--ui-glass: rgba(18, 28, 23, 0.72)"));
+        assert!(css.contains("[data-ui-density=\"compact\"]"));
+        assert!(css.contains("[data-ui-density=\"spacious\"]"));
     }
 
     #[test]

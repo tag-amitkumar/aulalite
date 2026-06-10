@@ -3231,3 +3231,88 @@ body .ui-data-table-th { color: var(--color-green-800); }
   .motion-page { animation: none; }
 }
 /* === End Atrium login redesign === */
+
+/* ============================================================
+ * Dark theme component overrides (Elite Academy after hours)
+ * Counterparts for the handful of rules above that paint warm-cream
+ * gradients with literal hex values. Token-driven rules flip for free
+ * via the [data-ui-theme="dark"] block in tokens.css.
+ * ============================================================ */
+
+[data-ui-theme="dark"] body {
+  background:
+    radial-gradient(1200px 600px at 8% -8%, rgba(201, 164, 92, 0.10), transparent 60%),
+    radial-gradient(900px 520px at 100% 0%, rgba(130, 168, 154, 0.06), transparent 55%),
+    linear-gradient(180deg, #131c18 0%, var(--color-paper) 42%, #0c1310 100%),
+    var(--color-paper);
+  background-attachment: fixed;
+}
+
+[data-ui-theme="dark"] .app-side {
+  background: linear-gradient(180deg, #141f1a 0%, #101915 100%);
+  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.04) inset;
+}
+
+[data-ui-theme="dark"] .app-topbar {
+  background: rgba(20, 31, 26, 0.72);
+}
+
+[data-ui-theme="dark"] .app-brand-logo {
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.6));
+}
+
+[data-ui-theme="dark"] body .ui-metric-card {
+  background: linear-gradient(180deg, #1a2620, #16211c);
+}
+
+[data-ui-theme="dark"] body .ui-data-table-th {
+  color: var(--color-green-200);
+}
+
+[data-ui-theme="dark"] .auth-composite {
+  color: var(--color-text);
+  background:
+    radial-gradient(120% 95% at 86% -12%, rgba(201, 164, 92, 0.14), transparent 48%),
+    radial-gradient(95% 85% at 6% 112%, rgba(108, 82, 36, 0.18), transparent 56%),
+    radial-gradient(80% 70% at 78% 88%, rgba(88, 129, 117, 0.10), transparent 60%),
+    linear-gradient(155deg, #131c18 0%, #101915 44%, #0c1310 100%);
+}
+
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  [data-ui-theme="dark"] .auth-login-card .ds-card {
+    background: linear-gradient(180deg, #1a2620, #16211c);
+  }
+}
+
+/* ---- Theme toggle (topbar) ---- */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-full);
+  background: var(--surface-muted);
+}
+
+.theme-toggle-option {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  line-height: 1;
+  padding: 6px 10px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+
+.theme-toggle-option:hover {
+  color: var(--color-text);
+}
+
+.theme-toggle-option--active {
+  background: var(--surface-card);
+  color: var(--color-text);
+  box-shadow: var(--shadow-xs);
+}

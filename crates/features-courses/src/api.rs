@@ -2027,6 +2027,39 @@ pub async fn get_my_branding(ctx: &ApiContext) -> Result<BrandingDto, ApiError> 
     fetch_json(ctx, "GET", "/v1/me/branding", None::<&()>).await
 }
 
+/// Per-user UI preferences. Mirrors the backend `PreferencesResponse`:
+/// `theme` ∈ {system, light, dark}, `density` ∈ {compact, comfortable,
+/// spacious}.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct PreferencesDto {
+    pub theme: String,
+    pub density: String,
+}
+
+#[derive(serde::Serialize)]
+struct PreferencesPatchBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    density: Option<String>,
+}
+
+/// `GET /v1/me/preferences` — the caller's persisted UI preferences.
+pub async fn get_my_preferences(ctx: &ApiContext) -> Result<PreferencesDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/preferences", None::<&()>).await
+}
+
+/// `PATCH /v1/me/preferences` — update theme and/or density; unset fields are
+/// left unchanged server-side.
+pub async fn patch_my_preferences(
+    ctx: &ApiContext,
+    theme: Option<String>,
+    density: Option<String>,
+) -> Result<PreferencesDto, ApiError> {
+    let body = PreferencesPatchBody { theme, density };
+    fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
+}
+
 // --- Notifications (self-service: /v1/me/notifications + preferences + device-tokens) ---
 //
 // Mirrors the backend NOTIFICATIONS contract in `crates/backend` EXACTLY. The

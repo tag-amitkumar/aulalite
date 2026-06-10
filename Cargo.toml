@@ -56,7 +56,7 @@ dioxus-free-icons = { version = "0.10", default-features = false, features = ["l
 # authenticates the fetch via a gh_token BuildKit secret (see the Dockerfiles).
 # default-features=false drops the heavy `liquid-glass`/wgpu path; GlassSurface
 # falls back to its pure-CSS render which is what AulaLite uses.
-kinetics = { git = "https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git", rev = "c915ca0df4cbdf367a21a217d840cce5e5ffd2d4", default-features = false, features = ["web", "tokens", "glass", "motion", "layout-motion", "a11y", "timeline", "runtime", "blocks"] }
+kinetics = { git = "https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git", rev = "3fa9027f4e88d6b071c5e92581246ab98fab9c61", default-features = false, features = ["web", "tokens", "glass", "motion", "layout-motion", "a11y", "timeline", "runtime", "blocks", "learn"] }
 
 [profile.release]
 strip = "debuginfo"

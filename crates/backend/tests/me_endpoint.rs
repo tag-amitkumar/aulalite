@@ -105,3 +105,60 @@ async fn me_returns_user_after_jit_provision() {
     );
     assert_eq!(json["tenant_id"], serde_json::Value::Null);
 }
+
+#[tokio::test]
+async fn user_preference_columns_default_update_and_reject_invalid() {
+    let pool = pool().await;
+    let firebase_uid = format!("fbuid_{}", Uuid::new_v4());
+    let email = format!("u_{}@example.test", Uuid::new_v4());
+    let claims = backend::auth::verify::FirebaseClaims {
+        sub: firebase_uid,
+        email: Some(email),
+        email_verified: Some(true),
+        name: None,
+        picture: None,
+        aud: "aulalite-dev".into(),
+        iss: "https://securetoken.google.com/aulalite-dev".into(),
+        exp: chrono::Utc::now().timestamp() + 600,
+        iat: chrono::Utc::now().timestamp(),
+        auth_time: None,
+    };
+    let user = backend::auth::jit_provision::ensure_user(&pool, &claims)
+        .await
+        .unwrap();
+
+    // New users default to system/comfortable (migration 20260610000031).
+    let (theme, density): (String, String) =
+        sqlx::query_as("SELECT theme_preference, density_preference FROM users WHERE id = $1")
+            .bind(user.user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((theme.as_str(), density.as_str()), ("system", "comfortable"));
+
+    // The PATCH handler's COALESCE update path persists valid values.
+    let (theme, density): (String, String) = sqlx::query_as(
+        "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
+         density_preference = COALESCE($3, density_preference) \
+         WHERE id = $1 RETURNING theme_preference, density_preference",
+    )
+    .bind(user.user_id)
+    .bind(Some("dark"))
+    .bind(None::<&str>)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((theme.as_str(), density.as_str()), ("dark", "comfortable"));
+
+    // CHECK constraints reject unknown values defense-in-depth (the handler
+    // validates first; the schema backstops direct writes).
+    let err = sqlx::query("UPDATE users SET theme_preference = 'midnight' WHERE id = $1")
+        .bind(user.user_id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("users_theme_preference_check"),
+        "expected check-constraint violation, got: {err}"
+    );
+}

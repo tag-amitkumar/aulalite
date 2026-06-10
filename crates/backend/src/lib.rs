@@ -105,6 +105,11 @@ pub fn router(state: AppState) -> Router {
             "/v1/me/active-session",
             axum::routing::get(handlers::me::my_active_session),
         )
+        .route(
+            "/v1/me/preferences",
+            axum::routing::get(handlers::me::my_preferences)
+                .patch(handlers::me::patch_my_preferences),
+        )
         .merge(handlers::courses::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())

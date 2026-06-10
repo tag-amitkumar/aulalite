@@ -4333,7 +4333,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kinetics"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "ui-blocks",
  "ui-core",
@@ -4341,6 +4341,7 @@ dependencies = [
  "ui-dom",
  "ui-glass",
  "ui-layout",
+ "ui-learn",
  "ui-motion",
  "ui-runtime",
  "ui-styles",
@@ -7983,7 +7984,7 @@ checksum = "40ce102ab67701b8526c123c1bab5cbe42d7040ccfd0f64af1a385808d2f43de"
 [[package]]
 name = "ui-blocks"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "dioxus",
  "ui-composition",
@@ -7995,7 +7996,7 @@ dependencies = [
 [[package]]
 name = "ui-composition"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "ui-glass",
  "ui-motion",
@@ -8004,7 +8005,7 @@ dependencies = [
 [[package]]
 name = "ui-core"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "ui-tokens",
 ]
@@ -8012,7 +8013,7 @@ dependencies = [
 [[package]]
 name = "ui-dioxus"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "dioxus",
  "serde_json",
@@ -8033,7 +8034,7 @@ dependencies = [
 [[package]]
 name = "ui-dom"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "ui-glass",
  "ui-tokens",
@@ -8042,7 +8043,7 @@ dependencies = [
 [[package]]
 name = "ui-glass"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "bitflags 2.11.1",
  "ui-tokens",
@@ -8051,7 +8052,7 @@ dependencies = [
 [[package]]
 name = "ui-glass-dioxus"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "dioxus",
  "gloo-events",
@@ -8071,7 +8072,7 @@ dependencies = [
 [[package]]
 name = "ui-glass-engine"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -8086,7 +8087,7 @@ dependencies = [
 [[package]]
 name = "ui-icons"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "dioxus",
 ]
@@ -8094,17 +8095,26 @@ dependencies = [
 [[package]]
 name = "ui-layout"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
+
+[[package]]
+name = "ui-learn"
+version = "0.1.0"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
+dependencies = [
+ "dioxus",
+ "ui-dioxus",
+]
 
 [[package]]
 name = "ui-motion"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 
 [[package]]
 name = "ui-runtime"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "dioxus",
  "js-sys",
@@ -8113,6 +8123,7 @@ dependencies = [
  "ui-layout",
  "ui-motion",
  "ui-timeline",
+ "ui-tokens",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -8121,7 +8132,7 @@ dependencies = [
 [[package]]
 name = "ui-styles"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "ui-tokens",
 ]
@@ -8129,7 +8140,7 @@ dependencies = [
 [[package]]
 name = "ui-timeline"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 dependencies = [
  "serde",
  "ui-layout",
@@ -8139,7 +8150,7 @@ dependencies = [
 [[package]]
 name = "ui-tokens"
 version = "0.1.0"
-source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=c915ca0df4cbdf367a21a217d840cce5e5ffd2d4#c915ca0df4cbdf367a21a217d840cce5e5ffd2d4"
+source = "git+https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git?rev=3fa9027f4e88d6b071c5e92581246ab98fab9c61#3fa9027f4e88d6b071c5e92581246ab98fab9c61"
 
 [[package]]
 name = "unicase"

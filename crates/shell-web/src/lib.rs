@@ -186,8 +186,14 @@ pub fn App() -> Element {
 
     rsx! {
         design_system::KineticsStyles {}
-        ToastProvider {
-            Router::<route_enum::Route> {}
+        // Reactive theme/density context for kinetics components. The provider
+        // watches the `data-ui-theme` / `data-ui-density` attributes that the
+        // boot script and `design_system::apply_theme_preference` set on
+        // <html>, so `use_theme_mode()` consumers stay in sync with the CSS.
+        design_system::kinetics_ui::ThemeProvider {
+            ToastProvider {
+                Router::<route_enum::Route> {}
+            }
         }
     }
 }

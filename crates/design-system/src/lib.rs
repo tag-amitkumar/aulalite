@@ -32,6 +32,7 @@ pub mod spinner;
 pub mod switch;
 pub mod table;
 pub mod tabs;
+pub mod theme;
 pub mod toast;
 pub mod tokens;
 pub mod tooltip;
@@ -71,6 +72,9 @@ pub use switch::{Switch, SwitchProps};
 pub use switch::Switch as Toggle;
 pub use table::{SortDir, Table, TableHeaderCell, TableHeaderCellProps, TableProps};
 pub use tabs::{Tab, Tabs, TabsVariant};
+pub use theme::{
+    apply_density_preference, apply_theme_preference, ThemePreference, ThemeToggle,
+};
 pub use toast::{
     use_toast_sender, ToastEntry, ToastLevel, ToastPosition, ToastProvider, ToastQueue,
     ToastSender, ToastViewport,
