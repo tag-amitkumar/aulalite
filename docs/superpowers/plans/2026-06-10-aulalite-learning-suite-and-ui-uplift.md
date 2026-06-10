@@ -2,6 +2,19 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **STATUS (2026-06-10): Cycles 1–7 COMPLETE and committed.** Cycle 1 `efc8137`,
+> Cycle 2 `02ce666`, Cycle 3 `4c9ea6b`, Cycle 4 `4d01314` (+ parent XP chips,
+> settings opt-out), Cycle 5 `919fdf8`, Cycle 6 `c572749`, Cycle 7 split across
+> `aaca57e` (charts), `8b8e112` (sortable builder), `75fc77d` (guided tour),
+> `82cd995`/`43d353d` (admin/auth/dashboard/live-room polish — owner additionally
+> requested and received auth + dashboard hero + live-room passes). Owner
+> re-ordered execution (C4 → C7 → C5 → C6) on 2026-06-10. Cycle 8 verification
+> in progress: full host test suite green per-cycle; docker rebuild + browser
+> walkthrough pending. Schema deltas vs plan: tour flag lives in
+> `users.tour_dismissed` (migration …035); certificates issue snapshots +
+> stable credential id on re-issue; flashcard review queue caps NEW cards at
+> 10/session (due cards uncapped).
+
 **Goal:** Expand AulaLite's product offering with a learning suite (lesson progress, quizzes, gamification, certificates, flashcards) built on the new `ui-learn` family in dioxus-kinetics, adopt full dark-mode theming through the kinetics ThemeProvider and the Apple/Comet material contract, and uplift the remaining raw UI surfaces (analytics charts, drag-reorder builder, onboarding tour, admin pages).
 
 **Architecture:** Keep existing workspace boundaries. Bump the pinned dioxus-kinetics rev once at the workspace root and add the `learn` feature. All new kinetics consumption goes through `crates/design-system` (`kinetics_ui.rs` re-exports, `kinetics_styles.rs` token bridge). New product features each get: SQL migration(s) under `migrations/`, db module under `crates/backend/src/db/`, handler module under `crates/backend/src/handlers/`, DTOs in `core-types`, feature components in `crates/features-courses`, and routes in `crates/shell-web/src/routes/`. RLS policies follow the patterns established in `20260530000030_system_context_rls.sql`.
