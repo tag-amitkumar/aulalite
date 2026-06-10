@@ -2,11 +2,70 @@
 use crate::api::{self, ApiContext, BrandingDto};
 use crate::command_palette::CommandPalette;
 use crate::notification_bell::NotificationBell;
+use design_system::kinetics_ui::{Tour, TourStep};
 use design_system::{
     apply_density_preference, apply_theme_preference, AulaLogo, ThemePreference, ThemeToggle,
     UiIcon, UiIconView,
 };
 use dioxus::prelude::*;
+
+/// DOM id for a sidebar nav link, derived from its label ("My Courses" →
+/// `nav-my-courses`). Stable ids let the guided tour spotlight nav entries.
+pub fn nav_link_id(label: &str) -> String {
+    let slug: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("nav-{slug}")
+}
+
+/// First-run tour steps for teaching/admin roles. Admins additionally get the
+/// invite-members step. Pure so it's SSR-testable.
+pub fn tour_steps(is_admin: bool) -> Vec<TourStep> {
+    let mut steps = vec![
+        TourStep::new(
+            "welcome",
+            "Welcome to AulaLite",
+            "A quick tour of the essentials — it takes about 30 seconds. You can dismiss it at any time.",
+        ),
+        TourStep::new(
+            "courses",
+            "Create your courses",
+            "Build courses with modules, lessons, quizzes, and assignments under My Courses.",
+        )
+        .with_target(nav_link_id("My Courses")),
+    ];
+    if is_admin {
+        steps.push(
+            TourStep::new(
+                "members",
+                "Invite your people",
+                "Add teachers and students to the workspace from the Members page.",
+            )
+            .with_target(nav_link_id("Members")),
+        );
+    }
+    steps.push(TourStep::new(
+        "go-live",
+        "Go live",
+        "Start or schedule a live class from any course's Schedule tab — students join right from their dashboard.",
+    ));
+    steps.push(
+        TourStep::new(
+            "cmdk",
+            "Move faster",
+            "Press Ctrl+K (Cmd+K on Mac) anywhere to jump to courses, admin pages, and actions.",
+        )
+        .with_target("topbar-cmdk"),
+    );
+    steps
+}
 
 /// Build the `:root` token-override CSS for a tenant's branding, or `None` when
 /// nothing is set (so the default theme is left untouched). Only fields that
@@ -165,6 +224,17 @@ pub fn AppShell(props: AppShellProps) -> Element {
     // applies instantly and persists via PATCH (best-effort: a failed PATCH
     // leaves the local theme applied; next load falls back to the stored one).
     let mut theme_pref = use_signal(ThemePreference::default);
+    // First-run guided tour: opens once the preference fetch confirms it has
+    // not been dismissed, for teaching/admin roles only.
+    let tour_eligible = props.user.is_platform_admin
+        || matches!(
+            role,
+            Some(core_types::TenantRole::OrgAdmin)
+                | Some(core_types::TenantRole::Teacher)
+                | Some(core_types::TenantRole::Ta)
+        );
+    let mut tour_open = use_signal(|| false);
+    let mut tour_active = use_signal(|| 0usize);
     use_future(move || {
         let api = api;
         async move {
@@ -174,9 +244,20 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 theme_pref.set(pref);
                 apply_theme_preference(pref);
                 apply_density_preference(&prefs.density);
+                if tour_eligible && !prefs.tour_dismissed {
+                    tour_open.set(true);
+                }
             }
         }
     });
+    let dismiss_tour = move |_: ()| {
+        tour_open.set(false);
+        let api = api;
+        spawn(async move {
+            let ctx = api.read().clone();
+            let _ = api::dismiss_tour(&ctx).await;
+        });
+    };
     let on_theme_change = move |pref: ThemePreference| {
         theme_pref.set(pref);
         apply_theme_preference(pref);
@@ -230,13 +311,25 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 tenant_role: palette_role,
                 is_platform_admin: palette_is_platform_admin,
             }
+            // First-run spotlight tour (teacher/admin). Controlled: dismissal
+            // persists via PATCH /v1/me/preferences so it shows exactly once.
+            if *tour_open.read() {
+                Tour {
+                    id: "first-run-tour".to_string(),
+                    open: true,
+                    steps: tour_steps(is_admin),
+                    active: *tour_active.read(),
+                    on_change: move |step: usize| tour_active.set(step),
+                    on_dismiss: dismiss_tour,
+                }
+            }
             aside { class: "app-side",
                 div { class: "app-brand",
                     {brand_mark}
                 }
                 nav { class: "app-nav", aria_label: "Primary navigation",
                     for (label, href, icon) in &menu {
-                        a { class: "nav-link", href: "{href}",
+                        a { class: "nav-link", id: "{nav_link_id(label)}", href: "{href}",
                             UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
                             span { "{label}" }
                         }
@@ -248,7 +341,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                     div { class: "app-topbar-title",
                         span { class: "topbar-kicker", "Workspace" }
                         // Discoverability hint for the global command palette.
-                        kbd { class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
+                        kbd { id: "topbar-cmdk", class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
                     }
                     // Global search box. Submitting (Enter or the button)
                     // navigates to /search?q=<encoded>. Shown to all authed roles.
@@ -569,6 +662,61 @@ mod ssr_tests {
         assert!(
             !html.contains("--color-primary:"),
             "unexpected token override: {html}"
+        );
+    }
+
+    #[test]
+    fn nav_link_ids_are_stable_slugs() {
+        assert_eq!(nav_link_id("My Courses"), "nav-my-courses");
+        assert_eq!(nav_link_id("Members"), "nav-members");
+        assert_eq!(nav_link_id("Audit log"), "nav-audit-log");
+    }
+
+    #[test]
+    fn tour_steps_include_members_only_for_admins() {
+        let teacher = tour_steps(false);
+        assert!(teacher.iter().all(|s| s.id != "members"));
+        // Welcome + courses + go-live + cmdk.
+        assert_eq!(teacher.len(), 4);
+        let admin = tour_steps(true);
+        assert!(admin.iter().any(|s| s.id == "members"));
+        assert_eq!(admin.len(), 5);
+        // Targets reference the stable nav ids the shell renders.
+        assert!(admin.iter().any(|s| s.target_id == "nav-my-courses"));
+        assert!(admin.iter().any(|s| s.target_id == "topbar-cmdk"));
+    }
+
+    #[test]
+    fn nav_links_render_with_tour_target_ids() {
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "T".into(),
+                        email: "t@x".into(),
+                        tenant_role: Some(core_types::TenantRole::Teacher),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("id=\"nav-my-courses\""),
+            "nav id missing: {html}"
+        );
+        assert!(
+            html.contains("id=\"topbar-cmdk\""),
+            "cmdk id missing: {html}"
+        );
+        // The tour itself must NOT render before the preference fetch opens it.
+        assert!(
+            !html.contains("ui-tour"),
+            "tour should be closed by default: {html}"
         );
     }
 }

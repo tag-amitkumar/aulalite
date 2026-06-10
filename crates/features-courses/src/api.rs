@@ -2099,11 +2099,13 @@ pub async fn get_my_branding(ctx: &ApiContext) -> Result<BrandingDto, ApiError> 
 
 /// Per-user UI preferences. Mirrors the backend `PreferencesResponse`:
 /// `theme` ∈ {system, light, dark}, `density` ∈ {compact, comfortable,
-/// spacious}.
+/// spacious}; `tour_dismissed` gates the first-run guided tour.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct PreferencesDto {
     pub theme: String,
     pub density: String,
+    #[serde(default)]
+    pub tour_dismissed: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -2112,6 +2114,8 @@ struct PreferencesPatchBody {
     theme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     density: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tour_dismissed: Option<bool>,
 }
 
 /// `GET /v1/me/preferences` — the caller's persisted UI preferences.
@@ -2126,7 +2130,21 @@ pub async fn patch_my_preferences(
     theme: Option<String>,
     density: Option<String>,
 ) -> Result<PreferencesDto, ApiError> {
-    let body = PreferencesPatchBody { theme, density };
+    let body = PreferencesPatchBody {
+        theme,
+        density,
+        tour_dismissed: None,
+    };
+    fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
+}
+
+/// `PATCH /v1/me/preferences` — permanently dismiss the first-run tour.
+pub async fn dismiss_tour(ctx: &ApiContext) -> Result<PreferencesDto, ApiError> {
+    let body = PreferencesPatchBody {
+        theme: None,
+        density: None,
+        tour_dismissed: Some(true),
+    };
     fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
 }
 

@@ -222,12 +222,14 @@ pub async fn my_schedule(
 pub struct PreferencesResponse {
     pub theme: String,
     pub density: String,
+    pub tour_dismissed: bool,
 }
 
 #[derive(Deserialize)]
 pub struct PreferencesPatch {
     pub theme: Option<String>,
     pub density: Option<String>,
+    pub tour_dismissed: Option<bool>,
 }
 
 const THEMES: [&str; 3] = ["system", "light", "dark"];
@@ -250,13 +252,18 @@ pub async fn my_preferences(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<PreferencesResponse>, ApiError> {
-    let (theme, density): (String, String) =
-        sqlx::query_as("SELECT theme_preference, density_preference FROM users WHERE id = $1")
-            .bind(ctx.user_id)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(PreferencesResponse { theme, density }))
+    let (theme, density, tour_dismissed): (String, String, bool) = sqlx::query_as(
+        "SELECT theme_preference, density_preference, tour_dismissed FROM users WHERE id = $1",
+    )
+    .bind(ctx.user_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(PreferencesResponse {
+        theme,
+        density,
+        tour_dismissed,
+    }))
 }
 
 pub async fn patch_my_preferences(
@@ -266,18 +273,24 @@ pub async fn patch_my_preferences(
 ) -> Result<Json<PreferencesResponse>, ApiError> {
     validate_preference(&patch.theme, &THEMES, "theme")?;
     validate_preference(&patch.density, &DENSITIES, "density")?;
-    let (theme, density): (String, String) = sqlx::query_as(
+    let (theme, density, tour_dismissed): (String, String, bool) = sqlx::query_as(
         "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
-         density_preference = COALESCE($3, density_preference) \
-         WHERE id = $1 RETURNING theme_preference, density_preference",
+         density_preference = COALESCE($3, density_preference), \
+         tour_dismissed = COALESCE($4, tour_dismissed) \
+         WHERE id = $1 RETURNING theme_preference, density_preference, tour_dismissed",
     )
     .bind(ctx.user_id)
     .bind(patch.theme)
     .bind(patch.density)
+    .bind(patch.tour_dismissed)
     .fetch_one(&state.pool)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(PreferencesResponse { theme, density }))
+    Ok(Json(PreferencesResponse {
+        theme,
+        density,
+        tour_dismissed,
+    }))
 }
 
 #[cfg(test)]
