@@ -1,4 +1,5 @@
 // crates/features-courses/src/course_builder.rs
+use design_system::kinetics_ui::{SortableItem, SortableList};
 use design_system::{Button, ButtonVariant, Card, EmptyState, EmptyStateVariant};
 use dioxus::prelude::*;
 
@@ -115,9 +116,64 @@ pub fn move_to_index<T: Clone + PartialEq>(items: &[T], moving: &T, target_idx: 
     out
 }
 
+/// Reorder-mode body: kinetics `SortableList`s (drag + full keyboard a11y)
+/// for the modules and for each module's lessons. Pure so it's SSR-testable.
+fn reorder_lists(
+    modules: &[ModuleNode],
+    on_modules_reordered: EventHandler<Vec<String>>,
+    on_lessons_reordered: EventHandler<(String, Vec<String>)>,
+) -> Element {
+    let module_items: Vec<SortableItem> = modules
+        .iter()
+        .map(|m| {
+            SortableItem::new(m.id.clone(), m.title.clone()).with_description(format!(
+                "{} lesson{}",
+                m.lessons.len(),
+                if m.lessons.len() == 1 { "" } else { "s" }
+            ))
+        })
+        .collect();
+    rsx! {
+        div { class: "builder-reorder",
+            SortableList {
+                label: "Modules".to_string(),
+                items: module_items,
+                on_reorder: move |order: Vec<String>| on_modules_reordered.call(order),
+            }
+            for m in modules.iter().filter(|m| m.lessons.len() > 1) {
+                {
+                    let module_key = m.id.clone();
+                    let module_id = m.id.clone();
+                    let lesson_items: Vec<SortableItem> = m
+                        .lessons
+                        .iter()
+                        .map(|l| {
+                            SortableItem::new(l.id.clone(), l.title.clone())
+                                .with_description(l.r#type.clone())
+                        })
+                        .collect();
+                    rsx! {
+                        section { class: "builder-reorder-module", key: "{module_key}",
+                            h3 { class: "builder-reorder-module-title", "{m.title}" }
+                            SortableList {
+                                label: format!("Lessons in {}", m.title),
+                                items: lesson_items,
+                                on_reorder: move |order: Vec<String>| {
+                                    on_lessons_reordered.call((module_id.clone(), order))
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
     let mut dragging_module = use_signal(|| None::<String>);
+    let mut reorder_mode = use_signal(|| false);
     let on_add_module = props.on_add_module.clone();
 
     if props.modules.is_empty() {
@@ -139,6 +195,29 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
         };
     }
 
+    // Reorder mode swaps the rich editor rows for keyboard-accessible
+    // kinetics SortableLists; the toggle round-trips with no data loss since
+    // every reorder persists through the same callbacks.
+    if *reorder_mode.read() {
+        let lists = reorder_lists(
+            &props.modules,
+            props.on_modules_reordered,
+            props.on_lessons_reordered,
+        );
+        return rsx! {
+            div { class: "course-builder",
+                div { class: "builder-toolbar",
+                    Button {
+                        label: "Done reordering".to_string(),
+                        variant: ButtonVariant::Primary,
+                        on_click: move |_| reorder_mode.set(false),
+                    }
+                }
+                { lists }
+            }
+        };
+    }
+
     rsx! {
         div { class: "course-builder",
             div { class: "builder-toolbar",
@@ -146,6 +225,11 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                     label: "+ Module".to_string(),
                     variant: ButtonVariant::Primary,
                     on_click: move |_| on_add_module.call(()),
+                }
+                Button {
+                    label: "Reorder".to_string(),
+                    variant: ButtonVariant::Secondary,
+                    on_click: move |_| reorder_mode.set(true),
                 }
             }
             ol { class: "builder-modules",
@@ -362,6 +446,82 @@ mod tests {
             !html.contains("<h3>Week 1</h3>"),
             "module title should not be a plain h3: {html}"
         );
+    }
+
+    #[test]
+    fn reorder_lists_render_sortables_for_modules_and_multi_lesson_modules() {
+        use super::reorder_lists;
+        fn app() -> Element {
+            let modules = vec![
+                ModuleNode {
+                    id: "m1".to_string(),
+                    title: "Week 1".to_string(),
+                    lessons: vec![
+                        LessonNode {
+                            id: "l1".to_string(),
+                            title: "Limits".to_string(),
+                            r#type: "rich_text".to_string(),
+                        },
+                        LessonNode {
+                            id: "l2".to_string(),
+                            title: "Derivatives".to_string(),
+                            r#type: "rich_text".to_string(),
+                        },
+                    ],
+                },
+                ModuleNode {
+                    id: "m2".to_string(),
+                    title: "Week 2".to_string(),
+                    lessons: vec![LessonNode {
+                        id: "l3".to_string(),
+                        title: "Integrals".to_string(),
+                        r#type: "rich_text".to_string(),
+                    }],
+                },
+            ];
+            reorder_lists(
+                &modules,
+                EventHandler::new(|_: Vec<String>| {}),
+                EventHandler::new(|_: (String, Vec<String>)| {}),
+            )
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        // The kinetics sortable renders with its ui-sortable class and keeps
+        // keyboard a11y built in.
+        assert!(html.contains("ui-sortable"), "sortable missing: {html}");
+        assert!(html.contains("Week 1"));
+        assert!(html.contains("2 lessons"));
+        // Only the multi-lesson module gets a lesson reorder list.
+        assert!(html.contains("Lessons in Week 1"), "got: {html}");
+        assert!(!html.contains("Lessons in Week 2"), "single-lesson module should be skipped: {html}");
+    }
+
+    #[test]
+    fn course_builder_toolbar_offers_reorder_mode() {
+        fn app() -> Element {
+            rsx! {
+                CourseBuilder {
+                    modules: vec![ModuleNode {
+                        id: "m1".to_string(),
+                        title: "Week 1".to_string(),
+                        lessons: vec![],
+                    }],
+                    on_add_module: move |_| {},
+                    on_add_lesson: move |_: String| {},
+                    on_lesson_clicked: move |_: String| {},
+                    on_modules_reordered: move |_: Vec<String>| {},
+                    on_lessons_reordered: move |_: (String, Vec<String>)| {},
+                    on_module_renamed: move |_: (String, String)| {},
+                    on_lesson_renamed: move |_: (String, String, String)| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Reorder"), "reorder toggle missing: {html}");
     }
 
     #[test]
