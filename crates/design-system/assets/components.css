@@ -3025,7 +3025,7 @@ body .ui-data-table-th { color: var(--color-green-800); }
   max-width: 27rem;
 }
 
-.auth-login-card .ds-card {
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-card {
   position: relative;
   padding: clamp(var(--space-6), 3vw, var(--space-8));
   border-radius: var(--radius-2xl);
@@ -3046,11 +3046,11 @@ body .ui-data-table-th { color: var(--color-green-800); }
 }
 /* solid fallback where backdrop-filter is unsupported */
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  .auth-login-card .ds-card {
+  :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-card {
     background: linear-gradient(180deg, #fffdf7, #fbf6ec);
   }
 }
-.auth-login-card .ds-card::before {
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-card::before {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
@@ -3059,10 +3059,10 @@ body .ui-data-table-th { color: var(--color-green-800); }
   opacity: 0.9;
 }
 
-.auth-login-card .ds-page-header { margin-bottom: var(--space-5); }
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-page-header { margin-bottom: var(--space-5); }
 
-.auth-login-card .ds-page-header-kicker,
-.auth-login-card .auth-eyebrow {
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-page-header-kicker,
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .auth-eyebrow {
   color: var(--color-gold-700);
   font-size: var(--text-xs);
   font-weight: 900;
@@ -3071,7 +3071,7 @@ body .ui-data-table-th { color: var(--color-green-800); }
 }
 
 .auth-title,
-.auth-login-card .ds-page-header-title {
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-page-header-title {
   margin: 0;
   font-family: var(--font-display);
   font-weight: 600;
@@ -3081,7 +3081,7 @@ body .ui-data-table-th { color: var(--color-green-800); }
   letter-spacing: -0.01em;
 }
 
-.auth-login-card .ds-page-header-subtitle {
+:is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-page-header-subtitle {
   margin: var(--space-2) 0 0;
   color: var(--color-text-muted);
   font-size: var(--text-md);
@@ -3227,7 +3227,7 @@ body .ui-data-table-th { color: var(--color-green-800); }
 @media (prefers-reduced-motion: reduce) {
   .auth-composite::after,
   .auth-hero-kicker::before,
-  .auth-login-card .ds-card { animation: none; }
+  :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-card { animation: none; }
   .motion-page { animation: none; }
 }
 /* === End Atrium login redesign === */
@@ -3279,7 +3279,7 @@ body .ui-data-table-th { color: var(--color-green-800); }
 }
 
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  [data-ui-theme="dark"] .auth-login-card .ds-card {
+  [data-ui-theme="dark"] :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-card {
     background: linear-gradient(180deg, #1a2620, #16211c);
   }
 }
@@ -3595,4 +3595,362 @@ body .ui-data-table-th { color: var(--color-green-800); }
 .builder-reorder-module-title {
   margin: 0 0 var(--space-2);
   font-size: var(--text-lg);
+}
+
+/* ============================================================
+ * ---- Auth polish (Cycle 7) ----
+ * 1) Standalone signup/forgot pages get the same warm-glass stage as the
+ *    login composite (they render bare .auth-screen on the body, so the
+ *    page backdrop lives on the screen root itself).
+ * 2) Dark-theme counterparts for every Atrium rule above that hard-codes
+ *    light-surface colors (frosted card, inputs, labels, headings, links,
+ *    hero copy). Token-driven rules flip for free via tokens.css.
+ * ============================================================ */
+
+/* -- 1. Signup / forgot: full-viewport premium stage, card centered -- */
+.auth-screen.auth-signup-card,
+.auth-screen.auth-forgot-card {
+  max-width: none;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: clamp(var(--space-6), 6vw, var(--space-9)) var(--space-5);
+  /* Same warm-glass canvas recipe as .auth-composite (gold + green washes
+     over cream paper) so all auth surfaces feel like one family. */
+  background:
+    radial-gradient(120% 95% at 86% -12%, rgba(201, 164, 92, 0.30), transparent 48%),
+    radial-gradient(95% 85% at 6% 112%, rgba(229, 207, 153, 0.34), transparent 56%),
+    radial-gradient(80% 70% at 78% 88%, rgba(56, 102, 88, 0.12), transparent 60%),
+    linear-gradient(155deg, #fffdf7 0%, #fbf4e7 44%, #f6ecd9 100%);
+}
+
+.auth-signup-card > .ds-card,
+.auth-forgot-card > .ds-card {
+  width: 100%;
+  max-width: 28rem;
+}
+
+[data-ui-theme="dark"] .auth-screen.auth-signup-card,
+[data-ui-theme="dark"] .auth-screen.auth-forgot-card {
+  background:
+    radial-gradient(120% 95% at 86% -12%, rgba(201, 164, 92, 0.14), transparent 48%),
+    radial-gradient(95% 85% at 6% 112%, rgba(108, 82, 36, 0.18), transparent 56%),
+    radial-gradient(80% 70% at 78% 88%, rgba(88, 129, 117, 0.10), transparent 60%),
+    linear-gradient(155deg, #131c18 0%, #101915 44%, #0c1310 100%);
+}
+
+/* -- 2. Dark theme: frosted card becomes dark glass (the light rule paints
+      white glass even when backdrop-filter IS supported) -- */
+[data-ui-theme="dark"] :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-card {
+  background: linear-gradient(180deg, rgba(26, 38, 32, 0.86), rgba(20, 30, 25, 0.74));
+  border-color: rgba(241, 234, 217, 0.12);
+  box-shadow:
+    0 40px 80px rgba(0, 0, 0, 0.50),
+    0 12px 28px rgba(0, 0, 0, 0.38),
+    var(--shadow-gold),
+    inset 0 1px 0 rgba(241, 234, 217, 0.07);
+}
+
+/* Headings + labels: the light rules pin deep greens that vanish on dark. */
+[data-ui-theme="dark"] .auth-title,
+[data-ui-theme="dark"] :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-page-header-title {
+  color: var(--color-green-100);
+}
+[data-ui-theme="dark"] :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .ds-page-header-kicker,
+[data-ui-theme="dark"] :is(.auth-login-card, .auth-signup-card, .auth-forgot-card) .auth-eyebrow {
+  color: var(--color-gold-400);
+}
+[data-ui-theme="dark"] .auth-form .ds-field-label,
+[data-ui-theme="dark"] .auth-form label {
+  color: var(--color-green-100);
+}
+
+/* Inputs: deep-ink wells instead of white glass. */
+[data-ui-theme="dark"] .auth-form input {
+  background: rgba(5, 13, 9, 0.45);
+  border-color: var(--color-rule-strong);
+  color: var(--color-text);
+}
+[data-ui-theme="dark"] .auth-form input:hover {
+  background: rgba(5, 13, 9, 0.62);
+  border-color: var(--color-gold-600);
+}
+[data-ui-theme="dark"] .auth-form input:focus-visible,
+[data-ui-theme="dark"] .auth-form input:focus {
+  background: rgba(5, 13, 9, 0.62);
+  border-color: var(--color-green-300);
+  box-shadow: 0 0 0 3px rgba(130, 168, 154, 0.24), var(--shadow-press);
+}
+
+/* Links: lift to the light end of the ramps for AA contrast. */
+[data-ui-theme="dark"] .auth-links a { color: var(--color-green-200); }
+[data-ui-theme="dark"] .auth-links a:hover {
+  color: var(--color-gold-400);
+  border-bottom-color: var(--color-gold-500);
+}
+[data-ui-theme="dark"] .auth-links a:focus-visible {
+  outline-color: var(--color-green-300);
+}
+
+/* Hero rail (login composite): editorial copy flips to cream. */
+[data-ui-theme="dark"] .auth-hero-wordmark { color: var(--color-neutral-100); }
+[data-ui-theme="dark"] .auth-hero-wordmark > .gold { color: var(--color-gold-400); }
+[data-ui-theme="dark"] .auth-hero-copy h2 { color: var(--color-neutral-100); }
+[data-ui-theme="dark"] .auth-hero-copy > p { color: rgba(241, 234, 217, 0.78); }
+[data-ui-theme="dark"] .auth-hero-kicker {
+  background: rgba(16, 24, 21, 0.60);
+  border-color: rgba(201, 164, 92, 0.36);
+  color: var(--color-gold-300);
+}
+[data-ui-theme="dark"] .auth-hero-meta {
+  color: var(--color-green-200);
+  border-top-color: rgba(201, 164, 92, 0.28);
+}
+[data-ui-theme="dark"] .auth-hero-meta strong { color: var(--color-gold-300); }
+
+/* Local-login panel (dev stack): accent-strong flips light in dark mode,
+   which would put white text on a pale green — pin a deep green surface. */
+[data-ui-theme="dark"] .auth-local-panel { background: var(--color-green-800); }
+
+/* ============================================================
+ * ---- Dashboard polish (Cycle 7) ----
+ * Vertical rhythm: .page-stack already provides a --space-5 gap, so child
+ * margins that used to stack on top of it are zeroed; the greeting becomes
+ * a clear hero block with a gold hairline; list rows + cards get calm,
+ * consistent hover states. CSS-only (the metrics grid moved here from an
+ * inline style on .dashboard-metrics).
+ * ============================================================ */
+
+/* Hero block: greeting reads as a distinct masthead. */
+.dashboard > .ds-page-header--hero {
+  position: relative;
+  margin-bottom: 0;               /* .page-stack gap owns the rhythm */
+  padding-bottom: var(--space-5);
+  border-bottom: 1px solid var(--color-rule);
+}
+.dashboard > .ds-page-header--hero::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 88px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--color-gold-500), transparent);
+}
+
+/* Metrics strip: layout formerly inline on the rsx node. No extra
+   margin-block — the .page-stack gap already separates siblings. */
+.dashboard-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-4);
+}
+
+/* Gamify strip: give the XP/streak row a quiet panel so the strips above
+   the hero read as one band instead of floating widgets. */
+.gamify-strip {
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-muted);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  margin-bottom: var(--space-4);
+}
+
+/* Resume strip pairs tightly with the gamify band above it. */
+.resume-learning-strip { margin-bottom: var(--space-5); }
+
+/* Course rows: full-row hover wash + calm link styling. */
+.course-index-row {
+  align-items: center;
+  padding-inline: var(--space-2);
+  margin-inline: calc(-1 * var(--space-2));
+  border-radius: var(--radius-md);
+  transition: background-color var(--duration-fast) var(--ease-snappy);
+}
+.course-index-row:hover { background: var(--surface-muted); }
+.course-index-row a {
+  font-weight: 600;
+  text-decoration: none;
+}
+.course-index-row a:hover { text-decoration: underline; }
+
+/* Card hover states: a soft warm lift on dashboard panels; course-card
+   grids additionally rise 2px (transitions already exist on .ds-card and
+   are disabled wholesale by the reduced-motion block above). */
+.dashboard-grid > .ds-card:hover { box-shadow: var(--shadow-warm-hover); }
+.ds-card-list .ds-card,
+.course-cards .ds-card {
+  transition:
+    box-shadow var(--duration-medium) var(--ease-snappy),
+    transform var(--duration-medium) var(--ease-snappy);
+}
+.ds-card-list li:hover > .ds-card,
+.course-cards li:hover > .ds-card {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+/* Role badges: the neutral-100 chip stays cream in dark mode — flip it. */
+[data-ui-theme="dark"] .role-badge,
+[data-ui-theme="dark"] .type-pill {
+  color: var(--color-neutral-200);
+  background: var(--color-neutral-800);
+  border-color: var(--color-neutral-700);
+}
+
+/* ============================================================
+ * ---- Live-room chrome polish (Cycle 7) ----
+ * Styling only: consistent panel surfaces/radii, toolbar button states,
+ * a token fix, and dark-stage contrast. No behavior changes.
+ * ============================================================ */
+
+/* Token fix: --font-size-sm does not exist (the scale is --text-*), so the
+   panel titles silently fell back to inherited 16px. */
+.live-panel-title { font-size: var(--text-sm); }
+
+/* Stage surfaces: hairline + slightly larger radius so the dark stage and
+   the light side panels share one chrome language. */
+.live-room-video-area,
+.live-room-broadcast-controls,
+.replay-video-pane {
+  border: 1px solid var(--color-on-ink-subtle);
+  border-radius: var(--radius-lg);
+}
+.live-room-chat,
+.live-room-presence,
+.live-room-hand-raise,
+.replay-chat-pane,
+.live-room-whiteboard,
+.live-room-lobby {
+  border-radius: var(--radius-lg);
+}
+.live-room-sidebars { gap: var(--space-4); }
+
+/* Whiteboard "Clear" aligns with the pill toolbar groups beside it. */
+.whiteboard-clear {
+  cursor: pointer;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-full);
+  background: var(--surface-muted);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  transition:
+    color var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy);
+}
+.whiteboard-clear:hover {
+  color: var(--color-danger);
+  background: var(--color-state-error-bg);
+  border-color: var(--color-state-error-border);
+}
+
+/* Toolbar affordances: gentle, consistent hover/active feedback. */
+.whiteboard-tool,
+.whiteboard-swatch,
+.whiteboard-width {
+  transition:
+    color var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy),
+    box-shadow var(--duration-fast) var(--ease-snappy);
+}
+.whiteboard-tool:hover,
+.whiteboard-width:hover { background: var(--surface-card); }
+.whiteboard-swatch:hover { border-color: var(--color-rule-strong); }
+
+/* Video error retry: hover/focus states for the bare button. */
+.live-video-error-retry {
+  transition:
+    background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy);
+}
+.live-video-error-retry:hover {
+  background: var(--surface-muted);
+  border-color: var(--color-rule-strong);
+}
+
+/* "Session ended" copy sits on the dark stage in both themes; the muted
+   text token is too dark there in light mode — use on-ink ink. */
+.live-room-stage--ended .live-room-ended-copy { color: var(--color-on-ink-strong); }
+
+/* Reduced motion: drop the transitions this section introduces. */
+@media (prefers-reduced-motion: reduce) {
+  .course-index-row,
+  .ds-card-list .ds-card,
+  .course-cards .ds-card,
+  .whiteboard-clear,
+  .whiteboard-tool,
+  .whiteboard-swatch,
+  .whiteboard-width,
+  .live-video-error-retry {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+/* ---- End visual polish (Cycle 7) ---- */
+
+/* ---- Certificates (learning-suite Cycle 5) ---- */
+.certificates-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+.certificate-item { max-width: 720px; }
+.certificate-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  flex-wrap: wrap;
+}
+.certificate-verify-link {
+  font-size: var(--text-sm);
+  word-break: break-all;
+}
+.course-certificates-admin .certificate-admin-actions { margin-top: var(--space-4); }
+.certificate-admin-actions-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+.certificate-admin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.certificate-verify-standalone {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-4);
+}
+.certificate-verify-header { margin-bottom: var(--space-5); }
+.certificate-verify-status {
+  font-weight: 600;
+  margin-bottom: var(--space-4);
+}
+.certificate-verify-status--valid { color: var(--color-success); }
+.certificate-verify-status--revoked { color: var(--color-danger); }
+
+/* Print: isolate the certificate card for print-to-PDF. */
+@media print {
+  body * { visibility: hidden; }
+  .certificate-print-area,
+  .certificate-print-area *,
+  .certificate-verify-page,
+  .certificate-verify-page * { visibility: visible; }
+  .certificate-print-area,
+  .certificate-verify-page {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 24px;
+  }
+  .certificate-actions, .certificate-verify-status { display: none; }
 }

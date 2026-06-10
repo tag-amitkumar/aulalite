@@ -64,9 +64,10 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             }
             // KPI strip — kinetics MetricCard tiles (glass/elevation styling
             // inherits AulaLite's brand via the design_system token bridge).
+            // Layout lives on .dashboard-metrics in components.css (Cycle 7
+            // polish) so the strip participates in the .page-stack rhythm.
             div {
                 class: "dashboard-metrics",
-                style: "display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); margin-block: var(--space-5);",
                 MetricCard {
                     label: "Courses".to_string(),
                     value: props.courses.len().to_string(),
