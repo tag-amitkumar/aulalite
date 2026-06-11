@@ -385,6 +385,15 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
             let slug_for_tab = slug.clone();
             let tab_body = match active_tab {
                 "outline" => rsx! {
+                    // Draft courses guide teachers through setup; the card is
+                    // dismissible and disappears once the course is published.
+                    if can_admin && status == "draft" {
+                        features_courses::course_checklist::CourseSetupChecklist {
+                            course_id: course_id.clone(),
+                            slug: slug.clone(),
+                            course_status: status.clone(),
+                        }
+                    }
                     OutlineTab {
                         course_id: course_id.clone(),
                         course_slug: slug.clone(),
@@ -493,9 +502,15 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut saving = use_signal(|| false);
     let mut error: Signal<Option<String>> = use_signal(|| None);
     let mut saved = use_signal(|| false);
+    // Publish→schedule handoff: set when a save transitions the course from
+    // non-published to published, surfacing the "schedule your first class"
+    // prompt below the form.
+    let mut just_published = use_signal(|| false);
+    let was_published = course.status == "published";
     let mut toast = use_toast_sender();
     let course_id = course.id.clone();
     let course_id_for_delete = course.id.clone();
+    let course_slug = course.slug.clone();
 
     let on_submit = move |event: FormEvent| {
         event.prevent_default();
@@ -521,6 +536,9 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                 Ok(_) => {
                     saved.set(true);
                     toast.push(ToastLevel::Success, "Saved", "Course settings updated.");
+                    if status_value == "published" && !was_published {
+                        just_published.set(true);
+                    }
                 }
                 Err(e) => {
                     let msg = format!("{e}");
@@ -575,6 +593,19 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
             }
             if *saved.read() {
                 p { class: "muted", "Course settings saved." }
+            }
+            if *just_published.read() {
+                div { class: "course-publish-handoff",
+                    span { class: "course-publish-handoff-kicker", "🎉 Course is live" }
+                    p { class: "course-publish-handoff-copy",
+                        "Students can now enroll and learn. Ready to teach it live?"
+                    }
+                    a {
+                        class: "ds-button ds-button--primary",
+                        href: "/courses/{course_slug}/schedule",
+                        "Schedule your first live class →"
+                    }
+                }
             }
             div { class: "course-edit-actions",
                 Button {

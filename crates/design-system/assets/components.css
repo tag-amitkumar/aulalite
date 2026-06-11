@@ -4143,3 +4143,74 @@ body .ui-data-table-th { color: var(--color-green-800); }
   gap: var(--space-3);
   flex-wrap: wrap;
 }
+
+/* ---- Teacher flow: setup checklist + publish handoff ---- */
+.course-checklist { margin-bottom: var(--space-4); }
+.course-checklist-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.course-checklist-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+}
+.course-checklist-progress { margin: var(--space-1) 0 0; font-size: var(--text-sm); }
+.course-checklist-dismiss {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  text-decoration: underline;
+  padding: 0;
+}
+.course-checklist-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.course-checklist-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.course-checklist-mark {
+  width: 1.4em;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+.course-checklist-step--done .course-checklist-mark { color: var(--color-success); }
+.course-checklist-step--done .course-checklist-label {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.course-checklist-link { font-size: var(--text-sm); }
+.course-checklist-hint { font-size: var(--text-sm); }
+
+.course-publish-handoff {
+  margin: var(--space-4) 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-success);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-muted, var(--color-neutral-50));
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+.course-publish-handoff-kicker {
+  font-weight: 700;
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.course-publish-handoff-copy { margin: 0; flex: 1; min-width: 200px; }

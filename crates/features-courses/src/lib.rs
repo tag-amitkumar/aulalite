@@ -27,6 +27,7 @@ pub mod schedule_view;
 pub mod series_scheduler;
 pub use file_asset_image::FileAssetImage;
 pub mod certificates_panel;
+pub mod course_checklist;
 pub mod file_picker;
 pub mod flashcards_panel;
 pub mod gamify_panel;
