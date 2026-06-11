@@ -1924,18 +1924,16 @@ pub async fn revoke_member_invitation(ctx: &ApiContext, id: &str) -> Result<(), 
 // (`BillingDto`, `PlanDto`, `SubscriptionDto`, `UsageDto`) EXACTLY. Counts are
 // JSON numbers decoded as `i64`; any monetary value is integer cents (`i64`).
 
-/// A single subscribable plan. `price_cents` is the monthly price in integer
-/// cents. The `*_included` fields are the plan's soft caps that usage is
-/// measured against.
+/// A single subscribable plan. `monthly_price_cents` is the monthly price in
+/// integer cents; the `included_*` fields are the plan's soft caps.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct PlanDto {
     pub id: String,
     pub name: String,
-    pub price_cents: i64,
-    pub seats_included: i64,
-    pub class_minutes_included: i64,
-    pub recording_gb_included: i64,
-    pub is_current: bool,
+    pub monthly_price_cents: i64,
+    pub included_seats: i64,
+    pub included_class_minutes: i64,
+    pub included_recording_gb: i64,
 }
 
 /// The tenant's current subscription. `status` is the Stripe-style status
@@ -1944,32 +1942,37 @@ pub struct PlanDto {
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct SubscriptionDto {
     pub plan_id: String,
-    pub plan_name: String,
     pub status: String,
-    pub overage_behavior: String,
-    pub trial_ends_at: Option<String>,
+    pub current_period_start: Option<String>,
     pub current_period_end: Option<String>,
+    pub trial_ends_at: Option<String>,
+    pub stripe_subscription_id: Option<String>,
+    pub overage_behavior: String,
 }
 
-/// Measured usage for the current period against the active plan's caps. The
-/// `*_used` values are measured; the `*_included` values mirror the plan caps
-/// so the UI can render "used / included" without joining against the plan.
+/// Measured usage for the current period. The `included_*` caps are `None`
+/// when the tenant has no plan yet.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct UsageDto {
-    pub seats_used: i64,
-    pub seats_included: i64,
+    pub active_seats: i64,
+    pub included_seats: Option<i64>,
     pub class_minutes_used: i64,
-    pub class_minutes_included: i64,
+    pub included_class_minutes: Option<i64>,
     pub recording_gb_used: f64,
-    pub recording_gb_included: f64,
+    pub included_recording_gb: Option<f64>,
 }
 
-/// `GET /v1/admin/billing` aggregate. Carries the current subscription, the
-/// measured usage, and the catalogue of plans available to switch to.
+/// `GET /v1/admin/billing` aggregate. `plan`/`subscription` are `None` for
+/// tenants that never started checkout — the page renders a "no plan" state,
+/// not a decode error (this mirror had drifted from the backend shape and the
+/// whole page errored out).
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct BillingDto {
-    pub subscription: SubscriptionDto,
+    pub plan: Option<PlanDto>,
+    pub subscription: Option<SubscriptionDto>,
     pub usage: UsageDto,
+    pub overage_behavior: String,
+    #[serde(default)]
     pub plans: Vec<PlanDto>,
 }
 
@@ -2012,11 +2015,9 @@ struct OverageBody<'a> {
 }
 
 /// `PATCH /v1/admin/billing/overage` — set the soft-cap overage behavior.
-/// `behavior` is one of "block" | "metered".
-pub async fn set_overage_behavior(
-    ctx: &ApiContext,
-    behavior: &str,
-) -> Result<SubscriptionDto, ApiError> {
+/// `behavior` is one of "block" | "metered". The backend replies 204 with no
+/// body (the old `SubscriptionDto` return type made every toggle "fail").
+pub async fn set_overage_behavior(ctx: &ApiContext, behavior: &str) -> Result<(), ApiError> {
     fetch_json(
         ctx,
         "PATCH",
@@ -3326,46 +3327,82 @@ mod tests {
 
     #[test]
     fn billing_dto_decodes_contract_field_names() {
-        // Mirrors the backend JSON shape exactly; a rename on either side breaks
-        // this test.
+        // Mirrors the backend `handlers::billing::BillingDto` serialization
+        // exactly; a rename on either side breaks this test.
         let json = serde_json::json!({
+            "plan": {
+                "id": "plan_pro",
+                "name": "Pro",
+                "monthly_price_cents": 9900,
+                "included_seats": 25,
+                "included_class_minutes": 1000,
+                "included_recording_gb": 10
+            },
             "subscription": {
                 "plan_id": "plan_pro",
-                "plan_name": "Pro",
                 "status": "trialing",
-                "overage_behavior": "block",
+                "current_period_start": null,
+                "current_period_end": null,
                 "trial_ends_at": "2026-06-15T00:00:00Z",
-                "current_period_end": null
+                "stripe_subscription_id": "sub_123",
+                "overage_behavior": "block"
             },
             "usage": {
-                "seats_used": 18,
-                "seats_included": 25,
+                "active_seats": 18,
+                "included_seats": 25,
                 "class_minutes_used": 900,
-                "class_minutes_included": 1000,
+                "included_class_minutes": 1000,
                 "recording_gb_used": 12.5,
-                "recording_gb_included": 10.0
+                "included_recording_gb": 10
             },
+            "overage_behavior": "block",
             "plans": [
                 {
                     "id": "plan_pro",
                     "name": "Pro",
-                    "price_cents": 9900,
-                    "seats_included": 25,
-                    "class_minutes_included": 1000,
-                    "recording_gb_included": 10,
-                    "is_current": true
+                    "monthly_price_cents": 9900,
+                    "included_seats": 25,
+                    "included_class_minutes": 1000,
+                    "included_recording_gb": 10
                 }
             ]
         });
         let b: BillingDto = serde_json::from_value(json).unwrap();
-        assert_eq!(b.subscription.plan_name, "Pro");
-        assert_eq!(b.subscription.status, "trialing");
-        assert_eq!(b.subscription.overage_behavior, "block");
-        assert_eq!(b.usage.seats_used, 18);
+        let plan = b.plan.expect("plan present");
+        assert_eq!(plan.name, "Pro");
+        assert_eq!(plan.monthly_price_cents, 9900);
+        let sub = b.subscription.expect("subscription present");
+        assert_eq!(sub.status, "trialing");
+        assert_eq!(sub.overage_behavior, "block");
+        assert_eq!(b.usage.active_seats, 18);
+        assert_eq!(b.usage.included_seats, Some(25));
         assert_eq!(b.usage.recording_gb_used, 12.5);
+        assert_eq!(b.overage_behavior, "block");
         assert_eq!(b.plans.len(), 1);
-        assert_eq!(b.plans[0].price_cents, 9900);
-        assert!(b.plans[0].is_current);
+    }
+
+    #[test]
+    fn billing_dto_decodes_null_plan_and_subscription() {
+        // Fresh tenants have no subscription row; the backend sends nulls and
+        // the page must render a "no plan" state, not a decode error.
+        let json = serde_json::json!({
+            "plan": null,
+            "subscription": null,
+            "usage": {
+                "active_seats": 0,
+                "included_seats": null,
+                "class_minutes_used": 0,
+                "included_class_minutes": null,
+                "recording_gb_used": 0.0,
+                "included_recording_gb": null
+            },
+            "overage_behavior": "block",
+            "plans": []
+        });
+        let b: BillingDto = serde_json::from_value(json).unwrap();
+        assert!(b.plan.is_none());
+        assert!(b.subscription.is_none());
+        assert_eq!(b.usage.included_seats, None);
     }
 
     #[test]

@@ -106,6 +106,9 @@ pub struct BillingDto {
     pub subscription: Option<SubscriptionDto>,
     pub usage: UsageDto,
     pub overage_behavior: String,
+    /// The full plan catalogue, so the admin UI can offer upgrades without a
+    /// second endpoint (cheapest first, matching `list_plans`).
+    pub plans: Vec<PlanDto>,
 }
 
 // ============================================================================
@@ -219,11 +222,19 @@ async fn get_billing_inner(
         .map(|s| s.overage_behavior.clone())
         .unwrap_or_else(|| "block".to_string());
 
+    let plans = db::billing::list_plans(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .into_iter()
+        .map(PlanDto::from)
+        .collect();
+
     Ok(Json(BillingDto {
         plan: plan.map(PlanDto::from),
         subscription: subscription.map(SubscriptionDto::from),
         usage,
         overage_behavior,
+        plans,
     }))
 }
 

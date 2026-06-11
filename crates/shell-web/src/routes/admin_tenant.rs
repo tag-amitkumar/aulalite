@@ -20,12 +20,74 @@ use features_courses::app_shell::{AppShell, ShellUser};
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
 
+/// Format an RFC3339 timestamp as `MMM D, YYYY h:mm AM/PM`, falling back to
+/// the raw string when parsing fails (same pattern as parent_home::format_ts).
+fn format_ts(raw: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(dt) => dt.format("%b %-d, %Y %-I:%M %p").to_string(),
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// Capitalize-and-space fallback for unknown snake_case enum values.
+fn humanize_value(raw: &str) -> String {
+    let spaced = raw.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Human label for a membership role enum ("org_admin" → "Org admin").
+fn role_label(role: &str) -> String {
+    match role {
+        "org_admin" => "Org admin".to_string(),
+        "teacher" => "Teacher".to_string(),
+        "ta" => "TA".to_string(),
+        "student" => "Student".to_string(),
+        "parent" => "Parent".to_string(),
+        other => humanize_value(other),
+    }
+}
+
+/// Human label for a membership status enum ("active" → "Active").
+fn status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "invited" => "Invited".to_string(),
+        "suspended" => "Suspended".to_string(),
+        other => humanize_value(other),
+    }
+}
+
+/// Chip tone for a role: org admins get the brand-primary chip, everyone else
+/// stays neutral so the table doesn't turn into a rainbow.
+fn role_tone(role: &str) -> BadgeTone {
+    if role == "org_admin" {
+        BadgeTone::Primary
+    } else {
+        BadgeTone::Neutral
+    }
+}
+
+/// Chip tone for a status: active is healthy, invited is pending, suspended is
+/// a problem state.
+fn status_tone(status: &str) -> BadgeTone {
+    match status {
+        "active" => BadgeTone::Success,
+        "invited" => BadgeTone::Warning,
+        "suspended" => BadgeTone::Danger,
+        _ => BadgeTone::Neutral,
+    }
+}
+
 fn role_options() -> Vec<SelectOption> {
     ["org_admin", "teacher", "ta", "student", "parent"]
         .iter()
         .map(|v| SelectOption {
             value: v.to_string(),
-            label: v.to_string(),
+            label: role_label(v),
         })
         .collect()
 }
@@ -35,44 +97,49 @@ fn status_options() -> Vec<SelectOption> {
         .iter()
         .map(|v| SelectOption {
             value: v.to_string(),
-            label: v.to_string(),
+            label: status_label(v),
         })
         .collect()
 }
 
-/// Build the read-only membership DataTable. Pure so it's SSR-testable.
+/// Build the read-only membership table. Hand-rolled (kinetics table classes)
+/// rather than a `DataTable` because role/status render as Badge chips, and
+/// DataTable cells are plain strings. Pure so it's SSR-testable.
 fn membership_table(mems: &[MembershipDto]) -> Element {
-    let columns = vec![
-        DataTableColumn::new("member", "Member"),
-        DataTableColumn::new("role", "Role"),
-        DataTableColumn::new("status", "Status"),
-        DataTableColumn::new("joined", "Joined"),
-    ];
-    let rows: Vec<DataTableRow> = mems
-        .iter()
-        .map(|m| {
-            let member = m
-                .display_name
-                .clone()
-                .filter(|s| !s.is_empty())
-                .or_else(|| m.email.clone())
-                .unwrap_or_else(|| "(no name)".into());
-            DataTableRow::new(
-                m.user_id.clone(),
-                vec![
-                    member,
-                    m.role.clone(),
-                    m.status.clone(),
-                    m.joined_at.clone(),
-                ],
-            )
-        })
-        .collect();
     rsx! {
-        DataTable {
-            columns,
-            rows,
-            caption: format!("{} members", mems.len()),
+        table { class: "ui-data-table membership-table",
+            thead { class: "ui-data-table-head",
+                tr {
+                    th { scope: "col", class: "ui-data-table-th", "Member" }
+                    th { scope: "col", class: "ui-data-table-th", "Role" }
+                    th { scope: "col", class: "ui-data-table-th", "Status" }
+                    th { scope: "col", class: "ui-data-table-th", "Joined" }
+                }
+            }
+            tbody { class: "ui-data-table-body",
+                for m in mems.iter() {
+                    {
+                        let member = m
+                            .display_name
+                            .clone()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| m.email.clone())
+                            .unwrap_or_else(|| "(no name)".into());
+                        rsx! {
+                            tr { class: "ui-data-table-row", key: "{m.user_id}",
+                                td { class: "ui-data-table-cell", "{member}" }
+                                td { class: "ui-data-table-cell",
+                                    Badge { label: role_label(&m.role), tone: role_tone(&m.role) }
+                                }
+                                td { class: "ui-data-table-cell",
+                                    Badge { label: status_label(&m.status), tone: status_tone(&m.status) }
+                                }
+                                td { class: "ui-data-table-cell", "{format_ts(&m.joined_at)}" }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -124,7 +191,7 @@ fn invitations_table(
                     inv.parent_email.clone(),
                     student_name_of(&inv.student_user_id),
                     relationship,
-                    inv.status.clone(),
+                    status_label(&inv.status),
                 ],
             )
         })
@@ -163,14 +230,10 @@ struct SeatState {
 
 impl SeatState {
     fn from_billing(b: &BillingDto) -> Self {
-        let active = b.usage.seats_used;
-        // A non-positive cap is treated as "no cap" (unknown / unlimited).
-        let included = if b.usage.seats_included > 0 {
-            Some(b.usage.seats_included)
-        } else {
-            None
-        };
-        let overage_behavior = b.subscription.overage_behavior.clone();
+        let active = b.usage.active_seats;
+        // A missing or non-positive cap is "no cap" (plan-less / unlimited).
+        let included = b.usage.included_seats.filter(|cap| *cap > 0);
+        let overage_behavior = b.overage_behavior.clone();
         let blocked = overage_behavior == "block"
             && matches!(included, Some(cap) if active >= cap);
         SeatState {
@@ -230,7 +293,11 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
         .map(|inv| {
             DataTableRow::new(
                 inv.id.clone(),
-                vec![inv.email.clone(), inv.role.clone(), inv.status.clone()],
+                vec![
+                    inv.email.clone(),
+                    role_label(&inv.role),
+                    status_label(&inv.status),
+                ],
             )
         })
         .collect();
@@ -390,69 +457,75 @@ pub fn AdminTenant() -> Element {
                                 rsx! {
                                     div { class: "membership-editor-row", key: "{user_id}",
                                         span { class: "membership-editor-name", "{name}" }
-                                        Select {
-                                            value: role,
-                                            options: role_options(),
-                                            on_change: move |new_role: String| {
-                                                let api = api_role.clone();
-                                                let uid = uid_role.clone();
-                                                let mut toast = toast;
-                                                spawn(async move {
-                                                    let body = api::PatchMembershipBody {
-                                                        role: Some(new_role.clone()),
-                                                        ..Default::default()
-                                                    };
-                                                    match api::patch_tenant_membership(&api, &uid, &body).await {
-                                                        Ok(_) => {
-                                                            toast.push(
-                                                                ToastLevel::Success,
-                                                                "Role updated",
-                                                                format!("New role: {new_role}"),
-                                                            );
-                                                            memberships.restart();
+                                        label { class: "membership-editor-field",
+                                            span { class: "membership-editor-field-label", "Role" }
+                                            Select {
+                                                value: role,
+                                                options: role_options(),
+                                                on_change: move |new_role: String| {
+                                                    let api = api_role.clone();
+                                                    let uid = uid_role.clone();
+                                                    let mut toast = toast;
+                                                    spawn(async move {
+                                                        let body = api::PatchMembershipBody {
+                                                            role: Some(new_role.clone()),
+                                                            ..Default::default()
+                                                        };
+                                                        match api::patch_tenant_membership(&api, &uid, &body).await {
+                                                            Ok(_) => {
+                                                                toast.push(
+                                                                    ToastLevel::Success,
+                                                                    "Role updated",
+                                                                    format!("New role: {}", role_label(&new_role)),
+                                                                );
+                                                                memberships.restart();
+                                                            }
+                                                            Err(err) => {
+                                                                toast.push(
+                                                                    ToastLevel::Danger,
+                                                                    "Role change failed",
+                                                                    format!("{err}"),
+                                                                );
+                                                            }
                                                         }
-                                                        Err(err) => {
-                                                            toast.push(
-                                                                ToastLevel::Danger,
-                                                                "Role change failed",
-                                                                format!("{err}"),
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                            },
+                                                    });
+                                                },
+                                            }
                                         }
-                                        Select {
-                                            value: status,
-                                            options: status_options(),
-                                            on_change: move |new_status: String| {
-                                                let api = api_status.clone();
-                                                let uid = uid_status.clone();
-                                                let mut toast = toast;
-                                                spawn(async move {
-                                                    let body = api::PatchMembershipBody {
-                                                        status: Some(new_status.clone()),
-                                                        ..Default::default()
-                                                    };
-                                                    match api::patch_tenant_membership(&api, &uid, &body).await {
-                                                        Ok(_) => {
-                                                            toast.push(
-                                                                ToastLevel::Success,
-                                                                "Status updated",
-                                                                format!("New status: {new_status}"),
-                                                            );
-                                                            memberships.restart();
+                                        label { class: "membership-editor-field",
+                                            span { class: "membership-editor-field-label", "Status" }
+                                            Select {
+                                                value: status,
+                                                options: status_options(),
+                                                on_change: move |new_status: String| {
+                                                    let api = api_status.clone();
+                                                    let uid = uid_status.clone();
+                                                    let mut toast = toast;
+                                                    spawn(async move {
+                                                        let body = api::PatchMembershipBody {
+                                                            status: Some(new_status.clone()),
+                                                            ..Default::default()
+                                                        };
+                                                        match api::patch_tenant_membership(&api, &uid, &body).await {
+                                                            Ok(_) => {
+                                                                toast.push(
+                                                                    ToastLevel::Success,
+                                                                    "Status updated",
+                                                                    format!("New status: {}", status_label(&new_status)),
+                                                                );
+                                                                memberships.restart();
+                                                            }
+                                                            Err(err) => {
+                                                                toast.push(
+                                                                    ToastLevel::Danger,
+                                                                    "Status change failed",
+                                                                    format!("{err}"),
+                                                                );
+                                                            }
                                                         }
-                                                        Err(err) => {
-                                                            toast.push(
-                                                                ToastLevel::Danger,
-                                                                "Status change failed",
-                                                                format!("{err}"),
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                            },
+                                                    });
+                                                },
+                                            }
                                         }
                                     }
                                 }
@@ -819,7 +892,7 @@ pub fn AdminTenant() -> Element {
             let api_for_save = api.clone();
             let t_slug = t.slug.clone();
             let t_status = t.status.clone();
-            let t_created = t.created_at.clone();
+            let t_created = format_ts(&t.created_at);
             rsx! {
                 div { class: "admin-tenant-page",
                     h1 { "Tenant settings" }
@@ -951,12 +1024,12 @@ mod ssr_tests {
             display_name: Some("Ada".into()),
             role: "teacher".into(),
             status: "active".into(),
-            joined_at: "2026-01-01".into(),
+            joined_at: "2026-01-01T09:00:00Z".into(),
         }]
     }
 
     #[test]
-    fn membership_table_renders_data_table() {
+    fn membership_table_renders_chips_and_formatted_date() {
         let mems = sample();
         fn app_inner(mems: Vec<MembershipDto>) -> Element {
             membership_table(&mems)
@@ -966,9 +1039,28 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ui-data-table"), "got: {html}");
         assert!(html.contains("Ada"));
-        assert!(html.contains("teacher"));
-        assert!(html.contains("active"));
+        // Role/status render as human labels inside Badge chips.
+        assert!(html.contains("Teacher"), "got: {html}");
+        assert!(html.contains("Active"), "got: {html}");
+        assert!(html.contains("badge-neutral"), "role chip missing: {html}");
+        assert!(html.contains("badge-success"), "status chip missing: {html}");
+        // Joined renders via the shared chrono pattern.
+        assert!(html.contains("Jan 1, 2026 9:00 AM"), "got: {html}");
         assert!(html.contains("Member"));
+    }
+
+    #[test]
+    fn role_and_status_labels_humanize_known_and_unknown_values() {
+        assert_eq!(role_label("org_admin"), "Org admin");
+        assert_eq!(role_label("teacher"), "Teacher");
+        assert_eq!(role_label("ta"), "TA");
+        assert_eq!(role_label("student"), "Student");
+        assert_eq!(role_label("parent"), "Parent");
+        assert_eq!(role_label("site_owner"), "Site owner");
+        assert_eq!(status_label("active"), "Active");
+        assert_eq!(status_label("invited"), "Invited");
+        assert_eq!(status_label("suspended"), "Suspended");
+        assert_eq!(status_label("pending"), "Pending");
     }
 
     #[test]
@@ -1019,39 +1111,42 @@ mod ssr_tests {
         assert!(html.contains("parent@x"));
         assert!(html.contains("Stu"));
         assert!(html.contains("mother"));
-        assert!(html.contains("pending"));
+        assert!(html.contains("Pending"));
         assert!(html.contains("Parent email"));
     }
 
     use features_courses::api::{PlanDto, SubscriptionDto, UsageDto};
 
-    fn billing_with(seats_used: i64, seats_included: i64, overage: &str) -> BillingDto {
+    fn billing_with(active_seats: i64, included_seats: i64, overage: &str) -> BillingDto {
+        let plan = PlanDto {
+            id: "plan_pro".into(),
+            name: "Pro".into(),
+            monthly_price_cents: 9900,
+            included_seats,
+            included_class_minutes: 1000,
+            included_recording_gb: 10,
+        };
         BillingDto {
-            subscription: SubscriptionDto {
+            plan: Some(plan.clone()),
+            subscription: Some(SubscriptionDto {
                 plan_id: "plan_pro".into(),
-                plan_name: "Pro".into(),
                 status: "active".into(),
-                overage_behavior: overage.into(),
-                trial_ends_at: None,
+                current_period_start: None,
                 current_period_end: None,
-            },
+                trial_ends_at: None,
+                stripe_subscription_id: None,
+                overage_behavior: overage.into(),
+            }),
             usage: UsageDto {
-                seats_used,
-                seats_included,
+                active_seats,
+                included_seats: Some(included_seats),
                 class_minutes_used: 0,
-                class_minutes_included: 0,
+                included_class_minutes: Some(0),
                 recording_gb_used: 0.0,
-                recording_gb_included: 0.0,
+                included_recording_gb: Some(0.0),
             },
-            plans: vec![PlanDto {
-                id: "plan_pro".into(),
-                name: "Pro".into(),
-                price_cents: 9900,
-                seats_included,
-                class_minutes_included: 1000,
-                recording_gb_included: 10,
-                is_current: true,
-            }],
+            overage_behavior: overage.into(),
+            plans: vec![plan],
         }
     }
 
@@ -1136,8 +1231,8 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ui-data-table"), "got: {html}");
         assert!(html.contains("teach@example.com"));
-        assert!(html.contains("teacher"));
-        assert!(html.contains("pending"));
+        assert!(html.contains("Teacher"));
+        assert!(html.contains("Pending"));
         assert!(html.contains("Email"));
     }
 

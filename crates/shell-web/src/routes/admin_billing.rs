@@ -78,49 +78,79 @@ fn status_badge(status: &str) -> Element {
     }
 }
 
-/// The row of usage MetricCards. Pure so it's SSR-testable without a live
-/// ApiContext.
+/// "X / cap" value text where a missing cap reads as "no cap".
+fn usage_value(used: String, included: Option<f64>) -> String {
+    match included {
+        Some(cap) => format!("{used} / {}", fmt_num(cap)),
+        None => format!("{used} / no cap"),
+    }
+}
+
+/// The row of usage MetricCards. Caps are `None` for plan-less tenants —
+/// rendered as "no cap" with a Neutral tone. Pure so it's SSR-testable.
 fn usage_grid(u: &UsageDto) -> Element {
-    let seats_used = u.seats_used as f64;
-    let seats_inc = u.seats_included as f64;
+    let seats_used = u.active_seats as f64;
+    let seats_inc = u.included_seats.map(|v| v as f64);
     let mins_used = u.class_minutes_used as f64;
-    let mins_inc = u.class_minutes_included as f64;
+    let mins_inc = u.included_class_minutes.map(|v| v as f64);
     let gb_used = u.recording_gb_used;
-    let gb_inc = u.recording_gb_included;
+    let gb_inc = u.included_recording_gb;
     rsx! {
         div { class: "admin-billing-usage-grid",
             MetricCard {
                 label: "Seats".to_string(),
-                value: format!("{} / {}", u.seats_used, u.seats_included),
-                delta: usage_delta(seats_used, seats_inc, "seats"),
-                tone: usage_tone(seats_used, seats_inc),
+                value: usage_value(u.active_seats.to_string(), seats_inc),
+                delta: usage_delta(seats_used, seats_inc.unwrap_or(0.0), "seats"),
+                tone: usage_tone(seats_used, seats_inc.unwrap_or(0.0)),
             }
             MetricCard {
                 label: "Class minutes".to_string(),
-                value: format!("{} / {}", u.class_minutes_used, u.class_minutes_included),
-                delta: usage_delta(mins_used, mins_inc, "min"),
-                tone: usage_tone(mins_used, mins_inc),
+                value: usage_value(u.class_minutes_used.to_string(), mins_inc),
+                delta: usage_delta(mins_used, mins_inc.unwrap_or(0.0), "min"),
+                tone: usage_tone(mins_used, mins_inc.unwrap_or(0.0)),
             }
             MetricCard {
                 label: "Recording GB".to_string(),
-                value: format!("{} / {}", fmt_num(gb_used), fmt_num(gb_inc)),
-                delta: usage_delta(gb_used, gb_inc, "GB"),
-                tone: usage_tone(gb_used, gb_inc),
+                value: usage_value(fmt_num(gb_used), gb_inc),
+                delta: usage_delta(gb_used, gb_inc.unwrap_or(0.0), "GB"),
+                tone: usage_tone(gb_used, gb_inc.unwrap_or(0.0)),
             }
         }
     }
 }
 
-/// The current-plan summary card (plan name, status badge, trial/period dates).
-/// Pure so it's SSR-testable.
-fn plan_summary(sub: &SubscriptionDto) -> Element {
+/// The current-plan summary card (plan name, status badge, trial/period
+/// dates), or the designed "no plan yet" state for fresh tenants. Pure so
+/// it's SSR-testable.
+fn plan_summary(
+    plan: Option<&PlanDto>,
+    sub: Option<&SubscriptionDto>,
+    overage_behavior: &str,
+) -> Element {
+    let Some(sub) = sub else {
+        return rsx! {
+            Card {
+                div { class: "billing-plan-summary billing-plan-summary--empty",
+                    div { class: "billing-plan-summary-head",
+                        h2 { class: "billing-plan-name", "No active plan" }
+                    }
+                    p { class: "muted",
+                        "This workspace isn't subscribed yet. Pick a plan below to start — usage shows with no caps until then."
+                    }
+                }
+            }
+        };
+    };
+    let plan_name = plan
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| sub.plan_id.clone());
     let trial = sub.trial_ends_at.clone();
     let period_end = sub.current_period_end.clone();
     rsx! {
         Card {
             div { class: "billing-plan-summary",
                 div { class: "billing-plan-summary-head",
-                    h2 { class: "billing-plan-name", "{sub.plan_name}" }
+                    h2 { class: "billing-plan-name", "{plan_name}" }
                     {status_badge(&sub.status)}
                 }
                 dl { class: "billing-plan-meta",
@@ -133,7 +163,7 @@ fn plan_summary(sub: &SubscriptionDto) -> Element {
                         dd { "{p}" }
                     }
                     dt { "Overage behavior" }
-                    dd { "{sub.overage_behavior}" }
+                    dd { "{overage_behavior}" }
                 }
             }
         }
@@ -142,8 +172,12 @@ fn plan_summary(sub: &SubscriptionDto) -> Element {
 
 /// Plans the tenant can move to (everything that isn't the current plan).
 /// Pure so it's unit-testable.
-fn upgrade_targets(plans: &[PlanDto]) -> Vec<PlanDto> {
-    plans.iter().filter(|p| !p.is_current).cloned().collect()
+fn upgrade_targets(plans: &[PlanDto], current_plan_id: Option<&str>) -> Vec<PlanDto> {
+    plans
+        .iter()
+        .filter(|p| Some(p.id.as_str()) != current_plan_id)
+        .cloned()
+        .collect()
 }
 
 /// Format integer cents as "$X.YY / mo". Pure so it's unit-testable.
@@ -204,10 +238,11 @@ pub fn AdminBilling() -> Element {
     let snap = billing.read_unchecked();
     let content: Element = match snap.as_ref() {
         Some(Ok(b)) => {
+            let plan = b.plan.clone();
             let sub = b.subscription.clone();
             let usage = b.usage.clone();
-            let targets = upgrade_targets(&b.plans);
-            let current_overage = sub.overage_behavior.clone();
+            let targets = upgrade_targets(&b.plans, plan.as_ref().map(|p| p.id.as_str()));
+            let current_overage = b.overage_behavior.clone();
 
             // --- Upgrade section ---
             let api_for_checkout = api.clone();
@@ -222,7 +257,7 @@ pub fn AdminBilling() -> Element {
                             {
                                 let plan_id = plan.id.clone();
                                 let plan_name = plan.name.clone();
-                                let price = fmt_price(plan.price_cents);
+                                let price = fmt_price(plan.monthly_price_cents);
                                 let api_ck = api_for_checkout.clone();
                                 let mut starting = starting_checkout;
                                 let mut toast = toast;
@@ -232,7 +267,7 @@ pub fn AdminBilling() -> Element {
                                             h3 { class: "admin-billing-plan-card-name", "{plan_name}" }
                                             p { class: "admin-billing-plan-card-price", "{price}" }
                                             p { class: "muted",
-                                                "{plan.seats_included} seats · {plan.class_minutes_included} min · {plan.recording_gb_included} GB"
+                                                "{plan.included_seats} seats · {plan.included_class_minutes} min · {plan.included_recording_gb} GB"
                                             }
                                             Button {
                                                 label: format!("Upgrade to {plan_name}"),
@@ -358,7 +393,7 @@ pub fn AdminBilling() -> Element {
             rsx! {
                 section { class: "admin-billing-section",
                     h2 { class: "admin-billing-section-title", "Current plan" }
-                    {plan_summary(&sub)}
+                    {plan_summary(plan.as_ref(), sub.as_ref(), &current_overage)}
                 }
                 section { class: "admin-billing-section",
                     h2 { class: "admin-billing-section-title", "Usage this period" }
@@ -425,23 +460,35 @@ mod ssr_tests {
 
     fn sample_usage() -> UsageDto {
         UsageDto {
-            seats_used: 12,
-            seats_included: 25,
+            active_seats: 12,
+            included_seats: Some(25),
             class_minutes_used: 950,
-            class_minutes_included: 1000,
+            included_class_minutes: Some(1000),
             recording_gb_used: 12.5,
-            recording_gb_included: 10.0,
+            included_recording_gb: Some(10.0),
+        }
+    }
+
+    fn sample_plan(id: &str, name: &str, cents: i64) -> PlanDto {
+        PlanDto {
+            id: id.into(),
+            name: name.into(),
+            monthly_price_cents: cents,
+            included_seats: 25,
+            included_class_minutes: 1000,
+            included_recording_gb: 10,
         }
     }
 
     fn sample_sub() -> SubscriptionDto {
         SubscriptionDto {
             plan_id: "plan_pro".into(),
-            plan_name: "Pro".into(),
             status: "trialing".into(),
-            overage_behavior: "block".into(),
-            trial_ends_at: Some("2026-06-15T00:00:00Z".into()),
+            current_period_start: None,
             current_period_end: None,
+            trial_ends_at: Some("2026-06-15T00:00:00Z".into()),
+            stripe_subscription_id: None,
+            overage_behavior: "block".into(),
         }
     }
 
@@ -468,28 +515,14 @@ mod ssr_tests {
     #[test]
     fn upgrade_targets_excludes_current() {
         let plans = vec![
-            PlanDto {
-                id: "plan_starter".into(),
-                name: "Starter".into(),
-                price_cents: 0,
-                seats_included: 5,
-                class_minutes_included: 200,
-                recording_gb_included: 2,
-                is_current: true,
-            },
-            PlanDto {
-                id: "plan_pro".into(),
-                name: "Pro".into(),
-                price_cents: 9900,
-                seats_included: 25,
-                class_minutes_included: 1000,
-                recording_gb_included: 10,
-                is_current: false,
-            },
+            sample_plan("plan_starter", "Starter", 0),
+            sample_plan("plan_pro", "Pro", 9900),
         ];
-        let targets = upgrade_targets(&plans);
+        let targets = upgrade_targets(&plans, Some("plan_starter"));
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].id, "plan_pro");
+        // Plan-less tenant can move to anything.
+        assert_eq!(upgrade_targets(&plans, None).len(), 2);
     }
 
     #[test]
@@ -522,10 +555,11 @@ mod ssr_tests {
 
     #[test]
     fn plan_summary_renders_name_status_and_dates() {
-        fn app_inner(sub: SubscriptionDto) -> Element {
-            plan_summary(&sub)
+        fn app_inner(args: (PlanDto, SubscriptionDto)) -> Element {
+            plan_summary(Some(&args.0), Some(&args.1), "block")
         }
-        let mut vdom = VirtualDom::new_with_props(app_inner, sample_sub());
+        let mut vdom =
+            VirtualDom::new_with_props(app_inner, (sample_plan("plan_pro", "Pro", 9900), sample_sub()));
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Pro"));
@@ -534,6 +568,38 @@ mod ssr_tests {
         assert!(html.contains("Trial ends"));
         assert!(html.contains("2026-06-15T00:00:00Z"));
         assert!(html.contains("block"));
+    }
+
+    #[test]
+    fn plan_summary_renders_no_plan_state_for_fresh_tenants() {
+        fn app_inner() -> Element {
+            plan_summary(None, None, "block")
+        }
+        let mut vdom = VirtualDom::new(app_inner);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("No active plan"), "got: {html}");
+        assert!(html.contains("Pick a plan below"), "got: {html}");
+    }
+
+    #[test]
+    fn usage_grid_handles_plan_less_caps() {
+        fn app_inner(u: UsageDto) -> Element {
+            usage_grid(&u)
+        }
+        let u = UsageDto {
+            active_seats: 3,
+            included_seats: None,
+            class_minutes_used: 10,
+            included_class_minutes: None,
+            recording_gb_used: 0.0,
+            included_recording_gb: None,
+        };
+        let mut vdom = VirtualDom::new_with_props(app_inner, u);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("3 / no cap"), "got: {html}");
+        assert!(!html.contains("danger"), "no caps must not alarm: {html}");
     }
 
     #[test]
