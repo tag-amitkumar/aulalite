@@ -32,6 +32,10 @@ pub fn App() -> Element {
     #[allow(unused_mut)]
     let mut user_ctx_signal: UserContextSignal = use_signal(|| None);
     let mut bootstrapped = use_signal(|| false);
+    // True once the auth bootstrap has resolved (signed-in OR anonymous).
+    // The Router is gated on this so route guards never see the transient
+    // "no user yet" state and bounce a signed-in user to /login on reload.
+    let mut auth_ready = use_signal(|| false);
 
     // Register the 401-retry refresher exactly once (using use_hook).
     use_hook(|| {
@@ -74,9 +78,34 @@ pub fn App() -> Element {
         {
             use platform_bridge::PlatformBridge;
             let bridge = platform_bridge::web::WebBridge;
+
+            // Dev bypass FIRST: a persisted local-login token is synchronously
+            // available and validates in one round-trip, so reloads restore the
+            // session deterministically instead of racing Firebase's (possibly
+            // slow or never-resolving) auth-state machinery. Stale tokens are
+            // cleared and we fall through to the Firebase path.
+            if let Some(token) = platform_bridge::web::local_token() {
+                let bootstrap_ctx = ApiContext {
+                    base_url: String::new(),
+                    id_token: token.clone(),
+                };
+                match api::get_me(&bootstrap_ctx).await {
+                    Ok(dto) => {
+                        api_ctx_signal.set(bootstrap_ctx);
+                        user_ctx_signal.set(Some(UserContext::from_dto(dto)));
+                        auth_ready.set(true);
+                        return;
+                    }
+                    Err(_) => {
+                        platform_bridge::web::clear_local_token();
+                    }
+                }
+            }
+
             match bridge.current_id_token().await {
                 Ok(token) => {
                     if !api_ctx_signal.read().id_token.is_empty() {
+                        auth_ready.set(true);
                         return;
                     }
                     let bootstrap_ctx = ApiContext {
@@ -100,44 +129,14 @@ pub fn App() -> Element {
                     }
                 }
                 Err(_) => {
-                    // Firebase has no session. Fall back to a persisted
-                    // local-login token (dev bypass) so a page reload doesn't
-                    // silently log the user out. Self-healing: a stale/rejected
-                    // token is cleared and we drop through to /login.
-                    match platform_bridge::web::local_token() {
-                        Some(token) => {
-                            let bootstrap_ctx = ApiContext {
-                                base_url: String::new(),
-                                id_token: token.clone(),
-                            };
-                            api_ctx_signal.set(bootstrap_ctx.clone());
-                            match api::get_me(&bootstrap_ctx).await {
-                                Ok(dto) => {
-                                    if api_ctx_signal.read().id_token == token {
-                                        user_ctx_signal.set(Some(UserContext::from_dto(dto)));
-                                    }
-                                }
-                                Err(_) => {
-                                    platform_bridge::web::clear_local_token();
-                                    if api_ctx_signal.read().id_token == token {
-                                        api_ctx_signal.set(ApiContext {
-                                            base_url: String::new(),
-                                            id_token: String::new(),
-                                        });
-                                        user_ctx_signal.set(None);
-                                    }
-                                }
-                            }
-                        }
-                        None => {
-                            // Not signed in. ApiContext stays empty; router shows /login.
-                            if api_ctx_signal.read().id_token.is_empty() {
-                                user_ctx_signal.set(None);
-                            }
-                        }
+                    // No Firebase session and no (valid) local token: anonymous.
+                    // ApiContext stays empty; router shows /login.
+                    if api_ctx_signal.read().id_token.is_empty() {
+                        user_ctx_signal.set(None);
                     }
                 }
             }
+            auth_ready.set(true);
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -150,6 +149,7 @@ pub fn App() -> Element {
             match bridge.current_id_token().await {
                 Ok(token) => {
                     if !api_ctx_signal.read().id_token.is_empty() {
+                        auth_ready.set(true);
                         return;
                     }
                     let bootstrap_ctx = ApiContext {
@@ -177,6 +177,7 @@ pub fn App() -> Element {
                     }
                 }
             }
+            auth_ready.set(true);
         }
     });
 
@@ -192,7 +193,16 @@ pub fn App() -> Element {
         // <html>, so `use_theme_mode()` consumers stay in sync with the CSS.
         design_system::kinetics_ui::ThemeProvider {
             ToastProvider {
-                Router::<route_enum::Route> {}
+                // Hold routing until the auth bootstrap resolves: every route
+                // guard treats "no user" as logged-out, so rendering them
+                // mid-bootstrap bounced signed-in users to /login on reload.
+                if *auth_ready.read() {
+                    Router::<route_enum::Route> {}
+                } else {
+                    div { class: "app-auth-splash", "aria-busy": "true",
+                        span { class: "app-auth-splash-mark", "Aula", span { class: "gold", "Lite" } }
+                    }
+                }
             }
         }
     }
