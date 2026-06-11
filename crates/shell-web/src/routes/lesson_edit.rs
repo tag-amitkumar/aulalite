@@ -3,7 +3,8 @@
 // LessonEdit route: loads the lesson by id (via course outline), renders
 // `features_courses::lesson_editor::LessonEditor`, and persists changes via
 // PATCH /v1/courses/:cid/modules/:mid/lessons/:lid.
-use design_system::{use_toast_sender, ToastLevel};
+use design_system::kinetics_ui::{Breadcrumb, BreadcrumbItem};
+use design_system::{use_toast_sender, PageHeader, ToastLevel};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -66,6 +67,24 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
 
     let course_snap = course.read_unchecked();
     let outline_snap = outline.read_unchecked();
+    // Breadcrumb / heading data from what's already fetched: the course title
+    // once `course` resolves (slug until then), and the lesson title once the
+    // outline resolves.
+    let course_crumb = course_snap
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| slug.clone());
+    let lesson_title = outline_snap
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|modules| {
+            modules
+                .iter()
+                .find(|m| m.id == module_id)
+                .and_then(|m| m.lessons.iter().find(|l| l.id == lesson_id))
+        })
+        .map(|l| l.title.clone());
     let body: Element = match (course_snap.as_ref(), outline_snap.as_ref()) {
         (Some(Ok(c)), Some(Ok(modules))) => {
             let lesson = modules
@@ -177,7 +196,21 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
                 }
                 nav.push(Route::Login {});
             },
-            { body }
+            div { class: "lesson-edit-page",
+                Breadcrumb {
+                    items: vec![
+                        BreadcrumbItem::link("My Courses", "/courses"),
+                        BreadcrumbItem::link(course_crumb, format!("/courses/{slug}")),
+                        BreadcrumbItem::current("Edit lesson"),
+                    ],
+                    aria_label: "Lesson editor navigation".to_string(),
+                }
+                PageHeader {
+                    title: lesson_title.unwrap_or_else(|| "Edit lesson".to_string()),
+                    kicker: "Lesson editor".to_string(),
+                }
+                { body }
+            }
         }
     }
 }

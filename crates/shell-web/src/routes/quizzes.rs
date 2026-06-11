@@ -8,7 +8,6 @@ use dioxus_router::use_navigator;
 use features_courses::api;
 use features_courses::app_shell::{AppShell, ShellUser};
 use features_courses::quiz_editor::QuizEditor;
-use features_courses::quiz_list::QuizList as QuizListView;
 use features_courses::quiz_take::QuizTake;
 
 use crate::route_enum::Route;
@@ -101,31 +100,9 @@ fn quiz_page(
 
 #[component]
 pub fn QuizListPage(slug: String) -> Element {
-    let nav = use_navigator();
-    let user_ctx = use_user_context();
-    let is_teacher = user_ctx
-        .read()
-        .as_ref()
-        .map(|u| u.is_teacher())
-        .unwrap_or(false);
-    let slug_open = slug.clone();
-    let slug_edit = slug.clone();
-    quiz_page(slug, None, move |course| {
-        let slug_open = slug_open.clone();
-        let slug_edit = slug_edit.clone();
-        rsx! {
-            QuizListView {
-                course_id: course.id.clone(),
-                is_teacher,
-                on_open: move |quiz_id: String| {
-                    nav.push(Route::QuizTakePage { slug: slug_open.clone(), quiz_id });
-                },
-                on_edit: move |quiz_id: String| {
-                    nav.push(Route::QuizEditPage { slug: slug_edit.clone(), quiz_id });
-                },
-            }
-        }
-    })
+    // Thin delegate: the quiz list renders INSIDE the course shell (header +
+    // tab bar) like every other tab; take/edit keep the focused scaffold.
+    crate::routes::course_detail::render_with_tab(slug, "quizzes")
 }
 
 #[component]

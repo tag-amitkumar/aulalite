@@ -64,6 +64,7 @@ pub fn CourseList() -> Element {
                 courses: items,
                 can_create: can_create,
                 on_create_clicked: move |_| { nav.push(Route::CourseNew {}); },
+                is_teacher: user.is_teacher(),
             }
         },
         Err(Some(e)) => rsx! { p { class: "error", "Could not load courses: {e}" } },

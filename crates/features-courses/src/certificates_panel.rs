@@ -384,7 +384,10 @@ pub fn CertificateVerifyView(props: CertificateVerifyViewProps) -> Element {
         },
         Some(Err(ApiError::Status(404, _))) => rsx! {
             p { class: "certificate-verify-status certificate-verify-status--revoked",
-                "✕ No certificate found for this credential id."
+                "✕ No certificate found for this credential ID."
+            }
+            p { class: "muted",
+                "Double-check the ID — it looks like AULA-XXXX-XXXX and is printed on the certificate."
             }
         },
         Some(Err(e)) => rsx! { p { class: "error", "Verification failed: {e}" } },

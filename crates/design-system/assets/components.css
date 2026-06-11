@@ -4214,3 +4214,354 @@ body .ui-data-table-th { color: var(--color-green-800); }
   letter-spacing: 0.06em;
 }
 .course-publish-handoff-copy { margin: 0; flex: 1; min-width: 200px; }
+
+/* ---- Tour root neutralization ----
+   The kinetics tour ships no rule for its root .ui-tour div; its scrim and
+   panel are position:fixed, but the root itself would otherwise participate
+   in the app shell grid and wrap the main column under the sidebar. */
+.ui-tour { display: contents; }
+
+/* ---- Audit fixes: humanize + small UX (agent C) ---- */
+
+/* Notification settings: the pref-row title and helper text were unstyled
+   inline spans and rendered run-together. Stack them as block-level lines
+   with a small gap, and lay the row out as label-left / control-right. */
+.notif-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+}
+.notif-pref-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.notif-pref-row-title {
+  display: block;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.notif-pref-row-help {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+/* Assignment editor: give the form a heading and stop it sprawling
+   full-width — long form rows are hard to scan past ~760px. */
+.assignment-editor {
+  max-width: 760px;
+}
+.assignment-editor__title {
+  margin: 0 0 16px;
+  font-family: var(--font-display);
+}
+
+/* ---- Audit fixes: authoring + charts (agent D) ---- */
+/* 1. Builder delete affordances: quiet 24px icon buttons (a muted "×") that
+ *    only show danger color on hover/focus, so "Delete" never outweighs the
+ *    constructive actions on the module card. */
+.module-delete,
+.lesson-delete {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: var(--radius-full);
+  color: var(--color-text-muted);
+  font-size: var(--text-lg);
+  line-height: 1;
+  cursor: pointer;
+}
+.module-delete:hover,
+.module-delete:focus-visible,
+.lesson-delete:hover,
+.lesson-delete:focus-visible {
+  color: var(--color-danger);
+  background: var(--color-state-error-bg);
+}
+.builder-module-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+/* 2. Builder toolbar: keep the buttons on one row and surface reorder mode
+ *    with a short muted hint instead of leaving it to discovery. */
+.builder-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.builder-toolbar-hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* 3. Analytics charts: clamp the SVG height (it otherwise scales with the
+ *    full card width to ~700px tall) and lift the legend off caption size. */
+.analytics-chart-clamp .ui-chart-canvas { max-height: 360px; }
+.analytics-chart-clamp .ui-chart-legend { font-size: var(--text-sm); }
+
+/* 4. "View data" expander: promote the bare summary text to a quiet bordered
+ *    control so the accessible table reads as an action, not an afterthought. */
+.chart-data-expander > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+}
+.chart-data-expander > summary:hover {
+  border-color: var(--color-rule-strong);
+}
+
+/* ---- Audit fixes: topbar, dark auth CTA, verify page (main) ---- */
+/* "Workspace" + the Ctrl-K hint rendered run-together; give the title row a
+   real gap and style the hint as a key chip. */
+.app-topbar-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.topbar-cmdk-hint {
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted, var(--color-neutral-50));
+  color: var(--color-text-muted);
+}
+/* The topbar + /search submit buttons rendered as native grey buttons. */
+.topbar-search { display: flex; gap: var(--space-2); align-items: center; }
+.topbar-search-submit,
+.search-page button[type="submit"]:not([class*="ds-button"]) {
+  font: inherit;
+  font-size: var(--text-sm);
+  padding: 4px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface, #fff);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.topbar-search-submit:hover { border-color: var(--color-primary); color: var(--color-primary); }
+[data-ui-theme="dark"] .topbar-search-submit,
+[data-ui-theme="dark"] .topbar-cmdk-hint { background: var(--color-neutral-800); }
+
+/* Dark-mode primary auth CTA read as disabled (fill ~1.5:1 vs card). Lift the
+   fill and add a gold keyline so the action is unmistakably primary. */
+[data-ui-theme="dark"] .auth-screen .ds-button--primary {
+  background: var(--color-green-500);
+  border: 1px solid var(--color-gold-500, var(--color-accent-strong));
+  color: #10140f;
+  font-weight: 700;
+}
+[data-ui-theme="dark"] .auth-screen .ds-button--primary:hover {
+  background: var(--color-green-400);
+}
+
+/* Public certificate verification: employer-facing trust surface. */
+.certificate-verify-standalone {
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 500px at 80% -10%, rgba(201, 164, 92, 0.12), transparent 60%),
+    var(--color-bg);
+  display: grid;
+  place-content: start center;
+  padding: var(--space-8) var(--space-4);
+}
+.certificate-verify-header {
+  text-align: center;
+  margin-bottom: var(--space-5);
+}
+.certificate-verify-header h1 {
+  font-family: var(--font-display);
+  margin: 0 0 var(--space-1);
+}
+.certificate-verify-page {
+  background: var(--color-surface, #fff);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: var(--space-6);
+  max-width: 720px;
+}
+[data-ui-theme="dark"] .certificate-verify-page { background: var(--color-neutral-800); }
+
+/* ---- Audit fixes: student surfaces (agent F) ---- */
+
+/* 1. Dashboard KPI tiles: the kinetics MetricCard always renders its
+ *    sparkline slot; with no data points it is an empty grey block that
+ *    reads as a failed skeleton. Collapse the slot when it has no SVG. */
+.ui-metric-card-sparkline:empty {
+  display: none;
+}
+
+/* 2. Live-lesson join CTA (lesson_outline_view): designed block replacing
+ *    the raw "Live session: open" pointer. */
+.live-session-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-left: 3px solid var(--color-accent-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-subtle);
+}
+.live-session-cta-title {
+  display: block;
+  font-weight: 700;
+  color: var(--color-text);
+}
+.live-session-cta-sub {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.live-session-cta-join {
+  white-space: nowrap;
+}
+
+/* 3. Schedule rows: the join/details affordance sits at the row end so the
+ *    timestamp + course link keep their reading order. */
+.schedule-item .schedule-join-now,
+.schedule-item .schedule-session-details {
+  margin-left: auto;
+}
+
+/* ---- Audit fixes: admin + parent (agent E) ---- */
+
+/* Generic visually-hidden utility (screen-reader-only text; already used by
+   parent_home's "Details for {name}" note). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Admin hub: card grid of admin destinations. */
+.admin-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+.admin-hub-card {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+}
+.admin-hub-card .ds-card { height: 100%; }
+.admin-hub-card-meta {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-xs);
+}
+
+/* Parent dashboard: 4-up metric grid, collapsing on narrow viewports. */
+.parent-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+@media (max-width: 1024px) {
+  .parent-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .parent-metric-grid { grid-template-columns: 1fr; }
+}
+
+/* Parent dashboard: the child picker should not span the page. */
+.parent-child-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 320px;
+  margin: var(--space-4) 0;
+}
+.parent-child-picker-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+/* Parent dashboard: muted caption next to the kinetics StreakBadge chip so
+   the bare count reads as "N day streak". */
+.gamify-streak-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.gamify-streak-caption { font-size: var(--text-xs); }
+
+/* Parent dashboard tables: each table already has a visible h2 title, so the
+   <caption> (kept for screen readers) is visually hidden. */
+.parent-child-detail .ui-data-table-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Admin members: labeled role/status selects in the membership editor. */
+.membership-editor-field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.membership-editor-field-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+/* MetricCard: hide the sparkline strip when there is no sparkline data, so
+   indicators like the no-cap "Seats" tile don't render an empty bar. */
+.ui-metric-card-sparkline:empty { display: none; }
+
+/* DonutGauge: keep the readout (value + description) inside the ring. The
+   readout is inset to the ring's inner circle and long descriptions wrap and
+   clamp instead of overflowing the gauge. */
+.ui-donut-gauge .ui-donut-gauge-readout {
+  inset: 18%;
+  overflow: hidden;
+}
+.ui-donut-gauge .ui-donut-gauge-description {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

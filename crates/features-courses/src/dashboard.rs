@@ -1,4 +1,5 @@
 // crates/features-courses/src/dashboard.rs
+use crate::schedule_view::format_session_ts;
 use design_system::kinetics_ui::{MetricCard, MetricTone};
 use design_system::{
     Card, CardVariant, EmptyState, EmptyStateVariant, PageHeader, PageHeaderVariant,
@@ -51,6 +52,19 @@ fn setup_banner() -> Element {
 
 #[component]
 pub fn Dashboard(props: DashboardProps) -> Element {
+    // Courses where this user teaches. Pure students always have zero, and a
+    // "Teaching 0" tile reads as authoring vocabulary on a student surface —
+    // so the Teaching metric only renders when the user actually teaches.
+    let teaching_count = props
+        .courses
+        .iter()
+        .filter(|c| c.role == "teacher")
+        .count();
+    let session_noun = if props.upcoming_count == 1 {
+        "session"
+    } else {
+        "sessions"
+    };
     rsx! {
         div { class: "dashboard page-stack motion-page",
             if props.show_setup_banner {
@@ -78,15 +92,12 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                     value: props.upcoming_count.to_string(),
                     tone: if props.upcoming_count > 0 { MetricTone::Success } else { MetricTone::Neutral },
                 }
-                MetricCard {
-                    label: "Teaching".to_string(),
-                    value: props
-                        .courses
-                        .iter()
-                        .filter(|c| c.role == "teacher")
-                        .count()
-                        .to_string(),
-                    tone: MetricTone::Neutral,
+                if teaching_count > 0 {
+                    MetricCard {
+                        label: "Teaching".to_string(),
+                        value: teaching_count.to_string(),
+                        tone: MetricTone::Neutral,
+                    }
                 }
             }
             div { class: "dashboard-grid",
@@ -109,7 +120,12 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                                     let slug = course.slug.clone();
                                     let title = course.title.clone();
                                     let role = course.role.clone();
-                                    let next = course.next_session_at.clone();
+                                    // Humanize the raw backend timestamp (falls back to
+                                    // the raw string if it isn't parseable).
+                                    let next = course
+                                        .next_session_at
+                                        .as_deref()
+                                        .map(format_session_ts);
                                     rsx! {
                                         li { class: "course-index-row",
                                             a { href: "/courses/{slug}", "{title}" }
@@ -129,7 +145,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                     div { class: "card-header",
                         h2 { "Upcoming" }
                     }
-                    p { class: "dashboard-copy", "{props.upcoming_count} session(s) in the next 30 days." }
+                    p { class: "dashboard-copy", "{props.upcoming_count} {session_noun} in the next 30 days." }
                     a { class: "primary-link", href: "/schedule", "View full schedule" }
                 }
             }
@@ -185,6 +201,39 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Calc 1"));
         assert!(html.contains("/courses/calc-1"));
+        // Non-timestamp strings pass through the formatter untouched.
+        assert!(html.contains("next: Tue 5:00 PM"), "fallback lost: {html}");
+    }
+
+    #[test]
+    fn next_session_timestamp_renders_humanized() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: vec![EnrolledCourse {
+                        course_id: "abc".into(),
+                        slug: "calc-1".into(),
+                        title: "Calc 1".into(),
+                        status: "published".into(),
+                        role: "teacher".into(),
+                        next_session_at: Some("2026-06-19T22:39:04.5996892".into()),
+                    }],
+                    upcoming_count: 1usize,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("next: Jun 19, 2026 10:39 PM"),
+            "humanized next-session missing: {html}"
+        );
+        assert!(
+            !html.contains("2026-06-19T22:39"),
+            "raw ISO timestamp leaked: {html}"
+        );
     }
 
     #[test]
@@ -295,5 +344,70 @@ mod ssr_tests {
             "metric label missing: {html}"
         );
         assert!(html.contains("Teaching"), "teaching metric missing: {html}");
+    }
+
+    #[test]
+    fn teaching_metric_hidden_for_pure_students() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Stu".to_string(),
+                    courses: vec![EnrolledCourse {
+                        course_id: "abc".into(),
+                        slug: "calc-1".into(),
+                        title: "Calc 1".into(),
+                        status: "published".into(),
+                        role: "student".into(),
+                        next_session_at: None,
+                    }],
+                    upcoming_count: 1usize,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            !html.contains("Teaching"),
+            "Teaching metric leaked onto a student dashboard: {html}"
+        );
+    }
+
+    #[test]
+    fn upcoming_copy_pluralizes() {
+        fn one_session() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Stu".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 1usize,
+                }
+            }
+        }
+        fn two_sessions() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Stu".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 2usize,
+                }
+            }
+        }
+        let mut one = VirtualDom::new(one_session);
+        one.rebuild_in_place();
+        let html = dioxus_ssr::render(&one);
+        assert!(
+            html.contains("1 session in the next 30 days."),
+            "singular copy missing: {html}"
+        );
+        assert!(!html.contains("session(s)"), "parenthetical leaked: {html}");
+
+        let mut two = VirtualDom::new(two_sessions);
+        two.rebuild_in_place();
+        let html = dioxus_ssr::render(&two);
+        assert!(
+            html.contains("2 sessions in the next 30 days."),
+            "plural copy missing: {html}"
+        );
     }
 }

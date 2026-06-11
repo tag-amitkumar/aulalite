@@ -231,6 +231,9 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                     variant: ButtonVariant::Secondary,
                     on_click: move |_| reorder_mode.set(true),
                 }
+                span { class: "builder-toolbar-hint",
+                    "Drag cards or use Reorder for keyboard-accessible ordering"
+                }
             }
             ol { class: "builder-modules",
                 for (m_idx, m) in props.modules.iter().enumerate() {
@@ -285,7 +288,7 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                                     onclick: move |_| {
                                                         on_module_deleted.call(module_id_for_delete.clone());
                                                     },
-                                                    "Delete"
+                                                    "\u{00d7}"
                                                 }
                                             }
                                         }
@@ -344,7 +347,7 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                     }
                                     Button {
                                         label: "+ Add lesson".to_string(),
-                                        variant: ButtonVariant::Ghost,
+                                        variant: ButtonVariant::Secondary,
                                         on_click: move |_| on_add_lesson.call(module_id_for_drop.clone()),
                                     }
                                 }
@@ -522,6 +525,20 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Reorder"), "reorder toggle missing: {html}");
+        assert!(
+            html.contains("builder-toolbar-hint"),
+            "reorder hint missing from toolbar: {html}"
+        );
+        // Delete affordances stay quiet icon buttons (the visible "×"), with
+        // the action spelled out for assistive tech only.
+        assert!(
+            html.contains("aria-label=\"Delete module\""),
+            "module delete a11y label missing: {html}"
+        );
+        assert!(
+            !html.contains(">Delete<"),
+            "delete should not render as a loud text button: {html}"
+        );
     }
 
     #[test]

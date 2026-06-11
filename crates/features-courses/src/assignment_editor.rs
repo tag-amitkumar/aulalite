@@ -227,8 +227,17 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
         },
     ];
 
+    // Editor heading: tells the teacher at a glance whether they're creating
+    // a new assignment or editing an existing one.
+    let editor_heading = if initial.is_some() {
+        "Edit assignment"
+    } else {
+        "New assignment"
+    };
+
     rsx! {
         form { class: "assignment-editor motion-page", onsubmit: move |e| e.prevent_default(),
+            h2 { class: "assignment-editor__title", "{editor_heading}" }
             Field { label: "Title".to_string(),
                 Input {
                     value: title.read().clone(),
@@ -594,6 +603,20 @@ mod tests {
             html.contains("Save the assignment draft before attaching reference files."),
             "got: {html}"
         );
+    }
+
+    #[test]
+    fn editor_heading_reflects_create_vs_edit() {
+        let create_html = render_with_api_context(None);
+        assert!(create_html.contains("New assignment"), "got: {create_html}");
+        assert!(
+            !create_html.contains("Edit assignment"),
+            "got: {create_html}"
+        );
+
+        let edit_html = render_with_api_context(Some(assignment()));
+        assert!(edit_html.contains("Edit assignment"), "got: {edit_html}");
+        assert!(!edit_html.contains("New assignment"), "got: {edit_html}");
     }
 
     #[test]

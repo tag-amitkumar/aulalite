@@ -62,7 +62,7 @@ pub fn QuizList(props: QuizListProps) -> Element {
     let body: Element = match snap.as_ref() {
         Some(Ok(list)) if list.is_empty() => rsx! {
             EmptyState {
-                title: "No quizzes yet".to_string(),
+                title: "No quizzes yet.".to_string(),
                 description: if props.is_teacher {
                     "Create the course's first quiz to check understanding.".to_string()
                 } else {

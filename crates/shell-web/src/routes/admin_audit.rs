@@ -19,6 +19,47 @@ use crate::routes::{use_api, use_user_context};
 
 const PAGE_SIZE: i64 = 50;
 
+/// Format an RFC3339 timestamp as `MMM D, YYYY h:mm AM/PM`, falling back to
+/// the raw string when parsing fails (same pattern as parent_home::format_ts).
+fn format_ts(raw: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(dt) => dt.format("%b %-d, %Y %-I:%M %p").to_string(),
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// Humanize one snake_case enum segment: underscores become spaces and the
+/// first letter is capitalized ("go_live" → "Go live").
+fn humanize_segment(segment: &str) -> String {
+    let spaced = segment.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Humanize a dotted action enum into a readable label:
+/// "live_session.go_live" → "Live session · Go live".
+fn humanize_action(action: &str) -> String {
+    action
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .map(humanize_segment)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Shorten an opaque resource id for display: first 8 chars + "…" when longer.
+fn short_id(id: &str) -> String {
+    let prefix: String = id.chars().take(8).collect();
+    if id.chars().count() > 8 {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
 /// Build the audit DataTable. Pure so it's SSR-testable.
 fn audit_table(events: &[AuditEventDto]) -> Element {
     let columns = vec![
@@ -39,20 +80,20 @@ fn audit_table(events: &[AuditEventDto]) -> Element {
             DataTableRow::new(
                 e.id.clone(),
                 vec![
-                    e.occurred_at.clone(),
+                    format_ts(&e.occurred_at),
                     actor,
-                    e.action.clone(),
-                    format!("{}/{}", e.resource_type, e.resource_id),
+                    humanize_action(&e.action),
+                    format!(
+                        "{} · {}",
+                        humanize_segment(&e.resource_type),
+                        short_id(&e.resource_id)
+                    ),
                 ],
             )
         })
         .collect();
     rsx! {
-        DataTable {
-            columns,
-            rows,
-            caption: "Audit events".to_string(),
-        }
+        DataTable { columns, rows }
     }
 }
 
@@ -238,8 +279,36 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ui-data-table"), "got: {html}");
         assert!(html.contains("Ada"));
-        assert!(html.contains("course.created"));
-        assert!(html.contains("course/c-1"));
+        // Action enum and resource are humanized; timestamp is formatted.
+        assert!(html.contains("Course · Created"), "got: {html}");
+        assert!(html.contains("Course · c-1"), "got: {html}");
+        assert!(html.contains("May 29, 2026 12:00 AM"), "got: {html}");
         assert!(html.contains("When"));
+        // The duplicate "Audit events" caption under the H1 is gone.
+        assert!(!html.contains("ui-data-table-caption"), "got: {html}");
+    }
+
+    #[test]
+    fn humanize_action_splits_and_capitalizes_segments() {
+        assert_eq!(humanize_action("live_session.go_live"), "Live session · Go live");
+        assert_eq!(humanize_action("course.created"), "Course · Created");
+        assert_eq!(humanize_action("role_change"), "Role change");
+        assert_eq!(humanize_action(""), "");
+    }
+
+    #[test]
+    fn short_id_truncates_long_ids_only() {
+        assert_eq!(short_id("0123456789abcdef"), "01234567…");
+        assert_eq!(short_id("c-1"), "c-1");
+        assert_eq!(short_id("12345678"), "12345678");
+    }
+
+    #[test]
+    fn format_ts_falls_back_to_raw_on_parse_failure() {
+        assert_eq!(format_ts("not-a-date"), "not-a-date");
+        assert_eq!(
+            format_ts("2026-06-10T22:48:04.783724Z"),
+            "Jun 10, 2026 10:48 PM"
+        );
     }
 }

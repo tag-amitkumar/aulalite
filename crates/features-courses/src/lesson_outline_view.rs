@@ -33,6 +33,11 @@ struct UrlResponse {
 #[derive(Props, Clone, PartialEq)]
 pub struct LessonOutlineViewProps {
     pub lesson: LessonView,
+    /// Course slug for building the join-session link
+    /// (`/courses/{slug}/sessions/{id}`). Optional so older call sites keep
+    /// compiling; without it the live-session CTA renders without a link.
+    #[props(default)]
+    pub course_slug: Option<String>,
 }
 
 #[component]
@@ -51,18 +56,39 @@ pub fn LessonOutlineView(props: LessonOutlineViewProps) -> Element {
                     {render_video(&lesson, &cx)}
                 },
                 "live_session" => rsx! {
-                    p { class: "live-session-pointer",
-                        if let Some(sid) = &lesson.live_session_id {
-                            "Live session: " a { href: "/sessions/{sid}", "open" }
-                        } else {
-                            "Live session not yet scheduled."
-                        }
-                    }
+                    {render_live_session(&lesson, props.course_slug.as_deref())}
                 },
                 "file_bundle" => rsx! {
                     {render_file_bundle(&lesson, &cx)}
                 },
                 _ => rsx! { p { "Unknown lesson type." } },
+            }
+        }
+    }
+}
+
+/// Live-session branch: a designed join block instead of a raw status word.
+/// With a `course_slug` the CTA is a prominent link-button to the live room;
+/// without one (older call sites) the styled block renders link-less.
+fn render_live_session(lesson: &LessonView, course_slug: Option<&str>) -> Element {
+    let Some(sid) = lesson.live_session_id.as_deref() else {
+        return rsx! {
+            p { class: "live-session-pointer muted", "Live session not yet scheduled." }
+        };
+    };
+    let href = course_slug.map(|slug| format!("/courses/{slug}/sessions/{sid}"));
+    rsx! {
+        div { class: "live-session-cta",
+            div { class: "live-session-cta-copy",
+                span { class: "live-session-cta-title", "This lesson meets live" }
+                p { class: "live-session-cta-sub",
+                    "Head to the live classroom to take part — video, chat, and the whiteboard are all in the room."
+                }
+            }
+            if let Some(href) = href {
+                a { class: "ds-button ds-button--primary live-session-cta-join", href: "{href}",
+                    "Join live session"
+                }
             }
         }
     }

@@ -314,6 +314,10 @@ pub fn AppShell(props: AppShellProps) -> Element {
             }
             // First-run spotlight tour (teacher/admin). Controlled: dismissal
             // persists via PATCH /v1/me/preferences so it shows exactly once.
+            // NOTE: the tour's root div is neutralized to `display: contents`
+            // in components.css — its visuals are all position:fixed, but the
+            // root would otherwise become a grid child of .app-shell-layout
+            // and push the main column into a new row below the sidebar.
             if *tour_open.read() {
                 Tour {
                     id: "first-run-tour".to_string(),

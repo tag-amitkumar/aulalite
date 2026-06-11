@@ -309,7 +309,7 @@ fn LessonPageBody(
             div { class: "lesson-page-grid lesson-reading-grid",
                 main { class: "lesson-page-main",
                     article { class: "lesson-reading",
-                        LessonOutlineView { lesson: lesson_view }
+                        LessonOutlineView { lesson: lesson_view, course_slug: Some(slug.clone()) }
                     }
                     { continue_cta }
                     div { class: "lesson-page-actions",

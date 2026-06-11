@@ -22,6 +22,20 @@ pub struct ScheduleViewProps {
     pub on_reschedule: EventHandler<String>,
 }
 
+/// Format a raw session timestamp as e.g. "Jun 17, 2026 10:39 PM", falling
+/// back to the raw string when parsing fails (same pattern as shell-web's
+/// `parent_home::format_ts`). Backend timestamps sometimes arrive without a
+/// zone (e.g. "2026-06-17T22:39:04.5996892"), which is not valid RFC3339, so
+/// we also try a naive-datetime parse before giving up.
+pub(crate) fn format_session_ts(raw: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return dt.format("%b %-d, %Y %-I:%M %p").to_string();
+    }
+    raw.parse::<chrono::NaiveDateTime>()
+        .map(|dt| dt.format("%b %-d, %Y %-I:%M %p").to_string())
+        .unwrap_or_else(|_| raw.to_string())
+}
+
 /// Derive the [`BadgeTone`] for a schedule entry from its status + diverged flag.
 ///
 /// - `live` → `Live` (animated pulse)
@@ -62,6 +76,12 @@ pub fn ScheduleView(props: ScheduleViewProps) -> Element {
                         let on_resched = props.on_reschedule.clone();
                         let cancelled = e.status == "cancelled";
                         let tone = entry_tone(&e.status, e.diverged);
+                        let starts_at = format_session_ts(&e.starts_at_display);
+                        // Rows shouldn't dead-end at the course page: a live
+                        // session gets a loud "Join now →", a scheduled one a
+                        // quiet "Details" link to the same session room.
+                        let session_href =
+                            format!("/courses/{}/sessions/{}", e.course_slug, e.session_id);
                         rsx! {
                             li { class: if cancelled { "schedule-item cancelled" } else { "schedule-item" },
                                 Card {
@@ -73,14 +93,29 @@ pub fn ScheduleView(props: ScheduleViewProps) -> Element {
                                         }
                                     }
                                     div { class: "row-2",
-                                        span { "{e.starts_at_display} · {e.duration_minutes} min" }
+                                        span { "{starts_at} · {e.duration_minutes} min" }
                                         a { href: "/courses/{e.course_slug}", "{e.course_title}" }
+                                        if e.status == "live" {
+                                            a {
+                                                class: "ds-button ds-button--primary ds-button--sm schedule-join-now",
+                                                href: "{session_href}",
+                                                "Join now →"
+                                            }
+                                        } else if e.status == "scheduled" {
+                                            a {
+                                                class: "ds-button ds-button--ghost ds-button--sm schedule-session-details",
+                                                href: "{session_href}",
+                                                "Details"
+                                            }
+                                        }
                                     }
                                     if e.can_edit && !cancelled {
                                         div { class: "row-3 actions",
+                                            // Ghost, not Danger: cancelling is a secondary action
+                                            // and shouldn't be the loudest element of the row.
                                             Button {
                                                 label: "Cancel".to_string(),
-                                                variant: ButtonVariant::Danger,
+                                                variant: ButtonVariant::Ghost,
                                                 on_click: move |_| on_cancel.call(cancel_id.clone()),
                                             }
                                             Button {
@@ -131,5 +166,164 @@ mod tests {
     #[test]
     fn tone_unknown_status_is_neutral() {
         assert!(matches!(entry_tone("queued", false), BadgeTone::Neutral));
+    }
+
+    #[test]
+    fn format_session_ts_humanizes_rfc3339_and_naive() {
+        assert_eq!(
+            format_session_ts("2026-06-17T22:39:04Z"),
+            "Jun 17, 2026 10:39 PM"
+        );
+        // Zone-less backend timestamps (not valid RFC3339) still humanize.
+        assert_eq!(
+            format_session_ts("2026-06-17T22:39:04.5996892"),
+            "Jun 17, 2026 10:39 PM"
+        );
+        // Unparseable input falls back to the raw string.
+        assert_eq!(format_session_ts("soon"), "soon");
+    }
+
+    #[test]
+    fn row_renders_humanized_time_and_ghost_cancel() {
+        fn app() -> Element {
+            rsx! {
+                ScheduleView {
+                    entries: vec![ScheduleEntry {
+                        session_id: "s1".into(),
+                        course_title: "Calc 1".into(),
+                        course_slug: "calc-1".into(),
+                        title: "Limits".into(),
+                        starts_at_display: "2026-06-17T22:39:04.5996892".into(),
+                        duration_minutes: 45,
+                        status: "scheduled".into(),
+                        diverged: false,
+                        can_edit: true,
+                    }],
+                    on_cancel: |_| {},
+                    on_reschedule: |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("Jun 17, 2026 10:39 PM · 45 min"),
+            "humanized time missing: {html}"
+        );
+        assert!(
+            !html.contains("2026-06-17T22:39"),
+            "raw ISO timestamp leaked: {html}"
+        );
+        // Cancel is demoted to the ghost variant (no red Danger button).
+        assert!(
+            html.contains("ds-button--ghost"),
+            "ghost cancel missing: {html}"
+        );
+        assert!(
+            !html.contains("ds-button--destructive"),
+            "destructive cancel leaked: {html}"
+        );
+    }
+
+    #[test]
+    fn live_row_renders_join_now_link() {
+        fn app() -> Element {
+            rsx! {
+                ScheduleView {
+                    entries: vec![ScheduleEntry {
+                        session_id: "s1".into(),
+                        course_title: "Calc 1".into(),
+                        course_slug: "calc-1".into(),
+                        title: "Limits".into(),
+                        starts_at_display: "2026-06-17T22:39:04Z".into(),
+                        duration_minutes: 45,
+                        status: "live".into(),
+                        diverged: false,
+                        can_edit: false,
+                    }],
+                    on_cancel: |_| {},
+                    on_reschedule: |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Join now →"), "join CTA missing: {html}");
+        assert!(
+            html.contains("/courses/calc-1/sessions/s1"),
+            "session href missing: {html}"
+        );
+        assert!(
+            html.contains("schedule-join-now"),
+            "join CTA class missing: {html}"
+        );
+        assert!(!html.contains("Details"), "quiet link leaked on live row: {html}");
+    }
+
+    #[test]
+    fn scheduled_row_renders_quiet_details_link() {
+        fn app() -> Element {
+            rsx! {
+                ScheduleView {
+                    entries: vec![ScheduleEntry {
+                        session_id: "s2".into(),
+                        course_title: "Calc 1".into(),
+                        course_slug: "calc-1".into(),
+                        title: "Derivatives".into(),
+                        starts_at_display: "2026-06-18T22:39:04Z".into(),
+                        duration_minutes: 45,
+                        status: "scheduled".into(),
+                        diverged: false,
+                        can_edit: false,
+                    }],
+                    on_cancel: |_| {},
+                    on_reschedule: |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Details"), "details link missing: {html}");
+        assert!(
+            html.contains("/courses/calc-1/sessions/s2"),
+            "session href missing: {html}"
+        );
+        assert!(
+            !html.contains("Join now"),
+            "loud join CTA leaked on scheduled row: {html}"
+        );
+    }
+
+    #[test]
+    fn cancelled_row_has_no_session_link() {
+        fn app() -> Element {
+            rsx! {
+                ScheduleView {
+                    entries: vec![ScheduleEntry {
+                        session_id: "s3".into(),
+                        course_title: "Calc 1".into(),
+                        course_slug: "calc-1".into(),
+                        title: "Integrals".into(),
+                        starts_at_display: "2026-06-19T22:39:04Z".into(),
+                        duration_minutes: 45,
+                        status: "cancelled".into(),
+                        diverged: false,
+                        can_edit: false,
+                    }],
+                    on_cancel: |_| {},
+                    on_reschedule: |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            !html.contains("/courses/calc-1/sessions/s3"),
+            "session link leaked on cancelled row: {html}"
+        );
     }
 }

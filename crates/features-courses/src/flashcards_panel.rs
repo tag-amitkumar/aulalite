@@ -529,8 +529,10 @@ fn ReviewSession(props: ReviewSessionProps) -> Element {
         if cards.is_empty() {
             rsx! {
                 EmptyState {
-                    title: if done > 0 {
-                        format!("Session complete — {done} review(s) recorded.")
+                    title: if done == 1 {
+                        "Session complete — 1 review recorded.".to_string()
+                    } else if done > 1 {
+                        format!("Session complete — {done} reviews recorded.")
                     } else {
                         "Nothing due right now.".to_string()
                     },

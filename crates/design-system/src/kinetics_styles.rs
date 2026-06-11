@@ -131,6 +131,31 @@ const KINETICS_TOKEN_BRIDGE: &str = r#"
 }
 "#;
 
+/// Chart-series brand ramp. The kinetics `charts.css` defines `--ui-chart-1..6`
+/// directly on `.ui-chart` / `.ui-sparkline` / `.ui-donut-gauge` (element
+/// scope, so it beats anything the `:root` bridge says), which leaves series
+/// 2+ on the semantic info/success accents instead of the brand. This block is
+/// appended AFTER the component CSS so the same-specificity selectors win the
+/// cascade and re-map the first three series onto the AulaLite palette:
+/// deep green, gold, muted sage.
+const KINETICS_CHART_BRAND: &str = r#"
+.ui-chart,
+.ui-sparkline,
+.ui-donut-gauge {
+  --ui-chart-1: var(--color-primary);   /* deep green (flips via tokens.css dark block) */
+  --ui-chart-2: var(--color-gold-600);  /* gold */
+  --ui-chart-3: var(--color-green-400); /* muted sage */
+}
+[data-ui-theme="dark"] .ui-chart,
+[data-ui-theme="dark"] .ui-sparkline,
+[data-ui-theme="dark"] .ui-donut-gauge {
+  /* Raw gold/green ramp steps are theme-invariant, so lift them a step by
+   * hand to hold contrast on the dark green-charcoal paper. */
+  --ui-chart-2: var(--color-gold-500);
+  --ui-chart-3: var(--color-green-300);
+}
+"#;
+
 /// Returns the full kinetics stylesheet (token bridge + component CSS),
 /// built once and cached for the process lifetime.
 pub fn kinetics_css() -> &'static str {
@@ -143,10 +168,14 @@ pub fn kinetics_css() -> &'static str {
         let library = kinetics::prelude::library_css();
         let base_len = kinetics::prelude::base_css().len();
         let component_css = library[base_len..].trim_start();
-        let mut s = String::with_capacity(KINETICS_TOKEN_BRIDGE.len() + component_css.len() + 1);
+        let mut s = String::with_capacity(
+            KINETICS_TOKEN_BRIDGE.len() + component_css.len() + KINETICS_CHART_BRAND.len() + 2,
+        );
         s.push_str(KINETICS_TOKEN_BRIDGE);
         s.push('\n');
         s.push_str(component_css);
+        s.push('\n');
+        s.push_str(KINETICS_CHART_BRAND);
         s
     })
 }
@@ -187,6 +216,29 @@ mod tests {
         assert!(css.contains("--ui-glass: rgba(18, 28, 23, 0.72)"));
         assert!(css.contains("[data-ui-density=\"compact\"]"));
         assert!(css.contains("[data-ui-density=\"spacious\"]"));
+    }
+
+    #[test]
+    fn chart_series_brand_ramp_appended_after_component_css() {
+        let css = kinetics_css();
+        assert!(css.contains("--ui-chart-1: var(--color-primary)"));
+        assert!(css.contains("--ui-chart-2: var(--color-gold-600)"));
+        assert!(css.contains("--ui-chart-3: var(--color-green-400)"));
+        // Dark counterparts for the theme-invariant raw ramp steps.
+        assert!(css.contains("--ui-chart-2: var(--color-gold-500)"));
+        assert!(css.contains("--ui-chart-3: var(--color-green-300)"));
+        // Must sit after the kinetics default ramp (same specificity) so the
+        // brand mapping wins the cascade.
+        let default_pos = css
+            .find("--ui-chart-1: var(--ui-primary)")
+            .expect("kinetics default chart ramp missing");
+        let brand_pos = css
+            .find("--ui-chart-1: var(--color-primary)")
+            .expect("brand chart ramp missing");
+        assert!(
+            brand_pos > default_pos,
+            "brand chart ramp must come after the kinetics default"
+        );
     }
 
     #[test]

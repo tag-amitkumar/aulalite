@@ -314,7 +314,7 @@ fn map_codes(codes: Vec<api::CodeSummaryDto>) -> Vec<ActiveCode> {
         .collect()
 }
 
-fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
+pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
     let nav = use_navigator();
     let api = use_api();
     let user_ctx = use_user_context();
@@ -421,6 +421,41 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                 "analytics" => rsx! {
                     AnalyticsTab {
                         course_id: course_id.clone(),
+                    }
+                },
+                // Quizzes / assignments / recordings render INSIDE the course
+                // shell (header + tab bar) like every other tab — they were
+                // previously standalone scaffolds that dropped the chrome.
+                "quizzes" => rsx! {
+                    features_courses::quiz_list::QuizList {
+                        course_id: course_id.clone(),
+                        is_teacher: user.is_teacher(),
+                        on_open: {
+                            let slug = slug.clone();
+                            move |quiz_id: String| {
+                                nav.push(Route::QuizTakePage { slug: slug.clone(), quiz_id });
+                            }
+                        },
+                        on_edit: {
+                            let slug = slug.clone();
+                            move |quiz_id: String| {
+                                nav.push(Route::QuizEditPage { slug: slug.clone(), quiz_id });
+                            }
+                        },
+                    }
+                },
+                "assignments" => rsx! {
+                    features_courses::assignment_list::AssignmentList {
+                        api: api.clone(),
+                        course_slug: slug.clone(),
+                        course_id: course_id.clone(),
+                        is_teacher: user.is_teacher(),
+                    }
+                },
+                "recordings" => rsx! {
+                    RecordingsTab {
+                        course_id: course_id.clone(),
+                        course_slug: slug.clone(),
                     }
                 },
                 "leaderboard" => rsx! {
@@ -1667,6 +1702,98 @@ fn AnalyticsTab(course_id: String) -> Element {
     };
     drop(snap);
 
+    content
+}
+
+/// "Jun 17, 2026 10:39 PM" from RFC3339; the raw string when parsing fails.
+fn format_session_ts(raw: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(dt) => dt.format("%b %-d, %Y %-I:%M %p").to_string(),
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// Human label for a recording's processing status.
+fn recording_status_label(status: &str) -> &'static str {
+    match status {
+        "available" => "Ready",
+        "processing" => "Processing…",
+        "failed" => "Processing failed — contact your administrator",
+        _ => "Pending",
+    }
+}
+
+/// "1h 12m" / "45m" / "32s" from seconds — recordings can be hours long, so
+/// a bare minutes count ("452m") misreads.
+fn format_recording_duration(total_seconds: i32) -> String {
+    let s = total_seconds.max(0);
+    if s >= 3600 {
+        format!("{}h {}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m", s / 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// One recording row. Pure so it's SSR-testable.
+fn recording_row(r: &api::CourseRecordingListItemDto, course_slug: &str) -> Element {
+    let duration = format_recording_duration(r.duration_seconds);
+    let when = format_session_ts(&r.starts_at);
+    let status = recording_status_label(&r.processing_status);
+    let is_available = r.has_playback && r.processing_status == "available";
+    let href = format!("/courses/{course_slug}/sessions/{}", r.session_id);
+    rsx! {
+        li { class: "recording-item",
+            div { class: "row-1",
+                span { class: "title", "{r.session_title}" }
+                span { class: "muted", "{when}" }
+            }
+            div { class: "row-2",
+                span { class: "muted", "{duration} · {status}" }
+                if is_available {
+                    a { class: "ds-button ds-button--secondary", href: "{href}", "Watch replay" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RecordingsTab(course_id: String, course_slug: String) -> Element {
+    let api = use_api();
+    let recordings = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::list_course_recordings(&api, &course_id).await }
+        }
+    });
+
+    let snap = recordings.read_unchecked();
+    let content: Element = match snap.as_ref() {
+        Some(Ok(rows)) if rows.is_empty() => rsx! {
+            design_system::EmptyState {
+                title: "No recordings yet.".to_string(),
+                description: "Recordings appear here after live classes end and finish processing.".to_string(),
+            }
+        },
+        Some(Ok(rows)) => {
+            let rows = rows.clone();
+            rsx! {
+                ul { class: "recordings-list",
+                    for r in rows.iter() {
+                        { recording_row(r, &course_slug) }
+                    }
+                }
+            }
+        }
+        Some(Err(e)) => rsx! { p { class: "error", "Could not load recordings: {e}" } },
+        None => rsx! { SkeletonCard { height: "160px".to_string() } },
+    };
+    drop(snap);
     content
 }
 

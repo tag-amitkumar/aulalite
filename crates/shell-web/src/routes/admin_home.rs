@@ -1,11 +1,11 @@
 // crates/shell-web/src/routes/admin_home.rs
 //
 // Admin landing page. Restricted to org-admin / platform-admin users.
-// Renders a PageHeader plus a grid of cards linking out to the other admin
-// surfaces (Members, Audit log, Files, Tenant settings). Shows a quick member
-// count when memberships resolve.
+// Renders a PageHeader plus a `design_system::Card` grid linking out to every
+// admin surface (Analytics, Billing, Branding, Members, Audit log, Files,
+// Onboarding). Shows a quick member count when memberships resolve.
 use core_types::TenantRole;
-use design_system::PageHeader;
+use design_system::{Card, CardDescription, CardHeader, CardTitle, PageHeader};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -14,14 +14,20 @@ use features_courses::app_shell::{AppShell, ShellUser};
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
 
-/// One admin destination card. Pure/presentational so it's SSR-testable.
+/// One admin destination card: title + one-line description (+ optional meta)
+/// inside a clickable Card. Pure/presentational so it's SSR-testable.
 fn admin_card(href: &str, title: &str, blurb: &str, meta: Option<String>) -> Element {
     rsx! {
-        a { class: "admin-home-card", href: "{href}",
-            h2 { class: "admin-home-card-title", "{title}" }
-            p { class: "admin-home-card-blurb muted", "{blurb}" }
-            if let Some(m) = meta {
-                p { class: "admin-home-card-meta", "{m}" }
+        a { class: "admin-hub-card", href: "{href}",
+            Card {
+                interactive: true,
+                CardHeader {
+                    CardTitle { "{title}" }
+                    CardDescription { "{blurb}" }
+                }
+                if let Some(m) = meta {
+                    p { class: "admin-hub-card-meta muted", "{m}" }
+                }
             }
         }
     }
@@ -77,7 +83,25 @@ pub fn AdminHome() -> Element {
                 kicker: "Workspace administration".to_string(),
                 subtitle: "Manage members, review activity, and audit files for this tenant.".to_string(),
             }
-            div { class: "admin-home-grid",
+            div { class: "admin-hub-grid",
+                {admin_card(
+                    "/admin/analytics",
+                    "Analytics",
+                    "Tenant-wide engagement, attendance, and grading metrics.",
+                    None,
+                )}
+                {admin_card(
+                    "/admin/billing",
+                    "Billing",
+                    "Review your plan, seats, and usage; upgrade when needed.",
+                    None,
+                )}
+                {admin_card(
+                    "/admin/branding",
+                    "Branding",
+                    "Set your workspace logo and brand colors.",
+                    None,
+                )}
                 {admin_card(
                     "/admin/tenant",
                     "Members & settings",
@@ -97,9 +121,9 @@ pub fn AdminHome() -> Element {
                     None,
                 )}
                 {admin_card(
-                    "/admin/branding",
-                    "Branding",
-                    "Set your workspace logo and brand colors.",
+                    "/onboarding",
+                    "Onboarding",
+                    "Walk through the guided setup checklist for this workspace.",
                     None,
                 )}
             }
@@ -134,23 +158,29 @@ mod ssr_tests {
     use super::*;
 
     #[test]
-    fn admin_home_cards_render_links() {
+    fn admin_home_cards_render_card_links() {
         fn app() -> Element {
             rsx! {
-                div {
+                div { class: "admin-hub-grid",
                     {admin_card("/admin/tenant", "Members & settings", "blurb", Some("3 members".to_string()))}
                     {admin_card("/admin/audit", "Audit log", "blurb", None)}
                     {admin_card("/admin/files", "Files", "blurb", None)}
+                    {admin_card("/onboarding", "Onboarding", "blurb", None)}
                 }
             }
         }
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("admin-hub-grid"));
         assert!(html.contains("/admin/tenant"));
         assert!(html.contains("/admin/audit"));
         assert!(html.contains("/admin/files"));
-        assert!(html.contains("admin-home-card-title"));
+        assert!(html.contains("/onboarding"));
+        // Destinations render as design-system Cards, not bare links.
+        assert!(html.contains("ds-card"), "got: {html}");
+        assert!(html.contains("ds-card--interactive"), "got: {html}");
+        assert!(html.contains("ds-card-title"), "got: {html}");
         assert!(html.contains("Audit log"));
         assert!(html.contains("3 members"));
     }

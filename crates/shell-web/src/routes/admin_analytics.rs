@@ -128,11 +128,15 @@ fn activity_section(rows: &[DailyActivityDto]) -> Element {
 
     rsx! {
         Card {
-            LineChart {
-                label: "Engagement — last 30 days".to_string(),
-                series,
-                x_labels,
-                show_area: true,
+            // Clamp the chart's rendered height (the SVG otherwise scales to
+            // the full card width and gets ~700px tall on wide screens).
+            div { class: "analytics-chart-clamp",
+                LineChart {
+                    label: "Engagement — last 30 days".to_string(),
+                    series,
+                    x_labels,
+                    show_area: true,
+                }
             }
             details { class: "chart-data-expander",
                 summary { "View data" }
@@ -355,6 +359,10 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ui-chart--line"), "chart missing: {html}");
         assert!(html.contains("Engagement"), "label missing: {html}");
+        assert!(
+            html.contains("analytics-chart-clamp"),
+            "chart height clamp wrapper missing: {html}"
+        );
         // Accessible fallback table behind the expander.
         assert!(html.contains("chart-data-expander"), "expander missing: {html}");
         assert!(html.contains("View data"), "summary missing: {html}");

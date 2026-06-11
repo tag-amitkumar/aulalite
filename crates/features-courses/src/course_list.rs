@@ -20,6 +20,10 @@ pub struct CourseListProps {
     pub courses: Vec<CourseListItem>,
     pub can_create: bool,
     pub on_create_clicked: EventHandler<()>,
+    /// Teachers see authoring vocabulary (draft/published/archived filter
+    /// chips + status badges); students get a plain catalog without it.
+    #[props(default)]
+    pub is_teacher: bool,
 }
 
 #[component]
@@ -55,17 +59,19 @@ pub fn CourseList(props: CourseListProps) -> Element {
                 title: "Courses".to_string(),
                 actions: actions,
             }
-            div { class: "filter-chips",
-                for chip in &["all", "draft", "published", "archived"] {
-                    {
-                        let me = (*chip).to_string();
-                        let active = *filter.read() == me;
-                        let me_for_click = me.clone();
-                        rsx! {
-                            button {
-                                class: if active { "chip chip-active" } else { "chip" },
-                                onclick: move |_| filter.set(me_for_click.clone()),
-                                "{me}"
+            if props.is_teacher {
+                div { class: "filter-chips",
+                    for chip in &["all", "draft", "published", "archived"] {
+                        {
+                            let me = (*chip).to_string();
+                            let active = *filter.read() == me;
+                            let me_for_click = me.clone();
+                            rsx! {
+                                button {
+                                    class: if active { "chip chip-active" } else { "chip" },
+                                    onclick: move |_| filter.set(me_for_click.clone()),
+                                    "{me}"
+                                }
                             }
                         }
                     }
@@ -74,7 +80,11 @@ pub fn CourseList(props: CourseListProps) -> Element {
             if visible.is_empty() {
                 EmptyState {
                     title: "No courses".to_string(),
-                    description: "There aren't any courses matching this filter yet.".to_string(),
+                    description: if props.is_teacher {
+                        "There aren't any courses matching this filter yet.".to_string()
+                    } else {
+                        "You're not enrolled in any courses yet.".to_string()
+                    },
                     cta: None,
                 }
             } else {
@@ -92,15 +102,17 @@ pub fn CourseList(props: CourseListProps) -> Element {
                                     div { class: "course-card-cover-empty course-card-art" }
                                 }
                                 h3 { a { href: "/courses/{course.slug}", "{course.title}" } }
-                                div { class: "card-row",
-                                    Badge {
-                                        label: course.status.clone(),
-                                        tone: match course.status.as_str() {
-                                            "draft" => BadgeTone::Neutral,
-                                            "published" => BadgeTone::Success,
-                                            "archived" => BadgeTone::Warning,
-                                            _ => BadgeTone::Neutral,
-                                        },
+                                if props.is_teacher {
+                                    div { class: "card-row",
+                                        Badge {
+                                            label: course.status.clone(),
+                                            tone: match course.status.as_str() {
+                                                "draft" => BadgeTone::Neutral,
+                                                "published" => BadgeTone::Success,
+                                                "archived" => BadgeTone::Warning,
+                                                _ => BadgeTone::Neutral,
+                                            },
+                                        }
                                     }
                                 }
                                 if let Some(desc) = &course.description {
@@ -191,5 +203,73 @@ mod ssr_tests {
             html.contains("/courses/calc-1"),
             "course href missing: {html}"
         );
+    }
+
+    #[test]
+    fn student_view_hides_status_chrome() {
+        fn app() -> Element {
+            rsx! {
+                CourseList {
+                    courses: vec![CourseListItem {
+                        id: "1".into(),
+                        slug: "calc-1".into(),
+                        title: "Calc 1".into(),
+                        status: "published".into(),
+                        description: None,
+                        owner_user_id: "u".into(),
+                        cover_asset_id: None,
+                    }],
+                    can_create: false,
+                    on_create_clicked: |_| {},
+                    is_teacher: false,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        let _ = vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            !html.contains("filter-chips"),
+            "status filter chips leaked to student view: {html}"
+        );
+        assert!(
+            !html.contains("archived"),
+            "authoring vocabulary leaked to student view: {html}"
+        );
+        assert!(
+            !html.contains("published"),
+            "status badge leaked to student view: {html}"
+        );
+        assert!(html.contains("Calc 1"), "course title missing: {html}");
+    }
+
+    #[test]
+    fn teacher_view_keeps_status_chrome() {
+        fn app() -> Element {
+            rsx! {
+                CourseList {
+                    courses: vec![CourseListItem {
+                        id: "1".into(),
+                        slug: "calc-1".into(),
+                        title: "Calc 1".into(),
+                        status: "draft".into(),
+                        description: None,
+                        owner_user_id: "u".into(),
+                        cover_asset_id: None,
+                    }],
+                    can_create: true,
+                    on_create_clicked: |_| {},
+                    is_teacher: true,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        let _ = vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("filter-chips"),
+            "teacher filter chips missing: {html}"
+        );
+        assert!(html.contains("draft"), "status badge missing: {html}");
     }
 }

@@ -120,9 +120,12 @@ fn gamify_chips(g: &ChildGamificationDto) -> Element {
                 delta: format!("{} XP total", g.total_xp),
                 tone: MetricTone::Info,
             }
-            StreakBadge {
-                days: g.current_streak_days.max(0) as u32,
-                active: g.streak_active_today,
+            div { class: "gamify-streak-chip",
+                StreakBadge {
+                    days: g.current_streak_days.max(0) as u32,
+                    active: g.streak_active_today,
+                }
+                span { class: "gamify-streak-caption muted", "day streak" }
             }
         }
     }
@@ -202,7 +205,9 @@ fn grades_table(grades: &[ChildGradeDto]) -> Element {
         })
         .collect::<Vec<_>>();
     rsx! {
-        DataTable { columns, rows, caption: "Grades" }
+        // The visible "Grades" h2 already titles this table; the caption is
+        // screen-reader context only (visually hidden via CSS).
+        DataTable { columns, rows, caption: "Released grades for the selected child" }
     }
 }
 
@@ -238,7 +243,8 @@ fn attendance_table(attendance: &[ChildAttendanceDto]) -> Element {
         })
         .collect::<Vec<_>>();
     rsx! {
-        DataTable { columns, rows, caption: "Attendance" }
+        // Captioned for screen readers; the "Attendance" h2 is the visible title.
+        DataTable { columns, rows, caption: "Live-session attendance for the selected child" }
     }
 }
 
@@ -265,7 +271,9 @@ fn schedule_table(schedule: &[ChildScheduleItemDto]) -> Element {
         })
         .collect::<Vec<_>>();
     rsx! {
-        DataTable { columns, rows, caption: "Upcoming schedule" }
+        // Captioned for screen readers; the "Upcoming schedule" h2 is the
+        // visible title.
+        DataTable { columns, rows, caption: "Upcoming sessions for the selected child" }
     }
 }
 
@@ -520,7 +528,7 @@ fn ChildDetail(props: ChildDetailProps) -> Element {
             p { class: "error", "Could not load summary: {e}" }
         },
         _ => rsx! {
-            div { class: "admin-analytics-grid",
+            div { class: "parent-metric-grid admin-analytics-grid",
                 for _ in 0..4 {
                     SkeletonCard { height: "100px".to_string() }
                 }
@@ -682,6 +690,7 @@ mod ssr_tests {
         assert!(html.contains("Level"), "got: {html}");
         assert!(html.contains("250 XP total"), "got: {html}");
         assert!(html.contains("ui-streak-badge"), "streak badge missing: {html}");
+        assert!(html.contains("day streak"), "streak caption missing: {html}");
 
         let zero = ChildGamificationDto { total_xp: 0, ..g };
         let mut vdom = VirtualDom::new_with_props(app_inner, zero);
@@ -721,6 +730,11 @@ mod ssr_tests {
         assert!(html.contains("History"));
         assert!(html.contains("Essay"));
         assert!(html.contains("80.0"));
+        // Caption is screen-reader context, distinct from the visible h2.
+        assert!(
+            html.contains("Released grades for the selected child"),
+            "got: {html}"
+        );
     }
 
     #[test]
