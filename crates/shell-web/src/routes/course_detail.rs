@@ -1,8 +1,8 @@
 // crates/shell-web/src/routes/course_detail.rs
 use core_types::TenantRole;
 use design_system::kinetics_ui::{
-    BarChart, ChartSeries, ChartTone, DataTable, DataTableColumn, DataTableRow, DonutGauge,
-    MetricCard, MetricTone,
+    BarChart, Breadcrumb, BreadcrumbItem, ChartSeries, ChartTone, DataTable, DataTableColumn,
+    DataTableRow, DonutGauge, MetricCard, MetricTone,
 };
 use design_system::{
     use_toast_sender, Button, ButtonVariant, DateTimePicker, Field, Input, Modal, Select,
@@ -441,7 +441,32 @@ fn render_with_tab(slug: String, active_tab: &'static str) -> Element {
                 },
                 _ => rsx! { p { "Unknown course tab." } },
             };
+            // Trail: My Courses › {course} [› {tab}] — one insertion covers
+            // every course-tab route since they all render through here.
+            let tab_label = match active_tab {
+                "outline" => None,
+                "people" => Some("People"),
+                "edit" => Some("Settings"),
+                "schedule" => Some("Schedule"),
+                "recordings" => Some("Recordings"),
+                "analytics" => Some("Analytics"),
+                "assignments" => Some("Assignments"),
+                "quizzes" => Some("Quizzes"),
+                "leaderboard" => Some("Leaderboard"),
+                "certificates" => Some("Certificates"),
+                "flashcards" => Some("Flashcards"),
+                _ => None,
+            };
+            let mut crumbs = vec![BreadcrumbItem::link("My Courses", "/courses")];
+            match tab_label {
+                Some(tab) => {
+                    crumbs.push(BreadcrumbItem::link(title.clone(), format!("/courses/{slug}")));
+                    crumbs.push(BreadcrumbItem::current(tab));
+                }
+                None => crumbs.push(BreadcrumbItem::current(title.clone())),
+            }
             rsx! {
+                Breadcrumb { items: crumbs, aria_label: "Course navigation".to_string() }
                 CourseDetailView {
                     course_title: title,
                     course_status: status,

@@ -2,6 +2,7 @@
 //! Quiz routes (learning-suite Cycle 3): course quiz list, the student
 //! taking flow, and the teacher editor.
 
+use design_system::kinetics_ui::{Breadcrumb, BreadcrumbItem};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -14,8 +15,13 @@ use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
 
 /// Shared scaffold: resolve the course by slug, wrap in the AppShell, and
-/// render `body(course)` once loaded.
-fn quiz_page(slug: String, body: impl Fn(&api::CourseDto) -> Element + 'static) -> Element {
+/// render `body(course)` once loaded. `leaf` is the trailing breadcrumb —
+/// `None` marks the quiz list itself as current.
+fn quiz_page(
+    slug: String,
+    leaf: Option<&'static str>,
+    body: impl Fn(&api::CourseDto) -> Element + 'static,
+) -> Element {
     let nav = use_navigator();
     let api = use_api();
     let user_ctx = use_user_context();
@@ -45,14 +51,26 @@ fn quiz_page(slug: String, body: impl Fn(&api::CourseDto) -> Element + 'static) 
 
     let snap = course.read_unchecked();
     let content: Element = match snap.as_ref() {
-        Some(Ok(c)) => rsx! {
-            nav { class: "lesson-page-breadcrumb",
-                a { href: "/courses/{slug}", "{c.title}" }
-                span { class: "lesson-page-breadcrumb-sep", "/" }
-                span { "Quizzes" }
+        Some(Ok(c)) => {
+            let mut crumbs = vec![
+                BreadcrumbItem::link("My Courses", "/courses"),
+                BreadcrumbItem::link(c.title.clone(), format!("/courses/{slug}")),
+            ];
+            match leaf {
+                Some(label) => {
+                    crumbs.push(BreadcrumbItem::link(
+                        "Quizzes",
+                        format!("/courses/{slug}/quizzes"),
+                    ));
+                    crumbs.push(BreadcrumbItem::current(label));
+                }
+                None => crumbs.push(BreadcrumbItem::current("Quizzes")),
             }
-            {body(c)}
-        },
+            rsx! {
+                Breadcrumb { items: crumbs, aria_label: "Quiz navigation".to_string() }
+                {body(c)}
+            }
+        }
         Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
         None => rsx! { p { "Loading course…" } },
     };
@@ -92,7 +110,7 @@ pub fn QuizListPage(slug: String) -> Element {
         .unwrap_or(false);
     let slug_open = slug.clone();
     let slug_edit = slug.clone();
-    quiz_page(slug, move |course| {
+    quiz_page(slug, None, move |course| {
         let slug_open = slug_open.clone();
         let slug_edit = slug_edit.clone();
         rsx! {
@@ -113,7 +131,7 @@ pub fn QuizListPage(slug: String) -> Element {
 #[component]
 pub fn QuizTakePage(slug: String, quiz_id: String) -> Element {
     let quiz_id_body = quiz_id.clone();
-    quiz_page(slug, move |course| {
+    quiz_page(slug, Some("Take quiz"), move |course| {
         rsx! {
             QuizTake {
                 course_id: course.id.clone(),
@@ -126,7 +144,7 @@ pub fn QuizTakePage(slug: String, quiz_id: String) -> Element {
 #[component]
 pub fn QuizEditPage(slug: String, quiz_id: String) -> Element {
     let quiz_id_body = quiz_id.clone();
-    quiz_page(slug, move |course| {
+    quiz_page(slug, Some("Edit quiz"), move |course| {
         rsx! {
             QuizEditor {
                 course_id: course.id.clone(),

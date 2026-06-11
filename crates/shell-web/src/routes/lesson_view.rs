@@ -3,6 +3,7 @@
 //! content next to the progress-aware course outline, with an explicit
 //! "Mark as complete" action and previous/next navigation.
 
+use design_system::kinetics_ui::{Breadcrumb, BreadcrumbItem};
 use design_system::{Button, ButtonVariant, SkeletonCard};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -277,10 +278,13 @@ fn LessonPageBody(
 
     rsx! {
         div { class: "lesson-page lesson-reading-page motion-page",
-            nav { class: "lesson-page-breadcrumb",
-                a { href: "/courses/{slug}", "{course_title}" }
-                span { class: "lesson-page-breadcrumb-sep", "›" }
-                span { "{lesson.title}" }
+            Breadcrumb {
+                items: vec![
+                    BreadcrumbItem::link("My Courses", "/courses"),
+                    BreadcrumbItem::link(course_title.clone(), format!("/courses/{slug}")),
+                    BreadcrumbItem::current(lesson.title.clone()),
+                ],
+                aria_label: "Lesson navigation".to_string(),
             }
             div { class: "lesson-reading-progress",
                 span { class: "lesson-reading-progress-label",

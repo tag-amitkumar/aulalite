@@ -40,6 +40,14 @@ pub fn AssignmentList(slug: String) -> Element {
     let snap = course.read_unchecked();
     let body: Element = match snap.as_ref() {
         Some(Ok(c)) => rsx! {
+            design_system::kinetics_ui::Breadcrumb {
+                items: vec![
+                    design_system::kinetics_ui::BreadcrumbItem::link("My Courses", "/courses"),
+                    design_system::kinetics_ui::BreadcrumbItem::link(c.title.clone(), format!("/courses/{slug}")),
+                    design_system::kinetics_ui::BreadcrumbItem::current("Assignments"),
+                ],
+                aria_label: "Assignment navigation".to_string(),
+            }
             AssignmentListView {
                 api: api.clone(),
                 course_slug: slug.clone(),

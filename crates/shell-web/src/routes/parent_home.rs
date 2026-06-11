@@ -26,6 +26,35 @@ use features_courses::app_shell::{AppShell, ShellUser};
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
 
+/// localStorage key for the last-viewed child, so parents with several
+/// children land on the one they were looking at last time.
+const SELECTED_CHILD_KEY: &str = "aula.parent-selected-child";
+
+fn persisted_child() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(SELECTED_CHILD_KEY).ok().flatten())
+            .filter(|v| !v.is_empty())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+fn persist_child(id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = s.set_item(SELECTED_CHILD_KEY, id);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = id;
+}
+
 /// The displayed label for a child: display_name, else email, else a short
 /// slice of the user id so a row/option is never blank.
 fn child_label(c: &ChildDto) -> String {
@@ -314,10 +343,15 @@ pub fn ParentHome() -> Element {
 
     let children_snap = children.read_unchecked();
 
-    // Seed the selection from the first child once the list resolves.
+    // Seed the selection once the list resolves: the persisted last-viewed
+    // child when still linked, else the first child.
     if selected.read().is_empty() {
         if let Some(Ok(list)) = children_snap.as_ref() {
-            if let Some(first) = list.first() {
+            let remembered = persisted_child()
+                .filter(|id| list.iter().any(|c| c.student_user_id == *id));
+            if let Some(id) = remembered {
+                selected.set(id);
+            } else if let Some(first) = list.first() {
                 selected.set(first.student_user_id.clone());
             }
         }
@@ -383,7 +417,10 @@ pub fn ParentHome() -> Element {
                         Select {
                             value: current.clone(),
                             options,
-                            on_change: move |id: String| selected.set(id),
+                            on_change: move |id: String| {
+                                persist_child(&id);
+                                selected.set(id);
+                            },
                         }
                     }
 
