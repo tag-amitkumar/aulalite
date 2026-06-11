@@ -4565,3 +4565,11 @@ body .ui-data-table-th { color: var(--color-green-800); }
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Dark-mode flip for the lesson continue / publish handoff callouts (their
+   light fallback surface stayed cream on the dark theme). */
+[data-ui-theme="dark"] .lesson-continue,
+[data-ui-theme="dark"] .course-publish-handoff {
+  background: var(--color-neutral-800);
+  border-color: var(--color-neutral-700);
+}
