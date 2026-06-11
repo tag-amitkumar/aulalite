@@ -111,6 +111,17 @@ fn LessonPageBody(
             async move { api::get_course_progress(&api, &course_id).await }
         }
     });
+    // Published quizzes feed the end-of-course handoff CTA. Best-effort: a
+    // failure just hides that branch.
+    let quizzes = use_resource({
+        let api = api.clone();
+        let course_id = course_id.clone();
+        move || {
+            let api = api.clone();
+            let course_id = course_id.clone();
+            async move { api::list_quizzes(&api, &course_id).await }
+        }
+    });
 
     let modules_snap = modules.read_unchecked();
     let progress_snap = progress.read_unchecked();
@@ -136,7 +147,16 @@ fn LessonPageBody(
     let lesson = ordered[position];
     let prev_id = position.checked_sub(1).map(|i| ordered[i].id.clone());
     let next_id = ordered.get(position + 1).map(|l| l.id.clone());
+    let next_title = ordered.get(position + 1).map(|l| l.title.clone());
     let is_completed = progress_data.completed_lesson_ids.contains(&lesson_id);
+    let course_done = progress_data.total > 0 && progress_data.completed >= progress_data.total;
+    let published_quiz_count: usize = {
+        let snap = quizzes.read_unchecked();
+        match snap.as_ref() {
+            Some(Ok(list)) => list.len(),
+            _ => 0,
+        }
+    };
 
     let lesson_view = LessonView {
         id: lesson.id.clone(),
@@ -201,16 +221,93 @@ fn LessonPageBody(
         move |id: String| nav_to(id)
     };
 
+    // Post-completion continuation: the locked flow is CTA-driven (never
+    // auto-navigate). Next lesson → quizzes handoff → course-complete state.
+    let continue_cta: Element = if !is_completed {
+        rsx! {}
+    } else if let Some(title) = next_title.clone() {
+        let nav_next_cta = {
+            let nav_to = nav_to_lesson.clone();
+            let next_id = next_id.clone();
+            move |_| {
+                if let Some(id) = next_id.clone() {
+                    nav_to(id);
+                }
+            }
+        };
+        rsx! {
+            div { class: "lesson-continue",
+                span { class: "lesson-continue-kicker", "Up next" }
+                Button {
+                    label: format!("Next: {title} →"),
+                    variant: ButtonVariant::Primary,
+                    on_click: nav_next_cta,
+                }
+            }
+        }
+    } else if published_quiz_count > 0 {
+        rsx! {
+            div { class: "lesson-continue",
+                span { class: "lesson-continue-kicker", "All lessons done" }
+                a { class: "ds-button ds-button--primary", href: "/courses/{slug}/quizzes",
+                    if published_quiz_count == 1 { "Continue to the quiz →" } else { "Continue to quizzes →" }
+                }
+            }
+        }
+    } else if course_done {
+        rsx! {
+            div { class: "lesson-continue lesson-continue--complete",
+                span { class: "lesson-continue-kicker", "🎉 Course complete" }
+                p { class: "lesson-continue-copy",
+                    "You've finished every lesson. Your teacher can now issue your certificate."
+                }
+                a { class: "ds-button ds-button--secondary", href: "/courses/{slug}/certificates",
+                    "View certificate status →"
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
+    let lesson_number = position + 1;
+    let lesson_count = ordered.len();
+    let done = progress_data.completed;
+    let total = progress_data.total;
+
     rsx! {
-        div { class: "lesson-page motion-page",
+        div { class: "lesson-page lesson-reading-page motion-page",
             nav { class: "lesson-page-breadcrumb",
                 a { href: "/courses/{slug}", "{course_title}" }
-                span { class: "lesson-page-breadcrumb-sep", "/" }
+                span { class: "lesson-page-breadcrumb-sep", "›" }
                 span { "{lesson.title}" }
             }
-            div { class: "lesson-page-grid",
+            div { class: "lesson-reading-progress",
+                span { class: "lesson-reading-progress-label",
+                    "Lesson {lesson_number} of {lesson_count} · {done}/{total} completed"
+                }
+                div {
+                    class: "lesson-reading-progress-track",
+                    role: "progressbar",
+                    "aria-valuemin": "0",
+                    "aria-valuemax": "{total}",
+                    "aria-valuenow": "{done}",
+                    div {
+                        class: "lesson-reading-progress-fill",
+                        style: if total > 0 {
+                            format!("width: {}%", (done * 100) / total)
+                        } else {
+                            "width: 0%".to_string()
+                        },
+                    }
+                }
+            }
+            div { class: "lesson-page-grid lesson-reading-grid",
                 main { class: "lesson-page-main",
-                    LessonOutlineView { lesson: lesson_view }
+                    article { class: "lesson-reading",
+                        LessonOutlineView { lesson: lesson_view }
+                    }
+                    { continue_cta }
                     div { class: "lesson-page-actions",
                         Button {
                             label: if is_completed { "Completed ✓ — undo".to_string() } else { "Mark as complete".to_string() },
@@ -233,7 +330,7 @@ fn LessonPageBody(
                         }
                     }
                 }
-                aside { class: "lesson-page-side",
+                aside { class: "lesson-page-side lesson-reading-rail",
                     StudentCourseOutline {
                         modules: modules_data.clone(),
                         progress: progress_data.clone(),
