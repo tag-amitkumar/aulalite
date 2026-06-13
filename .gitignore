@@ -17,3 +17,6 @@ android/build/
 .playwright-mcp/
 playwright-report/
 test-results/
+
+# Transient build/test logs
+*.log

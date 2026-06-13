@@ -52,8 +52,8 @@ sha2 = "0.10"
 hmac = "0.12"
 dioxus-free-icons = { version = "0.10", default-features = false, features = ["lucide"] }
 # dioxus-kinetics — semantic Dioxus UI library + glass materials + motion + AI surfaces.
-# Pinned by rev for reproducible builds. PRIVATE repo: the in-container build
-# authenticates the fetch via a gh_token BuildKit secret (see the Dockerfiles).
+# Pinned by rev for reproducible builds. PUBLIC repo: the in-container build fetches
+# it anonymously (no credentials / BuildKit secret needed).
 # default-features=false drops the heavy `liquid-glass`/wgpu path; GlassSurface
 # falls back to its pure-CSS render which is what AulaLite uses.
 kinetics = { git = "https://github.com/ChiranjibChaudhuri/dioxus-kinetics.git", rev = "3fa9027f4e88d6b071c5e92581246ab98fab9c61", default-features = false, features = ["web", "tokens", "glass", "motion", "layout-motion", "a11y", "timeline", "runtime", "blocks", "learn"] }

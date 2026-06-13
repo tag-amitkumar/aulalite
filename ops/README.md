@@ -2,49 +2,88 @@
 
 ## Local Dev
 
+`dioxus-kinetics` is a **public** dependency now, so the build fetches it
+anonymously — no `GH_TOKEN` / build-secret setup is required.
+
 ```bash
 cp .env.example .env
-# GH_TOKEN authenticates the private dioxus-kinetics dep for the in-container build.
-GH_TOKEN=$(gh auth token) docker compose up -d --build
+docker compose up -d --build
 # docker-compose.override.yml remaps the backend host port 8080 -> 18080
 # (8080 is occupied by a local EnterpriseDB on the dev box). In-cluster stays 8080.
 curl http://localhost:18080/healthz
 curl http://localhost:9997/v3/paths/list
 ```
 
-> **PowerShell host** (this dev box): the bash `GH_TOKEN=$(…) <cmd>` prefix does
-> NOT set an environment variable for the child process — set it as its own
-> statement first, or the `gh_token` build secret is empty and the private
-> dioxus-kinetics fetch fails with a misleading `revision … not found`.
-
 ```powershell
 Copy-Item .env.example .env
-$env:GH_TOKEN = (gh auth token)   # authenticates the private dioxus-kinetics dep
 docker compose up -d --build
 curl http://localhost:18080/healthz
-# when done, clear the token from the session:
-Remove-Item Env:\GH_TOKEN
 ```
 
 Local Docker Desktop uses explicit MediaMTX ports in `docker-compose.yml`.
-Production Dokploy should use host networking for MediaMTX WebRTC UDP/TCP
-exposure.
+Production should use host networking for MediaMTX WebRTC UDP/TCP exposure (see
+the MediaMTX template in `docker-compose.prod.yml`).
+
+### Build resources (Windows / WSL2)
+
+A bare `docker compose build` builds the backend and frontend images
+**concurrently**. Both are heavy Rust/WASM compiles; from a cold cache two
+unbounded `rustc` fleets can exhaust the WSL2/Docker Desktop VM, and BuildKit
+drops the build's gRPC stream with:
+
+```
+failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF
+```
+
+That is a **memory failure, not an auth failure**. The Dockerfiles now cap cargo
+parallelism (`CARGO_BUILD_JOBS=4`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` in the
+builder stage) to bound peak RSS so the concurrent build survives. If your box is
+still tight on RAM you can additionally:
+
+- build sequentially: `docker compose build backend && docker compose build frontend && docker compose up -d`
+- raise the WSL2 memory ceiling in `%UserProfile%\.wslconfig`:
+
+  ```ini
+  [wsl2]
+  memory=20GB
+  ```
+
+  then `wsl --shutdown` and reopen Docker Desktop.
 
 ## Dokploy Deployment
 
 1. In Dokploy, create a project named `aulalite-staging` or `aulalite-prod`.
 2. Add this repository via Git source.
-3. Set environment variables from `.env.example` in the Dokploy UI. Replace
-   placeholder values with per-environment secrets. Never commit `.env`.
-4. Configure domains:
+3. **Use the production compose overlay, not the dev override.** Configure the
+   Compose file list as `docker-compose.yml` + `docker-compose.prod.yml` (i.e.
+   `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`).
+   Passing `-f` stops Compose from auto-loading the dev `docker-compose.override.yml`
+   (which only exists to remap the backend host port for this dev box). The prod
+   overlay un-publishes the datastore/admin ports, disables the RustFS console,
+   caps memory, and rotates logs.
+4. Set environment variables from `.env.example` in the Dokploy UI. Replace
+   **every** placeholder with a per-environment secret. Never commit `.env`. The
+   backend refuses to boot in production with default/missing values for the
+   RLS role, `JWT_RS256_PRIVATE_KEY_PEM`, `MEDIAMTX_AUTH_SHARED_HEADER`,
+   `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET`, and `AWS_ACCESS_KEY_ID` /
+   `AWS_SECRET_ACCESS_KEY` (the latter pair also being RustFS's root credentials).
+5. Configure domains:
    - `staging.elementors.guru` to the `backend` service on port `8080`.
    - `media-staging.elementors.guru` to MediaMTX HTTP surfaces such as HLS and
      API endpoints.
-5. Expose MediaMTX WebRTC UDP/TCP listeners directly on the Dokploy node. Traefik
-   does not proxy WebRTC media traffic.
-6. Configure the backend health check as `/healthz` and enable rollback on
-   health-check failure.
-7. Deploy through tagged images once CI is green.
+6. Expose MediaMTX WebRTC UDP/TCP listeners directly on the Dokploy node (Traefik
+   does not proxy WebRTC media traffic): uncomment and complete the
+   `network_mode: host` template in `docker-compose.prod.yml`, and set
+   `MEDIAMTX_PUBLIC_WEBRTC_URL` / `MEDIAMTX_PUBLIC_HLS_URL` to the public media
+   hostnames.
+7. Configure the backend health check as `/healthz` and enable rollback on
+   health-check failure (the frontend now also ships a healthcheck).
+8. Deploy through tagged images once CI is green.
+
+> **MediaMTX shared secret.** `MEDIAMTX_AUTH_SHARED_HEADER` is embedded in the
+> MediaMTX auth-callback URL and is recoverable from MediaMTX's unauthenticated
+> `/v3/config/global/get` (port 9997). The prod overlay does not publish 9997 on
+> the host, but if it was ever exposed, rotate the secret.
 
 ### Row Level Security (required for real tenant isolation)
 
@@ -69,12 +108,18 @@ To postpone the cutover and run with the bypassing role anyway, set
 
 Configure nightly Dokploy volume backups for:
 
-- `pg_data`
+- `pg_data` — prefer a **logical** `pg_dump` (consistent, restorable across minor
+  versions) over a raw volume snapshot of a running Postgres.
 - `rustfs_data`
 - `mediamtx_recordings`
 
-The backup target is still an open decision from the design spec. Update this
-runbook once the target is chosen.
+The off-node backup target is still an open decision from the design spec. Update
+this runbook once the target is chosen.
+
+> **Log verbosity in prod.** `.env.example` ships `RUST_LOG=info,backend=debug,sqlx=warn`
+> for local debugging. In production set `RUST_LOG=info,sqlx=warn` (the backend
+> image already defaults to `info`); the prod overlay rotates container logs
+> (`json-file`, 10m × 3) regardless.
 
 ## Object storage (RustFS)
 

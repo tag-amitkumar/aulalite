@@ -78,6 +78,23 @@ async fn main() -> anyhow::Result<()> {
     let aws_access_key_id = std::env::var("AWS_ACCESS_KEY_ID")?;
     let aws_secret_access_key = std::env::var("AWS_SECRET_ACCESS_KEY")?;
 
+    // In production, refuse to boot with the shipped default object-store
+    // credentials. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY double as RustFS's
+    // root credentials (see docker-compose.yml), so leaving the .env.example
+    // defaults (`aulalite` / `changeme123`) in place would expose the object
+    // store. Mirrors the JWT / MediaMTX / Stripe production guards.
+    if is_production
+        && (aws_access_key_id.trim().is_empty()
+            || aws_access_key_id.trim() == "aulalite"
+            || aws_secret_access_key.trim().is_empty()
+            || aws_secret_access_key.trim() == "changeme123")
+    {
+        anyhow::bail!(
+            "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY must be set to non-default \
+             values in production (these are also RustFS's root credentials)"
+        );
+    }
+
     let storage: Arc<dyn backend::storage::S3Client> = Arc::new(
         backend::storage::object_store::S3CompatClient::new(
             backend::storage::object_store::S3CompatConfig {
@@ -531,6 +548,42 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "backend listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+/// Resolves when the process receives SIGTERM (container stop / Dokploy redeploy)
+/// or Ctrl-C, so axum stops accepting connections and drains in-flight HTTP
+/// before exit instead of relying on the 10s SIGKILL fallback. Detached WS tasks
+/// and the recording sweep are not tracked by axum's drain — they are torn down
+/// on runtime drop — which is acceptable (clients reconnect; the orphan sweep
+/// reclaims interrupted remuxes).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!(?e, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    tracing::info!("shutdown signal received; draining in-flight requests");
 }

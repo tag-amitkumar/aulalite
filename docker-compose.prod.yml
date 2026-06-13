@@ -1,0 +1,106 @@
+# Production overlay for docker-compose.yml. Apply it EXPLICITLY — passing -f
+# means Compose does NOT auto-load the dev docker-compose.override.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# On top of the base file this overlay:
+#   * stops publishing datastore/admin ports on the host (postgres, redis, the
+#     RustFS S3 API + console, and the MediaMTX API/metrics) — they remain
+#     reachable in-cluster by service name but are not bound to the node's
+#     interfaces;
+#   * disables the RustFS web console;
+#   * caps per-container memory and rotates container logs (bounds node disk);
+#   * provides a MediaMTX host-networking template (WebRTC media needs it on the
+#     node; Traefik does not proxy media UDP/TCP).
+#
+# Provide real secrets (POSTGRES_PASSWORD, AWS_*, MEDIAMTX_AUTH_SHARED_HEADER,
+# JWT_RS256_PRIVATE_KEY_PEM, STRIPE_*, …) via the environment / Dokploy UI; never
+# commit them. The backend refuses to boot in production with default/missing
+# values for the security-critical ones (RLS role, JWT PEM, MediaMTX secret,
+# Stripe keys, and the object-store credentials).
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    # Not host-published in prod; the backend connects via `postgres:5432`.
+    ports: !reset []
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  redis:
+    ports: !reset []
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  rustfs:
+    # No host-published S3/console ports; the backend signs requests against
+    # `rustfs:9000` in-cluster. For browser-direct presigned uploads, front the
+    # store with a TLS hostname via the reverse proxy (see ops/README.md).
+    ports: !reset []
+    environment:
+      # No browser-facing object-store console in production.
+      RUSTFS_CONSOLE_ENABLE: "false"
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  backend:
+    # 8080 stays published as the reverse-proxy (Traefik/Dokploy) upstream.
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  frontend:
+    # 3000 stays published as the reverse-proxy upstream.
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  mediamtx:
+    # Publish ONLY the media listeners in prod. The admin/metrics API (9997/9998)
+    # is dropped from the host surface — the backend reaches it in-cluster via
+    # `mediamtx:9997`, and MEDIAMTX_AUTH_SHARED_HEADER is recoverable from 9997's
+    # unauthenticated /v3/config, so it must not be node-reachable. (`!override`
+    # replaces the base list rather than appending to it.)
+    ports: !override
+      - "8888:8888"
+      - "8889:8889/tcp"
+      - "8889:8889/udp"
+      - "8189:8189/udp"
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    # -------------------------------------------------------------------------
+    # WebRTC media needs host networking on the deploy node. This is
+    # environment-specific, so it ships commented — UNCOMMENT and complete it
+    # for your node:
+    #
+    # network_mode: host
+    # ports: !reset []
+    # environment:
+    #   # With host networking MediaMTX can no longer resolve the `backend`
+    #   # service name, so point the auth callback at the backend's
+    #   # node-reachable address (the published 8080, or an internal LB).
+    #   MTX_AUTHHTTPADDRESS: http://127.0.0.1:8080/v1/mediamtx/auth/publish?shared=${MEDIAMTX_AUTH_SHARED_HEADER}
+    # Also set MEDIAMTX_PUBLIC_WEBRTC_URL / MEDIAMTX_PUBLIC_HLS_URL (backend env)
+    # to the public media hostnames; their defaults point at localhost.
+    # -------------------------------------------------------------------------
