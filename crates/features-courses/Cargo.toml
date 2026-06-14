@@ -36,6 +36,7 @@ web-sys = { version = "0.3", features = [
     "RtcPeerConnection","RtcConfiguration","RtcSessionDescription","RtcSessionDescriptionInit",
     "RtcSdpType","RtcIceCandidate","RtcIceCandidateInit","RtcOfferOptions","RtcIceServer",
     "RtcRtpTransceiver","RtcRtpTransceiverInit","RtcRtpTransceiverDirection","RtcRtpSender","RtcTrackEvent",
+    "RtcRtpEncodingParameters",
     "MediaStream","MediaStreamTrack","MediaDevices","MediaStreamConstraints","DisplayMediaStreamConstraints",
     "Navigator","HtmlVideoElement","HtmlMediaElement",
     # Conferencing (Pillar 1): device picker, in-call camera switch, mic-level

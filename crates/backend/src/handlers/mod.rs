@@ -40,3 +40,8 @@ pub mod session_feedback;
 pub mod submissions;
 pub mod uploads;
 pub mod webhooks;
+pub mod breakout;
+pub mod lti;
+pub mod mfa;
+pub mod scorm;
+pub mod sso;

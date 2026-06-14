@@ -139,6 +139,13 @@ async fn begin_inner(
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             require_admin_for_course(pool, ctx, b.linked_entity_id).await?;
         }
+        ("course", "scorm") => {
+            val_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            require_admin_for_course(pool, ctx, b.linked_entity_id).await?;
+        }
         ("lesson", "video") => {
             let course_id: Option<Uuid> =
                 sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")

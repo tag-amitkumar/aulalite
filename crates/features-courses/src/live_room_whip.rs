@@ -41,12 +41,61 @@ pub fn current_ice_servers() -> Vec<IceServerConfig> {
     Vec::new()
 }
 
+// ---------------------------------------------------------------------------
+// Simulcast encoding tiers (pure, target-independent so it is unit-testable)
+// ---------------------------------------------------------------------------
+
+/// One simulcast layer the publisher offers to the SFU. Pure data so the tier
+/// table can be unit-tested on host without any `web_sys` plumbing.
+///
+/// `rid` is the RTP stream id the SFU keys the layer on; `scale` is
+/// `scaleResolutionDownBy` (1 = full res, 2 = half, 4 = quarter); `max_bitrate`
+/// is the per-layer cap in bits-per-second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimulcastTier {
+    pub rid: &'static str,
+    pub scale: f32,
+    pub max_bitrate: u32,
+}
+
+/// The default 3-layer simulcast ladder used for the main camera track.
+///
+/// Ordered LOW→HIGH because the spec (and Chrome) expects `sendEncodings`
+/// ordered from the lowest-quality layer to the highest. The rids `q`/`h`/`f`
+/// (quarter / half / full) are the conventional libwebrtc names that MediaMTX
+/// and most SFUs recognise. Bitrate caps are conservative so a teacher on a
+/// modest uplink can still sustain all three layers:
+///
+///   * `q` — 1/4 resolution, 150 kbps  (thumbnail / poor-network viewers)
+///   * `h` — 1/2 resolution, 500 kbps  (default for most viewers)
+///   * `f` — full resolution, 1.5 Mbps (full-screen / good-network viewers)
+pub fn simulcast_tiers() -> [SimulcastTier; 3] {
+    [
+        SimulcastTier {
+            rid: "q",
+            scale: 4.0,
+            max_bitrate: 150_000,
+        },
+        SimulcastTier {
+            rid: "h",
+            scale: 2.0,
+            max_bitrate: 500_000,
+        },
+        SimulcastTier {
+            rid: "f",
+            scale: 1.0,
+            max_bitrate: 1_500_000,
+        },
+    ]
+}
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use wasm_bindgen::JsCast;
+    use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        MediaStream, RtcConfiguration, RtcIceServer, RtcPeerConnection, RtcSdpType,
+        MediaStream, RtcConfiguration, RtcIceServer, RtcPeerConnection,
+        RtcRtpEncodingParameters, RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType,
         RtcSessionDescriptionInit,
     };
 
@@ -95,6 +144,63 @@ mod imp {
         cfg
     }
 
+    /// Whether this engine exposes `RTCPeerConnection.addTransceiver`, which we
+    /// need to attach `sendEncodings` (simulcast) to the video sender. All
+    /// evergreen browsers have it; the check keeps us safe on exotic / old
+    /// webviews where only the legacy `addTrack` exists, in which case the
+    /// caller publishes a single encoding.
+    fn supports_add_transceiver(pc: &RtcPeerConnection) -> bool {
+        js_sys::Reflect::has(pc, &JsValue::from_str("addTransceiver")).unwrap_or(false)
+    }
+
+    /// Build the JS `sendEncodings` array from the pure tier table. Each entry
+    /// is an `RTCRtpEncodingParameters` with rid + scaleResolutionDownBy +
+    /// maxBitrate + active=true. Kept here (wasm side) because it touches
+    /// `web_sys`; the tier *values* live in the pure `simulcast_tiers()`.
+    fn build_send_encodings() -> js_sys::Array {
+        let arr = js_sys::Array::new();
+        for tier in crate::live_room_whip::simulcast_tiers() {
+            let enc = RtcRtpEncodingParameters::new();
+            enc.set_rid(tier.rid);
+            enc.set_scale_resolution_down_by(tier.scale);
+            enc.set_max_bitrate(tier.max_bitrate);
+            enc.set_active(true);
+            arr.push(&enc);
+        }
+        arr
+    }
+
+    /// Add the camera/video `track` to `pc` as a **send-only simulcast
+    /// transceiver** so the SFU (MediaMTX) can forward whichever spatial layer
+    /// each viewer needs. Falls back to a plain single-encoding `addTrack` when
+    /// `addTransceiver` is unavailable, so video always publishes.
+    ///
+    /// The transceiver is associated with `stream` (via `streams`) so the
+    /// outgoing SDP carries the stream id, matching the previous `add_track`
+    /// behaviour that the answer/WHEP side relies on.
+    fn add_video_with_simulcast(
+        pc: &RtcPeerConnection,
+        track: &web_sys::MediaStreamTrack,
+        stream: &MediaStream,
+    ) {
+        if !supports_add_transceiver(pc) {
+            // Capability fallback: single encoding via the legacy path.
+            pc.add_track_0(track, stream);
+            return;
+        }
+        let init = RtcRtpTransceiverInit::new();
+        // Publishers only send; never receive on this m-line.
+        init.set_direction(RtcRtpTransceiverDirection::Sendonly);
+        init.set_send_encodings(&build_send_encodings());
+        let streams = js_sys::Array::new();
+        streams.push(stream);
+        init.set_streams(&streams);
+        // `addTransceiver` does not throw for valid args; the typed binding
+        // returns the transceiver, which we don't need to keep (the sender is
+        // reachable later via `getSenders()` for replaceTrack).
+        let _ = pc.add_transceiver_with_media_stream_track_and_init(track, &init);
+    }
+
     pub struct WhipPublisher {
         pub pc: RtcPeerConnection,
         pub resource_url: Option<String>,
@@ -114,7 +220,16 @@ mod imp {
             let track = tracks.get(i);
             let track: web_sys::MediaStreamTrack =
                 track.dyn_into().map_err(|_| "track cast".to_string())?;
-            pc.add_track_0(&track, local_stream);
+            // Video → publish as a simulcast transceiver (multiple spatial
+            // layers the SFU can forward selectively). Audio (and any future
+            // non-video kind) → plain add_track, which is what it has always
+            // been. `add_video_with_simulcast` falls back to add_track_0 when
+            // the browser/SFU can't take send_encodings, so video always flows.
+            if track.kind() == "video" {
+                add_video_with_simulcast(&pc, &track, local_stream);
+            } else {
+                pc.add_track_0(&track, local_stream);
+            }
         }
 
         let offer = JsFuture::from(pc.create_offer())
@@ -343,3 +458,46 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulcast_ladder_is_three_layers_low_to_high() {
+        let tiers = simulcast_tiers();
+        assert_eq!(tiers.len(), 3);
+        // rids match the conventional libwebrtc quarter/half/full names.
+        assert_eq!(tiers[0].rid, "q");
+        assert_eq!(tiers[1].rid, "h");
+        assert_eq!(tiers[2].rid, "f");
+    }
+
+    #[test]
+    fn simulcast_scale_decreases_as_quality_increases() {
+        let tiers = simulcast_tiers();
+        // scaleResolutionDownBy must shrink monotonically toward 1.0 (full res)
+        // as we go from the lowest to the highest layer.
+        assert!(tiers[0].scale > tiers[1].scale);
+        assert!(tiers[1].scale > tiers[2].scale);
+        assert_eq!(tiers[2].scale, 1.0, "top layer must be full resolution");
+    }
+
+    #[test]
+    fn simulcast_bitrate_increases_with_quality() {
+        let tiers = simulcast_tiers();
+        // Bitrate caps grow with resolution so the SFU has a meaningful ladder.
+        assert!(tiers[0].max_bitrate < tiers[1].max_bitrate);
+        assert!(tiers[1].max_bitrate < tiers[2].max_bitrate);
+    }
+
+    #[test]
+    fn simulcast_rids_are_unique() {
+        let tiers = simulcast_tiers();
+        for i in 0..tiers.len() {
+            for j in (i + 1)..tiers.len() {
+                assert_ne!(tiers[i].rid, tiers[j].rid, "rids must be distinct");
+            }
+        }
+    }
+}

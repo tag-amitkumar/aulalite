@@ -39,6 +39,10 @@ pub mod search;
 pub mod seats;
 pub mod submissions;
 pub mod webhooks;
+pub mod lti;
+pub mod mfa;
+pub mod scorm;
+pub mod sso;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Postgres, Transaction};

@@ -16,7 +16,7 @@ use dioxus_router::use_navigator;
 use features_courses::api;
 use features_courses::api::PrefDto;
 use features_courses::app_shell::{AppShell, ShellUser};
-use features_courses::PrivacySettings;
+use features_courses::{PrivacySettings, SecuritySettings};
 
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
@@ -336,6 +336,7 @@ pub fn NotificationSettings() -> Element {
             }
             { content }
             { privacy_section }
+            SecuritySettings {}
             PrivacySettings {
                 on_signed_out: move |_| {
                     #[cfg(target_arch = "wasm32")]

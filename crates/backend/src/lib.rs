@@ -63,6 +63,9 @@ pub struct AppState {
     /// `AULALITE_RATE_LIMIT=on`; `None` (default) installs no layer, so dev and
     /// tests are unaffected.
     pub rate_limit: Option<crate::services::rate_limit::RateLimitState>,
+    /// In-memory TTL store for the LTI 1.3 OIDC login->launch state+nonce
+    /// round-trip (services::lti). Process-local; see module docs.
+    pub lti_state: std::sync::Arc<crate::services::lti::LtiStateStore>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -100,6 +103,14 @@ pub fn router(state: AppState) -> Router {
             },
         ));
     }
+    // Enterprise SSO (OIDC): unauthenticated /v1/sso/:slug/start + /callback.
+    // Merged into the stateless `public` router because public_routes bakes in
+    // its own SsoState (Router<()>), exactly like dev_login::routes.
+    public = public.merge(handlers::sso::public_routes(handlers::sso::SsoState {
+        pool: state.pool.clone(),
+        app_origin: state.app_origin.clone(),
+        session_secret: crate::services::oidc::session_secret_from_env(),
+    }));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
         .route(
@@ -158,6 +169,10 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::plagiarism::routes())
         .merge(handlers::public_api::admin_routes())
         .merge(handlers::webhooks::routes())
+        .merge(handlers::scorm::routes())
+        .merge(handlers::lti::admin_routes())
+        .merge(handlers::mfa::routes())
+        .merge(handlers::sso::admin_routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
@@ -183,6 +198,9 @@ pub fn router(state: AppState) -> Router {
         // no Firebase token / require_auth layer — each handler authenticates
         // the api-key header itself and scopes reads to the key's tenant.
         .merge(handlers::public_api::routes())
+        // LTI 1.3 (Tool side): unauthenticated OIDC third-party login init +
+        // launch (each validates the platform id_token against its JWKS).
+        .merge(handlers::lti::public_routes())
         .with_state(state.clone());
 
     // CORS: lock to `app_origin`. Browsers will only attach credentials and

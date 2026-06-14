@@ -51,6 +51,10 @@
         <script src="/assets/blur-bridge.js"></script>
         <!-- Whiteboard PNG export (window.aula.exportWhiteboardPng). Absent → no-op. -->
         <script src="/assets/whiteboard-bridge.js"></script>
+        <!-- SCORM 1.2/2004 runtime bridge: installs window.API / window.API_1484_11
+             and round-trips CMI through the backend. Configured by ScormPlayer via
+             window.__SCORM__ before the SCO iframe loads. -->
+        <script src="/assets/scorm-bridge.js"></script>
         <script type="module">
             import Hls from "/vendor/hls.js";
             window.Hls = Hls;

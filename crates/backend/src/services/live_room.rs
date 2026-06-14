@@ -211,6 +211,75 @@ pub enum BrokerEvent {
         poll_id: Uuid,
         counts: Vec<u32>,
     },
+    /// The teacher opened breakout rooms. Carries the full current layout so
+    /// every client (teacher dashboard + students) renders the same set of
+    /// rooms and assignments. Ephemeral — not snapshot-hydrated beyond the
+    /// `BreakoutSnapshot` sent point-to-point on connect.
+    BreakoutOpened {
+        rooms: Vec<BreakoutRoom>,
+    },
+    /// The breakout layout changed while open (rooms created, renamed, or
+    /// participants re-assigned). Same full-layout payload as `BreakoutOpened`.
+    BreakoutUpdated {
+        rooms: Vec<BreakoutRoom>,
+    },
+    /// The teacher closed all breakout rooms; everyone returns to the main room.
+    BreakoutClosed,
+    /// Full breakout state, sent point-to-point to a socket right after it
+    /// subscribes so a (re)joining client hydrates open breakouts. `open` is
+    /// false (and `rooms` empty) when no breakouts are running.
+    BreakoutSnapshot {
+        open: bool,
+        rooms: Vec<BreakoutRoom>,
+    },
+    /// Targeted at a single participant: their breakout assignment changed. The
+    /// client (re)subscribes its main WHEP viewer to `room_key`'s WHEP path
+    /// while assigned, and falls back to the main room when `room_id` is `None`.
+    /// `whep_url` is the full URL the assigned student subscribes to (empty when
+    /// returning to the main room).
+    BreakoutAssignment {
+        user_id: Uuid,
+        room_id: Option<Uuid>,
+        #[serde(default)]
+        room_key: String,
+        #[serde(default)]
+        whep_url: String,
+        #[serde(default)]
+        room_name: String,
+    },
+}
+
+/// Bounds on a breakout layout. A session may have at most `BREAKOUT_MAX_ROOMS`
+/// concurrent breakout rooms; each room name is capped at `BREAKOUT_NAME_MAX_LEN`.
+pub const BREAKOUT_MAX_ROOMS: usize = 20;
+pub const BREAKOUT_NAME_MAX_LEN: usize = 60;
+
+/// One breakout room within a session. `id` keys the MediaMTX sub-room path
+/// (`<main_path>/breakout/<id_simple>`); `members` are the user ids assigned to
+/// it. Ephemeral — held in the broker only while breakouts are open.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct BreakoutRoom {
+    pub id: Uuid,
+    pub name: String,
+    pub members: Vec<Uuid>,
+}
+
+/// Authoritative ephemeral breakout state for a session: whether breakouts are
+/// open plus the current room layout.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq, Default)]
+pub struct BreakoutState {
+    pub open: bool,
+    pub rooms: Vec<BreakoutRoom>,
+}
+
+impl BreakoutState {
+    /// The breakout room (if any) a user is currently assigned to.
+    pub fn room_for(&self, user_id: Uuid) -> Option<&BreakoutRoom> {
+        if !self.open {
+            return None;
+        }
+        self.rooms.iter().find(|r| r.members.contains(&user_id))
+    }
 }
 
 /// Bounds on a poll's option list. Mirrors `core_types::live_room`.
@@ -483,6 +552,21 @@ pub trait LiveRoomBroker: Send + Sync {
         session_id: Uuid,
         poll_id: Uuid,
     ) -> Result<Option<Vec<u32>>, BrokerError>;
+
+    // ── breakout rooms (ephemeral) ──────────────────────────────────────────
+
+    /// Read the session's current breakout state. Defaults to a closed,
+    /// empty layout when no breakouts have been opened.
+    async fn breakout_get(&self, session_id: Uuid) -> Result<BreakoutState, BrokerError>;
+
+    /// Overwrite the session's breakout state wholesale. Used by every
+    /// breakout mutation (open/assign/close) — the handler reads, mutates, and
+    /// writes back the full layout so the broker stays a simple value store.
+    async fn breakout_set(
+        &self,
+        session_id: Uuid,
+        state: BreakoutState,
+    ) -> Result<(), BrokerError>;
 }
 
 /// Board history cap, matching the frontend `MAX_STROKES`.
@@ -513,6 +597,8 @@ struct MockBrokerInner {
     draw_open: HashMap<Uuid, bool>,
     /// Active poll per session (at most one) plus the set of users who voted.
     polls: HashMap<Uuid, (PollState, HashSet<Uuid>)>,
+    /// Ephemeral breakout layout per session.
+    breakout: HashMap<Uuid, BreakoutState>,
 }
 
 impl MockLiveRoomBroker {
@@ -782,6 +868,7 @@ impl LiveRoomBroker for MockLiveRoomBroker {
         g.queue.remove(&session_id);
         g.draw_open.remove(&session_id);
         g.polls.remove(&session_id);
+        g.breakout.remove(&session_id);
         Ok(())
     }
 
@@ -846,6 +933,30 @@ impl LiveRoomBroker for MockLiveRoomBroker {
             }
             _ => Ok(None),
         }
+    }
+
+    async fn breakout_get(&self, session_id: Uuid) -> Result<BreakoutState, BrokerError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .breakout
+            .get(&session_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn breakout_set(
+        &self,
+        session_id: Uuid,
+        state: BreakoutState,
+    ) -> Result<(), BrokerError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .breakout
+            .insert(session_id, state);
+        Ok(())
     }
 }
 
@@ -1685,5 +1796,107 @@ mod tests {
             }
             other => panic!("wrong variant: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn mock_broker_breakout_get_defaults_closed_then_persists_and_clears() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        let alice = Uuid::new_v4();
+
+        // Default is a closed, empty layout.
+        let initial = broker.breakout_get(session).await.unwrap();
+        assert!(!initial.open);
+        assert!(initial.rooms.is_empty());
+        assert!(initial.room_for(alice).is_none());
+
+        // Open one room with alice assigned.
+        let room_id = Uuid::new_v4();
+        let state = BreakoutState {
+            open: true,
+            rooms: vec![BreakoutRoom {
+                id: room_id,
+                name: "Group A".into(),
+                members: vec![alice],
+            }],
+        };
+        broker.breakout_set(session, state).await.unwrap();
+        let read = broker.breakout_get(session).await.unwrap();
+        assert!(read.open);
+        assert_eq!(read.room_for(alice).map(|r| r.id), Some(room_id));
+
+        // clear_room_state drops the breakout layout back to the default.
+        broker.clear_room_state(session).await.unwrap();
+        assert!(!broker.breakout_get(session).await.unwrap().open);
+    }
+
+    #[test]
+    fn breakout_state_room_for_ignores_when_closed() {
+        let alice = Uuid::new_v4();
+        let mut state = BreakoutState {
+            open: false,
+            rooms: vec![BreakoutRoom {
+                id: Uuid::new_v4(),
+                name: "G".into(),
+                members: vec![alice],
+            }],
+        };
+        // Closed → no assignment surfaced even though membership exists.
+        assert!(state.room_for(alice).is_none());
+        state.open = true;
+        assert!(state.room_for(alice).is_some());
+    }
+
+    #[test]
+    fn broker_event_breakout_opened_round_trips_json() {
+        let evt = BrokerEvent::BreakoutOpened {
+            rooms: vec![BreakoutRoom {
+                id: Uuid::nil(),
+                name: "Group 1".into(),
+                members: vec![Uuid::nil()],
+            }],
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"breakout_opened\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::BreakoutOpened { rooms } => {
+                assert_eq!(rooms.len(), 1);
+                assert_eq!(rooms[0].name, "Group 1");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_breakout_assignment_round_trips_json() {
+        let evt = BrokerEvent::BreakoutAssignment {
+            user_id: Uuid::nil(),
+            room_id: Some(Uuid::nil()),
+            room_key: "aula/t/c/s/breakout/r1".into(),
+            whep_url: "http://webrtc.example/aula/t/c/s/breakout/r1/whep".into(),
+            room_name: "Group 1".into(),
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"breakout_assignment\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::BreakoutAssignment {
+                room_id, whep_url, ..
+            } => {
+                assert!(room_id.is_some());
+                assert!(whep_url.contains("/whep"));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_breakout_closed_round_trips_json() {
+        let evt = BrokerEvent::BreakoutClosed;
+        let s = serde_json::to_string(&evt).unwrap();
+        assert_eq!(s, "{\"type\":\"breakout_closed\"}");
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        assert!(matches!(d, BrokerEvent::BreakoutClosed));
     }
 }

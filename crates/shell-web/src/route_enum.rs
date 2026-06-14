@@ -11,7 +11,7 @@ use crate::routes::{
     CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
     CourseDetail, CourseDiscussionsPage, CourseEdit,
     CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CourseList, CourseNew,
-    CoursePeople, CourseRecordings, CourseSchedule, CourseSyllabusPage,
+    CoursePeople, CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCalendar, MyCertificatesPage,
     MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
     QuizTakePage, Redeem, Search, Signup,
@@ -68,6 +68,8 @@ pub enum Route {
     CourseAnnouncementsPage { slug: String },
     #[route("/courses/:slug/discussions")]
     CourseDiscussionsPage { slug: String },
+    #[route("/courses/:slug/scorm")]
+    CourseScormPage { slug: String },
     #[route("/courses/:slug/syllabus")]
     CourseSyllabusPage { slug: String },
     #[route("/courses/:slug/gradebook")]

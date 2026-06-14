@@ -48,6 +48,10 @@ pub const VIDEO_MAX_SIZE: i64 = 500 * 1024 * 1024;
 pub const ATTACHMENT_MAX_SIZE: i64 = 100 * 1024 * 1024;
 /// Cap for a whiteboard paste/dropped image (matches the client-side limit).
 pub const WHITEBOARD_IMAGE_MAX_SIZE: i64 = 8 * 1024 * 1024;
+/// SCORM .zip package upload cap.
+pub const SCORM_MAX_SIZE: i64 = 500 * 1024 * 1024;
+/// Content types accepted for a SCORM package upload.
+pub const SCORM_TYPES: &[&str] = &["application/zip", "application/x-zip-compressed"];
 
 pub fn validate_request(
     purpose: &str,
@@ -64,6 +68,8 @@ pub fn validate_request(
         "attachment" => (ATTACHMENT_TYPES, ATTACHMENT_MAX_SIZE),
         // Whiteboard paste/drop images: PNG/JPEG/WebP only, modest cap.
         "whiteboard" => (COVER_TYPES, WHITEBOARD_IMAGE_MAX_SIZE),
+        // SCORM package .zip upload.
+        "scorm" => (SCORM_TYPES, SCORM_MAX_SIZE),
         other => return Err(ValidateError::UnknownPurpose(other.to_string())),
     };
     if !allowed.iter().any(|t| t.eq_ignore_ascii_case(content_type)) {

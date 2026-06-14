@@ -487,6 +487,12 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                         is_teacher: user.is_teacher(),
                     }
                 },
+                "scorm" => rsx! {
+                    features_courses::scorm_player::ScormTab {
+                        course_id: course_id.clone(),
+                        is_teacher: user.is_teacher(),
+                    }
+                },
                 "syllabus" => rsx! {
                     features_courses::course_syllabus::CourseSyllabusView {
                         course_id: course_id.clone(),
@@ -516,6 +522,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "flashcards" => Some("Flashcards"),
                 "announcements" => Some("Announcements"),
                 "discussions" => Some("Discussions"),
+                "scorm" => Some("SCORM"),
                 "syllabus" => Some("Syllabus"),
                 "gradebook" => Some("Gradebook"),
                 _ => None,
@@ -552,6 +559,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                             "flashcards" => { nav.push(Route::CourseFlashcardsPage { slug }); }
                             "announcements" => { nav.push(Route::CourseAnnouncementsPage { slug }); }
                             "discussions" => { nav.push(Route::CourseDiscussionsPage { slug }); }
+                            "scorm" => { nav.push(Route::CourseScormPage { slug }); }
                             "syllabus" => { nav.push(Route::CourseSyllabusPage { slug }); }
                             "gradebook" if can_admin => { nav.push(Route::CourseGradebookPage { slug }); }
                             _ => {}
@@ -1893,6 +1901,11 @@ pub fn CourseAnnouncementsPage(slug: String) -> Element {
 #[component]
 pub fn CourseDiscussionsPage(slug: String) -> Element {
     render_with_tab(slug, "discussions")
+}
+
+#[component]
+pub fn CourseScormPage(slug: String) -> Element {
+    render_with_tab(slug, "scorm")
 }
 
 #[component]

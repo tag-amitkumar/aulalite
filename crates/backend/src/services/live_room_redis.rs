@@ -13,8 +13,8 @@
 //! - `client.exists(keys)` returns `FredResult<i64>` (count of existing keys)
 
 use super::live_room::{
-    BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker, PollState,
-    PollVoteOutcome, PresenceEntry, WhiteboardStroke,
+    BreakoutState, BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker,
+    PollState, PollVoteOutcome, PresenceEntry, WhiteboardStroke,
 };
 use async_trait::async_trait;
 use fred::clients::SubscriberClient;
@@ -81,6 +81,15 @@ fn poll_voters_key(session_id: Uuid, poll_id: Uuid) -> String {
 /// TTL guard so an abandoned poll (teacher closes the tab without ending it)
 /// eventually evicts itself from Redis rather than lingering for the key's life.
 const POLL_TTL_SECS: i64 = 6 * 3600;
+
+/// JSON-serialized `BreakoutState` for the session's current breakout layout.
+fn breakout_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:breakout", simple(session_id))
+}
+
+/// TTL guard so an abandoned breakout layout evicts itself if the teacher never
+/// closes it (matches the poll TTL convention).
+const BREAKOUT_TTL_SECS: i64 = 6 * 3600;
 
 // ── broker struct ──────────────────────────────────────────────────────────────
 
@@ -582,6 +591,7 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             queue_key(session_id),
             draw_open_key(session_id),
             poll_state_key(session_id),
+            breakout_key(session_id),
         ];
         let _: i64 = self
             .client
@@ -701,5 +711,42 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(Some(state.counts))
+    }
+
+    // ── breakout rooms (ephemeral) ──────────────────────────────────────────
+
+    async fn breakout_get(&self, session_id: Uuid) -> Result<BreakoutState, BrokerError> {
+        let raw: Option<fred::prelude::Value> = self
+            .client
+            .get(breakout_key(session_id))
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let Some(s) = raw.and_then(|v| v.into_string()) else {
+            return Ok(BreakoutState::default());
+        };
+        let state: BreakoutState = serde_json::from_str(&s)
+            .map_err(|e| BrokerError::Payload(format!("breakout decode: {e}")))?;
+        Ok(state)
+    }
+
+    async fn breakout_set(
+        &self,
+        session_id: Uuid,
+        state: BreakoutState,
+    ) -> Result<(), BrokerError> {
+        let payload =
+            serde_json::to_string(&state).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        let _: fred::prelude::Value = self
+            .client
+            .set(
+                breakout_key(session_id),
+                payload,
+                Some(Expiration::EX(BREAKOUT_TTL_SECS)),
+                None,
+                false,
+            )
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
     }
 }

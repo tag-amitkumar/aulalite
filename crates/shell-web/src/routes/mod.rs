@@ -29,7 +29,7 @@ pub mod course_detail;
 pub use course_detail::{
     CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail,
     CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
-    CourseLeaderboardPage, CoursePeople, CourseSchedule, CourseSyllabusPage,
+    CourseLeaderboardPage, CoursePeople, CourseSchedule, CourseScormPage, CourseSyllabusPage,
 };
 
 pub mod certificates;

@@ -29,9 +29,21 @@ pub async fn require_auth(
 
     let claims = match state.verifier.verify(&token).await {
         Ok(claims) => claims,
-        Err(verify_err) => state.local_login.claims_for_token(&token).ok_or_else(|| {
-            ApiError::Unauthorized(format!("token verification failed: {verify_err}"))
-        })?,
+        Err(verify_err) => {
+            // 1) local-login bypass token (dev only)
+            if let Some(c) = state.local_login.claims_for_token(&token) {
+                c
+            } else if let Some(secret) = crate::services::oidc::session_secret_from_env() {
+                // 2) self-signed enterprise-SSO session token (HS256)
+                crate::services::oidc::verify_session_token(&secret, &token).ok_or_else(|| {
+                    ApiError::Unauthorized(format!("token verification failed: {verify_err}"))
+                })?
+            } else {
+                return Err(ApiError::Unauthorized(format!(
+                    "token verification failed: {verify_err}"
+                )));
+            }
+        }
     };
 
     let user = ensure_user(&state.pool, &claims)
@@ -96,6 +108,20 @@ pub async fn require_auth(
         if claims.iat < cutoff.timestamp() {
             return Err(ApiError::Unauthorized("token revoked".into()));
         }
+    }
+
+    // MFA step-up gate (opt-in via AULALITE_MFA_ENFORCE=on; default OFF => fail
+    // open so no one is locked out before a challenge endpoint exists). When a
+    // user has TOTP enabled, only tokens that carry a verified second factor may
+    // proceed. The SSO session token (iss == SSO_SESSION_ISS) is exempt for now.
+    // `is_enabled` itself fails open (returns false on any DB/table error).
+    if std::env::var("AULALITE_MFA_ENFORCE")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+        && crate::db::mfa::is_enabled(&state.pool, user.user_id).await
+        && claims.iss != crate::services::oidc::SSO_SESSION_ISS
+    {
+        return Err(ApiError::Unauthorized("mfa_required".into()));
     }
 
     let (tenant_id, tenant_role) = match membership {

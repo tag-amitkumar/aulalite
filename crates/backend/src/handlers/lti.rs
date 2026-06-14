@@ -1,0 +1,531 @@
+// crates/backend/src/handlers/lti.rs
+//! LTI 1.3 Tool endpoints (UNAUTHENTICATED — mounted OUTSIDE require_auth, next
+//! to the mediamtx/stripe callbacks). We are the Tool an LMS platform launches
+//! into.
+//!
+//! Surface:
+//!   * GET|POST /v1/lti/login   — OIDC third-party-init: validate `iss`, resolve
+//!     the platform registration, mint `state`+`nonce`, 302 to the platform's
+//!     authorization endpoint.
+//!   * POST     /v1/lti/launch  — verify the returned `id_token` against the
+//!     platform JWKS, check nonce/aud/deployment/roles, JIT-provision/resolve the
+//!     user, then 302 the browser to the resolved course (or app home) with a
+//!     short-lived handoff the SPA completes.
+//!   * GET      /v1/admin/lti/platforms        — list (org-admin, authed router)
+//!   * POST     /v1/admin/lti/platforms        — register (org-admin)
+//!   * DELETE   /v1/admin/lti/platforms/:id    — delete (org-admin)
+//!
+//! Platform resolution during login/launch is cross-tenant (the tenant is
+//! unknown until the platform row is found) via `db::lti::find_by_issuer`, which
+//! elevates to `app.system='on'` like `db::api_keys::authenticate`.
+use axum::extract::{Extension, Form, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::{routing, Json, Router};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::auth::jit_provision::ensure_user;
+use crate::auth::verify::FirebaseClaims;
+use crate::context::RequestContext;
+use crate::db;
+use crate::error::ApiError;
+use crate::services::lti;
+use crate::AppState;
+
+// ---------------------------------------------------------------------------
+// Public (unauthenticated) router: OIDC login + launch
+// ---------------------------------------------------------------------------
+
+/// PUBLIC LTI router. Mounted in `lib.rs` WITHOUT the require_auth layer.
+pub fn public_routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/lti/login", routing::get(login_get).post(login_post))
+        .route("/v1/lti/launch", routing::post(launch))
+}
+
+/// ADMIN router (org-admin gated) for platform registration. Merged INSIDE the
+/// require_auth layer in `lib.rs`.
+pub fn admin_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/v1/admin/lti/platforms",
+            routing::get(list_platforms).post(register_platform),
+        )
+        .route(
+            "/v1/admin/lti/platforms/:id",
+            routing::delete(delete_platform),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// OIDC third-party-initiated login
+// ---------------------------------------------------------------------------
+
+/// OIDC login params. Platforms send these either as query (GET) or form (POST);
+/// both legs converge on `login_inner`.
+#[derive(Debug, Deserialize)]
+pub struct LoginParams {
+    pub iss: String,
+    pub login_hint: Option<String>,
+    pub target_link_uri: Option<String>,
+    pub lti_message_hint: Option<String>,
+    pub client_id: Option<String>,
+}
+
+async fn login_get(
+    State(s): State<AppState>,
+    Query(p): Query<LoginParams>,
+) -> Result<Response, ApiError> {
+    login_inner(&s, p).await
+}
+
+async fn login_post(
+    State(s): State<AppState>,
+    Form(p): Form<LoginParams>,
+) -> Result<Response, ApiError> {
+    login_inner(&s, p).await
+}
+
+async fn login_inner(s: &AppState, p: LoginParams) -> Result<Response, ApiError> {
+    let platform = db::lti::find_by_issuer(&s.pool, &p.iss, p.client_id.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| ApiError::Unauthorized("unknown lti issuer".into()))?;
+
+    // Mint single-use state + nonce and remember them for the launch leg.
+    let state = lti::random_token(24);
+    let nonce = lti::random_token(24);
+    s.lti_state
+        .put(state.clone(), nonce.clone(), p.target_link_uri.clone());
+
+    // Our launch endpoint is the OIDC redirect_uri the platform calls back.
+    let redirect_uri = format!("{}/v1/lti/launch", s.app_origin.trim_end_matches('/'));
+
+    // Build the authorization request to the platform (OIDC implicit id_token,
+    // form_post response per the LTI 1.3 security profile).
+    let mut url = url_with_query(
+        &platform.auth_login_url,
+        &[
+            ("scope", "openid"),
+            ("response_type", "id_token"),
+            ("response_mode", "form_post"),
+            ("prompt", "none"),
+            ("client_id", &platform.client_id),
+            ("redirect_uri", &redirect_uri),
+            ("state", &state),
+            ("nonce", &nonce),
+        ],
+    );
+    if let Some(hint) = p.login_hint.as_deref() {
+        url = append_query(&url, "login_hint", hint);
+    }
+    if let Some(hint) = p.lti_message_hint.as_deref() {
+        url = append_query(&url, "lti_message_hint", hint);
+    }
+
+    Ok(Redirect::to(&url).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Launch: verify id_token, provision user, land on the course
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct LaunchForm {
+    pub state: String,
+    pub id_token: String,
+}
+
+async fn launch(State(s): State<AppState>, Form(form): Form<LaunchForm>) -> Response {
+    match launch_inner(&s, form).await {
+        Ok(resp) => resp,
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiError> {
+    // Consume the pending state (single-use) → recover the nonce we issued.
+    let (expected_nonce, target_link_uri) = s
+        .lti_state
+        .take(&form.state)
+        .ok_or_else(|| ApiError::Unauthorized("lti state invalid or expired".into()))?;
+
+    // Read the issuer + client_id from the UNVERIFIED token only to look up the
+    // platform; the signature + claims are verified immediately after against
+    // that platform's registered JWKS/issuer/client_id.
+    let (iss, aud) = peek_iss_aud(&form.id_token)
+        .ok_or_else(|| ApiError::Unauthorized("malformed id_token".into()))?;
+    let platform = db::lti::find_by_issuer(&s.pool, &iss, aud.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| ApiError::Unauthorized("unknown lti issuer".into()))?;
+
+    let claims = lti::verify_launch(
+        &form.id_token,
+        &platform.issuer,
+        &platform.client_id,
+        &platform.jwks_url,
+        &platform.deployment_id,
+        &expected_nonce,
+    )
+    .await
+    .map_err(|e| ApiError::Unauthorized(format!("lti launch rejected: {e}")))?;
+
+    // JIT-provision/resolve the platform user as an AulaLite user. We mint a
+    // stable synthetic `firebase_uid` from (issuer, subject) so repeat launches
+    // map to the same row — mirroring the local-login `local-login-<email>`
+    // convention. An email is required to provision (the users table keys on it).
+    let email = claims
+        .email
+        .clone()
+        .ok_or_else(|| ApiError::BadRequest("lti launch missing email claim".into()))?;
+    let synthetic = synthetic_claims(&platform.issuer, &claims.subject, &email, claims.name.clone());
+    let _user = ensure_user(&s.pool, &synthetic)
+        .await
+        .map_err(|e| ApiError::Internal(format!("lti provisioning failed: {e}")))?;
+
+    // Resolve where to land. Preference order: explicit per-launch
+    // target_link_uri → platform default course → app home. Course resolution
+    // from the custom/context claim is left to the SPA landing page (it has the
+    // session); here we just build a same-origin path.
+    let landing = resolve_landing(s, &platform, &claims, target_link_uri.as_deref());
+
+    Ok(Redirect::to(&landing).into_response())
+}
+
+/// Build the same-origin landing path the browser is redirected to post-launch.
+/// The SPA `/lti/landing` route completes sign-in for the provisioned user.
+fn resolve_landing(
+    s: &AppState,
+    platform: &db::lti::LtiPlatformRow,
+    claims: &lti::LaunchClaims,
+    target_link_uri: Option<&str>,
+) -> String {
+    let origin = s.app_origin.trim_end_matches('/');
+
+    // If the platform handed us a same-origin target_link_uri, honor its path
+    // (open-redirect-safe: only same-origin paths are accepted).
+    if let Some(t) = target_link_uri {
+        if let Some(path) = same_origin_path(origin, t) {
+            return format!("{origin}{path}");
+        }
+    }
+    // Custom course mapping → deep link the SPA to the course by slug.
+    if let Some(course) = claims.custom_course.as_deref() {
+        return format!("{origin}/courses/{}", urlencode(course));
+    }
+    // Otherwise land on the learner's course list. (A platform `default_course_id`
+    // is stored on the registration; mapping it to a slug-based deep link is a
+    // follow-up — see pending.)
+    let _ = platform.default_course_id;
+    format!("{origin}/courses")
+}
+
+// ---------------------------------------------------------------------------
+// Admin: register / list / delete platforms (require_auth, org-admin gated)
+// ---------------------------------------------------------------------------
+
+fn require_admin(ctx: &RequestContext) -> Result<Uuid, ApiError> {
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    if !is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    ctx.tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))
+}
+
+#[derive(Serialize)]
+pub struct LtiPlatformDto {
+    pub id: Uuid,
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub auth_login_url: String,
+    pub jwks_url: String,
+    pub deployment_id: String,
+    pub default_course_id: Option<Uuid>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl From<db::lti::LtiPlatformRow> for LtiPlatformDto {
+    fn from(r: db::lti::LtiPlatformRow) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            issuer: r.issuer,
+            client_id: r.client_id,
+            auth_login_url: r.auth_login_url,
+            jwks_url: r.jwks_url,
+            deployment_id: r.deployment_id,
+            default_course_id: r.default_course_id,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RegisterPlatform {
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub auth_login_url: String,
+    pub jwks_url: String,
+    pub deployment_id: String,
+    #[serde(default)]
+    pub default_course_id: Option<Uuid>,
+}
+
+async fn list_platforms(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<LtiPlatformDto>>, ApiError> {
+    let tenant = require_admin(&ctx)?;
+    let rows = db::lti::list(&s.pool, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(LtiPlatformDto::from).collect()))
+}
+
+async fn register_platform(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<RegisterPlatform>,
+) -> Result<Json<LtiPlatformDto>, ApiError> {
+    let tenant = require_admin(&ctx)?;
+
+    let name = body.name.trim();
+    let issuer = body.issuer.trim();
+    let client_id = body.client_id.trim();
+    let auth_login_url = body.auth_login_url.trim();
+    let jwks_url = body.jwks_url.trim();
+    let deployment_id = body.deployment_id.trim();
+    if name.is_empty() {
+        return Err(ApiError::Validation("name_required".into()));
+    }
+    if !is_https_url(issuer) && !issuer.starts_with("http://") {
+        return Err(ApiError::Validation("issuer_must_be_url".into()));
+    }
+    if !is_https_url(auth_login_url) {
+        return Err(ApiError::Validation("auth_login_url_must_be_https".into()));
+    }
+    if !is_https_url(jwks_url) {
+        return Err(ApiError::Validation("jwks_url_must_be_https".into()));
+    }
+    if client_id.is_empty() {
+        return Err(ApiError::Validation("client_id_required".into()));
+    }
+    if deployment_id.is_empty() {
+        return Err(ApiError::Validation("deployment_id_required".into()));
+    }
+
+    let row = db::lti::insert(
+        &s.pool,
+        tenant,
+        name,
+        issuer,
+        client_id,
+        auth_login_url,
+        jwks_url,
+        deployment_id,
+        body.default_course_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(LtiPlatformDto::from(row)))
+}
+
+async fn delete_platform(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let tenant = require_admin(&ctx)?;
+    let deleted = db::lti::delete(&s.pool, tenant, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !deleted {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+/// Synthetic Firebase-shaped claims for a JIT-provisioned LTI user. The
+/// `firebase_uid` (=`sub`) is stable across launches for the same platform user.
+fn synthetic_claims(
+    issuer: &str,
+    subject: &str,
+    email: &str,
+    name: Option<String>,
+) -> FirebaseClaims {
+    let now = chrono::Utc::now().timestamp();
+    let uid = format!("lti-{}-{}", short_hash(issuer), sanitize_subject(subject));
+    FirebaseClaims {
+        sub: uid,
+        email: Some(email.to_string()),
+        email_verified: Some(true),
+        name,
+        picture: None,
+        aud: "lti-launch".into(),
+        iss: "lti-launch".into(),
+        exp: now + 24 * 60 * 60,
+        iat: now,
+        auth_time: Some(now),
+    }
+}
+
+/// Short stable hash of the issuer, for a compact, collision-resistant uid prefix.
+fn short_hash(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(s.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+fn sanitize_subject(subject: &str) -> String {
+    subject
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// Pull `iss` + `aud` from an UNVERIFIED JWT payload (base64url middle segment).
+/// Used only to look up which platform to verify against; the token is fully
+/// verified afterwards. `aud` may be a string or a single-element array.
+fn peek_iss_aud(token: &str) -> Option<(String, Option<String>)> {
+    use base64::Engine;
+    let payload_b64 = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let iss = json.get("iss")?.as_str()?.to_string();
+    let aud = match json.get("aud") {
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::Array(a)) => {
+            a.first().and_then(|v| v.as_str()).map(str::to_string)
+        }
+        _ => None,
+    };
+    Some((iss, aud))
+}
+
+fn is_https_url(s: &str) -> bool {
+    s.starts_with("https://") && s.len() > "https://".len()
+}
+
+/// If `candidate` is an absolute URL under `origin`, return its path+query;
+/// otherwise None. Avoids open-redirects: we only ever honor same-origin targets.
+fn same_origin_path(origin: &str, candidate: &str) -> Option<String> {
+    let rest = candidate.strip_prefix(origin)?;
+    if rest.is_empty() {
+        Some("/".to_string())
+    } else if rest.starts_with('/') {
+        Some(rest.to_string())
+    } else {
+        None
+    }
+}
+
+fn url_with_query(base: &str, params: &[(&str, &str)]) -> String {
+    let mut out = base.to_string();
+    let mut first = !base.contains('?');
+    for (k, v) in params {
+        out.push(if first { '?' } else { '&' });
+        first = false;
+        out.push_str(k);
+        out.push('=');
+        out.push_str(&urlencode(v));
+    }
+    out
+}
+
+fn append_query(url: &str, key: &str, value: &str) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}{key}={}", urlencode(value))
+}
+
+/// Percent-encode for a query value. Mirrors `handlers`/`api.rs` urlencode.
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_uid_is_stable_and_safe() {
+        let a = synthetic_claims("https://canvas.test", "user|42", "u@e.edu", None);
+        let b = synthetic_claims("https://canvas.test", "user|42", "u@e.edu", None);
+        assert_eq!(a.sub, b.sub);
+        assert!(a.sub.starts_with("lti-"));
+        assert!(!a.sub.contains('|'));
+    }
+
+    #[test]
+    fn different_issuers_yield_different_uids() {
+        let a = synthetic_claims("https://canvas.test", "u", "u@e.edu", None);
+        let b = synthetic_claims("https://moodle.test", "u", "u@e.edu", None);
+        assert_ne!(a.sub, b.sub);
+    }
+
+    #[test]
+    fn same_origin_path_rejects_foreign() {
+        let origin = "https://app.aulalite.test";
+        assert_eq!(
+            same_origin_path(origin, "https://app.aulalite.test/courses/x"),
+            Some("/courses/x".to_string())
+        );
+        assert_eq!(same_origin_path(origin, "https://evil.test/x"), None);
+        assert_eq!(same_origin_path(origin, origin), Some("/".to_string()));
+    }
+
+    #[test]
+    fn url_with_query_encodes_and_separates() {
+        let u = url_with_query("https://p.test/auth", &[("a", "1 2"), ("b", "x/y")]);
+        assert_eq!(u, "https://p.test/auth?a=1%202&b=x%2Fy");
+        let u2 = url_with_query("https://p.test/auth?z=0", &[("a", "1")]);
+        assert_eq!(u2, "https://p.test/auth?z=0&a=1");
+    }
+
+    #[test]
+    fn peek_iss_aud_reads_unverified_payload() {
+        use base64::Engine;
+        let payload = serde_json::json!({ "iss": "https://x.test", "aud": "client-1" });
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap());
+        let token = format!("h.{b64}.s");
+        let (iss, aud) = peek_iss_aud(&token).unwrap();
+        assert_eq!(iss, "https://x.test");
+        assert_eq!(aud.as_deref(), Some("client-1"));
+    }
+
+    #[test]
+    fn peek_iss_aud_handles_array_aud() {
+        use base64::Engine;
+        let payload = serde_json::json!({ "iss": "i", "aud": ["c1", "c2"] });
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap());
+        let (_, aud) = peek_iss_aud(&format!("h.{b64}.s")).unwrap();
+        assert_eq!(aud.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn https_validation() {
+        assert!(is_https_url("https://x.test/jwks"));
+        assert!(!is_https_url("http://x.test"));
+        assert!(!is_https_url("https://"));
+    }
+}
