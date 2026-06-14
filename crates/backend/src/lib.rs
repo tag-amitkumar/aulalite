@@ -154,6 +154,10 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::calendar::routes())
         .merge(handlers::notes::routes())
         .merge(handlers::privacy::routes())
+        .merge(handlers::peer_review::routes())
+        .merge(handlers::plagiarism::routes())
+        .merge(handlers::public_api::admin_routes())
+        .merge(handlers::webhooks::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
@@ -174,6 +178,11 @@ pub fn router(state: AppState) -> Router {
         // credential id can check validity (returns only public fields via a
         // SECURITY DEFINER lookup).
         .merge(handlers::certificates::public_routes())
+        // Read-only public API authenticated by tenant-scoped API keys
+        // (Authorization: Bearer ak_...). PUBLIC like the other callbacks here:
+        // no Firebase token / require_auth layer — each handler authenticates
+        // the api-key header itself and scopes reads to the key's tenant.
+        .merge(handlers::public_api::routes())
         .with_state(state.clone());
 
     // CORS: lock to `app_origin`. Browsers will only attach credentials and

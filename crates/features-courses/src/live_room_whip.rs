@@ -4,6 +4,43 @@
 //!
 //! Out-of-runtime errors return `Result<_, String>` for easy display.
 
+/// One ICE server in the W3C RTCIceServer shape. Deserialized from the backend
+/// go-live/join `ice_servers` field. `urls` is a list; creds are optional (TURN
+/// long-term credentials).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub credential: Option<String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static ICE_SERVERS: std::cell::RefCell<Vec<IceServerConfig>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Install the ICE servers reported by the backend. Call once before publishing.
+/// Replaces any previously installed set. No-op on non-wasm. Additive: if never
+/// called, `rtc_config_with_stun` uses the hard-coded STUN default.
+#[cfg(target_arch = "wasm32")]
+pub fn set_ice_servers(servers: Vec<IceServerConfig>) {
+    ICE_SERVERS.with(|s| *s.borrow_mut() = servers);
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_ice_servers(_servers: Vec<IceServerConfig>) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn current_ice_servers() -> Vec<IceServerConfig> {
+    ICE_SERVERS.with(|s| s.borrow().clone())
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn current_ice_servers() -> Vec<IceServerConfig> {
+    Vec::new()
+}
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use wasm_bindgen::JsCast;
@@ -25,14 +62,35 @@ mod imp {
     /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
     fn rtc_config_with_stun() -> RtcConfiguration {
         let mut cfg = RtcConfiguration::new();
-        let urls = js_sys::Array::new();
-        for u in STUN_URLS {
-            urls.push(&wasm_bindgen::JsValue::from_str(u));
-        }
-        let mut ice_server = RtcIceServer::new();
-        ice_server.urls(&urls);
         let servers = js_sys::Array::new();
-        servers.push(&ice_server);
+
+        let installed = crate::live_room_whip::current_ice_servers();
+        if installed.is_empty() {
+            // Fallback: hard-coded public STUN (unchanged behavior).
+            let urls = js_sys::Array::new();
+            for u in STUN_URLS {
+                urls.push(&wasm_bindgen::JsValue::from_str(u));
+            }
+            let mut ice_server = RtcIceServer::new();
+            ice_server.urls(&urls);
+            servers.push(&ice_server);
+        } else {
+            for entry in &installed {
+                let urls = js_sys::Array::new();
+                for u in &entry.urls {
+                    urls.push(&wasm_bindgen::JsValue::from_str(u));
+                }
+                let mut ice_server = RtcIceServer::new();
+                ice_server.urls(&urls);
+                if let Some(user) = &entry.username {
+                    ice_server.username(user);
+                }
+                if let Some(cred) = &entry.credential {
+                    ice_server.credential(cred);
+                }
+                servers.push(&ice_server);
+            }
+        }
         cfg.ice_servers(&servers);
         cfg
     }

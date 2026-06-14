@@ -51,6 +51,9 @@ web-sys = { version = "0.3", features = [
     # Whiteboard: re-measure the canvas rect on window resize so stroke
     # normalization stays correct after layout changes.
     "DomRect",
+    # Whiteboard image paste/drop: pull the dropped/pasted image File out of the
+    # clipboard / drag DataTransfer and upload it via the presigned-upload path.
+    "ClipboardEvent","DragEvent","DataTransfer",
     # Attendance CSV export: authenticated fetch -> Blob -> synthetic anchor download.
     "Blob","Url","HtmlAnchorElement",
 ] }

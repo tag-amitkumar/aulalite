@@ -49,7 +49,9 @@ pub enum WhiteboardTool {
 /// Geometric vocabulary for a whiteboard element. `Freehand` is the original
 /// pen/eraser polyline (every point matters). The shape kinds use only the
 /// first and last point of `points` as anchors; `Text` additionally carries a
-/// `text` body rendered as an SVG `<text>` at the first point.
+/// `text` body rendered as an SVG `<text>` at the first point. `Image`
+/// references an uploaded file asset (`asset_id`) and anchors on two points
+/// (top-left + bottom-right bounds), like a rect.
 ///
 /// `#[serde(default)]` on the owning struct's `kind` field keeps older pen
 /// strokes (which serialize no `kind`) parsing as `Freehand`.
@@ -63,6 +65,7 @@ pub enum WhiteboardKind {
     Ellipse,
     Arrow,
     Text,
+    Image,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -85,6 +88,12 @@ pub struct WhiteboardStroke {
     /// Body for `WhiteboardKind::Text` elements. Omitted for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// File-asset id for `WhiteboardKind::Image` elements (the uploaded image is
+    /// referenced by id rather than embedded as a data-URL, to keep the socket
+    /// payload small). Omitted for every other kind. `#[serde(default)]` keeps
+    /// older streams (which never carried it) parsing as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
     /// The user who authored this stroke. Added additively for per-author
     /// undo/redo; `#[serde(default)]` keeps older strokes (no `author`)
     /// parsing as `None`, which falls back to the global undo behavior.
@@ -248,6 +257,7 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Freehand,
                 text: None,
+                asset_id: None,
                 author: None,
             },
         };
@@ -285,12 +295,38 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Text,
                 text: Some("hello".into()),
+                asset_id: None,
                 author: None,
             },
         };
         let s = serde_json::to_string(&evt).unwrap();
         assert!(s.contains("\"kind\":\"text\""));
         assert!(s.contains("\"text\":\"hello\""));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn whiteboard_image_element_round_trips_json() {
+        let evt = ServerEvent::WhiteboardStroke {
+            stroke: WhiteboardStroke {
+                id: "img1".into(),
+                points: vec![
+                    WhiteboardPoint { x: 0.2, y: 0.3 },
+                    WhiteboardPoint { x: 0.5, y: 0.6 },
+                ],
+                color: "#111827".into(),
+                width: 4.0,
+                tool: WhiteboardTool::Pen,
+                kind: WhiteboardKind::Image,
+                text: None,
+                asset_id: Some("asset-123".into()),
+                author: None,
+            },
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"kind\":\"image\""));
+        assert!(s.contains("\"asset_id\":\"asset-123\""));
         let d: ServerEvent = serde_json::from_str(&s).unwrap();
         assert_eq!(d, evt);
     }
@@ -371,6 +407,7 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Freehand,
                 text: None,
+                asset_id: None,
                 author: Some(Uuid::nil()),
             },
         };

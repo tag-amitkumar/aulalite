@@ -716,7 +716,27 @@ async fn submit(
     Extension(ctx): Extension<RequestContext>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SubmissionDto>, ApiError> {
-    submit_inner(&s.pool, &ctx, id).await
+    let dto = submit_inner(&s.pool, &ctx, id).await?;
+    // Best-effort plagiarism fingerprint of the submitted text (never fails the
+    // submission). Compared within the assignment via /v1/assignments/:id/plagiarism.
+    if let (Some(tenant), Some(text)) = (ctx.tenant_id, dto.0.text_answer.as_deref()) {
+        let fp = crate::services::plagiarism::fingerprint(text);
+        if !fp.is_empty() {
+            if let Err(e) = crate::db::plagiarism::upsert_fingerprint(
+                &s.pool,
+                tenant,
+                dto.0.id,
+                dto.0.assignment_id,
+                dto.0.student_user_id,
+                &fp,
+            )
+            .await
+            {
+                tracing::warn!(?e, submission_id = %dto.0.id, "fingerprint upsert failed");
+            }
+        }
+    }
+    Ok(dto)
 }
 async fn list_for_assignment(
     State(s): State<AppState>,

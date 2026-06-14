@@ -1,6 +1,11 @@
 // crates/features-courses/src/live_room_whep.rs
 //! WHEP (WebRTC HTTP Egress) client. Symmetric to WHIP but for receivers.
 
+/// WHEP reuses the WHIP module's ICE registry so a single `set_ice_servers`
+/// call configures both publish and view peers. Re-export the type + setter for
+/// ergonomic call sites (`live_room_whep::set_ice_servers(...)`).
+pub use crate::live_room_whip::{set_ice_servers, IceServerConfig};
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use wasm_bindgen::JsCast;
@@ -22,14 +27,34 @@ mod imp {
     /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
     fn rtc_config_with_stun() -> RtcConfiguration {
         let mut cfg = RtcConfiguration::new();
-        let urls = js_sys::Array::new();
-        for u in STUN_URLS {
-            urls.push(&wasm_bindgen::JsValue::from_str(u));
-        }
-        let mut ice_server = RtcIceServer::new();
-        ice_server.urls(&urls);
         let servers = js_sys::Array::new();
-        servers.push(&ice_server);
+
+        let installed = crate::live_room_whip::current_ice_servers();
+        if installed.is_empty() {
+            let urls = js_sys::Array::new();
+            for u in STUN_URLS {
+                urls.push(&wasm_bindgen::JsValue::from_str(u));
+            }
+            let mut ice_server = RtcIceServer::new();
+            ice_server.urls(&urls);
+            servers.push(&ice_server);
+        } else {
+            for entry in &installed {
+                let urls = js_sys::Array::new();
+                for u in &entry.urls {
+                    urls.push(&wasm_bindgen::JsValue::from_str(u));
+                }
+                let mut ice_server = RtcIceServer::new();
+                ice_server.urls(&urls);
+                if let Some(user) = &entry.username {
+                    ice_server.username(user);
+                }
+                if let Some(cred) = &entry.credential {
+                    ice_server.credential(cred);
+                }
+                servers.push(&ice_server);
+            }
+        }
         cfg.ice_servers(&servers);
         cfg
     }

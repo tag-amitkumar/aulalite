@@ -65,6 +65,16 @@ pub struct LiveRoomViewProps {
 pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let state = use_signal(LiveRoomState::default);
 
+    // Signed-in user's id (sub claim) for per-author whiteboard undo/redo +
+    // cursor self-filter. Read from the ApiContext token; empty if unavailable
+    // (SSR/tests) via try_consume_context, in which case the whiteboard falls
+    // back to the global path.
+    let local_user_id = try_consume_context::<Signal<crate::api::ApiContext>>()
+        .map(|sig| {
+            crate::live_room_whiteboard::user_id_from_jwt(&sig.read().id_token).unwrap_or_default()
+        })
+        .unwrap_or_default();
+
     // Holds the WhipPublisher for the current promotion, so Demoted can close()
     // it (releases the mic capture + tears down the WHIP PeerConnection).
     #[cfg(target_arch = "wasm32")]
@@ -325,10 +335,8 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             crate::live_room_whiteboard::LiveRoomWhiteboard {
                 state: state.read().whiteboard.clone(),
                 is_teacher: false,
-                // Empty local_user_id: per-author undo/cursor self-filter need the
-                // signed-in user's UUID, deferred (see plan). Students can draw
-                // only when the teacher opens the board (draw_open).
-                local_user_id: String::new(),
+                local_user_id: local_user_id.clone(),
+                session_id: props.session_id.clone(),
                 cursors: state.read().cursors.clone(),
                 draw_open: state.read().draw_open,
                 on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
@@ -848,9 +856,11 @@ pub(crate) fn map_socket_stroke(
                 SK::Ellipse => CK::Ellipse,
                 SK::Arrow => CK::Arrow,
                 SK::Text => CK::Text,
+                SK::Image => CK::Image,
             }
         },
         text: stroke.text,
+        asset_id: stroke.asset_id,
         author: stroke.author,
     }
 }

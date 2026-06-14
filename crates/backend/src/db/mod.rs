@@ -1,6 +1,7 @@
 // crates/backend/src/db/mod.rs
 pub mod analytics;
 pub mod announcements;
+pub mod api_keys;
 pub mod assignments;
 pub mod bulk;
 pub mod gradebook;
@@ -25,6 +26,8 @@ pub mod modules;
 pub mod notes;
 pub mod notifications;
 pub mod parent;
+pub mod peer_review;
+pub mod plagiarism;
 pub mod privacy;
 pub mod session_feedback;
 pub mod gamification;
@@ -35,6 +38,7 @@ pub mod recordings;
 pub mod search;
 pub mod seats;
 pub mod submissions;
+pub mod webhooks;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Postgres, Transaction};

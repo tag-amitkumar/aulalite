@@ -42,6 +42,7 @@ pub mod lesson_notes;
 pub use lesson_notes::LessonNotes;
 pub mod locale_switcher;
 pub use locale_switcher::LocaleSwitcher;
+pub mod peer_review;
 pub mod privacy_settings;
 pub use privacy_settings::PrivacySettings;
 pub mod file_picker;

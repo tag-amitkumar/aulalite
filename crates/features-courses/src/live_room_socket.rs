@@ -18,8 +18,9 @@ pub enum WhiteboardTool {
 
 /// Geometric kind of a whiteboard element. `Freehand` is the original pen
 /// polyline; shape kinds anchor on the first/last point; `Text` carries a
-/// `text` body. `#[serde(default)]` keeps older pen-only event streams
-/// parsing as `Freehand`.
+/// `text` body; `Image` references an uploaded file asset (`asset_id`) and
+/// anchors on two points like a rect. `#[serde(default)]` keeps older pen-only
+/// event streams parsing as `Freehand`.
 #[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WhiteboardKind {
@@ -30,6 +31,7 @@ pub enum WhiteboardKind {
     Ellipse,
     Arrow,
     Text,
+    Image,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
@@ -49,6 +51,11 @@ pub struct WhiteboardStroke {
     pub kind: WhiteboardKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// File-asset id for `WhiteboardKind::Image` elements. Omitted for every
+    /// other kind; `#[serde(default)]` keeps older event streams parsing as
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
     /// User who authored this stroke (UUID string). Added additively for
     /// per-author undo/redo; `#[serde(default)]` keeps older event streams
     /// (no `author`) parsing as `None`.
@@ -383,6 +390,16 @@ mod tests {
             ServerEvent::WhiteboardStroke { stroke } => {
                 assert_eq!(stroke.kind, WhiteboardKind::Text);
                 assert_eq!(stroke.text.as_deref(), Some("hi"));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        // Image element — carries an asset id, anchors on two points.
+        let image = r##"{"type":"whiteboard_stroke","stroke":{"id":"i1","points":[{"x":0.2,"y":0.3},{"x":0.6,"y":0.7}],"color":"#111827","width":4.0,"tool":"pen","kind":"image","asset_id":"asset-9"}}"##;
+        match parse_event(image).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Image);
+                assert_eq!(stroke.asset_id.as_deref(), Some("asset-9"));
             }
             other => panic!("wrong variant: {other:?}"),
         }

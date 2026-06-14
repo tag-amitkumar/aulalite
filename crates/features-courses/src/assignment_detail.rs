@@ -79,6 +79,10 @@ pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
                                 assignment: a.clone(),
                             }
                         }
+                        crate::peer_review::PeerReview {
+                            assignment_id: props.assignment_id.clone(),
+                            is_teacher: props.is_teacher,
+                        }
                     }
                 },
                 Some(Err(e)) => rsx! { div { class: "system-state system-state--error", "{e}" } },

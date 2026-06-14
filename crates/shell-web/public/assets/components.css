@@ -5286,3 +5286,74 @@ summary:focus-visible {
   }
 }
 [data-ui-theme="dark"] .app-nav { scrollbar-color: var(--color-on-ink-subtle, #3a4b44) transparent; }
+
+/* ========================================================================
+   Wave 6 — peer review + whiteboard pasted/dropped images
+   ======================================================================== */
+
+/* Assignment peer-review surface (mirrors .discussions / .discussion-row shells). */
+.peer-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 1rem);
+}
+.peer-review__section-title {
+  margin: var(--space-4, 1rem) 0 var(--space-2, 0.5rem);
+  font-size: var(--font-size-lg, 1.125rem);
+}
+.peer-review__config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 0.75rem);
+}
+.peer-review__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 0.25rem);
+  font-size: var(--font-size-sm, 0.875rem);
+}
+.peer-review__field--check {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+}
+.peer-review__actions {
+  display: flex;
+  gap: var(--space-2, 0.5rem);
+  flex-wrap: wrap;
+  margin-top: var(--space-2, 0.5rem);
+}
+.peer-review-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 0.5rem);
+}
+.peer-review-row__pair {
+  font-weight: 600;
+}
+.peer-review-row__meta {
+  display: flex;
+  gap: var(--space-1, 0.25rem);
+  font-size: var(--font-size-sm, 0.875rem);
+}
+.peer-review-row__score {
+  font-weight: 600;
+  margin: var(--space-1, 0.25rem) 0;
+}
+.peer-review-row__open {
+  display: inline-block;
+  margin: var(--space-1, 0.25rem) 0 var(--space-2, 0.5rem);
+  font-size: var(--font-size-sm, 0.875rem);
+}
+.peer-review__body.lesson-md {
+  margin-top: var(--space-2, 0.5rem);
+}
+
+/* Whiteboard pasted/dropped images. The <image> fills its two-anchor bounds;
+ * the dashed placeholder marks the footprint while the presigned URL loads or
+ * if it fails. Non-interactive like the other committed elements (the eraser
+ * hit-tests against the stored bounds, not the DOM). */
+.whiteboard-canvas .whiteboard-image,
+.whiteboard-canvas .whiteboard-image * { pointer-events: none; }
+.whiteboard-image--placeholder { opacity: 0.6; }

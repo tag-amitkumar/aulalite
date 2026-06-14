@@ -35,9 +35,10 @@ pub enum WhiteboardTool {
 
 /// Geometric vocabulary for a whiteboard element. `Freehand` is the original
 /// pen/eraser polyline; the shape kinds anchor on the first and last point of
-/// `points`; `Text` carries a `text` body. `#[serde(default)]` on the owning
-/// struct's `kind` field keeps older pen-only clients (no `kind`) parsing as
-/// `Freehand`.
+/// `points`; `Text` carries a `text` body; `Image` references an uploaded file
+/// asset (`asset_id`) and anchors on two points like a rect. `#[serde(default)]`
+/// on the owning struct's `kind` field keeps older pen-only clients (no `kind`)
+/// parsing as `Freehand`.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WhiteboardKind {
@@ -48,6 +49,7 @@ pub enum WhiteboardKind {
     Ellipse,
     Arrow,
     Text,
+    Image,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -70,6 +72,12 @@ pub struct WhiteboardStroke {
     /// Body for `WhiteboardKind::Text` elements; omitted for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// File-asset id for `WhiteboardKind::Image` elements; the uploaded image is
+    /// referenced by id (not embedded as a data-URL) to keep the socket payload
+    /// small. Omitted for every other kind. `#[serde(default)]` keeps older
+    /// streams parsing as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
     /// User who authored this stroke. Added additively for per-author
     /// undo/redo; `#[serde(default)]` keeps older strokes (no `author`)
     /// parsing as `None`.
@@ -79,6 +87,11 @@ pub struct WhiteboardStroke {
 
 /// Maximum length (in chars) of a whiteboard text-box body.
 pub const MAX_WHITEBOARD_TEXT_LEN: usize = 280;
+
+/// Maximum length (in chars) of a whiteboard image element's `asset_id`. File
+/// asset ids are UUIDs (36 chars); the cap is a generous backstop against a
+/// hostile client stuffing the field.
+pub const MAX_WHITEBOARD_ASSET_ID_LEN: usize = 96;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -280,6 +293,21 @@ pub fn validate_whiteboard_stroke(stroke: &WhiteboardStroke) -> Result<(), &'sta
         | WhiteboardKind::Arrow => {
             if stroke.points.len() != 2 {
                 return Err("shape must contain exactly two points");
+            }
+        }
+        WhiteboardKind::Image => {
+            // Image elements anchor on two points (top-left + bottom-right
+            // bounds) and reference an uploaded asset by id.
+            if stroke.points.len() != 2 {
+                return Err("image must contain exactly two points");
+            }
+            match &stroke.asset_id {
+                Some(id) => {
+                    if id.trim().is_empty() || id.len() > MAX_WHITEBOARD_ASSET_ID_LEN {
+                        return Err("image asset id is invalid");
+                    }
+                }
+                None => return Err("image element requires an asset id"),
             }
         }
         WhiteboardKind::Freehand => {
@@ -837,6 +865,7 @@ mod tests {
             tool: WhiteboardTool::Pen,
             kind: WhiteboardKind::Freehand,
             text: None,
+            asset_id: None,
             author: None,
         }
     }
@@ -1119,6 +1148,7 @@ mod tests {
             tool: WhiteboardTool::Pen,
             kind: WhiteboardKind::Freehand,
             text: None,
+            asset_id: None,
             author: None,
         }
     }
@@ -1279,6 +1309,61 @@ mod tests {
         // Valid.
         stroke.text = Some("Pythagoras".into());
         assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()));
+    }
+
+    #[test]
+    fn validate_whiteboard_image_requires_two_points_and_asset_id() {
+        let mut stroke = sample_stroke();
+        stroke.kind = WhiteboardKind::Image;
+
+        // Two points but no asset id → rejected.
+        stroke.asset_id = None;
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("image element requires an asset id")
+        );
+
+        // Asset id present but wrong point count → rejected.
+        stroke.asset_id = Some("asset-1".into());
+        stroke.points = vec![WhiteboardPoint { x: 0.1, y: 0.2 }];
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("image must contain exactly two points")
+        );
+
+        // Blank asset id → rejected.
+        stroke.points = vec![
+            WhiteboardPoint { x: 0.1, y: 0.2 },
+            WhiteboardPoint { x: 0.4, y: 0.5 },
+        ];
+        stroke.asset_id = Some("  ".into());
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("image asset id is invalid")
+        );
+
+        // Valid image element.
+        stroke.asset_id = Some("00000000-0000-0000-0000-000000000000".into());
+        assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()));
+    }
+
+    #[test]
+    fn broker_event_whiteboard_image_round_trips_json() {
+        let mut stroke = sample_stroke();
+        stroke.kind = WhiteboardKind::Image;
+        stroke.asset_id = Some("asset-xyz".into());
+        let evt = BrokerEvent::WhiteboardStroke { stroke };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"kind\":\"image\""));
+        assert!(s.contains("\"asset_id\":\"asset-xyz\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Image);
+                assert_eq!(stroke.asset_id.as_deref(), Some("asset-xyz"));
+            }
+            other => panic!("wrong event: {other:?}"),
+        }
     }
 
     #[test]

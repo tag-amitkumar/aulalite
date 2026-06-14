@@ -540,6 +540,20 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Outbound webhook delivery worker: every 15s, claim due deliveries
+    // (cross-tenant via system context), sign + POST them, record attempts with
+    // capped exponential backoff (1m/5m/15m/1h/6h, 6 attempts).
+    {
+        let pool_for_webhooks = pool.clone();
+        tokio::spawn(async move {
+            backend::services::webhook_delivery::run_delivery_worker(
+                pool_for_webhooks,
+                std::time::Duration::from_secs(15),
+            )
+            .await;
+        });
+    }
+
     // Opt-in API rate limiter. Constructed only when AULALITE_RATE_LIMIT=on;
     // otherwise None and no middleware is installed (dev/tests unaffected). If
     // the operator opted in but Redis can't be reached, refuse to run

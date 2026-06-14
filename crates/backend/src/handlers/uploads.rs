@@ -211,6 +211,30 @@ async fn begin_inner(
                 require_admin_for_course(pool, ctx, course_id).await?;
             }
         }
+        ("live_session", "whiteboard") => {
+            // Whiteboard paste/drop image: authorize anyone who can READ the
+            // session's course (teachers + enrolled students; students may paste
+            // only while the teacher has opened the board — read access is the
+            // right coarse gate for the upload itself).
+            let course_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT course_id FROM live_sessions WHERE id = $1")
+                    .bind(b.linked_entity_id)
+                    .fetch_optional(&mut *val_tx)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            val_tx
+                .commit()
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let course_id = course_id.ok_or(ApiError::NotFound)?;
+            let can_read =
+                db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            if !can_read {
+                return Err(ApiError::Forbidden);
+            }
+        }
         _ => {
             return Err(ApiError::BadRequest(format!(
                 "unsupported (entity_type, purpose) pair: ({}, {})",

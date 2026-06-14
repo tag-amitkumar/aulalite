@@ -84,6 +84,15 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 
     let sidebar_state = use_signal(BroadcastSidebarState::default);
 
+    // Signed-in user's id (sub claim) for per-author whiteboard undo/redo +
+    // cursor self-filter. Empty if unavailable (SSR/tests, via try_consume_context)
+    // -> global fallback.
+    let local_user_id = try_consume_context::<Signal<crate::api::ApiContext>>()
+        .map(|sig| {
+            crate::live_room_whiteboard::user_id_from_jwt(&sig.read().id_token).unwrap_or_default()
+        })
+        .unwrap_or_default();
+
     // Mic / camera toggles. They flip `enabled` on the captured tracks —
     // the WHIP publish keeps running, so muting is instant and reversible
     // without renegotiation. Reset to on whenever a new stream is captured.
@@ -983,7 +992,8 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             crate::live_room_whiteboard::LiveRoomWhiteboard {
                 state: sidebar_state.read().whiteboard.clone(),
                 is_teacher: true,
-                local_user_id: String::new(),
+                local_user_id: local_user_id.clone(),
+                session_id: props.session_id.clone(),
                 cursors: sidebar_state.read().cursors.clone(),
                 draw_open: sidebar_state.read().draw_open,
                 on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
@@ -1389,6 +1399,8 @@ async fn go_live_flow(
         #[serde(rename = "screen_publish_url")]
         _screen_publish_url: String,
         publish_password: String,
+        #[serde(default)]
+        ice_servers: Vec<crate::live_room_whip::IceServerConfig>,
     }
     let resp: GoLiveResp = fetch_json(
         &cx,
@@ -1443,6 +1455,7 @@ async fn go_live_flow(
     // `MediaStream::clone` clones the JS handle (same underlying tracks).
     self_stream.set(Some(published.clone()));
 
+    crate::live_room_whip::set_ice_servers(resp.ice_servers.clone());
     let publisher = match crate::live_room_whip::publish(
         &resp.main_publish_url,
         &resp.publish_password,
@@ -1496,6 +1509,8 @@ async fn start_screen_share_flow(
     struct GoLiveResp {
         screen_publish_url: String,
         publish_password: String,
+        #[serde(default)]
+        ice_servers: Vec<crate::live_room_whip::IceServerConfig>,
     }
 
     let resp: GoLiveResp = fetch_json(
@@ -1530,6 +1545,7 @@ async fn start_screen_share_flow(
         .map_err(|_| "display stream cast".to_string())?;
 
     screen_stream.set(Some(stream.clone()));
+    crate::live_room_whip::set_ice_servers(resp.ice_servers.clone());
     let publisher = match crate::live_room_whip::publish(
         &resp.screen_publish_url,
         &resp.publish_password,

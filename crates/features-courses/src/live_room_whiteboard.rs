@@ -64,8 +64,10 @@ impl WhiteboardKind {
 
 /// Geometric vocabulary for a whiteboard element. `Freehand` is the original
 /// pen/eraser polyline; shape kinds anchor on the first/last point of
-/// `points`; `Text` carries a `text` body. `#[serde(default)]` on the stroke's
-/// `kind` field keeps older pen-only strokes parsing as `Freehand`.
+/// `points`; `Text` carries a `text` body; `Image` references an uploaded file
+/// asset (`asset_id`) and anchors on two points (top-left + bottom-right
+/// bounds), like a rect. `#[serde(default)]` on the stroke's `kind` field keeps
+/// older pen-only strokes parsing as `Freehand`.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WhiteboardKind {
@@ -76,6 +78,7 @@ pub enum WhiteboardKind {
     Ellipse,
     Arrow,
     Text,
+    Image,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -98,6 +101,13 @@ pub struct WhiteboardStroke {
     /// Body for `WhiteboardKind::Text` elements; omitted for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// File-asset id for `WhiteboardKind::Image` elements. The uploaded image is
+    /// referenced by id (not embedded as a data-URL) so the socket payload stays
+    /// small; the renderer resolves a presigned GET URL on mount. Omitted for
+    /// every other kind; `#[serde(default)]` keeps older strokes parsing as
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
     /// User who authored this stroke (UUID string). Added additively for
     /// per-author undo/redo; `#[serde(default)]` keeps older strokes (no
     /// `author`) parsing as `None`. The server stamps this on every received
@@ -110,6 +120,11 @@ pub struct WhiteboardStroke {
 /// Maximum length (in chars) of a whiteboard text-box body. Mirrors the
 /// server-side `MAX_WHITEBOARD_TEXT_LEN`.
 pub const MAX_WHITEBOARD_TEXT_LEN: usize = 280;
+
+/// Maximum length (in chars) of an image element's `asset_id`. Mirrors the
+/// server-side `MAX_WHITEBOARD_ASSET_ID_LEN` (file-asset ids are 36-char UUIDs;
+/// the cap is a backstop).
+pub const MAX_WHITEBOARD_ASSET_ID_LEN: usize = 96;
 
 /// A remote participant's live cursor over the board. Ephemeral: never
 /// persisted, never part of a snapshot. `x`/`y` are normalized board
@@ -182,6 +197,58 @@ pub fn cursor_color_for(user_id: &str) -> &'static str {
     CURSOR_COLORS[(hash as usize) % CURSOR_COLORS.len()]
 }
 
+/// Decode a base64url (no-padding) segment into bytes. JWT segments are
+/// base64url-encoded without `=` padding. Returns `None` on any invalid
+/// character or a malformed trailing group. Self-contained (no `base64` crate)
+/// so the call is identical and unit-testable on the host target — `base64`
+/// is only a wasm32 dependency in this crate.
+fn b64url_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut nbits: u32 = 0;
+    for &b in bytes {
+        let v = val(b)? as u32;
+        acc = (acc << 6) | v;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((acc >> nbits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Extract the `sub` claim (the signed-in user's id) from a JWT id-token. The
+/// token is `header.payload.signature`; we base64url-decode the payload and
+/// read its `sub` string. Returns `None` for a malformed token, a non-JSON
+/// payload, or a missing/blank `sub`. We deliberately do NOT verify the
+/// signature — this is a client-side read of the user's own token purely to
+/// scope per-author whiteboard undo/redo; the server independently re-derives
+/// and trusts the authenticated principal (it stamps `author` itself). Pure, so
+/// it is unit-tested on the host target.
+pub fn user_id_from_jwt(token: &str) -> Option<String> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let payload_bytes = b64url_decode(payload_b64)?;
+    let value: serde_json::Value = serde_json::from_slice(&payload_bytes).ok()?;
+    let sub = value.get("sub")?.as_str()?.trim();
+    if sub.is_empty() {
+        None
+    } else {
+        Some(sub.to_string())
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct WhiteboardState {
     pub strokes: Vec<WhiteboardStroke>,
@@ -246,6 +313,19 @@ pub fn validate_stroke(stroke: &WhiteboardStroke) -> Result<(), String> {
         | WhiteboardKind::Arrow => {
             if stroke.points.len() != 2 {
                 return Err("shape must contain exactly two points".to_string());
+            }
+        }
+        WhiteboardKind::Image => {
+            if stroke.points.len() != 2 {
+                return Err("image must contain exactly two points".to_string());
+            }
+            match &stroke.asset_id {
+                Some(id) => {
+                    if id.trim().is_empty() || id.len() > MAX_WHITEBOARD_ASSET_ID_LEN {
+                        return Err("image asset id is invalid".to_string());
+                    }
+                }
+                None => return Err("image element requires an asset id".to_string()),
             }
         }
         WhiteboardKind::Freehand => {
@@ -432,6 +512,44 @@ fn erase_at(
     });
     for id in hits {
         on_erase.call(id);
+    }
+}
+
+/// Content types accepted for a pasted/dropped whiteboard image. Mirrors the
+/// image subset of the server's `attachment`/`whiteboard` purpose allow-list.
+pub const WHITEBOARD_IMAGE_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
+
+/// Size cap (bytes) for a pasted/dropped whiteboard image. Conservative (8 MiB)
+/// so a stray large paste is rejected client-side before any upload begins; the
+/// server re-checks against the purpose cap.
+pub const WHITEBOARD_IMAGE_MAX_BYTES: i64 = 8 * 1024 * 1024;
+
+/// Default normalized bounds (top-left + bottom-right) for a freshly
+/// pasted/dropped image: a centered box ~40% of the board, clamped to 0..1.
+/// Pure so it is unit-testable; the author can move/resize later (future work).
+pub fn default_image_bounds() -> [WhiteboardPoint; 2] {
+    [
+        WhiteboardPoint { x: 0.30, y: 0.30 },
+        WhiteboardPoint { x: 0.70, y: 0.70 },
+    ]
+}
+
+/// Build a `WhiteboardKind::Image` stroke referencing an uploaded `asset_id`,
+/// anchored on `bounds`. The `color`/`width` carry the current tool defaults
+/// (unused by the image renderer but required by the shared stroke shape and
+/// validated by `validate_stroke`). Pure + unit-tested.
+pub fn image_stroke(asset_id: String, bounds: [WhiteboardPoint; 2]) -> WhiteboardStroke {
+    WhiteboardStroke {
+        id: uuid::Uuid::new_v4().to_string(),
+        points: bounds.to_vec(),
+        // Renderer ignores these for images; kept valid for the shared shape.
+        color: PEN_COLORS[0].to_string(),
+        width: 4.0,
+        tool: WhiteboardTool::Pen,
+        kind: WhiteboardKind::Image,
+        text: None,
+        asset_id: Some(asset_id),
+        author: None,
     }
 }
 
@@ -660,6 +778,81 @@ fn render_element(stroke: &WhiteboardStroke) -> Element {
                 }
             }
         }
+        WhiteboardKind::Image => {
+            // Two-anchor bounds (top-left + bottom-right), normalized → viewBox.
+            let (x1, y1) = stroke.points.first().map(scaled).unwrap_or((0.0, 0.0));
+            let (x2, y2) = stroke.points.get(1).map(scaled).unwrap_or((x1, y1));
+            let x = x1.min(x2);
+            let y = y1.min(y2);
+            let w = (x2 - x1).abs().max(1.0);
+            let h = (y2 - y1).abs().max(1.0);
+            let asset_id = stroke.asset_id.clone().unwrap_or_default();
+            // Delegated to a component so it can resolve a fresh presigned GET
+            // URL via `use_resource` (a plain fn cannot use hooks).
+            rsx! {
+                WhiteboardImageElement {
+                    key: "{id}",
+                    asset_id,
+                    x, y, width: w, height: h,
+                }
+            }
+        }
+    }
+}
+
+/// Renders a whiteboard `Image` element as an SVG `<image>`. Resolves a fresh
+/// presigned GET URL for `asset_id` on mount (same pattern as
+/// `FileAssetImage`), so short-lived URLs are never persisted on the board or
+/// shipped over the socket. While the URL is loading or unavailable, a faint
+/// placeholder rect keeps the element's bounds visible.
+#[component]
+fn WhiteboardImageElement(
+    asset_id: String,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> Element {
+    // `try_consume_context` (not the panicking `use_api`) so SSR/tests without
+    // an ApiContext provider render the placeholder instead of panicking.
+    let cx = try_consume_context::<Signal<crate::api::ApiContext>>()
+        .map(|s| s.read().clone())
+        .unwrap_or_else(|| crate::api::ApiContext {
+            base_url: String::new(),
+            id_token: String::new(),
+        });
+    let asset_for_resource = asset_id.clone();
+    let url_resource = use_resource(move || {
+        let cx = cx.clone();
+        let asset_id = asset_for_resource.clone();
+        async move {
+            crate::api::file_asset_get_url(&cx, &asset_id)
+                .await
+                .map(|r| r.url)
+        }
+    });
+
+    match &*url_resource.read_unchecked() {
+        Some(Ok(url)) => rsx! {
+            image {
+                class: "whiteboard-image",
+                x: "{x}", y: "{y}", width: "{width}", height: "{height}",
+                href: "{url}",
+                preserve_aspect_ratio: "none",
+            }
+        },
+        // Loading or error: a faint outlined placeholder so the element's
+        // footprint is still visible (and erasable) on the board.
+        _ => rsx! {
+            rect {
+                class: "whiteboard-image whiteboard-image--placeholder",
+                x: "{x}", y: "{y}", width: "{width}", height: "{height}",
+                fill: "none",
+                stroke: "#9ca3af",
+                stroke_width: "2",
+                stroke_dasharray: "6 6",
+            }
+        },
     }
 }
 
@@ -706,6 +899,13 @@ pub struct LiveRoomWhiteboardProps {
     /// the student call site need not pass it.
     #[props(default)]
     pub on_set_draw_permission: EventHandler<bool>,
+    /// The live session id this board belongs to. Used as the `linked_entity_id`
+    /// when uploading a pasted/dropped image via the presigned-upload path
+    /// (`linked_entity_type = "live_session"`, `purpose = "whiteboard"`).
+    /// Defaulted to empty so SSR/test call sites compile; image paste/drop is a
+    /// no-op when empty (and on the host target).
+    #[props(default)]
+    pub session_id: String,
 }
 
 #[allow(non_snake_case)]
@@ -905,6 +1105,7 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                     tool: WhiteboardTool::Pen,
                     kind: WhiteboardKind::Text,
                     text: Some(text),
+                    asset_id: None,
                     // Author is stamped server-side on echo; left None locally.
                     author: None,
                 };
@@ -964,6 +1165,7 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                 tool: ink,
                 kind,
                 text: None,
+                asset_id: None,
                 author: None,
             });
         });
@@ -1051,6 +1253,101 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     let toggle_draw = move |_| {
         on_set_draw_permission.call(!draw_open);
     };
+
+    // Image paste/drop: when an image is pasted (Ctrl/Cmd-V) or dropped onto the
+    // board, upload it via the existing presigned-upload path and emit a
+    // `WhiteboardKind::Image` stroke referencing the asset id. The whole flow is
+    // wasm-only (DOM clipboard / drag APIs); a no-op on the host target and when
+    // the user cannot draw or no session id is wired.
+    let session_id = props.session_id.clone();
+    let on_emit_image = props.on_emit_stroke;
+    // Toast + API context are read via `try_consume_context` (not the panicking
+    // `use_context` wrappers) so SSR / unit tests that render this component
+    // without the providers don't panic — image paste/drop simply no-ops there.
+    // The API context is captured during render so the paste/drop handlers
+    // (which fire outside the render cycle) never call a hook out of order. The
+    // fallback toast signal is created unconditionally to keep hook order
+    // stable across renders (Rules of Hooks); it's only used when no provider
+    // is mounted (tests).
+    let fallback_toast = use_signal(design_system::ToastQueue::new);
+    let toast = design_system::ToastSender(
+        try_consume_context::<Signal<design_system::ToastQueue>>().unwrap_or(fallback_toast),
+    );
+    let api_cx = try_consume_context::<Signal<crate::api::ApiContext>>()
+        .map(|s| s.read().clone())
+        .unwrap_or_else(|| crate::api::ApiContext {
+            base_url: String::new(),
+            id_token: String::new(),
+        });
+
+    // onpaste handler.
+    let paste_session = session_id.clone();
+    let paste_cx = api_cx.clone();
+    let on_paste = move |_evt: Event<ClipboardData>| {
+        if !can_draw {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            let file = _evt
+                .data()
+                .downcast::<web_sys::ClipboardEvent>()
+                .and_then(|ce| ce.clipboard_data())
+                .and_then(|dt| imp_img::first_image_file(&dt));
+            if let Some(file) = file {
+                imp_img::upload_and_emit(
+                    file,
+                    paste_session.clone(),
+                    paste_cx.clone(),
+                    on_emit_image,
+                    toast,
+                    board,
+                    redo_stack,
+                );
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (&paste_session, &paste_cx);
+    };
+
+    // ondrop handler. dragover must preventDefault for drop to fire (handled in
+    // the rsx `ondragover` below).
+    let drop_session = session_id.clone();
+    let drop_cx = api_cx.clone();
+    let on_drop = move |_evt: Event<DragData>| {
+        if !can_draw {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            _evt.stop_propagation();
+            let file = _evt
+                .data()
+                .downcast::<web_sys::DragEvent>()
+                .and_then(|de| de.data_transfer())
+                .and_then(|dt| imp_img::first_image_file(&dt));
+            if let Some(file) = file {
+                imp_img::upload_and_emit(
+                    file,
+                    drop_session.clone(),
+                    drop_cx.clone(),
+                    on_emit_image,
+                    toast,
+                    board,
+                    redo_stack,
+                );
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (&drop_session, &drop_cx);
+    };
+
+    // On the host target the paste/drop closures never touch these captures
+    // (the upload path is wasm-only); keep the bindings used so SSR builds clean.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (&session_id, &api_cx, &on_emit_image, &toast);
 
     rsx! {
         section { class: "live-room-whiteboard live-panel",
@@ -1189,10 +1486,17 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                         }
                     });
                 },
+                // Make the board focusable so a paste (Ctrl/Cmd-V) targets it.
+                tabindex: if can_draw { "0" } else { "-1" },
                 onpointerdown: start_stroke,
                 onpointermove: extend_stroke,
                 onpointerup: finish_stroke,
                 onpointerleave: cancel_stroke,
+                onpaste: on_paste,
+                ondrop: on_drop,
+                // A drop target must cancel the default dragover for `ondrop` to
+                // fire; without this the browser navigates to the dropped file.
+                ondragover: move |evt: Event<DragData>| evt.prevent_default(),
                 for stroke in rendered_strokes.iter() {
                     {render_element(stroke)}
                 }
@@ -1284,6 +1588,161 @@ mod imp {
     pub fn export_whiteboard_png(_svg_id: &str) {}
 }
 
+// Image paste/drop upload bridge (wasm only). Extracts an image `File` from a
+// clipboard/drag `DataTransfer`, uploads it via the existing presigned-upload
+// path (`upload_begin` → PUT to the presigned URL → `upload_complete`), then
+// emits a `WhiteboardKind::Image` stroke referencing the asset id. Mirrors
+// `file_picker`'s XHR-PUT flow but inlined here so the whiteboard owns its own
+// small upload routine (no cross-module private coupling).
+#[cfg(target_arch = "wasm32")]
+mod imp_img {
+    use super::*;
+    use dioxus::prelude::*;
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+
+    /// First image `File` in a `DataTransfer`'s file list (paste or drop), or
+    /// `None` if there is no image among the transferred files.
+    pub fn first_image_file(dt: &web_sys::DataTransfer) -> Option<web_sys::File> {
+        let files = dt.files()?;
+        for i in 0..files.length() {
+            if let Some(file) = files.get(i) {
+                if WHITEBOARD_IMAGE_TYPES.contains(&file.type_().as_str()) {
+                    return Some(file);
+                }
+            }
+        }
+        None
+    }
+
+    /// Kick off the upload-then-emit flow on the local task queue. Validates
+    /// type/size client-side first, surfaces failures as a toast, and on success
+    /// emits the image stroke through `on_emit` (the parent broadcasts it; the
+    /// server echo lands it on every board, including ours). Adding a fresh
+    /// element clears the redo stack, matching the draw/finish path.
+    pub fn upload_and_emit(
+        file: web_sys::File,
+        session_id: String,
+        cx: crate::api::ApiContext,
+        on_emit: EventHandler<WhiteboardStroke>,
+        mut toast: design_system::ToastSender,
+        mut board: Signal<WhiteboardState>,
+        mut redo_stack: Signal<Vec<WhiteboardStroke>>,
+    ) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let content_type = file.type_();
+        let size_bytes = file.size() as i64;
+        if !WHITEBOARD_IMAGE_TYPES.contains(&content_type.as_str()) {
+            toast.push(
+                design_system::ToastLevel::Danger,
+                "Unsupported image",
+                "Paste or drop a PNG, JPEG, or WebP image.",
+            );
+            return;
+        }
+        if size_bytes > WHITEBOARD_IMAGE_MAX_BYTES {
+            toast.push(
+                design_system::ToastLevel::Danger,
+                "Image too large",
+                "Whiteboard images must be 8 MB or smaller.",
+            );
+            return;
+        }
+
+        let filename = {
+            let n = file.name();
+            if n.trim().is_empty() {
+                "pasted-image".to_string()
+            } else {
+                n
+            }
+        };
+
+        wasm_bindgen_futures::spawn_local(async move {
+            let begin_body = crate::api::UploadBeginBody {
+                filename: &filename,
+                content_type: &content_type,
+                size_bytes,
+                linked_entity_type: "live_session",
+                linked_entity_id: session_id.clone(),
+                purpose: "whiteboard",
+            };
+            let begin = match crate::api::upload_begin(&cx, &begin_body).await {
+                Ok(r) => r,
+                Err(e) => {
+                    toast.push(
+                        design_system::ToastLevel::Danger,
+                        "Image upload failed",
+                        e.to_string(),
+                    );
+                    return;
+                }
+            };
+            if let Err(msg) =
+                put_via_xhr(&begin.presigned_put_url, &content_type, &file).await
+            {
+                toast.push(design_system::ToastLevel::Danger, "Image upload failed", msg);
+                return;
+            }
+            if let Err(e) = crate::api::upload_complete(&cx, &begin.asset_id).await {
+                toast.push(
+                    design_system::ToastLevel::Danger,
+                    "Image upload failed",
+                    e.to_string(),
+                );
+                return;
+            }
+            // Add locally for an instant preview, clear redo (a fresh edit), and
+            // emit so the server records + fans it out to everyone.
+            let stroke = image_stroke(begin.asset_id, default_image_bounds());
+            let appended =
+                board.with_mut(|state| append_stroke(state, stroke.clone()).is_ok());
+            if appended {
+                redo_stack.with_mut(Vec::clear);
+                on_emit.call(stroke);
+            }
+        });
+    }
+
+    /// PUT a `File` to a presigned URL, resolving once the request completes.
+    /// Mirrors `file_picker::upload_via_xhr` (sans progress reporting).
+    async fn put_via_xhr(
+        url: &str,
+        content_type: &str,
+        file: &web_sys::File,
+    ) -> Result<(), String> {
+        let xhr = web_sys::XmlHttpRequest::new().map_err(|e| format!("xhr init: {e:?}"))?;
+        xhr.open("PUT", url).map_err(|e| format!("xhr open: {e:?}"))?;
+        xhr.set_request_header("Content-Type", content_type)
+            .map_err(|e| format!("xhr header: {e:?}"))?;
+
+        let (tx, rx) = futures_channel::oneshot::channel::<Result<(), String>>();
+        let tx_load = std::cell::RefCell::new(Some(tx));
+        let load_cb = Closure::<dyn FnMut(web_sys::Event)>::new({
+            let xhr_clone = xhr.clone();
+            move |_| {
+                let status = xhr_clone.status().unwrap_or(0);
+                let result = if (200..300).contains(&status) {
+                    Ok(())
+                } else {
+                    Err(format!("PUT returned status {status}"))
+                };
+                if let Some(tx) = tx_load.borrow_mut().take() {
+                    let _ = tx.send(result);
+                }
+            }
+        });
+        xhr.set_onloadend(Some(load_cb.as_ref().unchecked_ref()));
+        xhr.send_with_opt_blob(Some(file))
+            .map_err(|e| format!("xhr send: {e:?}"))?;
+        let result = rx.await.map_err(|_| "xhr cancelled".to_string())?;
+        drop(load_cb);
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,6 +1759,7 @@ mod tests {
             tool: WhiteboardTool::Pen,
             kind: WhiteboardKind::Freehand,
             text: None,
+            asset_id: None,
             author: None,
         }
     }
@@ -1316,6 +1776,7 @@ mod tests {
             tool,
             kind,
             text: None,
+            asset_id: None,
             author: None,
         }
     }
@@ -1400,6 +1861,7 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Freehand,
                 text: None,
+                asset_id: None,
                 author: None,
             }),
             ..WhiteboardState::default()
@@ -1430,6 +1892,7 @@ mod tests {
                 tool: WhiteboardTool::Rect,
                 kind: WhiteboardKind::Rect,
                 text: None,
+                asset_id: None,
                 author: None,
             }),
             ..WhiteboardState::default()
@@ -1559,6 +2022,7 @@ mod tests {
             tool: WhiteboardTool::Text,
             kind: WhiteboardKind::Text,
             text: None,
+            asset_id: None,
             author: None,
         };
         assert_eq!(
@@ -1659,6 +2123,7 @@ mod tests {
                     tool: WhiteboardTool::Text,
                     kind: WhiteboardKind::Text,
                     text: Some("Geometry".into()),
+                    asset_id: None,
                     author: None,
                 },
             )
@@ -1842,5 +2307,123 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Guest"), "blank name should fall back to Guest: {html}");
+    }
+
+    #[test]
+    fn user_id_from_jwt_reads_sub_claim() {
+        // A JWT is header.payload.signature; only the payload matters here. The
+        // payload below is base64url(no-pad) of {"sub":"user-42","aud":"x"}.
+        // header / signature are arbitrary non-empty segments.
+        fn b64url_nopad(bytes: &[u8]) -> String {
+            const ALPHABET: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let b0 = chunk[0] as u32;
+                let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+                let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+                out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+                if chunk.len() > 1 {
+                    out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+                }
+                if chunk.len() > 2 {
+                    out.push(ALPHABET[(n & 63) as usize] as char);
+                }
+            }
+            out
+        }
+        let payload = b64url_nopad(br#"{"sub":"user-42","aud":"x"}"#);
+        let token = format!("aGVhZGVy.{payload}.c2ln");
+        assert_eq!(user_id_from_jwt(&token).as_deref(), Some("user-42"));
+
+        // Round-trips through the per-author undo selector: a stroke stamped
+        // with this id is selected for that user.
+        let uid = user_id_from_jwt(&token).unwrap();
+        let mut mine = sample_stroke();
+        mine.author = Some(uid.clone());
+        let strokes = vec![mine];
+        assert_eq!(last_stroke_index_for_author(&strokes, &uid), Some(0));
+    }
+
+    #[test]
+    fn user_id_from_jwt_rejects_malformed_tokens() {
+        // Not three segments / no payload.
+        assert_eq!(user_id_from_jwt(""), None);
+        assert_eq!(user_id_from_jwt("onlyonepart"), None);
+        // Payload is not valid base64url.
+        assert_eq!(user_id_from_jwt("h.!!!!.s"), None);
+        // Payload decodes but is not JSON with a `sub`.
+        // base64url(no-pad) of {"x":1} -> "eyJ4IjoxfQ".
+        assert_eq!(user_id_from_jwt("h.eyJ4IjoxfQ.s"), None);
+    }
+
+    #[test]
+    fn validate_stroke_image_requires_two_points_and_asset_id() {
+        let mut stroke = sample_stroke();
+        stroke.kind = WhiteboardKind::Image;
+
+        // No asset id → rejected.
+        stroke.asset_id = None;
+        assert_eq!(
+            validate_stroke(&stroke),
+            Err("image element requires an asset id".to_string())
+        );
+
+        // Asset id present, wrong point count → rejected.
+        stroke.asset_id = Some("a".into());
+        stroke.points = vec![WhiteboardPoint { x: 0.1, y: 0.2 }];
+        assert_eq!(
+            validate_stroke(&stroke),
+            Err("image must contain exactly two points".to_string())
+        );
+
+        // Valid image element built by the helper.
+        let img = image_stroke("asset-1".into(), default_image_bounds());
+        assert_eq!(img.kind, WhiteboardKind::Image);
+        assert_eq!(img.points.len(), 2);
+        assert_eq!(img.asset_id.as_deref(), Some("asset-1"));
+        assert_eq!(validate_stroke(&img), Ok(()));
+    }
+
+    #[test]
+    fn default_image_bounds_are_in_range_and_two_points() {
+        let bounds = default_image_bounds();
+        assert_eq!(bounds.len(), 2);
+        for p in &bounds {
+            assert!((0.0..=1.0).contains(&p.x));
+            assert!((0.0..=1.0).contains(&p.y));
+        }
+        // Top-left strictly above-left of bottom-right (a non-degenerate box).
+        assert!(bounds[0].x < bounds[1].x);
+        assert!(bounds[0].y < bounds[1].y);
+    }
+
+    #[test]
+    fn render_element_emits_image_placeholder_when_url_unresolved() {
+        // SSR has no async URL resolution, so the image element renders its
+        // dashed placeholder rect (the load/error fallback). This exercises the
+        // Image render arm end to end without a live presigned URL.
+        fn app() -> Element {
+            let mut state = WhiteboardState::default();
+            append_stroke(&mut state, image_stroke("asset-1".into(), default_image_bounds()))
+                .unwrap();
+            rsx! {
+                LiveRoomWhiteboard {
+                    state: state,
+                    is_teacher: true,
+                    on_emit_stroke: EventHandler::new(|_| {}),
+                    on_clear: EventHandler::new(|_| {}),
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("whiteboard-image"),
+            "image element markup missing: {html}"
+        );
     }
 }

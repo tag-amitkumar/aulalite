@@ -46,6 +46,8 @@ const ATTACHMENT_TYPES: &[&str] = &[
 pub const COVER_MAX_SIZE: i64 = 5 * 1024 * 1024;
 pub const VIDEO_MAX_SIZE: i64 = 500 * 1024 * 1024;
 pub const ATTACHMENT_MAX_SIZE: i64 = 100 * 1024 * 1024;
+/// Cap for a whiteboard paste/dropped image (matches the client-side limit).
+pub const WHITEBOARD_IMAGE_MAX_SIZE: i64 = 8 * 1024 * 1024;
 
 pub fn validate_request(
     purpose: &str,
@@ -60,6 +62,8 @@ pub fn validate_request(
         "cover" => (COVER_TYPES, COVER_MAX_SIZE),
         "video" => (VIDEO_TYPES, VIDEO_MAX_SIZE),
         "attachment" => (ATTACHMENT_TYPES, ATTACHMENT_MAX_SIZE),
+        // Whiteboard paste/drop images: PNG/JPEG/WebP only, modest cap.
+        "whiteboard" => (COVER_TYPES, WHITEBOARD_IMAGE_MAX_SIZE),
         other => return Err(ValidateError::UnknownPurpose(other.to_string())),
     };
     if !allowed.iter().any(|t| t.eq_ignore_ascii_case(content_type)) {

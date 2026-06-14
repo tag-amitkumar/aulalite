@@ -930,6 +930,9 @@ pub struct GoLiveResponse {
     pub screen_publish_url: String,
     pub publish_password: String,
     pub transport_mode: String,
+    /// ICE servers (STUN default + optional TURN) for the publisher's
+    /// RTCPeerConnection. Additive: older clients ignore it.
+    pub ice_servers: Vec<crate::services::ice::IceServer>,
 }
 
 fn mint_publish_nonce() -> String {
@@ -1081,6 +1084,7 @@ async fn go_live_inner(
         screen_publish_url: format!("{public_webrtc_url}/{screen_path}/whip"),
         publish_password: nonce_plain,
         transport_mode: session.transport_mode,
+        ice_servers: crate::services::ice::ice_servers(),
     }))
 }
 
@@ -1292,6 +1296,10 @@ pub struct JoinResponse {
     pub scheduled_starts_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
     pub has_recording: bool,
+    /// ICE servers (STUN default + optional TURN) for viewer / promoted-student
+    /// RTCPeerConnections. Additive: older clients ignore it.
+    #[serde(default)]
+    pub ice_servers: Vec<crate::services::ice::IceServer>,
 }
 
 async fn join_inner(
@@ -1445,6 +1453,7 @@ async fn join_inner(
         course_title: session.course_title,
         scheduled_starts_at: session.starts_at,
         has_recording,
+        ice_servers: crate::services::ice::ice_servers(),
     }))
 }
 
