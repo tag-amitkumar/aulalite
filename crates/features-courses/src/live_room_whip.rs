@@ -128,6 +128,54 @@ mod imp {
     }
 
     impl WhipPublisher {
+        /// Swap the outbound **video** track without renegotiating SDP.
+        ///
+        /// Finds the `RtcRtpSender` currently carrying a video track and calls
+        /// `replaceTrack(newTrack)`. This is how in-call camera switching (and
+        /// background-FX toggling, which produces a fresh canvas track) avoids
+        /// a full WHIP re-publish: the transceiver / SSRC stays put, only the
+        /// source changes. Returns `Err` when there is no video sender yet.
+        ///
+        /// The old track is intentionally NOT stopped here: when switching FX
+        /// on/off the caller may want to keep the raw camera track alive to
+        /// switch back to. Device switching stops the prior track at the call
+        /// site after the swap succeeds.
+        pub async fn replace_video_track(
+            &self,
+            track: &web_sys::MediaStreamTrack,
+        ) -> Result<(), String> {
+            let sender = self
+                .video_sender()
+                .ok_or_else(|| "no video sender on this publisher".to_string())?;
+            JsFuture::from(sender.replace_track(Some(track)))
+                .await
+                .map_err(|e| format!("replace_track: {e:?}"))?;
+            Ok(())
+        }
+
+        /// The `RtcRtpSender` whose current track is a video track, if any.
+        /// Walks `getSenders()` and matches on `track.kind() == "video"`.
+        fn video_sender(&self) -> Option<web_sys::RtcRtpSender> {
+            let senders = self.pc.get_senders();
+            for i in 0..senders.length() {
+                if let Ok(sender) = senders.get(i).dyn_into::<web_sys::RtcRtpSender>() {
+                    if let Some(track) = sender.track() {
+                        if track.kind() == "video" {
+                            return Some(sender);
+                        }
+                    }
+                }
+            }
+            None
+        }
+
+        /// Poll the underlying peer connection's `getStats()` and reduce it to
+        /// a coarse `NetQuality`. Thin accessor so the broadcast view can show
+        /// a publisher-side network-quality badge without reaching into `pc`.
+        pub async fn network_quality(&self) -> crate::live_room_stats::NetQuality {
+            crate::live_room_stats::probe(&self.pc).await
+        }
+
         /// Release every resource owned by this publisher:
         ///
         ///   1. Stop every local `MediaStreamTrack` so the browser releases
@@ -223,6 +271,12 @@ mod imp {
     impl WhipPublisher {
         pub async fn close(&mut self) -> Result<(), String> {
             Ok(())
+        }
+        pub async fn replace_video_track(&self, _track: &()) -> Result<(), String> {
+            Err("replace_video_track only available on wasm32".into())
+        }
+        pub async fn network_quality(&self) -> crate::live_room_stats::NetQuality {
+            crate::live_room_stats::NetQuality::Unknown
         }
     }
     impl Drop for WhipPublisher {

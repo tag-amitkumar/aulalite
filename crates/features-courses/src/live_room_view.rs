@@ -33,6 +33,10 @@ pub struct LiveRoomState {
     /// Set when the teacher ends the class. The stage swaps to a "session
     /// has ended" panel and the socket stops reconnecting.
     pub session_ended: bool,
+    /// In-flight floating emoji reactions (capped; see `live_room_reactions`).
+    pub reactions: Vec<crate::live_room_reactions::FloatingReaction>,
+    /// Monotonic sequence backing the stable keys of `reactions`.
+    pub reaction_seq: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +162,22 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         }
     };
 
+    let on_react = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |emoji: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({"type": "reaction", "emoji": emoji}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = emoji;
+        }
+    };
+
     // Students don't accept/demote — these are teacher-only actions; no-op here.
     let on_accept = move |_uid: String| {};
     let on_demote = move |_uid: String| {};
@@ -203,6 +223,14 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                         label: "\u{25cf} LIVE".to_string(),
                         tone: BadgeTone::Live,
                     }
+                    // The backend records every session path to MinIO, so the
+                    // class is always being recorded while live — surface it so
+                    // participants know (and it appears in Recordings afterward).
+                    span {
+                        class: "live-rec-badge",
+                        title: "This session is being recorded",
+                        "\u{25cf} REC"
+                    }
                 }
             }
 
@@ -223,6 +251,12 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             } else {
                 div { class: "live-room-video-area live-room-stage",
                     {video_body}
+                    crate::live_room_reactions::ReactionFloats {
+                        reactions: state.read().reactions.clone(),
+                    }
+                }
+                crate::live_room_reactions::ReactionBar {
+                    on_react: EventHandler::new(on_react),
                 }
             }
 
@@ -559,7 +593,7 @@ fn apply_event_to_state(
                 }
             });
         }
-        ServerEvent::Demoted { .. } => {
+        ServerEvent::Demoted { user_id, .. } => {
             // Take the publisher out and close it. close(self) is async, so
             // we move it into a spawn_local task: it stops the local mic
             // capture and tears down the WHIP PeerConnection (DELETE
@@ -568,6 +602,16 @@ fn apply_event_to_state(
                 wasm_bindgen_futures::spawn_local(async move {
                     let _ = p.close().await;
                 });
+            }
+            // Every other participant watching the demoted student closes the
+            // WHEP viewer they opened on `StudentPublishing`, so the audio/tile
+            // stops cleanly instead of lingering as a dead peer connection.
+            if let Some(mut session_sig) = session {
+                if let Ok(parsed) = uuid::Uuid::parse_str(&user_id) {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        session_sig.write().detach_student(parsed).await;
+                    });
+                }
             }
         }
         ServerEvent::Kicked { .. } => {
@@ -581,20 +625,35 @@ fn apply_event_to_state(
             state.session_ended = true;
             banner.set(None);
         }
-        ServerEvent::StudentPublishing { user_id, path, .. } => {
+        ServerEvent::StudentPublishing {
+            user_id,
+            path,
+            whep_url,
+            ..
+        } => {
             // Ask the session aggregate (if provided by the route shell) to
             // open a WHEP subscription onto the promoted student's feed so
             // their tile appears in the strip without us having to manage a
             // viewer locally.
             if let Some(mut session_sig) = session {
                 let uid = user_id.clone();
-                let path = path.clone();
                 let viewer_jwt = viewer_jwt.clone();
+                // Prefer the server-supplied full WHEP URL (built from the
+                // public WebRTC base). Fall back to deriving it from `path`
+                // against the session origin for older servers that omit it.
+                let url = if whep_url.is_empty() {
+                    crate::live_room_session::whep_url_for_path(
+                        &session_sig.read().config().api_origin,
+                        &path,
+                    )
+                } else {
+                    whep_url.clone()
+                };
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Ok(parsed) = uuid::Uuid::parse_str(&uid) {
                         let _ = session_sig
                             .write()
-                            .attach_student(parsed, &path, &viewer_jwt)
+                            .attach_student(parsed, &url, &viewer_jwt)
                             .await;
                     }
                 });
@@ -639,6 +698,13 @@ fn apply_event_to_state(
         ServerEvent::WhiteboardClear => {
             crate::live_room_whiteboard::clear_board(&mut state.whiteboard);
         }
+        ServerEvent::Reaction { emoji, .. } => {
+            crate::live_room_reactions::push_reaction(
+                &mut state.reactions,
+                &mut state.reaction_seq,
+                emoji,
+            );
+        }
         ServerEvent::CommandFailed { command, reason } => {
             // Surface server-side command failures as a `.system-state--error`
             // toast in the right rail. The reason is already user-facing per
@@ -673,6 +739,19 @@ pub(crate) fn map_socket_stroke(
                 crate::live_room_whiteboard::WhiteboardTool::Eraser
             }
         },
+        kind: {
+            use crate::live_room_socket::WhiteboardKind as SK;
+            use crate::live_room_whiteboard::WhiteboardKind as CK;
+            match stroke.kind {
+                SK::Freehand => CK::Freehand,
+                SK::Line => CK::Line,
+                SK::Rect => CK::Rect,
+                SK::Ellipse => CK::Ellipse,
+                SK::Arrow => CK::Arrow,
+                SK::Text => CK::Text,
+            }
+        },
+        text: stroke.text,
     }
 }
 
@@ -817,6 +896,21 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
     rsx! {
         div { class: "live-room-video-grid",
             {error_overlay}
+            button {
+                r#type: "button",
+                class: "live-pip-button",
+                title: "Pop the teacher video into a floating window",
+                onclick: move |_| {
+                    #[cfg(target_arch = "wasm32")]
+                    wasm_bindgen_futures::spawn_local(async {
+                        let _ = crate::live_room_devices::request_picture_in_picture(
+                            "live-room-main-video",
+                        )
+                        .await;
+                    });
+                },
+                "Pop out video"
+            }
             video {
                 id: "live-room-main-video",
                 autoplay: true,

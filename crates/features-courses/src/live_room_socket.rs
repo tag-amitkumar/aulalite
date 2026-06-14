@@ -16,6 +16,22 @@ pub enum WhiteboardTool {
     Eraser,
 }
 
+/// Geometric kind of a whiteboard element. `Freehand` is the original pen
+/// polyline; shape kinds anchor on the first/last point; `Text` carries a
+/// `text` body. `#[serde(default)]` keeps older pen-only event streams
+/// parsing as `Freehand`.
+#[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteboardKind {
+    #[default]
+    Freehand,
+    Line,
+    Rect,
+    Ellipse,
+    Arrow,
+    Text,
+}
+
 #[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
 pub struct WhiteboardPoint {
     pub x: f32,
@@ -29,6 +45,10 @@ pub struct WhiteboardStroke {
     pub color: String,
     pub width: f32,
     pub tool: WhiteboardTool,
+    #[serde(default)]
+    pub kind: WhiteboardKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -73,6 +93,11 @@ pub enum ServerEvent {
     StudentPublishing {
         user_id: String,
         path: String,
+        /// Full WHEP URL for the promoted student's feed, built server-side
+        /// from the public WebRTC base. Empty on older servers, in which case
+        /// the client derives the URL from `path`.
+        #[serde(default)]
+        whep_url: String,
         #[serde(default)]
         display_name: String,
     },
@@ -89,6 +114,14 @@ pub enum ServerEvent {
         stroke_id: String,
     },
     WhiteboardClear,
+    /// An ephemeral emoji reaction from a participant — rendered as a brief
+    /// floating burst for everyone in the room.
+    Reaction {
+        user_id: String,
+        emoji: String,
+        #[serde(default)]
+        display_name: String,
+    },
     Kicked {
         user_id: String,
     },
@@ -296,9 +329,75 @@ mod tests {
     }
 
     #[test]
+    fn parses_whiteboard_shape_and_text_events() {
+        // Shape (line) — anchors on two points, kind present.
+        let line = r##"{"type":"whiteboard_stroke","stroke":{"id":"l1","points":[{"x":0.1,"y":0.2},{"x":0.4,"y":0.5}],"color":"#111827","width":4.0,"tool":"pen","kind":"line"}}"##;
+        match parse_event(line).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Line);
+                assert_eq!(stroke.text, None);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        // Text element — carries a body.
+        let text = r##"{"type":"whiteboard_stroke","stroke":{"id":"t1","points":[{"x":0.2,"y":0.3}],"color":"#111827","width":4.0,"tool":"pen","kind":"text","text":"hi"}}"##;
+        match parse_event(text).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Text);
+                assert_eq!(stroke.text.as_deref(), Some("hi"));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_legacy_pen_stroke_without_kind() {
+        // Backward-compat: an older server omits `kind`/`text`; the additive
+        // fields default rather than fail to parse.
+        let raw = r##"{"type":"whiteboard_stroke","stroke":{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}}"##;
+        match parse_event(raw).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Freehand);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
     fn parses_whiteboard_clear_event() {
         match parse_event(r#"{"type":"whiteboard_clear"}"#).unwrap() {
             ServerEvent::WhiteboardClear => {}
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_student_publishing_with_whep_url() {
+        // The server now sends a full `whep_url`; the client prefers it over
+        // re-deriving the URL from `path`.
+        let raw = r#"{"type":"student_publishing","user_id":"u1","path":"aula/t/c/s/student/u1","whep_url":"http://webrtc.example/aula/t/c/s/student/u1/whep","display_name":"Ada"}"#;
+        match parse_event(raw).unwrap() {
+            ServerEvent::StudentPublishing {
+                user_id, whep_url, ..
+            } => {
+                assert_eq!(user_id, "u1");
+                assert_eq!(whep_url, "http://webrtc.example/aula/t/c/s/student/u1/whep");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_student_publishing_without_whep_url_defaults_empty() {
+        // Backward-compat: an older server omits `whep_url`; serde default
+        // leaves it empty and the client falls back to deriving from `path`.
+        let raw = r#"{"type":"student_publishing","user_id":"u1","path":"aula/t/c/s/student/u1"}"#;
+        match parse_event(raw).unwrap() {
+            ServerEvent::StudentPublishing { whep_url, path, .. } => {
+                assert!(whep_url.is_empty());
+                assert_eq!(path, "aula/t/c/s/student/u1");
+            }
             other => panic!("wrong variant: {other:?}"),
         }
     }

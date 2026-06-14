@@ -23,7 +23,15 @@ pub fn CourseCoverEditor(props: CourseCoverEditorProps) -> Element {
                     class: Some("cover-preview".to_string()),
                 }
             } else {
-                p { class: "muted", "No cover image yet." }
+                // No upload yet: show the branded generated cover that learners
+                // currently see (instead of bare "No cover image yet." text), so
+                // the editor previews the real fallback.
+                design_system::CourseCoverArt {
+                    seed: props.course_id.clone(),
+                    title: "Cover".to_string(),
+                    class: "cover-preview course-gen-cover".to_string(),
+                }
+                p { class: "muted", "Using a generated cover. Upload an image to replace it." }
             }
             FilePicker {
                 purpose: "cover".to_string(),

@@ -33,6 +33,7 @@ pub fn Login() -> Element {
     rsx! {
         div { class: "auth-composite motion-page",
             section { class: "auth-hero-visual",
+                design_system::AuthHero {}
                 div { class: "auth-hero-copy",
                     div { class: "auth-hero-brand",
                         // mark.svg is a dark emblem with a cream "A" — reads cleanly on the warm canvas

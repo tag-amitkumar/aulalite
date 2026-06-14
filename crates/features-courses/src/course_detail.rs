@@ -126,6 +126,16 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
                         class: Some("course-banner-img".to_string()),
                     }
                 }
+            } else {
+                // No uploaded cover: show the same deterministic generated art as
+                // the course card (was: no banner at all).
+                div { class: "course-detail-banner",
+                    design_system::CourseCoverArt {
+                        seed: props.course_title.clone(),
+                        title: props.course_title.clone(),
+                        class: "course-gen-cover course-gen-cover--banner".to_string(),
+                    }
+                }
             }
             PageHeader {
                 kicker: "Course".to_string(),

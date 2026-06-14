@@ -389,6 +389,41 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         Ok(Some(stroke.id))
     }
 
+    async fn whiteboard_remove_by_id(
+        &self,
+        session_id: Uuid,
+        stroke_id: &str,
+    ) -> Result<bool, BrokerError> {
+        // Strokes are stored as serialized JSON list elements. Re-read the
+        // list, find the matching element by its decoded id, then LREM that
+        // exact serialized value (count = 0 removes all occurrences, of which
+        // there is at most one since ids are unique).
+        let key = whiteboard_key(session_id);
+        let raw: Vec<fred::prelude::Value> = self
+            .client
+            .lrange(key.clone(), 0, -1)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        for v in raw {
+            let Some(s) = v.into_string() else {
+                continue;
+            };
+            let stroke: WhiteboardStroke = match serde_json::from_str(&s) {
+                Ok(stroke) => stroke,
+                Err(_) => continue,
+            };
+            if stroke.id == stroke_id {
+                let removed: i64 = self
+                    .client
+                    .lrem(key, 0, s)
+                    .await
+                    .map_err(|e| BrokerError::Transport(e.to_string()))?;
+                return Ok(removed > 0);
+            }
+        }
+        Ok(false)
+    }
+
     async fn whiteboard_strokes(
         &self,
         session_id: Uuid,

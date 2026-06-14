@@ -1,0 +1,227 @@
+// crates/features-courses/src/live_room_devices.rs
+//! Media-device enumeration helpers.
+//!
+//! Wraps `navigator.mediaDevices.enumerateDevices()` into a plain
+//! `Vec<MediaDevice>` so the prejoin / in-call device pickers can populate
+//! `<select>` dropdowns without touching `web_sys` directly. The wasm impl
+//! lives behind `cfg(target_arch = "wasm32")`; the host stub returns an empty
+//! list so SSR / unit builds compile.
+//!
+//! Browsers withhold device *labels* until the page has been granted a
+//! media permission at least once. The prejoin flow always calls
+//! `getUserMedia` before enumerating, so by the time these helpers run the
+//! labels are populated; `label_or_fallback` still provides a friendly
+//! placeholder for the pre-permission case.
+
+/// The three `MediaDeviceKind` values we care about, as a typed enum so call
+/// sites can filter without matching on raw strings. Mirrors the WHATWG
+/// `MediaDeviceKind` ("audioinput" | "audiooutput" | "videoinput").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    AudioInput,
+    AudioOutput,
+    VideoInput,
+}
+
+impl DeviceKind {
+    /// Wire string, matching the DOM `MediaDeviceKind` values.
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            DeviceKind::AudioInput => "audioinput",
+            DeviceKind::AudioOutput => "audiooutput",
+            DeviceKind::VideoInput => "videoinput",
+        }
+    }
+}
+
+/// A single enumerated media device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaDevice {
+    pub device_id: String,
+    pub label: String,
+    pub kind: DeviceKind,
+}
+
+impl MediaDevice {
+    /// A user-presentable label. Browsers return an empty label before the
+    /// page has been granted a media permission; in that case we synthesise a
+    /// stable, numbered placeholder so the dropdown is never blank.
+    pub fn label_or_fallback(&self, index: usize) -> String {
+        if self.label.trim().is_empty() {
+            let noun = match self.kind {
+                DeviceKind::AudioInput => "Microphone",
+                DeviceKind::AudioOutput => "Speaker",
+                DeviceKind::VideoInput => "Camera",
+            };
+            format!("{noun} {}", index + 1)
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
+/// Split a flat device list into (cameras, mics, speakers) preserving order.
+/// Pure helper so it is unit-testable on host.
+pub fn partition_by_kind(
+    devices: &[MediaDevice],
+) -> (Vec<MediaDevice>, Vec<MediaDevice>, Vec<MediaDevice>) {
+    let mut cameras = Vec::new();
+    let mut mics = Vec::new();
+    let mut speakers = Vec::new();
+    for d in devices {
+        match d.kind {
+            DeviceKind::VideoInput => cameras.push(d.clone()),
+            DeviceKind::AudioInput => mics.push(d.clone()),
+            DeviceKind::AudioOutput => speakers.push(d.clone()),
+        }
+    }
+    (cameras, mics, speakers)
+}
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use super::{DeviceKind, MediaDevice};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    /// Request Picture-in-Picture for the `<video>` element with the given id.
+    ///
+    /// Calls `HTMLVideoElement.requestPictureInPicture()` dynamically via
+    /// `Reflect` rather than the typed web-sys binding, because that binding is
+    /// gated behind `--cfg=web_sys_unstable_apis`. Reflect keeps us off the
+    /// unstable flag while still using the real DOM API. Returns `Ok(())` once
+    /// the request resolves; `Err` when the element is missing, the API is
+    /// unsupported, or the browser rejects the request (e.g. user gesture /
+    /// `disablePictureInPicture`).
+    pub async fn request_picture_in_picture(element_id: &str) -> Result<(), String> {
+        let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
+        let doc = win.document().ok_or_else(|| "no document".to_string())?;
+        let el = doc
+            .get_element_by_id(element_id)
+            .ok_or_else(|| format!("no element #{element_id}"))?;
+        let func = js_sys::Reflect::get(&el, &JsValue::from_str("requestPictureInPicture"))
+            .map_err(|_| "no requestPictureInPicture".to_string())?;
+        let func = func
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| "Picture-in-Picture is not supported in this browser".to_string())?;
+        let ret = js_sys::Reflect::apply(&func, &el, &js_sys::Array::new())
+            .map_err(|e| format!("requestPictureInPicture: {e:?}"))?;
+        if let Ok(promise) = ret.dyn_into::<js_sys::Promise>() {
+            JsFuture::from(promise)
+                .await
+                .map_err(|e| format!("Picture-in-Picture was rejected: {e:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn map_kind(kind: web_sys::MediaDeviceKind) -> DeviceKind {
+        match kind {
+            web_sys::MediaDeviceKind::Audioinput => DeviceKind::AudioInput,
+            web_sys::MediaDeviceKind::Audiooutput => DeviceKind::AudioOutput,
+            web_sys::MediaDeviceKind::Videoinput => DeviceKind::VideoInput,
+            // `MediaDeviceKind` is `#[non_exhaustive]`-style (string enum);
+            // any unknown future value is treated as a mic so it still shows
+            // up somewhere rather than vanishing.
+            _ => DeviceKind::AudioInput,
+        }
+    }
+
+    /// Enumerate the browser's media devices. Returns an empty list (never an
+    /// error) when the API is unavailable, so the picker degrades gracefully
+    /// instead of blocking the join flow.
+    pub async fn enumerate() -> Vec<MediaDevice> {
+        let Some(win) = web_sys::window() else {
+            return Vec::new();
+        };
+        let nav = win.navigator();
+        let Ok(media) = nav.media_devices() else {
+            return Vec::new();
+        };
+        let Ok(promise) = media.enumerate_devices() else {
+            return Vec::new();
+        };
+        let Ok(value) = JsFuture::from(promise).await else {
+            return Vec::new();
+        };
+        let array: js_sys::Array = value.unchecked_into();
+        let mut out = Vec::with_capacity(array.length() as usize);
+        for i in 0..array.length() {
+            let item = array.get(i);
+            if let Ok(info) = item.dyn_into::<web_sys::MediaDeviceInfo>() {
+                out.push(MediaDevice {
+                    device_id: info.device_id(),
+                    label: info.label(),
+                    kind: map_kind(info.kind()),
+                });
+            }
+        }
+        out
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    use super::MediaDevice;
+
+    /// Host stub: no devices off the browser.
+    pub async fn enumerate() -> Vec<MediaDevice> {
+        Vec::new()
+    }
+
+    /// Host stub: Picture-in-Picture is a browser-only API.
+    pub async fn request_picture_in_picture(_element_id: &str) -> Result<(), String> {
+        Err("Picture-in-Picture only available on wasm32".into())
+    }
+}
+
+pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dev(id: &str, label: &str, kind: DeviceKind) -> MediaDevice {
+        MediaDevice {
+            device_id: id.into(),
+            label: label.into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn partition_groups_by_kind_and_preserves_order() {
+        let devices = vec![
+            dev("c1", "FaceTime", DeviceKind::VideoInput),
+            dev("m1", "Built-in Mic", DeviceKind::AudioInput),
+            dev("s1", "Built-in Output", DeviceKind::AudioOutput),
+            dev("c2", "USB Cam", DeviceKind::VideoInput),
+        ];
+        let (cams, mics, spks) = partition_by_kind(&devices);
+        assert_eq!(cams.len(), 2);
+        assert_eq!(cams[0].device_id, "c1");
+        assert_eq!(cams[1].device_id, "c2");
+        assert_eq!(mics.len(), 1);
+        assert_eq!(spks.len(), 1);
+    }
+
+    #[test]
+    fn empty_label_falls_back_to_numbered_noun() {
+        let cam = dev("c1", "", DeviceKind::VideoInput);
+        assert_eq!(cam.label_or_fallback(0), "Camera 1");
+        let mic = dev("m1", "   ", DeviceKind::AudioInput);
+        assert_eq!(mic.label_or_fallback(2), "Microphone 3");
+    }
+
+    #[test]
+    fn present_label_is_used_verbatim() {
+        let cam = dev("c1", "Logitech BRIO", DeviceKind::VideoInput);
+        assert_eq!(cam.label_or_fallback(5), "Logitech BRIO");
+    }
+
+    #[test]
+    fn kind_wire_strings_match_dom_contract() {
+        assert_eq!(DeviceKind::AudioInput.as_wire(), "audioinput");
+        assert_eq!(DeviceKind::AudioOutput.as_wire(), "audiooutput");
+        assert_eq!(DeviceKind::VideoInput.as_wire(), "videoinput");
+    }
+}

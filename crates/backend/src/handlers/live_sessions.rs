@@ -1367,6 +1367,14 @@ async fn join_inner(
                 path: sp.clone(),
             });
         }
+        // Promoted students publish to `<main_path>/student/<uuid>`. Grant a
+        // single-segment wildcard read so every participant can open a WHEP
+        // subscription onto a promoted student's feed and actually hear them.
+        // (See `matches_wildcard_path` — the `/*` matches exactly one segment.)
+        perms.push(MediaMtxPermission {
+            action: "read".into(),
+            path: format!("{main_path}/student/*"),
+        });
         let claims = ViewerClaims {
             iss: "aulalite".into(),
             sub: ctx.user_id.to_string(),
@@ -1522,7 +1530,7 @@ async fn refresh_token_inner(
         .ok_or_else(|| ApiError::Internal("live session has no main_path".into()))?;
     let mut perms = vec![MediaMtxPermission {
         action: "read".into(),
-        path: main_path,
+        path: main_path.clone(),
     }];
     if let Some(sp) = &session.screen_path {
         perms.push(MediaMtxPermission {
@@ -1530,6 +1538,13 @@ async fn refresh_token_inner(
             path: sp.clone(),
         });
     }
+    // Wildcard read for promoted-student feeds (`<main_path>/student/<uuid>`),
+    // matching the join-response grant so a refreshed token keeps the ability
+    // to subscribe to promoted students.
+    perms.push(MediaMtxPermission {
+        action: "read".into(),
+        path: format!("{main_path}/student/*"),
+    });
     let claims = ViewerClaims {
         iss: "aulalite".into(),
         sub: ctx.user_id.to_string(),
@@ -1814,6 +1829,8 @@ fn session_id_from_path(path: &str) -> Option<uuid::Uuid> {
 async fn mediamtx_auth_publish_inner(
     pool: &PgPool,
     signer: &JwtSigner,
+    broker: &dyn crate::services::live_room::LiveRoomBroker,
+    public_webrtc_url: &str,
     body: MediaMtxAuthRequest,
 ) -> Result<axum::http::StatusCode, ApiError> {
     match body.action.as_str() {
@@ -1849,6 +1866,34 @@ async fn mediamtx_auth_publish_inner(
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
                     if consumed {
+                        // The student's WHIP publish just authorized — announce
+                        // it to the room so every participant opens a WHEP
+                        // viewer onto the student's feed. Without this the
+                        // promoted student publishes but is never heard: the
+                        // `StudentPublishing` event was declared on both sides
+                        // but emitted nowhere. The full WHEP URL is built from
+                        // the same public WebRTC base the teacher's feeds use,
+                        // mirroring `Promoted.publish_url`.
+                        let display_name =
+                            db::live_room::lookup_display_name(pool, student_id)
+                                .await
+                                .unwrap_or_default();
+                        let whep_url = format!(
+                            "{}/{}/whep",
+                            public_webrtc_url.trim_end_matches('/'),
+                            body.path
+                        );
+                        let _ = broker
+                            .publish(
+                                session_id,
+                                crate::services::live_room::BrokerEvent::StudentPublishing {
+                                    user_id: student_id,
+                                    path: body.path.clone(),
+                                    whep_url,
+                                    display_name,
+                                },
+                            )
+                            .await;
                         return Ok(axum::http::StatusCode::OK);
                     }
                 }
@@ -1974,14 +2019,28 @@ pub async fn mediamtx_auth_publish_pub(
             return Err(ApiError::Forbidden);
         }
     }
-    mediamtx_auth_publish_inner(&s.pool, s.jwt_signer.as_ref(), body).await
+    mediamtx_auth_publish_inner(
+        &s.pool,
+        s.jwt_signer.as_ref(),
+        s.live_room.as_ref(),
+        &s.mediamtx_public_webrtc_url,
+        body,
+    )
+    .await
 }
 
 async fn mediamtx_auth_publish_t(
     State(s): State<LiveRoomTestState>,
     Json(body): Json<MediaMtxAuthRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    mediamtx_auth_publish_inner(&s.pool, s.signer.as_ref(), body).await
+    mediamtx_auth_publish_inner(
+        &s.pool,
+        s.signer.as_ref(),
+        s.broker.as_ref(),
+        &s.public_webrtc_url,
+        body,
+    )
+    .await
 }
 
 // ============================================================================
@@ -2219,7 +2278,15 @@ enum ClientEnvelope {
         stroke: crate::services::live_room::WhiteboardStroke,
     },
     WhiteboardUndo,
+    /// Geometric eraser: remove a single element by id (the client hit-tests
+    /// the eraser path against existing elements). Broadcasts the removal.
+    WhiteboardErase {
+        stroke_id: String,
+    },
     WhiteboardClear,
+    Reaction {
+        emoji: String,
+    },
     Kick {
         user_id: Uuid,
     },
@@ -2322,6 +2389,15 @@ async fn run_socket(
 
     let mut chat_bucket = TokenBucket::new(1, Duration::from_secs(2));
     let mut hand_bucket = TokenBucket::new(5, Duration::from_secs(60));
+    // Whiteboard strokes are emitted once per completed pen stroke (on
+    // pointer-up), so a teacher sketching quickly produces a handful per
+    // second. Allow a generous burst of 20 with a sustained ~10/sec refill so
+    // legitimate drawing is never throttled, while a buggy or hostile client
+    // can't flood the broker (each stroke is a Redis RPUSH + LTRIM + fan-out).
+    let mut whiteboard_bucket = TokenBucket::new(20, Duration::from_millis(100));
+    // Reactions are bursty (a few quick taps) but must not flood the room; a
+    // small burst with a steady ~2/sec refill is plenty.
+    let mut reaction_bucket = TokenBucket::new(8, Duration::from_millis(500));
 
     loop {
         tokio::select! {
@@ -2333,7 +2409,8 @@ async fn run_socket(
                                 &pool, broker.as_ref(),
                                 user_id, tenant_id, session_id, course_id,
                                 is_teacher, &display_name, &public_webrtc_url,
-                                &mut chat_bucket, &mut hand_bucket,
+                                &mut chat_bucket, &mut hand_bucket, &mut whiteboard_bucket,
+                                &mut reaction_bucket,
                                 env, &mut sender,
                             ).await;
                         }
@@ -2416,6 +2493,8 @@ async fn handle_client_envelope(
     public_webrtc_url: &str,
     chat_bucket: &mut crate::services::live_room::TokenBucket,
     hand_bucket: &mut crate::services::live_room::TokenBucket,
+    whiteboard_bucket: &mut crate::services::live_room::TokenBucket,
+    reaction_bucket: &mut crate::services::live_room::TokenBucket,
     env: ClientEnvelope,
     sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
 ) {
@@ -2778,6 +2857,17 @@ async fn handle_client_envelope(
                 .await;
                 return;
             }
+            if whiteboard_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 100,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
             if let Err(reason) =
                 crate::services::live_room::validate_whiteboard_stroke(&stroke)
             {
@@ -2824,6 +2914,46 @@ async fn handle_client_envelope(
                 }
             }
         }
+        ClientEnvelope::WhiteboardErase { stroke_id } => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "whiteboard_erase",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            // Validate the id shape before touching the broker (mirrors the
+            // stroke-id rule in `validate_whiteboard_stroke`).
+            if stroke_id.trim().is_empty() || stroke_id.len() > 96 {
+                send_command_failed(sender, "whiteboard_erase", "stroke id is invalid").await;
+                return;
+            }
+            match broker.whiteboard_remove_by_id(session_id, &stroke_id).await {
+                // Only broadcast a removal when an element actually existed, so
+                // a stale/duplicate erase from one client doesn't echo a no-op
+                // to everyone.
+                Ok(true) => {
+                    let _ = broker
+                        .publish(
+                            session_id,
+                            BrokerEvent::WhiteboardStrokeRemoved { stroke_id },
+                        )
+                        .await;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "whiteboard_erase", "command failed");
+                    send_command_failed(
+                        sender,
+                        "whiteboard_erase",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                }
+            }
+        }
         ClientEnvelope::WhiteboardClear => {
             if !is_teacher {
                 send_command_failed(
@@ -2839,6 +2969,33 @@ async fn handle_client_envelope(
             }
             let _ = broker
                 .publish(session_id, BrokerEvent::WhiteboardClear)
+                .await;
+        }
+        ClientEnvelope::Reaction { emoji } => {
+            // Any participant may react. Only a fixed whitelist is allowed (so a
+            // crafted client can't broadcast arbitrary text as a "reaction").
+            const ALLOWED: [&str; 6] = ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f389}", "\u{1f44f}", "\u{1f602}", "\u{1f64c}"];
+            if !ALLOWED.contains(&emoji.as_str()) {
+                return;
+            }
+            if reaction_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
+                            .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::Reaction {
+                        user_id,
+                        emoji,
+                        display_name: display_name.to_string(),
+                    },
+                )
                 .await;
         }
         ClientEnvelope::Kick {

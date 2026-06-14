@@ -44,6 +44,10 @@ struct BroadcastSidebarState {
     /// connect, echoed strokes, undo removals, clears) so a reload or
     /// reconnect restores the board instead of starting blank.
     whiteboard: crate::live_room_whiteboard::WhiteboardState,
+    /// In-flight floating emoji reactions (capped; see `live_room_reactions`).
+    reactions: Vec<crate::live_room_reactions::FloatingReaction>,
+    /// Monotonic sequence backing the stable keys of `reactions`.
+    reaction_seq: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -91,6 +95,25 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     #[cfg(target_arch = "wasm32")]
     let screen_stream: Signal<Option<web_sys::MediaStream>> = use_signal(|| None);
 
+    // Raw camera/mic stream from getUserMedia, kept separate from `self_stream`
+    // (which holds what is previewed + published — possibly a background-FX
+    // canvas stream). We need the raw handle to stop the camera tracks on End
+    // Class: with background FX the camera track lives inside the JS bridge, not
+    // in the WHIP sender, so `publisher.close()` alone would leave the camera
+    // light on.
+    #[cfg(target_arch = "wasm32")]
+    let camera_stream: Signal<Option<web_sys::MediaStream>> = use_signal(|| None);
+
+    // Selected background effect (Normal / Blur / Studio virtual background).
+    // Applied at go-live and switched live through the JS bridge. Declared on
+    // both targets so the control renders under host SSR (where it's inert).
+    let blur_mode = use_signal(|| crate::live_room_video_fx::FxMode::Off);
+
+    // Teacher-side network quality, polled from the publisher's getStats while
+    // live (see the poll effect below). Cross-target so the badge renders under
+    // host SSR.
+    let quality = use_signal(|| crate::live_room_stats::NetQuality::Unknown);
+
     // Attach the local stream to the self-preview element once we're live. Runs
     // after render (so the `<video>` exists) and re-runs when either the
     // publish state or the captured stream changes. Muted to avoid the teacher
@@ -134,10 +157,28 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 
     #[cfg(target_arch = "wasm32")]
     {
+        let state_eff = state;
         let stream_eff = screen_stream;
         use_effect(move || {
+            // Re-run on BOTH the publish state and the captured screen stream.
+            // `screen_stream` is set inside `start_screen_share_flow` BEFORE the
+            // publish state flips to `screen_active: true`, which is what mounts
+            // the `<video id="broadcast-screen-video">` element. If this effect
+            // only depended on `screen_stream` (as it once did) it would run
+            // while the element is still unmounted, `set_src_object` on nothing,
+            // and never re-fire — so the teacher saw their own camera but never
+            // the screen they were sharing. Subscribing to `state` here makes
+            // the effect re-run once the element mounts, mirroring the working
+            // self-camera effect above.
+            let screen_active = matches!(
+                *state_eff.read(),
+                PublishState::Live {
+                    screen_active: true,
+                    ..
+                }
+            );
             let stream_opt = stream_eff.read().clone();
-            if let Some(stream) = stream_opt {
+            if let (true, Some(stream)) = (screen_active, stream_opt) {
                 if let Some(el) = web_sys::window()
                     .and_then(|w| w.document())
                     .and_then(|d| d.get_element_by_id("broadcast-screen-video"))
@@ -170,6 +211,8 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     {
         let state_auto = state;
         let self_stream_auto = self_stream;
+        let camera_stream_auto = camera_stream;
+        let blur_mode_auto = blur_mode;
         let session_auto = session;
         let session_id_auto = props.session_id.clone();
         let publishing: std::rc::Rc<std::cell::Cell<bool>> =
@@ -188,9 +231,25 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             let session_id = session_id_auto.clone();
             let session = session_auto;
             let self_stream = self_stream_auto;
+            let camera_stream = camera_stream_auto;
+            // `peek` (non-subscribing) so a later background-FX change doesn't
+            // re-run this auto-publish effect.
+            let fx_mode = *blur_mode_auto.peek();
             let publishing = publishing.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) = go_live_flow(&session_id, session, self_stream).await {
+                if let Err(e) =
+                    go_live_flow(
+                        &session_id,
+                        session,
+                        self_stream,
+                        camera_stream,
+                        fx_mode,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    )
+                    .await
+                {
                     web_sys::console::warn_1(
                         &format!("[live_room_broadcast] auto-publish on live failed: {e}").into(),
                     );
@@ -341,11 +400,47 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
     };
 
+    let on_react = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |emoji: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({"type": "reaction", "emoji": emoji}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = emoji;
+        }
+    };
+
+    let on_whiteboard_erase = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |stroke_id: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({
+                    "type": "whiteboard_erase",
+                    "stroke_id": stroke_id,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = stroke_id;
+        }
+    };
+
     let session_id = props.session_id.clone();
     let on_go_live = {
         let session_id = session_id.clone();
         let session = session;
-        move |_| {
+        move |choice: crate::live_room_prejoin::PrejoinChoice| {
             state.set(PublishState::GoingLive);
             #[cfg(target_arch = "wasm32")]
             {
@@ -353,8 +448,22 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 let session = session;
                 let mut state_for_async = state;
                 let self_stream = self_stream;
+                let camera_stream = camera_stream;
+                let fx_mode = blur_mode();
+                let camera_id = choice.camera_id;
+                let mic_id = choice.mic_id;
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = go_live_flow(&session_id, session, self_stream).await;
+                    let result = go_live_flow(
+                        &session_id,
+                        session,
+                        self_stream,
+                        camera_stream,
+                        fx_mode,
+                        String::new(),
+                        camera_id,
+                        mic_id,
+                    )
+                    .await;
                     match result {
                         Ok(_) => state_for_async.set(PublishState::Live {
                             main_active: true,
@@ -366,7 +475,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let _ = (session_id.clone(), session);
+                let _ = (session_id.clone(), session, choice);
                 state.set(PublishState::Error(
                     "publishing only available on web".into(),
                 ));
@@ -387,8 +496,17 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             let mut self_stream = self_stream;
             self_stream.set(None);
             let mut screen_stream = screen_stream;
+            let mut camera_stream = camera_stream;
+            // Tear down the background-FX pipeline and stop the RAW camera/mic
+            // tracks. With FX the camera feeds the JS bridge (not the WHIP
+            // sender), so this is what actually turns the camera light off.
+            crate::live_room_video_fx::stop();
+            let cam = camera_stream.write().take();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(stream) = screen_stream.write().take() {
+                    stop_media_stream_tracks(&stream);
+                }
+                if let Some(stream) = cam {
                     stop_media_stream_tracks(&stream);
                 }
                 if let Err(e) = end_class_flow(&session_id, session).await {
@@ -406,6 +524,49 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         state.set(PublishState::Idle);
     };
 
+    // Network-quality poll (teacher). Every 3s, clone the publisher's PC out of
+    // the session (dropping the read guard immediately) and probe getStats off
+    // the clone — so we never hold a Signal guard across the async await. A
+    // use_drop guard stops the loop on unmount, and we re-check it before every
+    // Signal read/write so nothing touches a dropped signal.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let session_poll = session;
+        let mut quality_w = quality;
+        let started: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        let stop: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        {
+            let stop_d = stop.clone();
+            use_drop(move || stop_d.set(true));
+        }
+        use_effect(move || {
+            if started.get() {
+                return;
+            }
+            started.set(true);
+            let stop = stop.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(3000).await;
+                    if stop.get() {
+                        break;
+                    }
+                    // Clone the PC handle (guard dropped at the end of this let).
+                    let pc = session_poll.and_then(|s| s.read().publisher_pc());
+                    if let Some(pc) = pc {
+                        let q = crate::live_room_stats::probe(&pc).await;
+                        if stop.get() {
+                            break;
+                        }
+                        quality_w.set(q);
+                    }
+                }
+            });
+        });
+    }
+
     let current = state.read().clone();
     rsx! {
         div { class: "live-room-broadcast",
@@ -420,11 +581,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             div { class: "live-room-broadcast-controls live-room-stage",
                 match current {
                     PublishState::Idle => rsx! {
-                        p { class: "broadcast-copy", "Click 'Go Live' to start streaming." }
-                        Button {
-                            label: "Go Live".to_string(),
-                            variant: ButtonVariant::Primary,
-                            on_click: on_go_live,
+                        // Prejoin device test + picker. "Go live" fires on_join
+                        // with the chosen camera/mic, which kick off go_live_flow.
+                        crate::live_room_prejoin::LiveRoomPrejoin {
+                            join_label: "Go live".to_string(),
+                            heading: "Check your camera and mic before going live".to_string(),
+                            on_join: on_go_live,
                         }
                     },
                     PublishState::GoingLive => rsx! {
@@ -438,6 +600,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 label: "\u{25cf} LIVE".to_string(),
                                 tone: BadgeTone::Live,
                             }
+                            span {
+                                class: "live-rec-badge",
+                                title: "This session is being recorded",
+                                "\u{25cf} REC"
+                            }
+                            crate::live_room_stats::NetworkQualityBadge { quality: *quality.read() }
                             if main_active {
                                 Badge {
                                     label: "camera+mic".to_string(),
@@ -493,6 +661,69 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                         cam_enabled.set(next);
                                     }
                                 },
+                            }
+                        }
+                        // Background effect: Normal / Blur / Studio virtual
+                        // background. Rendered only when the MediaPipe bridge is
+                        // available; otherwise the raw camera publishes and this
+                        // control is hidden. Switching is instant (no
+                        // renegotiation) because the published track is the
+                        // bridge's canvas stream and we only change what it
+                        // composites.
+                        if crate::live_room_video_fx::is_supported() {
+                            div {
+                                class: "broadcast-fx",
+                                role: "group",
+                                "aria-label": "Background effect",
+                                span { class: "broadcast-fx-label", "Background" }
+                                button {
+                                    r#type: "button",
+                                    class: if blur_mode() == crate::live_room_video_fx::FxMode::Off {
+                                        "broadcast-fx-btn broadcast-fx-btn--active"
+                                    } else {
+                                        "broadcast-fx-btn"
+                                    },
+                                    onclick: move |_| {
+                                        let mut blur_mode = blur_mode;
+                                        blur_mode.set(crate::live_room_video_fx::FxMode::Off);
+                                        #[cfg(target_arch = "wasm32")]
+                                        crate::live_room_video_fx::set_mode("off");
+                                    },
+                                    "Normal"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if blur_mode() == crate::live_room_video_fx::FxMode::Blur {
+                                        "broadcast-fx-btn broadcast-fx-btn--active"
+                                    } else {
+                                        "broadcast-fx-btn"
+                                    },
+                                    onclick: move |_| {
+                                        let mut blur_mode = blur_mode;
+                                        blur_mode.set(crate::live_room_video_fx::FxMode::Blur);
+                                        #[cfg(target_arch = "wasm32")]
+                                        crate::live_room_video_fx::set_mode("blur");
+                                    },
+                                    "Blur"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if blur_mode() == crate::live_room_video_fx::FxMode::Image {
+                                        "broadcast-fx-btn broadcast-fx-btn--active"
+                                    } else {
+                                        "broadcast-fx-btn"
+                                    },
+                                    onclick: move |_| {
+                                        let mut blur_mode = blur_mode;
+                                        blur_mode.set(crate::live_room_video_fx::FxMode::Image);
+                                        #[cfg(target_arch = "wasm32")]
+                                        {
+                                            crate::live_room_video_fx::set_background(&studio_bg_data_url());
+                                            crate::live_room_video_fx::set_mode("image");
+                                        }
+                                    },
+                                    "Studio"
+                                }
                             }
                         }
                         if screen_active {
@@ -566,6 +797,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             variant: ButtonVariant::Danger,
                             on_click: on_end,
                         }
+                        crate::live_room_reactions::ReactionBar {
+                            on_react: EventHandler::new(on_react),
+                        }
+                        crate::live_room_reactions::ReactionFloats {
+                            reactions: sidebar_state.read().reactions.clone(),
+                        }
                     },
                     PublishState::Error(msg) => rsx! {
                         FormError { message: Some(msg) }
@@ -584,6 +821,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
                 on_clear: EventHandler::new(on_whiteboard_clear),
                 on_undo: EventHandler::new(on_whiteboard_undo),
+                on_erase: EventHandler::new(on_whiteboard_erase),
             }
 
             // Teacher sidebars — is_teacher = true
@@ -828,6 +1066,13 @@ fn apply_event_to_broadcast_state(
         ServerEvent::WhiteboardClear => {
             crate::live_room_whiteboard::clear_board(&mut state.whiteboard);
         }
+        ServerEvent::Reaction { emoji, .. } => {
+            crate::live_room_reactions::push_reaction(
+                &mut state.reactions,
+                &mut state.reaction_seq,
+                emoji,
+            );
+        }
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }
         | ServerEvent::Demoted { .. }
@@ -880,11 +1125,52 @@ fn set_tracks_enabled(
 // Async helpers (wasm-only, unchanged from Task 23 baseline)
 // ---------------------------------------------------------------------------
 
+/// Build a getUserMedia audio constraints object with the common quality
+/// enhancements enabled (noise suppression, echo cancellation, auto gain),
+/// returned as a `JsValue` object. Browsers ignore unknown keys, so this is
+/// safe across engines and needs no extra web-sys binding.
+#[cfg(target_arch = "wasm32")]
+fn audio_constraints(mic_id: &str) -> wasm_bindgen::JsValue {
+    let obj = js_sys::Object::new();
+    for key in ["noiseSuppression", "echoCancellation", "autoGainControl"] {
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &wasm_bindgen::JsValue::from_str(key),
+            &wasm_bindgen::JsValue::TRUE,
+        );
+    }
+    // Honor a prejoin-selected microphone, if any.
+    if !mic_id.is_empty() {
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &wasm_bindgen::JsValue::from_str("deviceId"),
+            &wasm_bindgen::JsValue::from_str(mic_id),
+        );
+    }
+    obj.into()
+}
+
+/// On-brand "Studio" virtual background as an SVG data URL (deep-green gradient
+/// with a soft vignette). Encoded as base64 so the bridge's `Image` can load it
+/// without a network round-trip and without tainting the compositing canvas.
+#[cfg(target_arch = "wasm32")]
+fn studio_bg_data_url() -> String {
+    use base64::Engine;
+    let svg = r##"<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#1f4a3d'/><stop offset='1' stop-color='#0d1f19'/></linearGradient><radialGradient id='v' cx='0.5' cy='0.42' r='0.72'><stop offset='0' stop-color='#2f6552' stop-opacity='0.55'/><stop offset='1' stop-color='#0d1f19' stop-opacity='0'/></radialGradient></defs><rect width='1280' height='720' fill='url(#g)'/><rect width='1280' height='720' fill='url(#v)'/></svg>"##;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(svg);
+    format!("data:image/svg+xml;base64,{b64}")
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn go_live_flow(
     session_id: &str,
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
     mut self_stream: Signal<Option<web_sys::MediaStream>>,
+    mut camera_stream: Signal<Option<web_sys::MediaStream>>,
+    fx_mode: crate::live_room_video_fx::FxMode,
+    fx_bg: String,
+    camera_id: String,
+    mic_id: String,
 ) -> Result<(), String> {
     use crate::api::{fetch_json, ApiContext, ApiError};
     use wasm_bindgen::JsCast;
@@ -919,8 +1205,18 @@ async fn go_live_flow(
         .media_devices()
         .map_err(|e| format!("media_devices: {e:?}"))?;
     let mut constraints = web_sys::MediaStreamConstraints::new();
-    constraints.video(&wasm_bindgen::JsValue::TRUE);
-    constraints.audio(&wasm_bindgen::JsValue::TRUE);
+    // Honor the prejoin-selected camera, else the browser default.
+    if camera_id.is_empty() {
+        constraints.video(&wasm_bindgen::JsValue::TRUE);
+    } else {
+        let mut vc = web_sys::MediaTrackConstraints::new();
+        vc.device_id(&wasm_bindgen::JsValue::from_str(&camera_id));
+        constraints.video(vc.as_ref());
+    }
+    // Audio polish (noise suppression, echo cancellation, auto gain) + the
+    // prejoin-selected mic. A plain JS constraints object; browsers ignore
+    // unknown keys.
+    constraints.audio(&audio_constraints(&mic_id));
     let stream_promise = media
         .get_user_media_with_constraints(&constraints)
         .map_err(|e| format!("getUserMedia: {e:?}"))?;
@@ -931,27 +1227,40 @@ async fn go_live_flow(
         .dyn_into()
         .map_err(|_| "stream cast".to_string())?;
 
-    // Surface the captured stream for the local self-preview before publishing.
-    // `MediaStream::clone` clones the JS handle (same underlying tracks), so the
-    // preview and the WHIP sender share one camera capture.
-    self_stream.set(Some(stream.clone()));
+    // Keep the RAW camera/mic handle for cleanup (and future device toggles).
+    camera_stream.set(Some(stream.clone()));
+
+    // Apply the background effect when the bridge is available. It returns a
+    // processed (canvas) stream carrying the ORIGINAL audio; on any failure it
+    // hands back the raw stream, so video always publishes.
+    let published = if crate::live_room_video_fx::is_supported() {
+        crate::live_room_video_fx::start(&stream, fx_mode.as_wire(), &fx_bg).await
+    } else {
+        stream.clone()
+    };
+
+    // The self-preview shows exactly what is published (raw, or the FX canvas).
+    // `MediaStream::clone` clones the JS handle (same underlying tracks).
+    self_stream.set(Some(published.clone()));
 
     let publisher = match crate::live_room_whip::publish(
         &resp.main_publish_url,
         &resp.publish_password,
-        &stream,
+        &published,
     )
     .await
     {
         Ok(publisher) => publisher,
         Err(e) => {
-            // Publish failed after getUserMedia succeeded. Stop the captured
-            // camera/mic tracks and clear the self-preview so the browser
-            // capture indicator turns off and the auto-publish effect (which
-            // only re-fires when self_stream is None) can retry. Without this
-            // the camera stays lit for a session that is never published.
+            // Publish failed after capture: tear down FX and stop both the raw
+            // camera and the (possibly distinct) processed track so no capture
+            // indicator stays lit, then let the auto-publish effect retry (it
+            // only re-fires when self_stream is None).
+            crate::live_room_video_fx::stop();
             stop_media_stream_tracks(&stream);
+            stop_media_stream_tracks(&published);
             self_stream.set(None);
+            camera_stream.set(None);
             return Err(e);
         }
     };
@@ -1005,7 +1314,10 @@ async fn start_screen_share_flow(
         .map_err(|e| format!("media_devices: {e:?}"))?;
     let mut constraints = web_sys::DisplayMediaStreamConstraints::new();
     constraints.video(&wasm_bindgen::JsValue::TRUE);
-    constraints.audio(&wasm_bindgen::JsValue::FALSE);
+    // Request tab/system audio so sharing a video or slide-with-sound carries
+    // its audio to students. If the teacher declines audio in the picker the
+    // stream simply has no audio track (harmless) — the screen plays muted.
+    constraints.audio(&wasm_bindgen::JsValue::TRUE);
     let stream_value = JsFuture::from(
         media
             .get_display_media_with_constraints(&constraints)

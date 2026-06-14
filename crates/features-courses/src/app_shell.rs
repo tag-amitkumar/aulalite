@@ -658,9 +658,11 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        // Default wordmark logo renders.
+        // Default wordmark logo renders. AulaLogo now renders the emblem mark
+        // plus a dark-mode-safe CSS-text wordmark lockup (not the old raster
+        // wordmark img), so assert on the lockup wordmark class + the mark.
         assert!(
-            html.contains("aulalite-wordmark.svg"),
+            html.contains("aula-logo__wordmark") && html.contains("aulalite-mark.svg"),
             "default logo missing: {html}"
         );
         // No tenant token override leaked into the page.

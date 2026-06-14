@@ -71,7 +71,10 @@ fn cancelled_renders_cancelled_message() {
 #[test]
 fn teacher_scheduled_renders_broadcast_with_go_live() {
     let html = render_shell(CallerRole::Teacher, SessionStatus::Scheduled);
-    assert!(html.contains("Go Live"), "got: {html}");
+    // The Idle state now shows the prejoin device-test gate (its "Go live"
+    // button kicks off the broadcast) rather than a bare "Go Live" button.
+    assert!(html.contains("live-room-prejoin"), "got: {html}");
+    assert!(html.contains("Go live"), "got: {html}");
     assert!(html.contains("Broadcast"), "got: {html}");
     assert!(html.contains("live-room-broadcast"), "got: {html}");
 }
@@ -216,7 +219,8 @@ use features_courses::api::ApiContext;
 use features_courses::live_room_replay::LiveRoomReplay;
 use features_courses::live_room_view::{LiveRoomSidebars, LiveRoomState};
 use features_courses::live_room_whiteboard::{
-    LiveRoomWhiteboard, WhiteboardPoint, WhiteboardState, WhiteboardStroke, WhiteboardTool,
+    LiveRoomWhiteboard, WhiteboardKind, WhiteboardPoint, WhiteboardState, WhiteboardStroke,
+    WhiteboardTool,
 };
 
 #[test]
@@ -318,6 +322,8 @@ fn whiteboard_renders_seeded_strokes() {
                         color: "#111827".into(),
                         width: 4.0,
                         tool: WhiteboardTool::Pen,
+                        kind: WhiteboardKind::Freehand,
+                        text: None,
                     }],
                     ..WhiteboardState::default()
                 },

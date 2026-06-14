@@ -46,6 +46,25 @@ pub enum WhiteboardTool {
     Eraser,
 }
 
+/// Geometric vocabulary for a whiteboard element. `Freehand` is the original
+/// pen/eraser polyline (every point matters). The shape kinds use only the
+/// first and last point of `points` as anchors; `Text` additionally carries a
+/// `text` body rendered as an SVG `<text>` at the first point.
+///
+/// `#[serde(default)]` on the owning struct's `kind` field keeps older pen
+/// strokes (which serialize no `kind`) parsing as `Freehand`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteboardKind {
+    #[default]
+    Freehand,
+    Line,
+    Rect,
+    Ellipse,
+    Arrow,
+    Text,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WhiteboardPoint {
     pub x: f32,
@@ -59,6 +78,13 @@ pub struct WhiteboardStroke {
     pub color: String,
     pub width: f32,
     pub tool: WhiteboardTool,
+    /// Geometric kind. Omitted on the wire by older pen-only clients, which
+    /// `#[serde(default)]` parses as `WhiteboardKind::Freehand`.
+    #[serde(default)]
+    pub kind: WhiteboardKind,
+    /// Body for `WhiteboardKind::Text` elements. Omitted for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// Server → client events on the live-room WebSocket.
@@ -170,10 +196,49 @@ mod tests {
                 color: "#1f2937".into(),
                 width: 4.0,
                 tool: WhiteboardTool::Pen,
+                kind: WhiteboardKind::Freehand,
+                text: None,
             },
         };
         let s = serde_json::to_string(&evt).unwrap();
         assert!(s.contains("\"type\":\"whiteboard_stroke\""));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn whiteboard_stroke_without_kind_defaults_to_freehand() {
+        // Backward-compat: a pen-only client serializes no `kind`/`text`. The
+        // additive fields must default rather than fail to parse.
+        let raw = r##"{"type":"whiteboard_stroke","stroke":{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}}"##;
+        match serde_json::from_str::<ServerEvent>(raw).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Freehand);
+                assert_eq!(stroke.text, None);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn whiteboard_text_element_round_trips_json() {
+        let evt = ServerEvent::WhiteboardStroke {
+            stroke: WhiteboardStroke {
+                id: "t1".into(),
+                points: vec![
+                    WhiteboardPoint { x: 0.2, y: 0.3 },
+                    WhiteboardPoint { x: 0.5, y: 0.4 },
+                ],
+                color: "#111827".into(),
+                width: 4.0,
+                tool: WhiteboardTool::Pen,
+                kind: WhiteboardKind::Text,
+                text: Some("hello".into()),
+            },
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"kind\":\"text\""));
+        assert!(s.contains("\"text\":\"hello\""));
         let d: ServerEvent = serde_json::from_str(&s).unwrap();
         assert_eq!(d, evt);
     }

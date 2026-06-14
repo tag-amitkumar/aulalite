@@ -85,6 +85,9 @@ pub fn CourseList(props: CourseListProps) -> Element {
                     } else {
                         "You're not enrolled in any courses yet.".to_string()
                     },
+                    illustration: rsx! {
+                        design_system::Illustration { kind: design_system::IllustrationKind::Courses }
+                    },
                     cta: None,
                 }
             } else {
@@ -99,7 +102,11 @@ pub fn CourseList(props: CourseListProps) -> Element {
                                         class: Some("course-card-cover".to_string()),
                                     }
                                 } else {
-                                    div { class: "course-card-cover-empty course-card-art" }
+                                    design_system::CourseCoverArt {
+                                        seed: course.slug.clone(),
+                                        title: course.title.clone(),
+                                        class: "course-card-cover-empty course-gen-cover".to_string(),
+                                    }
                                 }
                                 h3 { a { href: "/courses/{course.slug}", "{course.title}" } }
                                 if props.is_teacher {

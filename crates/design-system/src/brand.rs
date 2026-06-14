@@ -10,20 +10,34 @@ pub struct AulaLogoProps {
 
 #[component]
 pub fn AulaLogo(props: AulaLogoProps) -> Element {
-    let src = if props.compact {
-        "/assets/brand/aulalite-mark.svg"
-    } else {
-        "/assets/brand/aulalite-wordmark.svg"
-    };
-    let alt = if props.compact {
-        "AulaLite"
-    } else {
-        "AulaLite Live Learning Academy"
-    };
+    // Compact: keep the standalone emblem mark as-is — it's a self-contained
+    // dark badge that reads on either theme.
+    if props.compact {
+        return rsx! {
+            span { class: "{props.class}",
+                img { class: "aula-logo__image", src: "/assets/brand/aulalite-mark.svg", alt: "AulaLite" }
+            }
+        };
+    }
 
+    // Non-compact: the old <img> wordmark hard-coded light fills and went
+    // low-contrast in dark mode. Pair the emblem mark with a CSS-text wordmark
+    // ("Aula" + gold "Lite") so the type recolors via currentColor + the gold
+    // token across themes (mirrors the login hero's CSS wordmark).
     rsx! {
-        span { class: "{props.class}",
-            img { class: "aula-logo__image", src, alt }
+        span { class: "{props.class} aula-logo--lockup",
+            img {
+                class: "aula-logo__mark",
+                src: "/assets/brand/aulalite-mark.svg",
+                alt: "",
+                "aria-hidden": "true",
+            }
+            span {
+                class: "aula-logo__wordmark",
+                "aria-label": "AulaLite Live Learning Academy",
+                "Aula"
+                span { class: "aula-logo__lite", "Lite" }
+            }
         }
     }
 }
@@ -40,10 +54,22 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("aulalite-wordmark.svg"), "got: {html}");
+        // The non-compact lockup pairs the emblem mark with a CSS-text wordmark
+        // (so the type recolors via currentColor + the gold token in dark mode)
+        // rather than the old hard-light wordmark <img>.
+        assert!(html.contains("aula-logo--lockup"), "lockup class missing: {html}");
+        assert!(html.contains("aulalite-mark.svg"), "emblem mark missing: {html}");
+        assert!(html.contains("aula-logo__wordmark"), "css wordmark missing: {html}");
+        assert!(html.contains("aula-logo__lite"), "gold lite span missing: {html}");
+        // Accessible name is preserved on the wordmark.
         assert!(
             html.contains("AulaLite Live Learning Academy"),
-            "got: {html}"
+            "accessible name missing: {html}"
+        );
+        // The old <img> wordmark is gone (it was the dark-mode contrast bug).
+        assert!(
+            !html.contains("aulalite-wordmark.svg"),
+            "old hard-light wordmark img leaked: {html}"
         );
     }
 

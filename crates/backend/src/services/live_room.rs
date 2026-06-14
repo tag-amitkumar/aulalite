@@ -33,6 +33,23 @@ pub enum WhiteboardTool {
     Eraser,
 }
 
+/// Geometric vocabulary for a whiteboard element. `Freehand` is the original
+/// pen/eraser polyline; the shape kinds anchor on the first and last point of
+/// `points`; `Text` carries a `text` body. `#[serde(default)]` on the owning
+/// struct's `kind` field keeps older pen-only clients (no `kind`) parsing as
+/// `Freehand`.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteboardKind {
+    #[default]
+    Freehand,
+    Line,
+    Rect,
+    Ellipse,
+    Arrow,
+    Text,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct WhiteboardPoint {
     pub x: f32,
@@ -46,7 +63,17 @@ pub struct WhiteboardStroke {
     pub color: String,
     pub width: f32,
     pub tool: WhiteboardTool,
+    /// Geometric kind. Omitted on the wire by older pen-only clients, which
+    /// `#[serde(default)]` parses as `WhiteboardKind::Freehand`.
+    #[serde(default)]
+    pub kind: WhiteboardKind,
+    /// Body for `WhiteboardKind::Text` elements; omitted for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
+
+/// Maximum length (in chars) of a whiteboard text-box body.
+pub const MAX_WHITEBOARD_TEXT_LEN: usize = 280;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -87,6 +114,12 @@ pub enum BrokerEvent {
     StudentPublishing {
         user_id: Uuid,
         path: String,
+        /// Full WHEP URL the other participants use to subscribe to this
+        /// promoted student's feed, built from the public WebRTC base (mirrors
+        /// `Promoted.publish_url`). Older servers omit it, so clients fall back
+        /// to deriving the URL from `path` when this is empty.
+        #[serde(default)]
+        whep_url: String,
         #[serde(default)]
         display_name: String,
     },
@@ -103,6 +136,14 @@ pub enum BrokerEvent {
         stroke_id: String,
     },
     WhiteboardClear,
+    /// An ephemeral emoji reaction from a participant, broadcast to the room and
+    /// rendered as a brief floating burst. Not persisted.
+    Reaction {
+        user_id: Uuid,
+        emoji: String,
+        #[serde(default)]
+        display_name: String,
+    },
     Kicked {
         user_id: Uuid,
     },
@@ -149,8 +190,40 @@ pub fn validate_whiteboard_stroke(stroke: &WhiteboardStroke) -> Result<(), &'sta
     if stroke.id.trim().is_empty() || stroke.id.len() > 96 {
         return Err("stroke id is invalid");
     }
-    if stroke.points.len() < 2 {
-        return Err("stroke must contain at least two points");
+    // Point-count rules vary by kind: text anchors on a single point; shapes
+    // (line/rect/ellipse/arrow) anchor on exactly two; freehand pen/eraser
+    // polylines need at least two and are capped.
+    match stroke.kind {
+        WhiteboardKind::Text => {
+            if stroke.points.is_empty() {
+                return Err("stroke must contain at least one point");
+            }
+            match &stroke.text {
+                Some(text) => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        return Err("text is empty");
+                    }
+                    if text.chars().count() > MAX_WHITEBOARD_TEXT_LEN {
+                        return Err("text is too long");
+                    }
+                }
+                None => return Err("text element requires a body"),
+            }
+        }
+        WhiteboardKind::Line
+        | WhiteboardKind::Rect
+        | WhiteboardKind::Ellipse
+        | WhiteboardKind::Arrow => {
+            if stroke.points.len() != 2 {
+                return Err("shape must contain exactly two points");
+            }
+        }
+        WhiteboardKind::Freehand => {
+            if stroke.points.len() < 2 {
+                return Err("stroke must contain at least two points");
+            }
+        }
     }
     if stroke.points.len() > 512 {
         return Err("stroke contains too many points");
@@ -255,6 +328,13 @@ pub trait LiveRoomBroker: Send + Sync {
     /// `None` when the board is empty.
     async fn whiteboard_remove_last(&self, session_id: Uuid)
         -> Result<Option<String>, BrokerError>;
+    /// Remove a specific stroke by id (geometric eraser hit-test). Returns
+    /// `true` if a stroke with that id existed and was removed.
+    async fn whiteboard_remove_by_id(
+        &self,
+        session_id: Uuid,
+        stroke_id: &str,
+    ) -> Result<bool, BrokerError>;
     /// The current board history, oldest stroke first.
     async fn whiteboard_strokes(
         &self,
@@ -485,6 +565,20 @@ impl LiveRoomBroker for MockLiveRoomBroker {
             .map(|s| s.id))
     }
 
+    async fn whiteboard_remove_by_id(
+        &self,
+        session_id: Uuid,
+        stroke_id: &str,
+    ) -> Result<bool, BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        let Some(board) = g.whiteboard.get_mut(&session_id) else {
+            return Ok(false);
+        };
+        let before = board.len();
+        board.retain(|s| s.id != stroke_id);
+        Ok(board.len() != before)
+    }
+
     async fn whiteboard_strokes(
         &self,
         session_id: Uuid,
@@ -527,6 +621,8 @@ mod tests {
             color: "#111827".into(),
             width: 4.0,
             tool: WhiteboardTool::Pen,
+            kind: WhiteboardKind::Freehand,
+            text: None,
         }
     }
 
@@ -799,6 +895,8 @@ mod tests {
             color: "#111827".into(),
             width: 4.0,
             tool: WhiteboardTool::Pen,
+            kind: WhiteboardKind::Freehand,
+            text: None,
         }
     }
 
@@ -896,5 +994,137 @@ mod tests {
             validate_whiteboard_stroke(&stroke),
             Err("stroke point is outside the board")
         );
+    }
+
+    #[test]
+    fn whiteboard_stroke_without_kind_defaults_to_freehand() {
+        // Backward-compat: pen-only client sends no `kind`/`text`. The
+        // additive fields default rather than fail to parse.
+        let raw = r##"{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}"##;
+        let stroke: WhiteboardStroke = serde_json::from_str(raw).unwrap();
+        assert_eq!(stroke.kind, WhiteboardKind::Freehand);
+        assert_eq!(stroke.text, None);
+        assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()));
+    }
+
+    #[test]
+    fn validate_whiteboard_accepts_two_point_shapes() {
+        for kind in [
+            WhiteboardKind::Line,
+            WhiteboardKind::Rect,
+            WhiteboardKind::Ellipse,
+            WhiteboardKind::Arrow,
+        ] {
+            let mut stroke = sample_stroke();
+            stroke.kind = kind.clone();
+            assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()), "kind {kind:?}");
+        }
+    }
+
+    #[test]
+    fn validate_whiteboard_rejects_shape_without_two_points() {
+        let mut stroke = sample_stroke();
+        stroke.kind = WhiteboardKind::Rect;
+        stroke.points = vec![WhiteboardPoint { x: 0.1, y: 0.2 }];
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("shape must contain exactly two points")
+        );
+    }
+
+    #[test]
+    fn validate_whiteboard_text_requires_body_and_length() {
+        let mut stroke = sample_stroke();
+        stroke.kind = WhiteboardKind::Text;
+        stroke.points = vec![WhiteboardPoint { x: 0.1, y: 0.2 }];
+
+        // Missing body.
+        stroke.text = None;
+        assert_eq!(
+            validate_whiteboard_stroke(&stroke),
+            Err("text element requires a body")
+        );
+
+        // Empty / whitespace-only body.
+        stroke.text = Some("   ".into());
+        assert_eq!(validate_whiteboard_stroke(&stroke), Err("text is empty"));
+
+        // Over the cap.
+        stroke.text = Some("x".repeat(MAX_WHITEBOARD_TEXT_LEN + 1));
+        assert_eq!(validate_whiteboard_stroke(&stroke), Err("text is too long"));
+
+        // Valid.
+        stroke.text = Some("Pythagoras".into());
+        assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()));
+    }
+
+    #[test]
+    fn broker_event_whiteboard_shape_round_trips_json() {
+        let mut stroke = sample_stroke();
+        stroke.kind = WhiteboardKind::Arrow;
+        let evt = BrokerEvent::WhiteboardStroke { stroke };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"kind\":\"arrow\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.kind, WhiteboardKind::Arrow);
+            }
+            other => panic!("wrong event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_broker_whiteboard_remove_by_id() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        broker.whiteboard_append(session, stroke("a")).await.unwrap();
+        broker.whiteboard_append(session, stroke("b")).await.unwrap();
+        broker.whiteboard_append(session, stroke("c")).await.unwrap();
+
+        // Removing a middle element returns true and drops only that one.
+        assert!(broker.whiteboard_remove_by_id(session, "b").await.unwrap());
+        let ids: Vec<String> = broker
+            .whiteboard_strokes(session)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, vec!["a".to_string(), "c".to_string()]);
+
+        // Removing an unknown id returns false and leaves the board intact.
+        assert!(!broker
+            .whiteboard_remove_by_id(session, "missing")
+            .await
+            .unwrap());
+        assert_eq!(broker.whiteboard_strokes(session).await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn broker_event_student_publishing_carries_whep_url() {
+        // Regression lock for the promoted-student-audio fix: the event the
+        // publish-auth callback now emits must carry the full WHEP URL so every
+        // participant can subscribe to the student's feed. Older clients that
+        // don't read `whep_url` keep parsing (additive, non-deny_unknown).
+        let evt = BrokerEvent::StudentPublishing {
+            user_id: Uuid::nil(),
+            path: "aula/t/c/s/student/abc".into(),
+            whep_url: "http://webrtc.example/aula/t/c/s/student/abc/whep".into(),
+            display_name: "Ada".into(),
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"student_publishing\""));
+        assert!(
+            s.contains("\"whep_url\":\"http://webrtc.example/aula/t/c/s/student/abc/whep\""),
+            "whep_url must serialize: {s}"
+        );
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::StudentPublishing { whep_url, .. } => {
+                assert_eq!(whep_url, "http://webrtc.example/aula/t/c/s/student/abc/whep");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
     }
 }

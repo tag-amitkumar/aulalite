@@ -1,6 +1,7 @@
 // crates/design-system/src/lib.rs
 //! Design system primitives. Real components added in Section F.
 
+pub mod auth_hero;
 pub mod avatar;
 pub mod badge;
 pub mod brand;
@@ -8,6 +9,8 @@ pub mod button;
 pub mod card;
 pub mod card_list;
 pub mod checkbox;
+pub mod course_cover_art;
+pub mod illustration;
 pub mod datetime_picker;
 pub mod dropdown_menu;
 pub mod empty_state;
@@ -37,6 +40,7 @@ pub mod toast;
 pub mod tokens;
 pub mod tooltip;
 
+pub use auth_hero::{build_auth_hero_svg, AuthHero, AuthHeroProps};
 pub use avatar::{Avatar, AvatarSize};
 pub use badge::{Badge, BadgeSize, BadgeTone};
 pub use brand::{AulaLogo, AulaLogoProps};
@@ -44,6 +48,8 @@ pub use button::{Button, ButtonProps, ButtonSize, ButtonVariant};
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardProps, CardTitle, CardVariant};
 pub use card_list::{CardList, CardListProps};
 pub use checkbox::{Checkbox, Radio};
+pub use course_cover_art::{build_cover_svg, CourseCoverArt, CourseCoverArtProps};
+pub use illustration::{Illustration, IllustrationKind};
 pub use datetime_picker::DateTimePicker;
 pub use dropdown_menu::{
     DropdownAlign, DropdownItemTone, DropdownMenu, DropdownMenuItem,

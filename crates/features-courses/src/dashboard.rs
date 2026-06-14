@@ -6,6 +6,26 @@ use design_system::{
 };
 use dioxus::prelude::*;
 
+/// Tasteful on-brand hero accent: a faint orbital motif + a gold "live" play
+/// glyph, echoing the auth hero / generated course covers. Self-contained inline
+/// SVG (no external text → no injection surface); strokes use `currentColor` so
+/// it recolors for light + dark, with the gold (#b08842) brand accent inline.
+const DASHBOARD_HERO_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' \
+viewBox='0 0 220 160' fill='none' role='img' aria-hidden='true' width='100%' \
+height='100%' preserveAspectRatio='xMidYMid meet'>\
+<g stroke='currentColor' stroke-opacity='0.14' stroke-width='1.5'>\
+<circle cx='150' cy='66' r='86'/><circle cx='150' cy='66' r='58'/>\
+<circle cx='150' cy='66' r='30'/></g>\
+<circle cx='150' cy='66' r='30' fill='#b08842' fill-opacity='0.12' \
+stroke='#b08842' stroke-width='2'/>\
+<path d='M143 53 L166 66 L143 79 Z' fill='#b08842'/>\
+<g stroke='currentColor' stroke-opacity='0.28' stroke-width='3' \
+stroke-linecap='round'>\
+<line x1='24' y1='52' x2='84' y2='52'/><line x1='24' y1='72' x2='104' y2='72'/>\
+<line x1='24' y1='92' x2='72' y2='92'/></g>\
+<line x1='24' y1='52' x2='60' y2='52' stroke='#b08842' stroke-width='3' \
+stroke-linecap='round'/></svg>";
+
 #[derive(Clone, PartialEq)]
 pub struct EnrolledCourse {
     pub course_id: String,
@@ -70,11 +90,24 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             if props.show_setup_banner {
                 {setup_banner()}
             }
-            PageHeader {
-                kicker: "Command center".to_string(),
-                title: format!("Welcome back, {}", props.display_name),
-                subtitle: "Courses, live sessions, assignments, and academy activity in one view.".to_string(),
-                variant: PageHeaderVariant::Hero,
+            // The hero PageHeader was text-only and the .dashboard-hero CSS
+            // (gold-wash overlay) was orphaned — nothing carried the class. Wrap
+            // it in .dashboard-hero so the styled hero actually renders, with a
+            // tasteful on-brand inline-SVG "live academy" accent on the side.
+            header { class: "dashboard-hero",
+                div { class: "dashboard-hero-body",
+                    PageHeader {
+                        kicker: "Command center".to_string(),
+                        title: format!("Welcome back, {}", props.display_name),
+                        subtitle: "Courses, live sessions, assignments, and academy activity in one view.".to_string(),
+                        variant: PageHeaderVariant::Hero,
+                    }
+                }
+                div {
+                    class: "dashboard-hero-art",
+                    "aria-hidden": "true",
+                    dangerous_inner_html: DASHBOARD_HERO_SVG,
+                }
             }
             // KPI strip — kinetics MetricCard tiles (glass/elevation styling
             // inherits AulaLite's brand via the design_system token bridge).
@@ -254,6 +287,17 @@ mod ssr_tests {
             html.contains("ds-page-header--hero"),
             "hero variant class missing: {html}"
         );
+        // The hero is now wrapped in the (previously orphaned) .dashboard-hero
+        // surface with an on-brand inline-SVG accent.
+        assert!(
+            html.contains("dashboard-hero"),
+            "dashboard-hero wrapper missing: {html}"
+        );
+        assert!(
+            html.contains("dashboard-hero-art"),
+            "dashboard-hero artwork slot missing: {html}"
+        );
+        assert!(html.contains("<svg"), "hero accent svg missing: {html}");
         assert!(html.contains("Command center"), "kicker missing: {html}");
         assert!(html.contains("Welcome back, Tee"), "title missing: {html}");
     }
