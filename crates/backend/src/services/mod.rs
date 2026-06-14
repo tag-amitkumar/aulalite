@@ -6,6 +6,7 @@ pub mod live_room;
 pub mod live_room_redis;
 pub mod mediamtx;
 pub mod notifications;
+pub mod rate_limit;
 pub mod recording;
 pub mod recurrence;
 pub mod slugger;

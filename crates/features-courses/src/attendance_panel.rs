@@ -10,8 +10,99 @@
 use crate::api::{self, AttendanceDto};
 use crate::api::ApiError;
 use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
-use design_system::SkeletonLine;
+use design_system::{Button, ButtonSize, ButtonVariant, SkeletonLine};
 use dioxus::prelude::*;
+
+/// Trigger an authenticated download of the staff-only attendance CSV
+/// (`GET /v1/sessions/:id/attendance.csv`). The endpoint requires the
+/// `Authorization: Bearer <token>` header, so a plain `<a href>` can't reach
+/// it — we fetch with the token, wrap the body in a Blob, and click a
+/// synthetic anchor with `download` set. Self-contained here (rather than in
+/// `api.rs`) so this feature touches only its own files; it reuses the same
+/// `base_url` + `id_token` the rest of the API client uses.
+///
+/// Native (desktop/mobile) builds have no DOM to drive a browser download, so
+/// this is a no-op off wasm — the panel/button still compile and render.
+#[cfg(target_arch = "wasm32")]
+fn download_attendance_csv(cx: &api::ApiContext, session_id: &str) {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    use wasm_bindgen_futures::JsFuture;
+
+    let base_url = cx.base_url.clone();
+    let id_token = cx.id_token.clone();
+    let session_id = session_id.to_string();
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = format!("{base_url}/v1/sessions/{session_id}/attendance.csv");
+        let opts = web_sys::RequestInit::new();
+        opts.set_method("GET");
+        let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &opts) else {
+            return;
+        };
+        if !id_token.is_empty() {
+            let _ = req
+                .headers()
+                .set("authorization", &format!("Bearer {id_token}"));
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Ok(resp_value) = JsFuture::from(window.fetch_with_request(&req)).await else {
+            return;
+        };
+        let Ok(resp) = resp_value.dyn_into::<web_sys::Response>() else {
+            return;
+        };
+        if !(200..300).contains(&resp.status()) {
+            return;
+        }
+        // Read the body as a Blob so the browser saves bytes verbatim (no
+        // string re-encoding) and the Content-Type rides along.
+        let Ok(blob_promise) = resp.blob() else {
+            return;
+        };
+        let Ok(blob_value) = JsFuture::from(blob_promise).await else {
+            return;
+        };
+        let Ok(blob) = blob_value.dyn_into::<web_sys::Blob>() else {
+            return;
+        };
+        let Ok(object_url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+            return;
+        };
+
+        let Some(document) = window.document() else {
+            return;
+        };
+        let Ok(anchor_el) = document.create_element("a") else {
+            let _ = web_sys::Url::revoke_object_url(&object_url);
+            return;
+        };
+        let Ok(anchor) = anchor_el.dyn_into::<web_sys::HtmlAnchorElement>() else {
+            let _ = web_sys::Url::revoke_object_url(&object_url);
+            return;
+        };
+        anchor.set_href(&object_url);
+        anchor.set_download(&format!("attendance-{session_id}.csv"));
+        anchor.click();
+
+        // Revoke on the next tick so the click has a chance to start the
+        // download before the object URL is freed.
+        let revoke_url = object_url.clone();
+        let cb = Closure::once_into_js(move || {
+            let _ = web_sys::Url::revoke_object_url(&revoke_url);
+        });
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            cb.unchecked_ref(),
+            0,
+        );
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn download_attendance_csv(_cx: &api::ApiContext, _session_id: &str) {
+    // No DOM on native targets; browser-driven downloads are wasm-only.
+}
 
 #[derive(Props, Clone, PartialEq)]
 pub struct AttendancePanelProps {
@@ -55,17 +146,37 @@ pub fn AttendancePanel(props: AttendancePanelProps) -> Element {
     let cx = api::use_api();
     let session_id = props.session_id.clone();
 
-    let attendance = use_resource(move || {
+    let attendance = use_resource({
         let cx = cx.clone();
         let session_id = session_id.clone();
-        async move { api::list_session_attendance(&cx, &session_id).await }
+        move || {
+            let cx = cx.clone();
+            let session_id = session_id.clone();
+            async move { api::list_session_attendance(&cx, &session_id).await }
+        }
     });
 
+    // Click handler for the Export CSV affordance. Cloned per render so it can
+    // be moved into the Button's `on_click` in either loaded state.
+    let on_export = {
+        let cx = cx.clone();
+        let session_id = props.session_id.clone();
+        move |_| download_attendance_csv(&cx, &session_id)
+    };
+
     match &*attendance.read_unchecked() {
-        // Loaded + empty.
+        // Loaded + empty. Staff can still export (an empty report is valid).
         Some(Ok(items)) if items.is_empty() => rsx! {
             section { class: "attendance-panel",
-                h3 { class: "attendance-panel__title", "Attendance" }
+                div { class: "attendance-panel__header",
+                    h3 { class: "attendance-panel__title", "Attendance" }
+                    Button {
+                        label: "Export CSV".to_string(),
+                        variant: ButtonVariant::Secondary,
+                        size: ButtonSize::Sm,
+                        on_click: on_export,
+                    }
+                }
                 p { class: "muted", "No attendance recorded yet." }
             }
         },
@@ -99,6 +210,15 @@ pub fn AttendancePanel(props: AttendancePanelProps) -> Element {
                 .collect::<Vec<_>>();
             rsx! {
                 section { class: "attendance-panel",
+                    div { class: "attendance-panel__header",
+                        h3 { class: "attendance-panel__title", "Attendance" }
+                        Button {
+                            label: "Export CSV".to_string(),
+                            variant: ButtonVariant::Secondary,
+                            size: ButtonSize::Sm,
+                            on_click: on_export,
+                        }
+                    }
                     DataTable { columns, rows, caption: "Attendance" }
                 }
             }

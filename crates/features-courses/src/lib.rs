@@ -3,6 +3,7 @@
 
 pub mod accept_invite;
 pub mod active_session;
+pub mod announcements;
 pub mod api;
 pub mod app_shell;
 pub mod code_modal;

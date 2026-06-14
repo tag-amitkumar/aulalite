@@ -59,6 +59,10 @@ pub struct AppState {
     /// scaffolding); outside production (and in tests) a `MockPushSender` is
     /// injected.
     pub push_sender: Arc<dyn crate::services::notifications::PushSender>,
+    /// Per-client Redis sliding-window API rate limiter. `Some` only when
+    /// `AULALITE_RATE_LIMIT=on`; `None` (default) installs no layer, so dev and
+    /// tests are unaffected.
+    pub rate_limit: Option<crate::services::rate_limit::RateLimitState>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -134,6 +138,8 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::analytics::routes())
         .merge(handlers::notifications::routes())
         .merge(handlers::search::routes())
+        .merge(handlers::announcements::routes())
+        .merge(handlers::attendance_export::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
@@ -211,18 +217,29 @@ pub fn router(state: AppState) -> Router {
             HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
         ));
 
-    Router::new()
+    let mut app = Router::new()
         .merge(public)
         .merge(authed)
         .merge(mediamtx_callbacks)
         .layer(cors)
-        .layer(security_headers)
-        // Outermost: per-request tracing span with auth secrets scrubbed from
-        // the logged URI (access_token / jwt / token / shared).
-        .layer(
-            tower_http::trace::TraceLayer::new_for_http()
-                .make_span_with(crate::trace_scrub::ScrubbingMakeSpan),
-        )
+        .layer(security_headers);
+
+    // Opt-in global API rate limiter (AULALITE_RATE_LIMIT=on). Applied here so
+    // it wraps every route but stays INSIDE the trace layer below, so throttled
+    // (429) requests are still logged. `None` (the default) installs nothing.
+    if let Some(rl) = state.rate_limit.clone() {
+        app = app.layer(axum::middleware::from_fn_with_state(
+            rl,
+            crate::services::rate_limit::rate_limit,
+        ));
+    }
+
+    // Outermost: per-request tracing span with auth secrets scrubbed from
+    // the logged URI (access_token / jwt / token / shared).
+    app.layer(
+        tower_http::trace::TraceLayer::new_for_http()
+            .make_span_with(crate::trace_scrub::ScrubbingMakeSpan),
+    )
 }
 
 pub fn router_for_tests() -> Router {

@@ -8,7 +8,8 @@ use dioxus_router::Routable;
 use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
-    CertificateVerifyPage, CourseAnalytics, CourseCertificatesPage, CourseDetail, CourseEdit,
+    CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
+    CourseDetail, CourseEdit,
     CourseFlashcardsPage, CourseLeaderboardPage, CourseList, CourseNew, CoursePeople,
     CourseRecordings, CourseSchedule,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCertificatesPage, MySchedule,
@@ -63,6 +64,8 @@ pub enum Route {
     QuizEditPage { slug: String, quiz_id: String },
     #[route("/courses/:slug/leaderboard")]
     CourseLeaderboardPage { slug: String },
+    #[route("/courses/:slug/announcements")]
+    CourseAnnouncementsPage { slug: String },
     #[route("/courses/:slug/certificates")]
     CourseCertificatesPage { slug: String },
     #[route("/courses/:slug/flashcards")]

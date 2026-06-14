@@ -42,9 +42,11 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
                                 tr {
                                     th { "Student" }
                                     th { "Status" }
+                                    th { "Attempt" }
                                     th { "Submitted" }
                                     th { "Late?" }
                                     th { "Grade" }
+                                    th { "Penalty" }
                                     th { "Released?" }
                                 }
                             },
@@ -69,6 +71,7 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
                                                 onclick: move |_| selected.set(Some(s_for_click.clone())),
                                                 td { title: "{full_id}", "{short_id}" }
                                                 td { Badge { label: s.status.clone(), tone: status_tone } }
+                                                td { "#{s.attempt_number}" }
                                                 td { "{s.submitted_at.clone().unwrap_or_default()}" }
                                                 td {
                                                     if s.is_late {
@@ -80,6 +83,16 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
                                                     else if let Some(p) = s.passed {
                                                         if p { "PASS" } else { "FAIL" }
                                                     } else { "—" }
+                                                }
+                                                td {
+                                                    {
+                                                        match s.applied_late_penalty_percent {
+                                                            Some(p) if p > 0 => rsx! {
+                                                                Badge { label: format!("-{p}%"), tone: BadgeTone::Danger }
+                                                            },
+                                                            _ => rsx! { span { "—" } },
+                                                        }
+                                                    }
                                                 }
                                                 td {
                                                     if s.released_at.is_some() {

@@ -262,6 +262,12 @@ pub struct AssignmentDto {
     pub accepts_text: bool,
     pub accepts_files: bool,
     pub release_mode: String,
+    /// Percentage docked from a numeric grade for late submissions. `0` = off.
+    #[serde(default)]
+    pub late_penalty_percent: i32,
+    /// Extra attempts allowed after a return-for-resubmit. `0` = no resubmits.
+    #[serde(default)]
+    pub max_resubmissions: i32,
     pub attachment_asset_ids: Vec<String>,
     pub due_at: Option<String>,
     pub status: String,
@@ -281,6 +287,14 @@ pub struct SubmissionDto {
     pub attachment_asset_ids: Vec<String>,
     pub submitted_at: Option<String>,
     pub is_late: bool,
+    /// Attempt counter; `1` for the first submission, incremented on each
+    /// return-for-resubmit.
+    #[serde(default = "default_attempt_number")]
+    pub attempt_number: i32,
+    /// Late-penalty percentage actually deducted at grade time. `None` until
+    /// graded (and hidden from the student until release).
+    #[serde(default)]
+    pub applied_late_penalty_percent: Option<i32>,
     pub numeric_grade: Option<f64>,
     pub letter_grade: Option<String>,
     pub passed: Option<bool>,
@@ -289,6 +303,10 @@ pub struct SubmissionDto {
     pub released_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn default_attempt_number() -> i32 {
+    1
 }
 
 pub async fn list_course_assignments(
@@ -324,6 +342,8 @@ pub struct CreateAssignmentBody<'a> {
     pub accepts_text: bool,
     pub accepts_files: bool,
     pub release_mode: &'a str,
+    pub late_penalty_percent: i32,
+    pub max_resubmissions: i32,
     pub due_at: Option<&'a str>,
 }
 
@@ -365,6 +385,8 @@ pub struct UpdateAssignmentBody<'a> {
     pub accepts_text: bool,
     pub accepts_files: bool,
     pub release_mode: &'a str,
+    pub late_penalty_percent: i32,
+    pub max_resubmissions: i32,
     pub due_at: Option<String>,
     pub lesson_id: Option<&'a str>,
 }
@@ -3219,6 +3241,8 @@ mod tests {
             accepts_text: true,
             accepts_files: false,
             release_mode: "instant",
+            late_penalty_percent: 0,
+            max_resubmissions: 0,
             due_at: None,
             lesson_id: None,
         };

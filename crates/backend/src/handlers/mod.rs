@@ -1,7 +1,9 @@
 // crates/backend/src/handlers/mod.rs
 pub mod admin;
 pub mod analytics;
+pub mod announcements;
 pub mod assignments;
+pub mod attendance_export;
 pub mod billing;
 pub mod certificates;
 pub mod courses;

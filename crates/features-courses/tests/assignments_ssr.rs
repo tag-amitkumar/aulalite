@@ -83,6 +83,8 @@ fn submission_view_hides_grade_when_unreleased() {
         attachment_asset_ids: vec![],
         submitted_at: Some("2026-05-09T00:00:00Z".into()),
         is_late: false,
+        attempt_number: 1,
+        applied_late_penalty_percent: None,
         numeric_grade: Some(80.0),
         letter_grade: None,
         passed: None,

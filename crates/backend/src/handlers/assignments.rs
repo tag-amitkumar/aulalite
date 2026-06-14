@@ -31,6 +31,10 @@ pub struct CreateAssignment {
     pub accepts_files: bool,
     #[serde(default = "default_release_mode")]
     pub release_mode: String,
+    #[serde(default)]
+    pub late_penalty_percent: i32,
+    #[serde(default)]
+    pub max_resubmissions: i32,
     pub due_at: Option<DateTime<Utc>>,
 }
 
@@ -53,6 +57,8 @@ pub struct PatchAssignment {
     pub accepts_text: Option<bool>,
     pub accepts_files: Option<bool>,
     pub release_mode: Option<String>,
+    pub late_penalty_percent: Option<i32>,
+    pub max_resubmissions: Option<i32>,
     pub attachment_asset_ids: Option<Vec<Uuid>>,
     #[serde(default, with = "::serde_with::rust::double_option")]
     pub due_at: Option<Option<DateTime<Utc>>>,
@@ -74,6 +80,8 @@ pub struct AssignmentDto {
     pub accepts_text: bool,
     pub accepts_files: bool,
     pub release_mode: String,
+    pub late_penalty_percent: i32,
+    pub max_resubmissions: i32,
     pub attachment_asset_ids: Vec<Uuid>,
     pub due_at: Option<DateTime<Utc>>,
     pub status: String,
@@ -97,6 +105,8 @@ impl From<db::assignments::AssignmentRow> for AssignmentDto {
             accepts_text: r.accepts_text,
             accepts_files: r.accepts_files,
             release_mode: r.release_mode,
+            late_penalty_percent: r.late_penalty_percent,
+            max_resubmissions: r.max_resubmissions,
             attachment_asset_ids: r.attachment_asset_ids,
             due_at: r.due_at,
             status: r.status,
@@ -228,6 +238,27 @@ fn validate_assignment_modes(grading_mode: &str, release_mode: &str) -> Result<(
     Ok(())
 }
 
+/// Reject out-of-range late-submission / resubmission policy values with a
+/// clean 422 (ApiError::Validation) before they hit the DB CHECK constraints
+/// and surface as opaque 500s. `late_penalty_percent` must be 0..=100;
+/// `max_resubmissions` must be >= 0.
+fn validate_assignment_policy(
+    late_penalty_percent: i32,
+    max_resubmissions: i32,
+) -> Result<(), ApiError> {
+    if !(0..=100).contains(&late_penalty_percent) {
+        return Err(ApiError::Validation(format!(
+            "invalid late_penalty_percent {late_penalty_percent} (expected 0..=100)"
+        )));
+    }
+    if max_resubmissions < 0 {
+        return Err(ApiError::Validation(format!(
+            "invalid max_resubmissions {max_resubmissions} (expected >= 0)"
+        )));
+    }
+    Ok(())
+}
+
 async fn create_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -238,6 +269,7 @@ async fn create_inner(
     require_teacher(ctx)?;
     require_course_staff(pool, ctx, cid).await?;
     validate_assignment_modes(&body.grading_mode, &body.release_mode)?;
+    validate_assignment_policy(body.late_penalty_percent, body.max_resubmissions)?;
     if body.grading_mode == "numeric" && body.max_points.is_none() {
         return Err(ApiError::Validation(
             "numeric mode requires max_points".into(),
@@ -275,6 +307,8 @@ async fn create_inner(
             accepts_text: body.accepts_text,
             accepts_files: body.accepts_files,
             release_mode: &body.release_mode,
+            late_penalty_percent: body.late_penalty_percent,
+            max_resubmissions: body.max_resubmissions,
             due_at: body.due_at,
             created_by: ctx.user_id,
         },
@@ -411,7 +445,14 @@ async fn patch_inner(
         .release_mode
         .as_deref()
         .unwrap_or(&existing.release_mode);
+    let new_late_penalty_percent = body
+        .late_penalty_percent
+        .unwrap_or(existing.late_penalty_percent);
+    let new_max_resubmissions = body
+        .max_resubmissions
+        .unwrap_or(existing.max_resubmissions);
     validate_assignment_modes(new_grading_mode, new_release_mode)?;
+    validate_assignment_policy(new_late_penalty_percent, new_max_resubmissions)?;
     if new_grading_mode == "numeric" && new_max_points.is_none() {
         return Err(ApiError::Validation(
             "numeric mode requires max_points".into(),
@@ -441,6 +482,8 @@ async fn patch_inner(
             accepts_text: body.accepts_text,
             accepts_files: body.accepts_files,
             release_mode: body.release_mode.as_deref(),
+            late_penalty_percent: body.late_penalty_percent,
+            max_resubmissions: body.max_resubmissions,
             attachment_asset_ids: body.attachment_asset_ids.as_deref(),
             due_at: body.due_at,
             lesson_id: body.lesson_id,

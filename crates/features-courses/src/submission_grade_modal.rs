@@ -33,6 +33,13 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
     let mode = props.assignment.grading_mode.clone();
     let release_mode = props.assignment.release_mode.clone();
     let max_points = props.assignment.max_points.unwrap_or(0);
+    let attempt_number = props.submission.attempt_number;
+    let late_penalty_percent = props.assignment.late_penalty_percent;
+    let submission_is_late = props.submission.is_late;
+    // A late numeric submission on an assignment with a configured penalty will
+    // have the penalty applied automatically when the grade is saved/released.
+    let penalty_will_apply =
+        mode == "numeric" && submission_is_late && late_penalty_percent > 0;
 
     let on_close_save = props.on_close.clone();
     let api_save = api.clone();
@@ -124,6 +131,12 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
             size: ModalSize::Medium,
             title: "Grade submission".to_string(),
             on_close: move |_| on_close_modal.call(()),
+            p { class: "submission-grade-modal__attempt", "Attempt #{attempt_number}" }
+            if penalty_will_apply {
+                p { class: "submission-grade-modal__penalty-note",
+                    "This submission is late. A {late_penalty_percent}% penalty will be deducted from the numeric grade you enter."
+                }
+            }
             if mode == "numeric" {
                 Field {
                     label: format!("Numeric grade (max {max_points})"),

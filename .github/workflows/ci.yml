@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Cancel superseded runs on the same ref to save runner minutes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep peak RAM bounded on the shared runners (mirrors the Dockerfile caps in
+  # ops/README.md that prevent concurrent-build OOM).
+  CARGO_BUILD_JOBS: "4"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) Formatting — CHECK ONLY.
+  #
+  # NEVER run `cargo fmt --all` in this repo: rustfmt-version skew reformats ~70
+  # unrelated files (see memory: cargo-fmt-reformats-whole-repo). We only verify.
+  # This is marked continue-on-error so a noisy rustfmt-version drift between a
+  # contributor's local toolchain and the pinned 1.94 toolchain cannot block a
+  # PR on cosmetics alone — flip `continue-on-error` to false once the tree is
+  # known-clean under the pinned toolchain.
+  # ---------------------------------------------------------------------------
+  fmt:
+    name: rustfmt (check only)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins channel 1.94 + rustfmt/clippy + wasm target,
+      # so dtolnay/rust-toolchain auto-honours it. We name the components anyway
+      # to be explicit and resilient if the file ever moves.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+          components: rustfmt
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+  # ---------------------------------------------------------------------------
+  # 2) Clippy — workspace lint, deny warnings.
+  #
+  # Started as continue-on-error because the current tree has not been audited
+  # against `-D warnings` under the pinned toolchain. Once a green baseline is
+  # confirmed, set `continue-on-error: false` so warnings hard-fail PRs.
+  # TODO(ci): remove continue-on-error once `cargo clippy --workspace -- -D warnings`
+  #           is verified clean on main.
+  # ---------------------------------------------------------------------------
+  clippy:
+    name: clippy (-D warnings)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+          components: clippy
+          # Native (non-wasm) lint pass; the wasm build is checked separately.
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy
+      - name: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # ---------------------------------------------------------------------------
+  # 3a) Fast unit tests — NO Postgres.
+  #
+  # `cargo test --workspace --lib` only runs the in-crate `#[cfg(test)]` units
+  # (design-system, features, backend pure logic). The integration tests under
+  # crates/backend/tests/ are NOT --lib, so they are excluded here and this job
+  # needs no database — it gives quick signal on every push.
+  # ---------------------------------------------------------------------------
+  test-unit:
+    name: unit tests (no Postgres)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-unit
+      - name: cargo test --workspace --lib
+        run: cargo test --workspace --lib
+
+  # ---------------------------------------------------------------------------
+  # 3b) Full workspace tests — WITH Postgres 16 service container.
+  #
+  # The integration suite (crates/backend/tests/) connects to DATABASE_URL and
+  # expects the schema present. The backend self-migrates at boot via
+  # `sqlx::migrate!("../../migrations")`, but the test harness does NOT run
+  # migrations (fixtures only connect a pool), so CI applies them first with
+  # sqlx-cli. The plain `postgres:16` image ships contrib (pg_trgm / citext /
+  # uuid-ossp) that migration 20260503000001_extensions.sql needs.
+  # ---------------------------------------------------------------------------
+  test-integration:
+    name: integration tests (Postgres 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aulalite
+          POSTGRES_PASSWORD: changeme
+          POSTGRES_DB: aulalite
+        ports:
+          - 5432:5432
+        # Wait until Postgres accepts connections before the job's steps run.
+        options: >-
+          --health-cmd "pg_isready -U aulalite -d aulalite"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Host-mapped service port. Migrations run as the owner `aulalite` role
+      # (superuser in the container) so CREATE EXTENSION + RLS DDL succeed; the
+      # tests connect as the same role. RLS-bypass is fine in CI — the dedicated
+      # rls_tenant_isolation.rs test sets app GUCs explicitly to exercise policies.
+      DATABASE_URL: postgres://aulalite:changeme@localhost:5432/aulalite
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-integration
+      # sqlx-cli applies the forward-only SQL in migrations/ exactly as the
+      # backend would on boot. --no-default-features + rustls keeps the install
+      # lean and TLS-consistent with the workspace (sqlx uses tls-rustls).
+      - name: Install sqlx-cli
+        run: cargo install sqlx-cli --version ^0.8 --no-default-features --features rustls,postgres --locked
+      - name: Apply migrations
+        run: sqlx migrate run --source migrations
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
+  # ---------------------------------------------------------------------------
+  # 4) WASM build check — the web feature crate against wasm32.
+  # ---------------------------------------------------------------------------
+  wasm:
+    name: wasm32 check (features-courses)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+          targets: wasm32-unknown-unknown
+      # Redundant with the pinned rust-toolchain.toml `targets`, but explicit and
+      # harmless — guarantees the target exists regardless of toolchain resolution.
+      - name: Ensure wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+      - name: cargo check -p features-courses (wasm32)
+        run: cargo check -p features-courses --target wasm32-unknown-unknown
+
+  # ---------------------------------------------------------------------------
+  # 5) Dependency audit — fail on security vulnerabilities (high severity).
+  #
+  # `cargo audit` (no flags) exits non-zero ONLY on actual vulnerability
+  # advisories (RUSTSEC vulns) — i.e. the high-severity class — while
+  # unmaintained / yanked / notice advisories are reported as warnings and do
+  # NOT fail the job. That default is exactly "fail on high severity": a real
+  # vuln red-bars the build, a transitive unmaintained crate does not.
+  #
+  # We deliberately do NOT pass `--deny warnings` (that would promote
+  # unmaintained/yanked notices to hard errors and make the job flaky against
+  # the advisory DB). If you later want to formally ignore a specific advisory,
+  # add it to a committed `audit.toml` ([advisories] ignore = ["RUSTSEC-..."]).
+  # ---------------------------------------------------------------------------
+  audit:
+    name: cargo audit (fail on vulns)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: audit
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit

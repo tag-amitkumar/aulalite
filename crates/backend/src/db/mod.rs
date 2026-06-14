@@ -1,5 +1,6 @@
 // crates/backend/src/db/mod.rs
 pub mod analytics;
+pub mod announcements;
 pub mod assignments;
 pub mod attendance;
 pub mod audit;

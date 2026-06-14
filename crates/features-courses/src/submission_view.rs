@@ -81,6 +81,16 @@ pub fn SubmissionView(props: SubmissionViewProps) -> Element {
                     if let Some(n) = s.numeric_grade { p { "Numeric: {n}" } }
                     if let Some(l) = s.letter_grade.as_ref() { p { "Letter: {l}" } }
                     if let Some(p) = s.passed { p { "Pass: {p}" } }
+                    {
+                        match s.applied_late_penalty_percent {
+                            Some(p) if p > 0 => rsx! {
+                                p { class: "late-penalty",
+                                    "Late penalty applied: -{p}% (grade shown is after the penalty)."
+                                }
+                            },
+                            _ => rsx! {},
+                        }
+                    }
                     if let Some(fb) = s.student_visible_feedback.as_ref() {
                         p { class: "feedback", "Feedback: {fb}" }
                     }

@@ -18,6 +18,12 @@ pub struct AssignmentRow {
     pub accepts_text: bool,
     pub accepts_files: bool,
     pub release_mode: String,
+    /// Percentage (0..=100) deducted from a numeric grade when the submission
+    /// was turned in after `due_at`. `0` (default) disables the penalty.
+    pub late_penalty_percent: i32,
+    /// How many times a student may resubmit after a `returned` action.
+    /// `0` (default) means no resubmission is allowed beyond the first submit.
+    pub max_resubmissions: i32,
     pub attachment_asset_ids: Vec<Uuid>,
     pub due_at: Option<chrono::DateTime<chrono::Utc>>,
     pub status: String,
@@ -32,6 +38,7 @@ pub struct AssignmentRow {
 const ASSIGNMENT_COLS: &str = "id, tenant_id, course_id, lesson_id, title, instructions_md, \
      grading_mode::text AS grading_mode, max_points, allow_late, lock_on_submit, \
      accepts_text, accepts_files, release_mode::text AS release_mode, \
+     late_penalty_percent, max_resubmissions, \
      attachment_asset_ids, due_at, status::text AS status, published_at, \
      created_by, created_at, updated_at";
 
@@ -48,6 +55,8 @@ pub struct InsertAssignment<'a> {
     pub accepts_text: bool,
     pub accepts_files: bool,
     pub release_mode: &'a str,
+    pub late_penalty_percent: i32,
+    pub max_resubmissions: i32,
     pub due_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_by: Uuid,
 }
@@ -61,9 +70,10 @@ pub async fn insert(
              INSERT INTO assignments
                 (tenant_id, course_id, lesson_id, title, instructions_md,
                  grading_mode, max_points, allow_late, lock_on_submit,
-                 accepts_text, accepts_files, release_mode, due_at, created_by)
+                 accepts_text, accepts_files, release_mode, due_at, created_by,
+                 late_penalty_percent, max_resubmissions)
              VALUES ($1,$2,$3,$4,$5,$6::assignment_grading_mode,$7,$8,$9,$10,$11,
-                     $12::assignment_release_mode,$13,$14)
+                     $12::assignment_release_mode,$13,$14,$15,$16)
              RETURNING *
          )
          SELECT {ASSIGNMENT_COLS} FROM ins"
@@ -83,6 +93,8 @@ pub async fn insert(
         .bind(a.release_mode)
         .bind(a.due_at)
         .bind(a.created_by)
+        .bind(a.late_penalty_percent)
+        .bind(a.max_resubmissions)
         .fetch_one(&mut **tx)
         .await
 }
@@ -152,6 +164,8 @@ pub struct PatchAssignment<'a> {
     pub accepts_text: Option<bool>,
     pub accepts_files: Option<bool>,
     pub release_mode: Option<&'a str>,
+    pub late_penalty_percent: Option<i32>,
+    pub max_resubmissions: Option<i32>,
     pub attachment_asset_ids: Option<&'a [Uuid]>,
     pub due_at: Option<Option<chrono::DateTime<chrono::Utc>>>,
     pub lesson_id: Option<Option<Uuid>>,
@@ -177,6 +191,8 @@ pub async fn patch(
                 attachment_asset_ids = COALESCE($12, attachment_asset_ids),
                 due_at = CASE WHEN $13::bool THEN $14 ELSE due_at END,
                 lesson_id = CASE WHEN $15::bool THEN $16 ELSE lesson_id END,
+                late_penalty_percent = COALESCE($17, late_penalty_percent),
+                max_resubmissions = COALESCE($18, max_resubmissions),
                 updated_at = now()
              WHERE id = $1
              RETURNING *
@@ -200,6 +216,8 @@ pub async fn patch(
         .bind(p.due_at.flatten())
         .bind(p.lesson_id.is_some())
         .bind(p.lesson_id.flatten())
+        .bind(p.late_penalty_percent)
+        .bind(p.max_resubmissions)
         .fetch_one(&mut **tx)
         .await
 }

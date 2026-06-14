@@ -51,6 +51,8 @@ web-sys = { version = "0.3", features = [
     # Whiteboard: re-measure the canvas rect on window resize so stroke
     # normalization stays correct after layout changes.
     "DomRect",
+    # Attendance CSV export: authenticated fetch -> Blob -> synthetic anchor download.
+    "Blob","Url","HtmlAnchorElement",
 ] }
 
 # Native (desktop/mobile) HTTP path for api::fetch_json. Gated so the wasm

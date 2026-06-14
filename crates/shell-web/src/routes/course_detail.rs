@@ -474,6 +474,12 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                         can_edit: can_admin,
                     }
                 },
+                "announcements" => rsx! {
+                    features_courses::announcements::Announcements {
+                        course_id: course_id.clone(),
+                        is_teacher: user.is_teacher(),
+                    }
+                },
                 _ => rsx! { p { "Unknown course tab." } },
             };
             // Trail: My Courses › {course} [› {tab}] — one insertion covers
@@ -490,6 +496,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "leaderboard" => Some("Leaderboard"),
                 "certificates" => Some("Certificates"),
                 "flashcards" => Some("Flashcards"),
+                "announcements" => Some("Announcements"),
                 _ => None,
             };
             let mut crumbs = vec![BreadcrumbItem::link("My Courses", "/courses")];
@@ -522,6 +529,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                             "leaderboard" => { nav.push(Route::CourseLeaderboardPage { slug }); }
                             "certificates" => { nav.push(Route::CourseCertificatesPage { slug }); }
                             "flashcards" => { nav.push(Route::CourseFlashcardsPage { slug }); }
+                            "announcements" => { nav.push(Route::CourseAnnouncementsPage { slug }); }
                             _ => {}
                         };
                     },
@@ -1825,6 +1833,11 @@ pub fn CourseSchedule(slug: String) -> Element {
 #[component]
 pub fn CourseLeaderboardPage(slug: String) -> Element {
     render_with_tab(slug, "leaderboard")
+}
+
+#[component]
+pub fn CourseAnnouncementsPage(slug: String) -> Element {
+    render_with_tab(slug, "announcements")
 }
 
 #[component]

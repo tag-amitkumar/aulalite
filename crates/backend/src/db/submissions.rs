@@ -17,6 +17,14 @@ pub struct SubmissionRow {
     pub attachment_asset_ids: Vec<Uuid>,
     pub submitted_at: Option<DateTime<Utc>>,
     pub is_late: bool,
+    /// Which attempt this submission represents. Starts at `1`; each
+    /// `return_for_resubmit` increments it (capped by the assignment's
+    /// `max_resubmissions` at the handler layer).
+    pub attempt_number: i32,
+    /// The late-penalty percentage actually deducted at grade-release time.
+    /// `NULL` until graded; `Some(0)` when no penalty applied (on time, or the
+    /// assignment carries no penalty); `Some(p)` (p > 0) when a penalty hit.
+    pub applied_late_penalty_percent: Option<i32>,
     pub numeric_grade: Option<BigDecimal>,
     pub letter_grade: Option<String>,
     pub passed: Option<bool>,
@@ -33,6 +41,7 @@ pub struct SubmissionRow {
 /// decode it into Rust `String`. Use anywhere we'd otherwise write `*`.
 const SUBMISSION_COLS: &str = "id, tenant_id, assignment_id, course_id, student_user_id, \
      status::text AS status, text_answer, attachment_asset_ids, submitted_at, is_late, \
+     attempt_number, applied_late_penalty_percent, \
      numeric_grade, letter_grade, passed, student_visible_feedback, teacher_only_notes, \
      graded_by_user_id, graded_at, released_at, created_at, updated_at";
 
@@ -136,6 +145,8 @@ pub async fn mark_submitted(
 }
 
 pub struct GradeFields<'a> {
+    /// Effective numeric grade AFTER any late penalty has been applied by the
+    /// handler. `None` for pass/fail.
     pub numeric_grade: Option<BigDecimal>,
     pub letter_grade: Option<&'a str>,
     pub passed: Option<bool>,
@@ -143,6 +154,9 @@ pub struct GradeFields<'a> {
     pub teacher_only_notes: Option<&'a str>,
     pub grader_id: Uuid,
     pub release_now: bool,
+    /// Late-penalty percentage actually applied to `numeric_grade`. `0` when no
+    /// penalty hit (on time or no penalty configured / pass-fail).
+    pub applied_late_penalty_percent: i32,
 }
 
 pub async fn save_grade(
@@ -162,6 +176,7 @@ pub async fn save_grade(
                 graded_by_user_id = $7,
                 graded_at = now(),
                 released_at = CASE WHEN $8::bool THEN now() ELSE NULL END,
+                applied_late_penalty_percent = $9,
                 updated_at = now()
              WHERE id = $1
              RETURNING *
@@ -177,6 +192,7 @@ pub async fn save_grade(
         .bind(g.teacher_only_notes)
         .bind(g.grader_id)
         .bind(g.release_now)
+        .bind(g.applied_late_penalty_percent)
         .fetch_one(&mut **tx)
         .await
 }
@@ -199,6 +215,10 @@ pub async fn mark_released(
         .await
 }
 
+/// Return a submission to the student for resubmission. Bumps
+/// `attempt_number` so the handler-level `max_resubmissions` cap can be
+/// enforced, and clears the released grade. The handler must have already
+/// validated that another attempt is allowed.
 pub async fn return_for_resubmit(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -207,6 +227,7 @@ pub async fn return_for_resubmit(
         "WITH upd AS (
              UPDATE submissions SET
                 status='returned',
+                attempt_number = attempt_number + 1,
                 released_at=NULL,
                 updated_at=now()
              WHERE id=$1 AND status IN ('submitted','graded')

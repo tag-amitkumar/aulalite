@@ -40,6 +40,11 @@ pub struct SubmissionDto {
     pub attachment_asset_ids: Vec<Uuid>,
     pub submitted_at: Option<DateTime<Utc>>,
     pub is_late: bool,
+    pub attempt_number: i32,
+    /// Late-penalty percentage actually deducted at grade time. Visible only
+    /// once the grade is visible to the viewer (teacher always; student after
+    /// release). `None` until graded.
+    pub applied_late_penalty_percent: Option<i32>,
     pub numeric_grade: Option<f64>,
     pub letter_grade: Option<String>,
     pub passed: Option<bool>,
@@ -63,6 +68,12 @@ fn dto_for_viewer(row: db::submissions::SubmissionRow, is_teacher: bool) -> Subm
         attachment_asset_ids: row.attachment_asset_ids,
         submitted_at: row.submitted_at,
         is_late: row.is_late,
+        attempt_number: row.attempt_number,
+        applied_late_penalty_percent: if show_grade {
+            row.applied_late_penalty_percent
+        } else {
+            None
+        },
         numeric_grade: if show_grade {
             row.numeric_grade
                 .and_then(|d| d.to_string().parse::<f64>().ok())
@@ -411,6 +422,12 @@ async fn grade_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
+    // Effective numeric grade (post-penalty) + the penalty percent actually
+    // applied. Only numeric, late submissions on an assignment carrying a
+    // penalty are docked; everything else records a 0 applied penalty.
+    let mut effective_numeric: Option<f64> = None;
+    let mut applied_late_penalty_percent: i32 = 0;
+
     match assn.grading_mode.as_str() {
         "numeric" => {
             let n = body
@@ -424,6 +441,24 @@ async fn grade_inner(
                 return Err(ApiError::Validation(
                     "passed_not_allowed_for_numeric".into(),
                 ));
+            }
+            // Late penalty: a submission turned in after the due date on an
+            // assignment with a configured penalty is docked. We apply against
+            // the raw grade the grader entered and clamp at 0. The `is_late`
+            // flag was set at submit time; we also defensively re-check
+            // submitted_at > due_at so a manually toggled flag can't over- or
+            // under-charge.
+            let submitted_late = row.is_late
+                || match (row.submitted_at, assn.due_at) {
+                    (Some(submitted), Some(due)) => submitted > due,
+                    _ => false,
+                };
+            if submitted_late && assn.late_penalty_percent > 0 {
+                applied_late_penalty_percent = assn.late_penalty_percent;
+                let factor = 1.0 - (assn.late_penalty_percent as f64 / 100.0);
+                effective_numeric = Some((n * factor).max(0.0));
+            } else {
+                effective_numeric = Some(n);
             }
         }
         "pass_fail" => {
@@ -440,9 +475,7 @@ async fn grade_inner(
     }
 
     let release_now = assn.release_mode == "instant";
-    let numeric = body
-        .numeric_grade
-        .and_then(|f| BigDecimal::from_str(&f.to_string()).ok());
+    let numeric = effective_numeric.and_then(|f| BigDecimal::from_str(&f.to_string()).ok());
     let updated = db::submissions::save_grade(
         &mut tx,
         id,
@@ -454,6 +487,7 @@ async fn grade_inner(
             teacher_only_notes: body.teacher_only_notes.as_deref(),
             grader_id: ctx.user_id,
             release_now,
+            applied_late_penalty_percent,
         },
     )
     .await
@@ -468,6 +502,8 @@ async fn grade_inner(
         Some(serde_json::json!({
             "grading_mode": assn.grading_mode,
             "numeric_grade": body.numeric_grade,
+            "effective_numeric_grade": effective_numeric,
+            "applied_late_penalty_percent": applied_late_penalty_percent,
             "letter_grade": body.letter_grade,
             "passed": body.passed,
             "released_now": release_now,
@@ -547,14 +583,28 @@ async fn return_inner(
     set_tenant(&mut tx, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    // If the row exists, enforce course-scoped staff authorization. If it is
-    // absent, fall through to return_for_resubmit so the existing Conflict
-    // semantics are preserved.
+    // If the row exists, enforce course-scoped staff authorization AND the
+    // assignment's resubmission cap. If it is absent, fall through to
+    // return_for_resubmit so the existing Conflict semantics are preserved.
+    //
+    // Resubmission accounting: `attempt_number` starts at 1 and each return
+    // bumps it. An assignment's `max_resubmissions` is the number of *extra*
+    // attempts allowed beyond the first, so the Nth return is permitted only
+    // while the current attempt is still within budget
+    // (`attempt_number <= max_resubmissions`). `max_resubmissions = 0` (the
+    // default) therefore rejects every return with 409 resubmissions_exhausted.
     if let Some(row) = db::submissions::fetch_by_id(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         require_course_staff(pool, ctx, row.course_id).await?;
+        let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+        if row.attempt_number > assn.max_resubmissions {
+            return Err(ApiError::Conflict("resubmissions_exhausted".into()));
+        }
     }
     let updated = db::submissions::return_for_resubmit(&mut tx, id)
         .await

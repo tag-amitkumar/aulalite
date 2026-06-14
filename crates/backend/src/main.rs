@@ -521,6 +521,23 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Opt-in API rate limiter. Constructed only when AULALITE_RATE_LIMIT=on;
+    // otherwise None and no middleware is installed (dev/tests unaffected). If
+    // the operator opted in but Redis can't be reached, refuse to run
+    // unprotected rather than silently disable it.
+    let rate_limit = match backend::services::rate_limit::RateLimitConfig::from_env() {
+        Some(cfg) => match backend::services::rate_limit::RateLimitState::connect(&redis_url, cfg)
+            .await
+        {
+            Ok(rl) => {
+                tracing::info!("API rate limiting ENABLED (AULALITE_RATE_LIMIT=on)");
+                Some(rl)
+            }
+            Err(e) => return Err(anyhow::anyhow!("rate limiter connect failed: {e}")),
+        },
+        None => None,
+    };
+
     let app = backend::router(AppState {
         pool,
         verifier,
@@ -541,6 +558,7 @@ async fn main() -> anyhow::Result<()> {
         stripe_webhook_secret,
         email_notifier,
         push_sender,
+        rate_limit,
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())

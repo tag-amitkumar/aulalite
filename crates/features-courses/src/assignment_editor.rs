@@ -93,6 +93,10 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             .map(|a| a.release_mode.clone())
             .unwrap_or_else(|| "instant".into())
     });
+    let mut late_penalty_percent =
+        use_signal(|| initial.as_ref().map(|a| a.late_penalty_percent).unwrap_or(0));
+    let mut max_resubmissions =
+        use_signal(|| initial.as_ref().map(|a| a.max_resubmissions).unwrap_or(0));
     // Due date is held as a `datetime-local` value (no zone). Convert from the
     // stored RFC3339 timestamp on load and back to RFC3339 UTC on save.
     let mut due_at = use_signal(|| {
@@ -150,6 +154,8 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     accepts_text: *accepts_text.read(),
                     accepts_files: *accepts_files.read(),
                     release_mode: &release_mode_v,
+                    late_penalty_percent: *late_penalty_percent.read(),
+                    max_resubmissions: *max_resubmissions.read(),
                     due_at: due_at_v,
                     lesson_id: None,
                 };
@@ -187,6 +193,8 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     accepts_text: *accepts_text.read(),
                     accepts_files: *accepts_files.read(),
                     release_mode: &release_mode_v,
+                    late_penalty_percent: *late_penalty_percent.read(),
+                    max_resubmissions: *max_resubmissions.read(),
                     due_at: due_at_v.as_deref(),
                 };
                 match api::create_assignment(&api, &course_id, &body).await {
@@ -304,6 +312,32 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     checked: *lock_on_submit.read(),
                     label: "Lock submission once submitted".to_string(),
                     on_change: move |v| lock_on_submit.set(v),
+                }
+                Field {
+                    label: "Late penalty (%)".to_string(),
+                    helper: "Percentage docked from numeric grades on late submissions. 0 disables it.".to_string(),
+                    Input {
+                        value: format!("{}", late_penalty_percent.read()),
+                        input_type: "number".to_string(),
+                        on_input: move |v: String| {
+                            if let Ok(n) = v.parse::<i32>() {
+                                late_penalty_percent.set(n.clamp(0, 100));
+                            }
+                        },
+                    }
+                }
+                Field {
+                    label: "Max resubmissions".to_string(),
+                    helper: "Times a student may resubmit after a return. 0 means no resubmission.".to_string(),
+                    Input {
+                        value: format!("{}", max_resubmissions.read()),
+                        input_type: "number".to_string(),
+                        on_input: move |v: String| {
+                            if let Ok(n) = v.parse::<i32>() {
+                                max_resubmissions.set(n.max(0));
+                            }
+                        },
+                    }
                 }
                 div { class: "assignment-editor__radio-group",
                     label { class: "assignment-editor__radio",
@@ -552,6 +586,8 @@ mod tests {
             accepts_text: true,
             accepts_files: true,
             release_mode: "instant".into(),
+            late_penalty_percent: 0,
+            max_resubmissions: 0,
             attachment_asset_ids: vec!["asset-1".into()],
             due_at: None,
             status: "draft".into(),
@@ -643,6 +679,26 @@ mod tests {
         let html = render_with_api_context(Some(assignment()));
         assert!(html.contains("Due date"), "got: {html}");
         assert!(html.contains("ds-datetime"), "got: {html}");
+    }
+
+    #[test]
+    fn editor_renders_late_penalty_and_resubmission_inputs() {
+        let html = render_with_api_context(Some(assignment()));
+        assert!(html.contains("Late penalty (%)"), "got: {html}");
+        assert!(html.contains("Max resubmissions"), "got: {html}");
+    }
+
+    #[test]
+    fn editor_prefills_policy_values_from_initial() {
+        let with_policy = AssignmentDto {
+            late_penalty_percent: 25,
+            max_resubmissions: 3,
+            ..assignment()
+        };
+        let html = render_with_api_context(Some(with_policy));
+        // The number inputs render their current value as a `value="..."` attr.
+        assert!(html.contains("value=\"25\""), "got: {html}");
+        assert!(html.contains("value=\"3\""), "got: {html}");
     }
 
     #[test]

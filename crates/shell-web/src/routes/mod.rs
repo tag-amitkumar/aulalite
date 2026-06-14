@@ -27,8 +27,8 @@ pub use course_new::CourseNew;
 
 pub mod course_detail;
 pub use course_detail::{
-    CourseAnalytics, CourseCertificatesPage, CourseDetail, CourseEdit, CourseFlashcardsPage,
-    CourseLeaderboardPage, CoursePeople, CourseSchedule,
+    CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail, CourseEdit,
+    CourseFlashcardsPage, CourseLeaderboardPage, CoursePeople, CourseSchedule,
 };
 
 pub mod certificates;
