@@ -46,7 +46,7 @@ aws-credential-types = "1"
 serde_with = "3"
 base64 = "0.22"
 fred = { version = "10", default-features = false, features = ["subscriber-client", "i-pubsub", "i-keys", "i-hashes", "i-lists", "i-sets", "i-sorted-sets", "enable-rustls-ring"] }
-rand = "0.8"
+rand = "0.9"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10"
 sha1 = "0.10"
