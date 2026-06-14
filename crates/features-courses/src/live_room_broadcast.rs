@@ -52,6 +52,8 @@ struct BroadcastSidebarState {
     cursors: Vec<crate::live_room_whiteboard::RemoteCursor>,
     /// Whether the teacher has opened the whiteboard for student drawing.
     draw_open: bool,
+    /// Active in-class poll (ephemeral, broker-driven; see `live_room_polls`).
+    polls: crate::live_room_polls::PollClientState,
 }
 
 // ---------------------------------------------------------------------------
@@ -477,6 +479,44 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             let _ = open;
+        }
+    };
+
+    let on_start_poll = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |(question, options): (String, Vec<String>)| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({
+                    "type": "start_poll",
+                    "question": question,
+                    "options": options,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (question, options);
+        }
+    };
+
+    let on_end_poll = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |poll_id: String| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "end_poll", "poll_id": poll_id}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = poll_id;
         }
     };
 
@@ -921,6 +961,13 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         crate::live_room_reactions::ReactionFloats {
                             reactions: sidebar_state.read().reactions.clone(),
                         }
+                        // Teacher poll composer: editor when idle, live tally +
+                        // End control while a poll runs.
+                        crate::live_room_polls::PollComposer {
+                            active: sidebar_state.read().polls.active.clone(),
+                            on_start: EventHandler::new(on_start_poll),
+                            on_end: EventHandler::new(on_end_poll),
+                        }
                     },
                     PublishState::Error(msg) => rsx! {
                         FormError { message: Some(msg) }
@@ -1212,6 +1259,19 @@ fn apply_event_to_broadcast_state(
         }
         ServerEvent::DrawPermissionChanged { open } => {
             state.draw_open = open;
+        }
+        ServerEvent::PollStarted {
+            poll_id,
+            question,
+            options,
+        } => {
+            state.polls.on_started(poll_id, question, options);
+        }
+        ServerEvent::PollResults { poll_id, counts } => {
+            state.polls.on_results(&poll_id, counts);
+        }
+        ServerEvent::PollEnded { poll_id, counts } => {
+            state.polls.on_ended(&poll_id, counts);
         }
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }

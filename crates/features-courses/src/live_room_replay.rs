@@ -4,6 +4,7 @@
 use crate::api::{self, fetch_json, ApiError};
 use crate::attendance_panel::AttendancePanel;
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
+use crate::recording_chapters::RecordingChapters;
 use design_system::{
     Button, ButtonVariant, EmptyState, EmptyStateVariant, HeadingLevel, Loading, PageHeader,
     PageHeaderVariant,
@@ -200,6 +201,14 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     });
 
     let url = rec.playback_url.clone().unwrap_or_default();
+    // The playback_url is a short-lived presigned GET URL (see
+    // handlers::live_sessions::recording_inner -> presigned_get_url). Reuse it
+    // directly as a same-window download via `<a download>`; no auth header is
+    // needed because the signature is baked into the URL. The `download`
+    // attribute hints a filename and asks the browser to save rather than
+    // navigate. Hidden when there's no URL (shouldn't happen for "available").
+    let has_url = !url.is_empty();
+    let is_teacher = props.is_teacher;
 
     rsx! {
         div { class: "live-room-replay motion-page",
@@ -223,8 +232,23 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
                         playsinline: true,
                         class: "replay-video",
                     }
+                    if has_url {
+                        div { class: "replay-video-actions",
+                            a {
+                                class: "ds-button ds-button--secondary ds-button--sm replay-download",
+                                href: "{url}",
+                                download: "recording.mp4",
+                                rel: "noopener",
+                                "Download recording"
+                            }
+                        }
+                    }
                 }
                 div { class: "replay-chat-pane",
+                    RecordingChapters {
+                        session_id: session_id.clone(),
+                        is_teacher,
+                    }
                     LiveRoomChat {
                         messages: chat_window.read().clone(),
                         is_teacher: false,
@@ -236,6 +260,10 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
             // Staff-only attendance report. Self-hides for students because
             // the backend 403s non-staff viewers (handled inside the panel).
             AttendancePanel { session_id: session_id.clone() }
+            crate::session_feedback::SessionFeedback {
+                session_id: session_id.clone(),
+                is_teacher,
+            }
         }
     }
 }

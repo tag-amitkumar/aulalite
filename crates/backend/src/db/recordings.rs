@@ -251,3 +251,82 @@ pub async fn delete_by_id(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx:
         .await?;
     Ok(r.rows_affected())
 }
+
+// ============================================================================
+// Recording chapters: named timestamp bookmarks into a recording's timeline.
+//
+// One `recording_chapters` row per (recording, label, position). Staff author
+// and delete them; anyone who can read the course (the handler gate) reads them
+// back on the replay view to seek the <video>. TENANT-SCOPED under RLS exactly
+// like `recordings` (policy keys solely on app.tenant_id), so it's enforced
+// under the non-bypass `aulalite_app` role. Runtime sqlx only.
+// ============================================================================
+
+#[derive(Debug, Serialize, sqlx::FromRow, Clone)]
+pub struct RecordingChapterRow {
+    pub id: Uuid,
+    pub recording_id: Uuid,
+    pub label: String,
+    pub position_seconds: i32,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// List a recording's chapters in timeline order (earliest first). Tenant-scoped
+/// under RLS; the caller has already been authorized to read the course.
+pub async fn list_chapters<'e, E>(
+    executor: E,
+    recording_id: Uuid,
+) -> sqlx::Result<Vec<RecordingChapterRow>>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    sqlx::query_as::<_, RecordingChapterRow>(
+        "SELECT id, recording_id, label, position_seconds, created_at
+           FROM recording_chapters
+          WHERE recording_id = $1
+          ORDER BY position_seconds ASC, created_at ASC",
+    )
+    .bind(recording_id)
+    .fetch_all(executor)
+    .await
+}
+
+/// Insert a chapter for `recording_id` and return the persisted row.
+/// Tenant-scoped under RLS. `position_seconds` is clamped non-negative by the
+/// handler; the table also CHECKs it.
+pub async fn insert_chapter(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    recording_id: Uuid,
+    label: &str,
+    position_seconds: i32,
+) -> sqlx::Result<RecordingChapterRow> {
+    sqlx::query_as::<_, RecordingChapterRow>(
+        "INSERT INTO recording_chapters
+             (tenant_id, recording_id, label, position_seconds)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, recording_id, label, position_seconds, created_at",
+    )
+    .bind(tenant_id)
+    .bind(recording_id)
+    .bind(label)
+    .bind(position_seconds)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Delete a chapter by id, constrained to its recording so a caller can't
+/// delete another recording's chapter by guessing an id. Tenant-scoped under
+/// RLS. Returns true when a row was removed.
+pub async fn delete_chapter(
+    tx: &mut Transaction<'_, Postgres>,
+    recording_id: Uuid,
+    chapter_id: Uuid,
+) -> sqlx::Result<bool> {
+    let r = sqlx::query("DELETE FROM recording_chapters WHERE id = $1 AND recording_id = $2")
+        .bind(chapter_id)
+        .bind(recording_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}

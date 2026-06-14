@@ -22,6 +22,7 @@ pub mod member_invitations;
 pub mod modules;
 pub mod notifications;
 pub mod parent;
+pub mod session_feedback;
 pub mod gamification;
 pub mod progress;
 pub mod quizzes;

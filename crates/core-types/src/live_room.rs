@@ -140,7 +140,37 @@ pub enum ServerEvent {
         command: String,
         reason: String,
     },
+    /// A teacher started an in-class poll. `options` is the ordered list of
+    /// answer choices (2..=6); votes reference an option by its index.
+    /// Ephemeral — not hydrated from any board snapshot; late joiners simply
+    /// miss a poll that started before they connected (acceptable for a
+    /// real-time prompt).
+    PollStarted {
+        poll_id: Uuid,
+        question: String,
+        options: Vec<String>,
+    },
+    /// Live tally update for the active poll: `counts[i]` is the vote count for
+    /// `options[i]`. Broadcast to everyone after each accepted vote.
+    PollResults {
+        poll_id: Uuid,
+        counts: Vec<u32>,
+    },
+    /// The teacher ended the poll; `counts` carries the final tally. Clients
+    /// freeze the result and stop accepting votes for this `poll_id`.
+    PollEnded {
+        poll_id: Uuid,
+        counts: Vec<u32>,
+    },
 }
+
+/// Bounds on a poll's option list, shared by the start handler and the UI
+/// composer so both reject the same shapes.
+pub const POLL_MIN_OPTIONS: usize = 2;
+pub const POLL_MAX_OPTIONS: usize = 6;
+/// Max length (chars) of a poll question or any single option label.
+pub const POLL_QUESTION_MAX_LEN: usize = 240;
+pub const POLL_OPTION_MAX_LEN: usize = 120;
 
 /// WebSocket close codes used by the live-room socket.
 ///
@@ -296,6 +326,34 @@ mod tests {
         assert!(s.contains("\"open\":true"));
         let d: ServerEvent = serde_json::from_str(&s).unwrap();
         assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn poll_events_round_trip_json() {
+        let started = ServerEvent::PollStarted {
+            poll_id: Uuid::nil(),
+            question: "Favorite language?".into(),
+            options: vec!["Rust".into(), "Go".into(), "Python".into()],
+        };
+        let s = serde_json::to_string(&started).unwrap();
+        assert!(s.contains("\"type\":\"poll_started\""));
+        assert_eq!(serde_json::from_str::<ServerEvent>(&s).unwrap(), started);
+
+        let results = ServerEvent::PollResults {
+            poll_id: Uuid::nil(),
+            counts: vec![3, 1, 0],
+        };
+        let s = serde_json::to_string(&results).unwrap();
+        assert!(s.contains("\"type\":\"poll_results\""));
+        assert_eq!(serde_json::from_str::<ServerEvent>(&s).unwrap(), results);
+
+        let ended = ServerEvent::PollEnded {
+            poll_id: Uuid::nil(),
+            counts: vec![3, 1, 0],
+        };
+        let s = serde_json::to_string(&ended).unwrap();
+        assert!(s.contains("\"type\":\"poll_ended\""));
+        assert_eq!(serde_json::from_str::<ServerEvent>(&s).unwrap(), ended);
     }
 
     #[test]

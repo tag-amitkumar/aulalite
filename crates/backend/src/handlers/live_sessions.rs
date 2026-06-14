@@ -2307,6 +2307,23 @@ enum ClientEnvelope {
     Reaction {
         emoji: String,
     },
+    /// Teacher starts an in-class poll. `options` must be 2..=6 entries; the
+    /// server mints the `poll_id` and broadcasts `PollStarted`.
+    StartPoll {
+        question: String,
+        options: Vec<String>,
+    },
+    /// Any participant casts a single vote for `option_index` in `poll_id`.
+    /// The server dedupes voters and broadcasts `PollResults` on the first vote.
+    PollVote {
+        poll_id: Uuid,
+        option_index: u32,
+    },
+    /// Teacher ends `poll_id`; the server broadcasts `PollEnded` with the final
+    /// tally and clears the poll.
+    EndPoll {
+        poll_id: Uuid,
+    },
     Kick {
         user_id: Uuid,
     },
@@ -2439,6 +2456,10 @@ async fn run_socket(
     // them so a misbehaving client can't flood the room. A generous burst with
     // a sustained ~20/sec refill matches the client throttle headroom.
     let mut cursor_bucket = TokenBucket::new(30, Duration::from_millis(50));
+    // Poll actions (start/vote/end). A student votes at most once per poll, but
+    // a small burst tolerates rapid taps / accidental double-clicks while still
+    // capping a hostile client. Shared across start/vote/end (all low-rate).
+    let mut poll_bucket = TokenBucket::new(5, Duration::from_secs(2));
 
     loop {
         tokio::select! {
@@ -2451,7 +2472,7 @@ async fn run_socket(
                                 user_id, tenant_id, session_id, course_id,
                                 is_teacher, &display_name, &public_webrtc_url,
                                 &mut chat_bucket, &mut hand_bucket, &mut whiteboard_bucket,
-                                &mut reaction_bucket, &mut cursor_bucket,
+                                &mut reaction_bucket, &mut cursor_bucket, &mut poll_bucket,
                                 env, &mut sender,
                             ).await;
                         }
@@ -2521,6 +2542,101 @@ async fn send_command_failed(
     }
 }
 
+/// Persist a newly-started poll for history. Tenant-scoped under RLS (sets the
+/// request GUC inside its own transaction). The live poll itself is
+/// broker-authoritative; this row is only for after-class review, so every
+/// failure here is logged-and-swallowed by the caller.
+async fn persist_poll_started(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    created_by: Uuid,
+    poll_id: Uuid,
+    question: &str,
+    options: &[String],
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    db::set_request_guc(&mut tx, created_by, Some(tenant_id)).await?;
+    let options_json =
+        serde_json::to_value(options).unwrap_or(serde_json::Value::Array(Vec::new()));
+    let zero_counts: Vec<i64> = vec![0; options.len()];
+    let counts_json =
+        serde_json::to_value(&zero_counts).unwrap_or(serde_json::Value::Array(Vec::new()));
+    sqlx::query(
+        "INSERT INTO live_session_polls
+            (id, tenant_id, session_id, created_by, question, options, counts)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(poll_id)
+    .bind(tenant_id)
+    .bind(session_id)
+    .bind(created_by)
+    .bind(question)
+    .bind(options_json)
+    .bind(counts_json)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Update the persisted tally for an in-flight poll. Best-effort history;
+/// tenant-scoped under RLS (sets the request GUC). `actor` is the voting user
+/// (only used to satisfy the GUC; the WHERE clause pins poll + session).
+async fn persist_poll_counts(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor: Uuid,
+    session_id: Uuid,
+    poll_id: Uuid,
+    counts: &[u32],
+) -> Result<(), sqlx::Error> {
+    let counts_i64: Vec<i64> = counts.iter().map(|c| *c as i64).collect();
+    let counts_json =
+        serde_json::to_value(&counts_i64).unwrap_or(serde_json::Value::Array(Vec::new()));
+    let mut tx = pool.begin().await?;
+    db::set_request_guc(&mut tx, actor, Some(tenant_id)).await?;
+    sqlx::query(
+        "UPDATE live_session_polls
+            SET counts = $3, updated_at = now()
+          WHERE id = $1 AND session_id = $2",
+    )
+    .bind(poll_id)
+    .bind(session_id)
+    .bind(counts_json)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Stamp a poll closed (final counts + ended_at) for history. Best-effort;
+/// tenant-scoped under RLS.
+async fn persist_poll_ended(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor: Uuid,
+    session_id: Uuid,
+    poll_id: Uuid,
+    counts: &[u32],
+) -> Result<(), sqlx::Error> {
+    let counts_i64: Vec<i64> = counts.iter().map(|c| *c as i64).collect();
+    let counts_json =
+        serde_json::to_value(&counts_i64).unwrap_or(serde_json::Value::Array(Vec::new()));
+    let mut tx = pool.begin().await?;
+    db::set_request_guc(&mut tx, actor, Some(tenant_id)).await?;
+    sqlx::query(
+        "UPDATE live_session_polls
+            SET counts = $3, ended_at = now(), updated_at = now()
+          WHERE id = $1 AND session_id = $2 AND ended_at IS NULL",
+    )
+    .bind(poll_id)
+    .bind(session_id)
+    .bind(counts_json)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_client_envelope(
     pool: &PgPool,
@@ -2537,6 +2653,7 @@ async fn handle_client_envelope(
     whiteboard_bucket: &mut crate::services::live_room::TokenBucket,
     reaction_bucket: &mut crate::services::live_room::TokenBucket,
     cursor_bucket: &mut crate::services::live_room::TokenBucket,
+    poll_bucket: &mut crate::services::live_room::TokenBucket,
     env: ClientEnvelope,
     sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
 ) {
@@ -3117,6 +3234,185 @@ async fn handle_client_envelope(
                     },
                 )
                 .await;
+        }
+        ClientEnvelope::StartPoll { question, options } => {
+            use crate::services::live_room::{
+                POLL_MAX_OPTIONS, POLL_MIN_OPTIONS, POLL_OPTION_MAX_LEN, POLL_QUESTION_MAX_LEN,
+            };
+            if !is_teacher {
+                send_command_failed(sender, "start_poll", &ApiError::Forbidden.user_facing()).await;
+                return;
+            }
+            if poll_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 2000,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            // Validate the prompt: non-empty question, 2..=6 trimmed non-empty
+            // options within the length caps. Reject (CommandFailed) rather than
+            // silently drop so the teacher sees why nothing happened.
+            let question = question.trim().to_string();
+            if question.is_empty() || question.chars().count() > POLL_QUESTION_MAX_LEN {
+                send_command_failed(
+                    sender,
+                    "start_poll",
+                    &ApiError::BadRequest("poll question is empty or too long".into())
+                        .user_facing(),
+                )
+                .await;
+                return;
+            }
+            let options: Vec<String> = options.into_iter().map(|o| o.trim().to_string()).collect();
+            if !(POLL_MIN_OPTIONS..=POLL_MAX_OPTIONS).contains(&options.len())
+                || options
+                    .iter()
+                    .any(|o| o.is_empty() || o.chars().count() > POLL_OPTION_MAX_LEN)
+            {
+                send_command_failed(
+                    sender,
+                    "start_poll",
+                    &ApiError::BadRequest(format!(
+                        "a poll needs {POLL_MIN_OPTIONS}–{POLL_MAX_OPTIONS} non-empty options"
+                    ))
+                    .user_facing(),
+                )
+                .await;
+                return;
+            }
+            let poll_id = Uuid::new_v4();
+            if let Err(e) = broker.poll_start(session_id, poll_id, options.len()).await {
+                tracing::warn!(error = %e, command = "start_poll", "poll start failed");
+                send_command_failed(
+                    sender,
+                    "start_poll",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
+                return;
+            }
+            // Optional history persistence (tenant-scoped). Best-effort: a DB
+            // hiccup must not break the live poll, which is broker-authoritative.
+            if let Err(e) = persist_poll_started(
+                pool,
+                tenant_id,
+                session_id,
+                user_id,
+                poll_id,
+                &question,
+                &options,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, %session_id, %poll_id, "poll history insert failed");
+            }
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::PollStarted {
+                        poll_id,
+                        question,
+                        options,
+                    },
+                )
+                .await;
+        }
+        ClientEnvelope::PollVote {
+            poll_id,
+            option_index,
+        } => {
+            // Any participant may vote. Rate-limit guards rapid double-taps.
+            if poll_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 2000,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            match broker
+                .poll_vote(session_id, poll_id, user_id, option_index as usize)
+                .await
+            {
+                Ok(Some(outcome)) => {
+                    // Only broadcast a fresh tally when this vote actually
+                    // counted (first vote by this user). A duplicate vote is a
+                    // silent no-op — the voter already sees the latest results.
+                    if outcome.counted {
+                        if let Err(e) = persist_poll_counts(
+                            pool, tenant_id, user_id, session_id, poll_id, &outcome.counts,
+                        )
+                        .await
+                        {
+                            tracing::warn!(error = %e, %session_id, %poll_id, "poll count persist failed");
+                        }
+                        let _ = broker
+                            .publish(
+                                session_id,
+                                BrokerEvent::PollResults {
+                                    poll_id,
+                                    counts: outcome.counts,
+                                },
+                            )
+                            .await;
+                    }
+                }
+                // No active poll / out-of-range option: silently ignore (the
+                // poll likely ended between render and click).
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "poll_vote", "poll vote failed");
+                }
+            }
+        }
+        ClientEnvelope::EndPoll { poll_id } => {
+            if !is_teacher {
+                send_command_failed(sender, "end_poll", &ApiError::Forbidden.user_facing()).await;
+                return;
+            }
+            if poll_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 2000,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            match broker.poll_end(session_id, poll_id).await {
+                Ok(Some(counts)) => {
+                    if let Err(e) =
+                        persist_poll_ended(pool, tenant_id, user_id, session_id, poll_id, &counts)
+                            .await
+                    {
+                        tracing::warn!(error = %e, %session_id, %poll_id, "poll history end failed");
+                    }
+                    let _ = broker
+                        .publish(session_id, BrokerEvent::PollEnded { poll_id, counts })
+                        .await;
+                }
+                // No matching active poll — already ended; nothing to broadcast.
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "end_poll", "poll end failed");
+                    send_command_failed(
+                        sender,
+                        "end_poll",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                }
+            }
         }
         ClientEnvelope::Kick {
             user_id: target_user_id,

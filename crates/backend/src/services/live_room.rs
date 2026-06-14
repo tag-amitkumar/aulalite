@@ -180,6 +180,50 @@ pub enum BrokerEvent {
         command: String,
         reason: String,
     },
+    /// A teacher started an in-class poll. Ephemeral (not persisted in the
+    /// board snapshot); broadcast once to the whole room.
+    PollStarted {
+        poll_id: Uuid,
+        question: String,
+        options: Vec<String>,
+    },
+    /// Live tally for the active poll: `counts[i]` is the vote count for the
+    /// i-th option. Broadcast after each accepted vote.
+    PollResults {
+        poll_id: Uuid,
+        counts: Vec<u32>,
+    },
+    /// The teacher ended the poll; `counts` carries the final tally.
+    PollEnded {
+        poll_id: Uuid,
+        counts: Vec<u32>,
+    },
+}
+
+/// Bounds on a poll's option list. Mirrors `core_types::live_room`.
+pub const POLL_MIN_OPTIONS: usize = 2;
+pub const POLL_MAX_OPTIONS: usize = 6;
+/// Max length (chars) of a poll question or any single option label.
+pub const POLL_QUESTION_MAX_LEN: usize = 240;
+pub const POLL_OPTION_MAX_LEN: usize = 120;
+
+/// Authoritative ephemeral state for the session's currently-active poll,
+/// held in the broker. A vote is recorded only once per `(poll, user)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollState {
+    pub poll_id: Uuid,
+    pub num_options: usize,
+    pub counts: Vec<u32>,
+}
+
+/// Outcome of `poll_vote`: whether the vote was newly recorded (so the caller
+/// knows to broadcast) plus the resulting tally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollVoteOutcome {
+    /// `true` if this vote was counted; `false` if the user already voted on
+    /// this poll (deduped) — the counts are still returned unchanged.
+    pub counted: bool,
+    pub counts: Vec<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -378,6 +422,39 @@ pub trait LiveRoomBroker: Send + Sync {
     /// Drop all per-room state (board history, presence, hand queue) once a
     /// session ends so nothing lingers in the broker store.
     async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError>;
+
+    // ── in-class polls (ephemeral) ──────────────────────────────────────────
+
+    /// Open a new poll for the session, replacing any currently-active poll.
+    /// `num_options` is the validated option count (2..=6); counts start at 0
+    /// and the voter set is empty.
+    async fn poll_start(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+        num_options: usize,
+    ) -> Result<(), BrokerError>;
+
+    /// Record a single vote. Returns `Ok(None)` when there is no active poll
+    /// with `poll_id` or `option_index` is out of range. Otherwise returns the
+    /// outcome: `counted = false` (with unchanged counts) if the user already
+    /// voted on this poll, else `counted = true` with the incremented tally.
+    async fn poll_vote(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+        user_id: Uuid,
+        option_index: usize,
+    ) -> Result<Option<PollVoteOutcome>, BrokerError>;
+
+    /// End the poll and return its final counts. Returns `Ok(None)` if the
+    /// active poll does not match `poll_id` (already ended or never started).
+    /// Clears the poll + voter state on success.
+    async fn poll_end(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+    ) -> Result<Option<Vec<u32>>, BrokerError>;
 }
 
 /// Board history cap, matching the frontend `MAX_STROKES`.
@@ -406,6 +483,8 @@ struct MockBrokerInner {
     kicks: HashMap<Uuid, HashSet<Uuid>>,
     whiteboard: HashMap<Uuid, Vec<WhiteboardStroke>>,
     draw_open: HashMap<Uuid, bool>,
+    /// Active poll per session (at most one) plus the set of users who voted.
+    polls: HashMap<Uuid, (PollState, HashSet<Uuid>)>,
 }
 
 impl MockLiveRoomBroker {
@@ -674,7 +753,71 @@ impl LiveRoomBroker for MockLiveRoomBroker {
         g.presence.remove(&session_id);
         g.queue.remove(&session_id);
         g.draw_open.remove(&session_id);
+        g.polls.remove(&session_id);
         Ok(())
+    }
+
+    async fn poll_start(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+        num_options: usize,
+    ) -> Result<(), BrokerError> {
+        let state = PollState {
+            poll_id,
+            num_options,
+            counts: vec![0; num_options],
+        };
+        self.inner
+            .lock()
+            .unwrap()
+            .polls
+            .insert(session_id, (state, HashSet::new()));
+        Ok(())
+    }
+
+    async fn poll_vote(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+        user_id: Uuid,
+        option_index: usize,
+    ) -> Result<Option<PollVoteOutcome>, BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        let Some((state, voters)) = g.polls.get_mut(&session_id) else {
+            return Ok(None);
+        };
+        if state.poll_id != poll_id || option_index >= state.num_options {
+            return Ok(None);
+        }
+        if !voters.insert(user_id) {
+            // Already voted — return current tally unchanged.
+            return Ok(Some(PollVoteOutcome {
+                counted: false,
+                counts: state.counts.clone(),
+            }));
+        }
+        state.counts[option_index] = state.counts[option_index].saturating_add(1);
+        Ok(Some(PollVoteOutcome {
+            counted: true,
+            counts: state.counts.clone(),
+        }))
+    }
+
+    async fn poll_end(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+    ) -> Result<Option<Vec<u32>>, BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        match g.polls.get(&session_id) {
+            Some((state, _)) if state.poll_id == poll_id => {
+                let counts = state.counts.clone();
+                g.polls.remove(&session_id);
+                Ok(Some(counts))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -1291,6 +1434,145 @@ mod tests {
         let stroke: WhiteboardStroke = serde_json::from_str(raw).unwrap();
         assert_eq!(stroke.author, None);
         assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn mock_broker_poll_lifecycle_dedup_and_tally() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        let poll = Uuid::new_v4();
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+
+        broker.poll_start(session, poll, 3).await.unwrap();
+
+        // First vote counts; second vote by the same user is deduped.
+        let out = broker
+            .poll_vote(session, poll, alice, 0)
+            .await
+            .unwrap()
+            .expect("active poll");
+        assert!(out.counted);
+        assert_eq!(out.counts, vec![1, 0, 0]);
+        let dup = broker
+            .poll_vote(session, poll, alice, 2)
+            .await
+            .unwrap()
+            .expect("active poll");
+        assert!(!dup.counted, "second vote by same user must not count");
+        assert_eq!(dup.counts, vec![1, 0, 0]);
+
+        // A different user voting a different option increments that option.
+        let out = broker
+            .poll_vote(session, poll, bob, 1)
+            .await
+            .unwrap()
+            .expect("active poll");
+        assert!(out.counted);
+        assert_eq!(out.counts, vec![1, 1, 0]);
+
+        // Out-of-range option is rejected (None).
+        assert!(broker
+            .poll_vote(session, poll, Uuid::new_v4(), 9)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Ending returns the final tally and clears state.
+        let final_counts = broker.poll_end(session, poll).await.unwrap().expect("poll");
+        assert_eq!(final_counts, vec![1, 1, 0]);
+        // A vote after end finds no active poll.
+        assert!(broker
+            .poll_vote(session, poll, Uuid::new_v4(), 0)
+            .await
+            .unwrap()
+            .is_none());
+        // Ending again returns None.
+        assert!(broker.poll_end(session, poll).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn mock_broker_poll_vote_rejects_wrong_poll_id() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        let poll = Uuid::new_v4();
+        broker.poll_start(session, poll, 2).await.unwrap();
+        // A vote for a stale/unknown poll id is ignored.
+        assert!(broker
+            .poll_vote(session, Uuid::new_v4(), Uuid::new_v4(), 0)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn mock_broker_poll_start_replaces_previous_and_clear_room_drops_it() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        broker.poll_start(session, first, 2).await.unwrap();
+        broker
+            .poll_vote(session, first, Uuid::new_v4(), 0)
+            .await
+            .unwrap();
+        // Starting a new poll replaces the old one; old poll id no longer votes.
+        broker.poll_start(session, second, 3).await.unwrap();
+        assert!(broker
+            .poll_vote(session, first, Uuid::new_v4(), 0)
+            .await
+            .unwrap()
+            .is_none());
+        let out = broker
+            .poll_vote(session, second, Uuid::new_v4(), 2)
+            .await
+            .unwrap()
+            .expect("new poll active");
+        assert_eq!(out.counts, vec![0, 0, 1]);
+        // Ending the room drops the active poll.
+        broker.clear_room_state(session).await.unwrap();
+        assert!(broker.poll_end(session, second).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn broker_event_poll_started_round_trips_json() {
+        let evt = BrokerEvent::PollStarted {
+            poll_id: Uuid::nil(),
+            question: "Q?".into(),
+            options: vec!["A".into(), "B".into()],
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"poll_started\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::PollStarted { question, options, .. } => {
+                assert_eq!(question, "Q?");
+                assert_eq!(options.len(), 2);
+            }
+            other => panic!("wrong event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_poll_results_and_ended_round_trip_json() {
+        for evt in [
+            BrokerEvent::PollResults {
+                poll_id: Uuid::nil(),
+                counts: vec![1, 2, 3],
+            },
+            BrokerEvent::PollEnded {
+                poll_id: Uuid::nil(),
+                counts: vec![1, 2, 3],
+            },
+        ] {
+            let s = serde_json::to_string(&evt).unwrap();
+            let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+            match d {
+                BrokerEvent::PollResults { counts, .. }
+                | BrokerEvent::PollEnded { counts, .. } => assert_eq!(counts, vec![1, 2, 3]),
+                other => panic!("wrong event: {other:?}"),
+            }
+        }
     }
 
     #[test]

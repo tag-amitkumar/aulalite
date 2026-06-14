@@ -27,6 +27,8 @@ pub mod gamification;
 pub mod progress;
 pub mod quizzes;
 pub mod platform;
+pub mod recordings;
 pub mod search;
+pub mod session_feedback;
 pub mod submissions;
 pub mod uploads;

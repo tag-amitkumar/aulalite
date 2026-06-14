@@ -13,15 +13,15 @@
 //! - `client.exists(keys)` returns `FredResult<i64>` (count of existing keys)
 
 use super::live_room::{
-    BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker, PresenceEntry,
-    WhiteboardStroke,
+    BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker, PollState,
+    PollVoteOutcome, PresenceEntry, WhiteboardStroke,
 };
 use async_trait::async_trait;
 use fred::clients::SubscriberClient;
 use fred::interfaces::EventInterface;
 use fred::prelude::{
     Builder, Client, ClientLike, Expiration, KeysInterface, ListInterface, PubsubInterface,
-    SortedSetsInterface,
+    SetsInterface, SortedSetsInterface,
 };
 use fred::types::config::Config;
 use std::sync::Arc;
@@ -63,6 +63,25 @@ fn kicks_key(session_id: Uuid, user_id: Uuid) -> String {
     )
 }
 
+/// JSON-serialized `PollState` for the session's currently-active poll.
+fn poll_state_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:poll", simple(session_id))
+}
+
+/// SET of voter UUIDs for a specific poll (keyed by poll id so a replaced
+/// poll's voters can't leak into a new poll).
+fn poll_voters_key(session_id: Uuid, poll_id: Uuid) -> String {
+    format!(
+        "aulalite:room:{}:poll:{}:voters",
+        simple(session_id),
+        simple(poll_id)
+    )
+}
+
+/// TTL guard so an abandoned poll (teacher closes the tab without ending it)
+/// eventually evicts itself from Redis rather than lingering for the key's life.
+const POLL_TTL_SECS: i64 = 6 * 3600;
+
 // ── broker struct ──────────────────────────────────────────────────────────────
 
 /// Production broker backed by a self-hosted Redis instance.
@@ -101,6 +120,21 @@ impl RedisLiveRoomBroker {
         Builder::from_config(config)
             .build_subscriber_client()
             .map_err(|e| BrokerError::Transport(format!("subscriber build: {e}")))
+    }
+
+    /// Read the session's active poll state, or `None` when there is no poll.
+    async fn read_poll_state(&self, session_id: Uuid) -> Result<Option<PollState>, BrokerError> {
+        let raw: Option<fred::prelude::Value> = self
+            .client
+            .get(poll_state_key(session_id))
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let Some(s) = raw.and_then(|v| v.into_string()) else {
+            return Ok(None);
+        };
+        let state: PollState =
+            serde_json::from_str(&s).map_err(|e| BrokerError::Payload(format!("poll decode: {e}")))?;
+        Ok(Some(state))
     }
 }
 
@@ -533,11 +567,21 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
     }
 
     async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError> {
+        // Drop the active poll first (its voter set is keyed by poll id, so we
+        // read the state to learn the id before deleting). Best-effort: a read
+        // failure must not block the rest of the room teardown.
+        if let Ok(Some(state)) = self.read_poll_state(session_id).await {
+            let _: Result<i64, _> = self
+                .client
+                .del(poll_voters_key(session_id, state.poll_id))
+                .await;
+        }
         let keys = vec![
             whiteboard_key(session_id),
             presence_key(session_id),
             queue_key(session_id),
             draw_open_key(session_id),
+            poll_state_key(session_id),
         ];
         let _: i64 = self
             .client
@@ -545,5 +589,117 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())
+    }
+
+    // ── in-class polls (ephemeral) ──────────────────────────────────────────
+
+    async fn poll_start(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+        num_options: usize,
+    ) -> Result<(), BrokerError> {
+        // Replace any prior poll: drop the previous voter set so a new poll
+        // starts clean, then write the fresh state with a TTL guard.
+        if let Ok(Some(prev)) = self.read_poll_state(session_id).await {
+            let _: Result<i64, _> = self
+                .client
+                .del(poll_voters_key(session_id, prev.poll_id))
+                .await;
+        }
+        let state = PollState {
+            poll_id,
+            num_options,
+            counts: vec![0; num_options],
+        };
+        let payload =
+            serde_json::to_string(&state).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        let _: fred::prelude::Value = self
+            .client
+            .set(
+                poll_state_key(session_id),
+                payload,
+                Some(Expiration::EX(POLL_TTL_SECS)),
+                None,
+                false,
+            )
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn poll_vote(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+        user_id: Uuid,
+        option_index: usize,
+    ) -> Result<Option<PollVoteOutcome>, BrokerError> {
+        let Some(mut state) = self.read_poll_state(session_id).await? else {
+            return Ok(None);
+        };
+        if state.poll_id != poll_id || option_index >= state.num_options {
+            return Ok(None);
+        }
+        // Dedup atomically: SADD returns 1 only if the user was newly added.
+        let voters = poll_voters_key(session_id, poll_id);
+        let added: i64 = self
+            .client
+            .sadd(voters.clone(), simple(user_id))
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        // Keep the voter set's lifetime bounded to the poll's.
+        let _: Result<bool, _> = self
+            .client
+            .expire(voters, POLL_TTL_SECS, None)
+            .await;
+        if added == 0 {
+            // Already voted — return the unchanged tally.
+            return Ok(Some(PollVoteOutcome {
+                counted: false,
+                counts: state.counts,
+            }));
+        }
+        state.counts[option_index] = state.counts[option_index].saturating_add(1);
+        let payload =
+            serde_json::to_string(&state).map_err(|e| BrokerError::Payload(e.to_string()))?;
+        let _: fred::prelude::Value = self
+            .client
+            .set(
+                poll_state_key(session_id),
+                payload,
+                Some(Expiration::EX(POLL_TTL_SECS)),
+                None,
+                false,
+            )
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(Some(PollVoteOutcome {
+            counted: true,
+            counts: state.counts,
+        }))
+    }
+
+    async fn poll_end(
+        &self,
+        session_id: Uuid,
+        poll_id: Uuid,
+    ) -> Result<Option<Vec<u32>>, BrokerError> {
+        let Some(state) = self.read_poll_state(session_id).await? else {
+            return Ok(None);
+        };
+        if state.poll_id != poll_id {
+            return Ok(None);
+        }
+        // Drop both the state and the voter set.
+        let _: i64 = self
+            .client
+            .del(vec![
+                poll_state_key(session_id),
+                poll_voters_key(session_id, poll_id),
+            ])
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(Some(state.counts))
     }
 }

@@ -41,6 +41,8 @@ pub struct LiveRoomState {
     pub cursors: Vec<crate::live_room_whiteboard::RemoteCursor>,
     /// Whether the teacher has opened the whiteboard for student drawing.
     pub draw_open: bool,
+    /// Active in-class poll (ephemeral, broker-driven; see `live_room_polls`).
+    pub polls: crate::live_room_polls::PollClientState,
 }
 
 // ---------------------------------------------------------------------------
@@ -199,6 +201,36 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         }
     };
 
+    // Cast a vote in the active poll: optimistically record the local vote
+    // (disables the buttons immediately) and send `poll_vote` to the server,
+    // which dedupes and broadcasts the authoritative tally back to everyone.
+    let on_poll_vote = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        let mut state = state;
+        move |option_index: usize| {
+            let poll_id = state.read().polls.active.as_ref().map(|p| p.poll_id.clone());
+            // Record local vote; bail if it was rejected (already voted/ended).
+            let recorded = state.write().polls.record_local_vote(option_index);
+            #[cfg(target_arch = "wasm32")]
+            if recorded {
+                if let Some(poll_id) = poll_id {
+                    let payload = serde_json::json!({
+                        "type": "poll_vote",
+                        "poll_id": poll_id,
+                        "option_index": option_index,
+                    })
+                    .to_string();
+                    if let Some(s) = socket.borrow().as_ref() {
+                        let _ = s.send_text(&payload);
+                    }
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (recorded, poll_id, option_index);
+        }
+    };
+
     // Students don't accept/demote — these are teacher-only actions; no-op here.
     let on_accept = move |_uid: String| {};
     let on_demote = move |_uid: String| {};
@@ -278,6 +310,15 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                 }
                 crate::live_room_reactions::ReactionBar {
                     on_react: EventHandler::new(on_react),
+                }
+                // Live poll card — only present while a poll is active. Anyone
+                // may vote once; the card flips to a live bar chart after voting
+                // or when the teacher ends the poll.
+                if let Some(poll) = state.read().polls.active.clone() {
+                    crate::live_room_polls::PollVoterCard {
+                        poll,
+                        on_vote: EventHandler::new(on_poll_vote),
+                    }
                 }
             }
 
@@ -749,6 +790,19 @@ fn apply_event_to_state(
         }
         ServerEvent::DrawPermissionChanged { open } => {
             state.draw_open = open;
+        }
+        ServerEvent::PollStarted {
+            poll_id,
+            question,
+            options,
+        } => {
+            state.polls.on_started(poll_id, question, options);
+        }
+        ServerEvent::PollResults { poll_id, counts } => {
+            state.polls.on_results(&poll_id, counts);
+        }
+        ServerEvent::PollEnded { poll_id, counts } => {
+            state.polls.on_ended(&poll_id, counts);
         }
         ServerEvent::CommandFailed { command, reason } => {
             // Surface server-side command failures as a `.system-state--error`

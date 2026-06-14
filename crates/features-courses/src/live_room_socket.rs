@@ -158,6 +158,24 @@ pub enum ServerEvent {
         command: String,
         reason: String,
     },
+    /// A teacher started an in-class poll. `options` are the ordered choices;
+    /// votes reference an option by its index. Ephemeral (not snapshot-hydrated).
+    PollStarted {
+        poll_id: String,
+        question: String,
+        options: Vec<String>,
+    },
+    /// Live tally for the active poll: `counts[i]` is the vote count for
+    /// `options[i]`. Broadcast after each accepted vote.
+    PollResults {
+        poll_id: String,
+        counts: Vec<u32>,
+    },
+    /// The teacher ended the poll; `counts` carries the final tally.
+    PollEnded {
+        poll_id: String,
+        counts: Vec<u32>,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -430,6 +448,41 @@ mod tests {
         let legacy = r##"{"type":"whiteboard_stroke","stroke":{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}}"##;
         match parse_event(legacy).unwrap() {
             ServerEvent::WhiteboardStroke { stroke } => assert_eq!(stroke.author, None),
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_poll_events() {
+        let started = r#"{"type":"poll_started","poll_id":"p1","question":"Q?","options":["A","B","C"]}"#;
+        match parse_event(started).unwrap() {
+            ServerEvent::PollStarted {
+                poll_id,
+                question,
+                options,
+            } => {
+                assert_eq!(poll_id, "p1");
+                assert_eq!(question, "Q?");
+                assert_eq!(options, vec!["A", "B", "C"]);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        let results = r#"{"type":"poll_results","poll_id":"p1","counts":[2,0,1]}"#;
+        match parse_event(results).unwrap() {
+            ServerEvent::PollResults { poll_id, counts } => {
+                assert_eq!(poll_id, "p1");
+                assert_eq!(counts, vec![2, 0, 1]);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        let ended = r#"{"type":"poll_ended","poll_id":"p1","counts":[2,0,1]}"#;
+        match parse_event(ended).unwrap() {
+            ServerEvent::PollEnded { poll_id, counts } => {
+                assert_eq!(poll_id, "p1");
+                assert_eq!(counts, vec![2, 0, 1]);
+            }
             other => panic!("wrong variant: {other:?}"),
         }
     }
