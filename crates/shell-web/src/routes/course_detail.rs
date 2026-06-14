@@ -481,6 +481,17 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                         is_teacher: user.is_teacher(),
                     }
                 },
+                "discussions" => rsx! {
+                    features_courses::discussions::Discussions {
+                        course_id: course_id.clone(),
+                        is_teacher: user.is_teacher(),
+                    }
+                },
+                "syllabus" => rsx! {
+                    features_courses::course_syllabus::CourseSyllabusView {
+                        course_id: course_id.clone(),
+                    }
+                },
                 "gradebook" => rsx! {
                     features_courses::gradebook_panel::GradebookPanel {
                         course_id: course_id.clone(),
@@ -504,6 +515,8 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "certificates" => Some("Certificates"),
                 "flashcards" => Some("Flashcards"),
                 "announcements" => Some("Announcements"),
+                "discussions" => Some("Discussions"),
+                "syllabus" => Some("Syllabus"),
                 "gradebook" => Some("Gradebook"),
                 _ => None,
             };
@@ -538,6 +551,8 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                             "certificates" => { nav.push(Route::CourseCertificatesPage { slug }); }
                             "flashcards" => { nav.push(Route::CourseFlashcardsPage { slug }); }
                             "announcements" => { nav.push(Route::CourseAnnouncementsPage { slug }); }
+                            "discussions" => { nav.push(Route::CourseDiscussionsPage { slug }); }
+                            "syllabus" => { nav.push(Route::CourseSyllabusPage { slug }); }
                             "gradebook" if can_admin => { nav.push(Route::CourseGradebookPage { slug }); }
                             _ => {}
                         };
@@ -587,7 +602,10 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut toast = use_toast_sender();
     let course_id = course.id.clone();
     let course_id_for_delete = course.id.clone();
+    let course_id_for_syllabus = course.id.clone();
     let course_slug = course.slug.clone();
+    let initial_syllabus_md = course.syllabus_md.clone();
+    let initial_grading_policy_md = course.grading_policy_md.clone();
 
     let on_submit = move |event: FormEvent| {
         event.prevent_default();
@@ -606,7 +624,7 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                 title: Some(title_value.as_str()),
                 description: Some(description_value.as_str()),
                 status: Some(status_value.as_str()),
-                cover_asset_id: None,
+                ..Default::default()
             };
 
             match api::patch_course(&api, &course_id, &body).await {
@@ -683,6 +701,19 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                         "Schedule your first live class →"
                     }
                 }
+            }
+            features_courses::course_syllabus::CourseSyllabusSettings {
+                course_id: course_id_for_syllabus.clone(),
+                initial_syllabus_md,
+                initial_grading_policy_md,
+                on_duplicated: move |new_slug: String| {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(win) = web_sys::window() {
+                        let _ = win.location().set_href(&format!("/courses/{new_slug}/edit"));
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = new_slug;
+                },
             }
             div { class: "course-edit-actions",
                 Button {
@@ -1860,6 +1891,16 @@ pub fn CourseAnnouncementsPage(slug: String) -> Element {
 }
 
 #[component]
+pub fn CourseDiscussionsPage(slug: String) -> Element {
+    render_with_tab(slug, "discussions")
+}
+
+#[component]
+pub fn CourseSyllabusPage(slug: String) -> Element {
+    render_with_tab(slug, "syllabus")
+}
+
+#[component]
 pub fn CourseGradebookPage(slug: String) -> Element {
     render_with_tab(slug, "gradebook")
 }
@@ -1888,6 +1929,8 @@ mod tests {
             cover_asset_id: None,
             owner_user_id: owner_user_id.to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
+            syllabus_md: None,
+            grading_policy_md: None,
         }
     }
 

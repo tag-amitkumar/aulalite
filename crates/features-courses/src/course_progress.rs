@@ -2,19 +2,47 @@
 //! progress-aware course outline (kinetics `CourseOutline`), the course
 //! progress card, and the dashboard "resume learning" strip.
 
-use crate::api::{CourseProgressDto, ModuleWithLessonsDto, MyCourseProgressDto};
+use crate::api::{self, ApiContext, CourseProgressDto, ModuleWithLessonsDto, MyCourseProgressDto};
 use design_system::kinetics_ui::{
     CourseLesson, CourseModule, CourseOutline, CourseProgressCard, LessonState, ResumeLearning,
 };
 use dioxus::prelude::*;
 
-/// Map the course outline + the caller's completions onto the kinetics
-/// outline vocabulary. The first incomplete lesson (in module order) becomes
-/// `Current`; completed lessons are `Completed`; the rest stay `Available`
-/// (no prerequisite gating yet, so `Locked` is unused).
+/// Per-lesson lock state from `GET /v1/courses/:cid/lessons/lock-state`
+/// (drip release-date and/or unmet prerequisites). Defined locally so this
+/// module stays self-contained; the backend returns
+/// `{ lesson_id, locked, reason }`.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct LessonLock {
+    pub lesson_id: String,
+    pub locked: bool,
+    pub reason: Option<String>,
+}
+
+/// `GET /v1/courses/:cid/lessons/lock-state` — the caller's per-lesson lock
+/// state across one course. Staff receive an empty list (never gated).
+pub async fn get_course_lock_state(
+    cx: &ApiContext,
+    course_id: &str,
+) -> Result<Vec<LessonLock>, api::ApiError> {
+    api::fetch_json(
+        cx,
+        "GET",
+        &format!("/v1/courses/{course_id}/lessons/lock-state"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// Map the course outline + the caller's completions + lock state onto the
+/// kinetics outline vocabulary. A locked lesson (drip/prereq) becomes
+/// `Locked` (rendered disabled) with its reason shown in the duration slot;
+/// otherwise completed lessons are `Completed`, the first incomplete unlocked
+/// lesson is `Current`, and the rest are `Available`.
 pub fn to_outline_modules(
     modules: &[ModuleWithLessonsDto],
     completed_lesson_ids: &[String],
+    locks: &[LessonLock],
 ) -> Vec<CourseModule> {
     let mut current_marked = false;
     modules
@@ -26,18 +54,25 @@ pub fn to_outline_modules(
                 .lessons
                 .iter()
                 .map(|l| {
-                    let state = if completed_lesson_ids.contains(&l.id) {
-                        LessonState::Completed
+                    let lock = locks.iter().find(|x| x.lesson_id == l.id && x.locked);
+                    let (state, duration) = if let Some(lock) = lock {
+                        let reason = lock
+                            .reason
+                            .clone()
+                            .unwrap_or_else(|| "Locked".to_string());
+                        (LessonState::Locked, format!("🔒 {reason}"))
+                    } else if completed_lesson_ids.contains(&l.id) {
+                        (LessonState::Completed, lesson_type_label(&l.r#type).to_string())
                     } else if !current_marked {
                         current_marked = true;
-                        LessonState::Current
+                        (LessonState::Current, lesson_type_label(&l.r#type).to_string())
                     } else {
-                        LessonState::Available
+                        (LessonState::Available, lesson_type_label(&l.r#type).to_string())
                     };
                     CourseLesson {
                         id: l.id.clone(),
                         title: l.title.clone(),
-                        duration: lesson_type_label(&l.r#type).to_string(),
+                        duration,
                         state,
                     }
                 })
@@ -65,9 +100,30 @@ pub struct StudentCourseOutlineProps {
 
 /// Progress-aware outline for enrolled students: a course progress card on
 /// top of the kinetics outline tree. Selecting a lesson bubbles its id up.
+///
+/// Lock state (drip release-dates + unmet prerequisites) is fetched here so
+/// callers don't have to thread it through; locked lessons render disabled in
+/// the kinetics outline with their reason in the duration slot. A failed
+/// lock-state fetch degrades gracefully to "nothing locked".
 #[component]
 pub fn StudentCourseOutline(props: StudentCourseOutlineProps) -> Element {
-    let outline = to_outline_modules(&props.modules, &props.progress.completed_lesson_ids);
+    let cx = api::use_api();
+    let course_id = props.progress.course_id.clone();
+    let locks = use_resource(move || {
+        let cx = cx.clone();
+        let course_id = course_id.clone();
+        async move {
+            get_course_lock_state(&cx, &course_id)
+                .await
+                .unwrap_or_default()
+        }
+    });
+    let lock_states = locks.read_unchecked().clone().unwrap_or_default();
+    let outline = to_outline_modules(
+        &props.modules,
+        &props.progress.completed_lesson_ids,
+        &lock_states,
+    );
     rsx! {
         div { class: "student-outline",
             CourseProgressCard {
@@ -163,7 +219,7 @@ mod tests {
         ];
         let completed = vec!["l1".to_string()];
 
-        let outline = to_outline_modules(&modules, &completed);
+        let outline = to_outline_modules(&modules, &completed, &[]);
 
         assert_eq!(outline[0].lessons[0].state, LessonState::Completed);
         assert_eq!(outline[0].lessons[1].state, LessonState::Current);
@@ -173,9 +229,28 @@ mod tests {
     #[test]
     fn outline_with_no_completions_marks_first_lesson_current() {
         let modules = vec![module("m1", vec![lesson("l1", "One"), lesson("l2", "Two")])];
-        let outline = to_outline_modules(&modules, &[]);
+        let outline = to_outline_modules(&modules, &[], &[]);
         assert_eq!(outline[0].lessons[0].state, LessonState::Current);
         assert_eq!(outline[0].lessons[1].state, LessonState::Available);
+    }
+
+    #[test]
+    fn outline_locks_lesson_with_unmet_prereq_and_skips_it_for_current() {
+        let modules = vec![module(
+            "m1",
+            vec![lesson("l1", "One"), lesson("l2", "Two"), lesson("l3", "Three")],
+        )];
+        let locks = vec![LessonLock {
+            lesson_id: "l2".into(),
+            locked: true,
+            reason: Some("Finish \"One\" first".into()),
+        }];
+        let outline = to_outline_modules(&modules, &[], &locks);
+        assert_eq!(outline[0].lessons[0].state, LessonState::Current);
+        assert_eq!(outline[0].lessons[1].state, LessonState::Locked);
+        assert!(outline[0].lessons[1].duration.contains("Finish"));
+        // The locked l2 must not consume the "current" marker.
+        assert_eq!(outline[0].lessons[2].state, LessonState::Available);
     }
 
     #[test]

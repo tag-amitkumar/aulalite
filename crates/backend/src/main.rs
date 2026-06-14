@@ -521,6 +521,25 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Calendar reminders: every ~15 min, notify enrolled students about
+    // sessions / assignments due in the next ~24h (deduped via reminders_sent).
+    {
+        let pool_for_reminders = pool.clone();
+        let email_for_reminders = email_notifier.clone();
+        let push_for_reminders = push_sender.clone();
+        let origin_for_reminders = app_origin.clone();
+        tokio::spawn(async move {
+            backend::handlers::calendar::run_reminder_loop(
+                pool_for_reminders,
+                email_for_reminders,
+                push_for_reminders,
+                origin_for_reminders,
+                std::time::Duration::from_secs(15 * 60),
+            )
+            .await;
+        });
+    }
+
     // Opt-in API rate limiter. Constructed only when AULALITE_RATE_LIMIT=on;
     // otherwise None and no middleware is installed (dev/tests unaffected). If
     // the operator opted in but Redis can't be reached, refuse to run

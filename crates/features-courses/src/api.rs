@@ -712,7 +712,32 @@ pub struct CourseDto {
     pub status: String,
     pub cover_asset_id: Option<String>,
     pub owner_user_id: String,
+    // Default so existing struct-literal construction sites (and older API
+    // responses) keep working; the backend now always returns these.
+    #[serde(default)]
+    pub syllabus_md: Option<String>,
+    #[serde(default)]
+    pub grading_policy_md: Option<String>,
     pub created_at: String,
+}
+
+/// Mirrors the backend `CourseSyllabusDto` from
+/// `GET /v1/courses/:id/syllabus` — the student-readable syllabus surface.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CourseSyllabusDto {
+    pub course_id: String,
+    pub title: String,
+    pub syllabus_md: Option<String>,
+    pub grading_policy_md: Option<String>,
+}
+
+/// Mirrors the backend `DuplicateCourseDto` from
+/// `POST /v1/courses/:id/duplicate`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DuplicateCourseDto {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
@@ -778,7 +803,7 @@ pub struct CreateCourseBody<'a> {
     pub description: Option<&'a str>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Default)]
 pub struct PatchCourseBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<&'a str>,
@@ -788,6 +813,11 @@ pub struct PatchCourseBody<'a> {
     pub status: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_asset_id: Option<Option<&'a str>>,
+    // Double-Option: omitted = leave alone, Some(None) = clear, Some(Some) = set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub syllabus_md: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grading_policy_md: Option<Option<&'a str>>,
 }
 
 #[derive(serde::Serialize)]
@@ -866,6 +896,36 @@ pub async fn patch_course(
         "PATCH",
         &format!("/v1/courses/{course_id}"),
         Some(body),
+    )
+    .await
+}
+
+/// `GET /v1/courses/{id}/syllabus` — readable by anyone who can read the
+/// course (students included).
+pub async fn get_course_syllabus(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<CourseSyllabusDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/courses/{course_id}/syllabus"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `POST /v1/courses/{id}/duplicate` — staff/org-admin deep-copy into a new
+/// draft. Returns the new course id/slug/title for navigation.
+pub async fn duplicate_course(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<DuplicateCourseDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/courses/{course_id}/duplicate"),
+        None::<&()>,
     )
     .await
 }
@@ -3307,6 +3367,8 @@ mod tests {
             description: None,
             status: None,
             cover_asset_id: None,
+            syllabus_md: None,
+            grading_policy_md: None,
         };
         assert_eq!(
             serde_json::to_value(&omitted).unwrap(),
@@ -3318,6 +3380,8 @@ mod tests {
             description: None,
             status: None,
             cover_asset_id: Some(None),
+            syllabus_md: None,
+            grading_policy_md: None,
         };
         assert_eq!(
             serde_json::to_value(&cleared).unwrap(),

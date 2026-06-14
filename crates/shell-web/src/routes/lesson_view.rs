@@ -312,6 +312,7 @@ fn LessonPageBody(
                         LessonOutlineView { lesson: lesson_view, course_slug: Some(slug.clone()) }
                     }
                     { continue_cta }
+                    features_courses::lesson_notes::LessonNotes { lesson_id: lesson_id.clone() }
                     div { class: "lesson-page-actions",
                         Button {
                             label: if is_completed { "Completed ✓ — undo".to_string() } else { "Mark as complete".to_string() },

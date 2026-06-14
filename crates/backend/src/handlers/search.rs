@@ -68,9 +68,34 @@ impl From<db::search::AssignmentHitRow> for AssignmentHitDto {
 }
 
 #[derive(Serialize)]
+pub struct LessonHitDto {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub course_slug: String,
+    pub module_id: Uuid,
+    pub title: String,
+    pub snippet: Option<String>,
+}
+
+impl From<db::search::LessonHitRow> for LessonHitDto {
+    fn from(r: db::search::LessonHitRow) -> Self {
+        Self {
+            id: r.id,
+            course_id: r.course_id,
+            course_slug: r.course_slug,
+            module_id: r.module_id,
+            title: r.title,
+            snippet: r.snippet,
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub struct SearchResponseDto {
     pub courses: Vec<CourseHitDto>,
     pub assignments: Vec<AssignmentHitDto>,
+    // Added additively: existing clients ignore unknown fields.
+    pub lessons: Vec<LessonHitDto>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -114,6 +139,7 @@ async fn search_inner(
             return Ok(Json(SearchResponseDto {
                 courses: Vec::new(),
                 assignments: Vec::new(),
+                lessons: Vec::new(),
             }))
         }
     };
@@ -128,10 +154,14 @@ async fn search_inner(
         db::search::search_assignments(pool, tenant_id, ctx.user_id, org_admin, term, limit)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let lessons = db::search::search_lessons(pool, tenant_id, ctx.user_id, org_admin, term, limit)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(SearchResponseDto {
         courses: courses.into_iter().map(Into::into).collect(),
         assignments: assignments.into_iter().map(Into::into).collect(),
+        lessons: lessons.into_iter().map(Into::into).collect(),
     }))
 }
 

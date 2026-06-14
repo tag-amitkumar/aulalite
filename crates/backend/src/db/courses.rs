@@ -14,9 +14,18 @@ pub struct CourseRow {
     pub visibility: String,
     pub cover_asset_id: Option<Uuid>,
     pub owner_user_id: Uuid,
+    /// Optional, student-readable markdown syllabus (migration 046).
+    pub syllabus_md: Option<String>,
+    /// Optional, student-readable markdown grading policy (migration 046).
+    pub grading_policy_md: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
+
+/// Shared column list so every `courses` read returns the same shape (now that
+/// the syllabus columns exist). Use anywhere we'd otherwise hand-write `*`.
+const COURSE_COLS: &str = "id, tenant_id, slug, title, description, status, visibility, \
+     cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, created_at, updated_at";
 
 pub async fn insert_course(
     tx: &mut Transaction<'_, Postgres>,
@@ -26,13 +35,12 @@ pub async fn insert_course(
     description: Option<&str>,
     owner_user_id: Uuid,
 ) -> sqlx::Result<CourseRow> {
-    sqlx::query_as::<_, CourseRow>(
+    sqlx::query_as::<_, CourseRow>(&format!(
         "INSERT INTO courses
             (tenant_id, slug, title, description, owner_user_id)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, tenant_id, slug, title, description, status, visibility,
-                   cover_asset_id, owner_user_id, created_at, updated_at",
-    )
+         RETURNING {COURSE_COLS}"
+    ))
     .bind(tenant_id)
     .bind(slug)
     .bind(title)
@@ -64,15 +72,10 @@ pub async fn fetch_course<'e, E>(executor: E, id: Uuid) -> sqlx::Result<Option<C
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query_as::<_, CourseRow>(
-        "SELECT id, tenant_id, slug, title, description, status, visibility,
-                cover_asset_id, owner_user_id, created_at, updated_at
-           FROM courses
-          WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(executor)
-    .await
+    sqlx::query_as::<_, CourseRow>(&format!("SELECT {COURSE_COLS} FROM courses WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(executor)
+        .await
 }
 
 pub async fn list_for_caller(
@@ -97,20 +100,24 @@ pub async fn list_for_caller(
         .await?;
 
     let rows = if is_org_admin {
-        sqlx::query_as::<_, CourseRow>(
-            "SELECT id, tenant_id, slug, title, description, status, visibility,
-                    cover_asset_id, owner_user_id, created_at, updated_at
+        sqlx::query_as::<_, CourseRow>(&format!(
+            "SELECT {COURSE_COLS}
                FROM courses
               WHERE tenant_id = $1
-              ORDER BY created_at DESC",
-        )
+              ORDER BY created_at DESC"
+        ))
         .bind(tenant_id)
         .fetch_all(&mut *tx)
         .await?
     } else {
-        sqlx::query_as::<_, CourseRow>(
-            "SELECT c.id, c.tenant_id, c.slug, c.title, c.description, c.status,
-                    c.visibility, c.cover_asset_id, c.owner_user_id, c.created_at, c.updated_at
+        // Same column set, but qualified with the `c.` alias for the join.
+        let cols = COURSE_COLS
+            .split(", ")
+            .map(|c| format!("c.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sqlx::query_as::<_, CourseRow>(&format!(
+            "SELECT {cols}
                FROM courses c
                LEFT JOIN course_memberships cm
                 ON cm.course_id = c.id
@@ -118,8 +125,8 @@ pub async fn list_for_caller(
                 AND cm.status = 'active'
               WHERE c.tenant_id = $2
                 AND (c.owner_user_id = $1 OR cm.user_id IS NOT NULL)
-              ORDER BY c.created_at DESC",
-        )
+              ORDER BY c.created_at DESC"
+        ))
         .bind(user_id)
         .bind(tenant_id)
         .fetch_all(&mut *tx)
@@ -128,58 +135,51 @@ pub async fn list_for_caller(
     Ok(rows)
 }
 
+/// Fields a course PATCH may touch. The nullable-clearing columns
+/// (`cover_asset_id`, `syllabus_md`, `grading_policy_md`) use the double-Option
+/// convention: `None` = leave as-is, `Some(None)` = set NULL, `Some(Some(v))` =
+/// set value. We pass a "do we touch it?" boolean alongside each, so a single
+/// SQL statement with `CASE WHEN $flag THEN $val ELSE col END` handles all
+/// combinations without the previous match-arm blowup.
+#[derive(Default)]
+pub struct UpdateCourse<'a> {
+    pub title: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub cover_asset_id: Option<Option<Uuid>>,
+    pub syllabus_md: Option<Option<&'a str>>,
+    pub grading_policy_md: Option<Option<&'a str>>,
+}
+
 pub async fn update_course(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
-    title: Option<&str>,
-    description: Option<&str>,
-    status: Option<&str>,
-    cover_asset_id: Option<Option<Uuid>>,
+    u: UpdateCourse<'_>,
 ) -> sqlx::Result<Option<CourseRow>> {
-    // The COALESCE pattern can't express "set to NULL"; so we branch on the
-    // double-Option: when the caller asks to clear, we issue an explicit
-    // SET cover_asset_id = NULL.
-    let (set_cover, cover_value): (bool, Option<Uuid>) = match cover_asset_id {
-        None => (false, None),
-        Some(v) => (true, v),
-    };
-    if set_cover {
-        sqlx::query_as::<_, CourseRow>(
-            "UPDATE courses
-                SET title           = COALESCE($2, title),
-                    description     = COALESCE($3, description),
-                    status          = COALESCE($4, status),
-                    cover_asset_id  = $5,
-                    updated_at      = now()
-              WHERE id = $1
-            RETURNING id, tenant_id, slug, title, description, status, visibility,
-                      cover_asset_id, owner_user_id, created_at, updated_at",
-        )
-        .bind(id)
-        .bind(title)
-        .bind(description)
-        .bind(status)
-        .bind(cover_value)
-        .fetch_optional(&mut **tx)
-        .await
-    } else {
-        sqlx::query_as::<_, CourseRow>(
-            "UPDATE courses
-                SET title           = COALESCE($2, title),
-                    description     = COALESCE($3, description),
-                    status          = COALESCE($4, status),
-                    updated_at      = now()
-              WHERE id = $1
-            RETURNING id, tenant_id, slug, title, description, status, visibility,
-                      cover_asset_id, owner_user_id, created_at, updated_at",
-        )
-        .bind(id)
-        .bind(title)
-        .bind(description)
-        .bind(status)
-        .fetch_optional(&mut **tx)
-        .await
-    }
+    sqlx::query_as::<_, CourseRow>(&format!(
+        "UPDATE courses
+            SET title             = COALESCE($2, title),
+                description       = COALESCE($3, description),
+                status            = COALESCE($4, status),
+                cover_asset_id    = CASE WHEN $5 THEN $6 ELSE cover_asset_id END,
+                syllabus_md       = CASE WHEN $7 THEN $8 ELSE syllabus_md END,
+                grading_policy_md = CASE WHEN $9 THEN $10 ELSE grading_policy_md END,
+                updated_at        = now()
+          WHERE id = $1
+        RETURNING {COURSE_COLS}"
+    ))
+    .bind(id)
+    .bind(u.title)
+    .bind(u.description)
+    .bind(u.status)
+    .bind(u.cover_asset_id.is_some())
+    .bind(u.cover_asset_id.flatten())
+    .bind(u.syllabus_md.is_some())
+    .bind(u.syllabus_md.flatten())
+    .bind(u.grading_policy_md.is_some())
+    .bind(u.grading_policy_md.flatten())
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub async fn delete_course(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
@@ -334,6 +334,273 @@ async fn active_tenant_for_user_tx(
     .bind(user_id)
     .fetch_optional(&mut *conn)
     .await
+}
+
+/// Deep-copy a course into a brand-new DRAFT course owned by `owner_user_id`.
+///
+/// Copies (with fresh UUIDs + remapped FKs): the course row, its modules, its
+/// lessons (including video/file-bundle asset references and lesson body), its
+/// assignments (course- and lesson-attached), and its quizzes + quiz_questions.
+/// RESETS everything learner-scoped: NO enrollments/memberships (only the new
+/// owner is added by the caller), NO submissions, NO grades, NO quiz attempts,
+/// NO lesson progress, NO certificates. The new course is always `draft` and
+/// every assignment/quiz is reset to `draft` (unpublished) so the teacher can
+/// re-publish deliberately.
+///
+/// Runs entirely inside the caller's tenant-scoped tx; the caller must have set
+/// `app.tenant_id`/`app.user_id` first (RLS). Returns the new `CourseRow`.
+pub async fn duplicate_course(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    source_course_id: Uuid,
+    new_slug: &str,
+    new_title: &str,
+    owner_user_id: Uuid,
+) -> sqlx::Result<CourseRow> {
+    // 1) The new course row (draft, fresh slug/title, owned by the duplicator).
+    //    description + syllabus + grading policy + cover carry over.
+    let new_course = sqlx::query_as::<_, CourseRow>(&format!(
+        "INSERT INTO courses
+            (tenant_id, slug, title, description, status, visibility,
+             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md)
+         SELECT $1, $2, $3, description, 'draft', visibility,
+                cover_asset_id, $4, syllabus_md, grading_policy_md
+           FROM courses
+          WHERE id = $5
+         RETURNING {COURSE_COLS}"
+    ))
+    .bind(tenant_id)
+    .bind(new_slug)
+    .bind(new_title)
+    .bind(owner_user_id)
+    .bind(source_course_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let new_course_id = new_course.id;
+
+    // 2) Modules — copy per-row so we can build a (old_module_id ->
+    //    new_module_id) remap for lessons, lesson-attached assignments, and
+    //    module-attached quizzes. A set-based INSERT...SELECT can't return the
+    //    source id alongside the new one, so we iterate.
+    let source_modules: Vec<(Uuid, String, i32)> = sqlx::query_as(
+        "SELECT id, title, sort_order FROM modules WHERE course_id = $1 ORDER BY sort_order",
+    )
+    .bind(source_course_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut module_remap: std::collections::HashMap<Uuid, Uuid> =
+        std::collections::HashMap::with_capacity(source_modules.len());
+    for (old_id, title, sort_order) in &source_modules {
+        let new_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO modules (tenant_id, course_id, title, sort_order)
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(new_course_id)
+        .bind(title)
+        .bind(sort_order)
+        .fetch_one(&mut **tx)
+        .await?;
+        module_remap.insert(*old_id, new_id);
+    }
+
+    // 3) Lessons — remap module_id; carry body, asset refs, sort, type, and
+    //    published_at. live_session_id is intentionally DROPPED (live sessions
+    //    belong to the original course's schedule, not the copy).
+    #[allow(clippy::type_complexity)]
+    let source_lessons: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        Option<Uuid>,
+        i32,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, module_id, type, title, body_md, video_asset_id, sort_order, published_at
+           FROM lessons WHERE course_id = $1 ORDER BY module_id, sort_order",
+    )
+    .bind(source_course_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut lesson_remap: std::collections::HashMap<Uuid, Uuid> =
+        std::collections::HashMap::with_capacity(source_lessons.len());
+    for (old_id, old_module_id, type_, title, body_md, video_asset_id, sort_order, published_at) in
+        &source_lessons
+    {
+        // A lesson's module must have been copied above; skip orphans defensively.
+        let Some(&new_module_id) = module_remap.get(old_module_id) else {
+            continue;
+        };
+        let new_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO lessons
+                (tenant_id, course_id, module_id, type, title, body_md,
+                 video_asset_id, sort_order, published_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(new_course_id)
+        .bind(new_module_id)
+        .bind(type_)
+        .bind(title)
+        .bind(body_md)
+        .bind(video_asset_id)
+        .bind(sort_order)
+        .bind(published_at)
+        .fetch_one(&mut **tx)
+        .await?;
+        lesson_remap.insert(*old_id, new_id);
+    }
+
+    // 4) Assignments — remap optional lesson_id; reset status to draft
+    //    (published_at NULL). Carries instructions, grading config, attachments.
+    #[allow(clippy::type_complexity)]
+    let source_assignments: Vec<(
+        Uuid,
+        Option<Uuid>,
+        String,
+        String,
+        String,
+        Option<i32>,
+        bool,
+        bool,
+        bool,
+        bool,
+        String,
+        i32,
+        i32,
+        Vec<Uuid>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, lesson_id, title, instructions_md, grading_mode::text, max_points,
+                allow_late, lock_on_submit, accepts_text, accepts_files,
+                release_mode::text, late_penalty_percent, max_resubmissions,
+                attachment_asset_ids, due_at
+           FROM assignments WHERE course_id = $1",
+    )
+    .bind(source_course_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for (
+        _old_id,
+        lesson_id,
+        title,
+        instructions_md,
+        grading_mode,
+        max_points,
+        allow_late,
+        lock_on_submit,
+        accepts_text,
+        accepts_files,
+        release_mode,
+        late_penalty_percent,
+        max_resubmissions,
+        attachment_asset_ids,
+        due_at,
+    ) in &source_assignments
+    {
+        let new_lesson_id = lesson_id.and_then(|lid| lesson_remap.get(&lid).copied());
+        sqlx::query(
+            "INSERT INTO assignments
+                (tenant_id, course_id, lesson_id, title, instructions_md,
+                 grading_mode, max_points, allow_late, lock_on_submit,
+                 accepts_text, accepts_files, release_mode, attachment_asset_ids,
+                 due_at, status, created_by, late_penalty_percent, max_resubmissions)
+             VALUES ($1,$2,$3,$4,$5,$6::assignment_grading_mode,$7,$8,$9,$10,$11,
+                     $12::assignment_release_mode,$13,$14,'draft',$15,$16,$17)",
+        )
+        .bind(tenant_id)
+        .bind(new_course_id)
+        .bind(new_lesson_id)
+        .bind(title)
+        .bind(instructions_md)
+        .bind(grading_mode)
+        .bind(max_points)
+        .bind(allow_late)
+        .bind(lock_on_submit)
+        .bind(accepts_text)
+        .bind(accepts_files)
+        .bind(release_mode)
+        .bind(attachment_asset_ids)
+        .bind(due_at)
+        .bind(owner_user_id)
+        .bind(late_penalty_percent)
+        .bind(max_resubmissions)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // 5) Quizzes — remap optional module_id; reset to draft; created_by becomes
+    //    the duplicator. Then copy each quiz's questions verbatim.
+    #[allow(clippy::type_complexity)]
+    let source_quizzes: Vec<(
+        Uuid,
+        Option<Uuid>,
+        String,
+        Option<String>,
+        String,
+        Option<i32>,
+        Option<i32>,
+        i32,
+    )> = sqlx::query_as(
+        "SELECT id, module_id, title, description, mode, time_limit_seconds, max_attempts, sort_order
+           FROM quizzes WHERE course_id = $1",
+    )
+    .bind(source_course_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for (
+        old_quiz_id,
+        module_id,
+        title,
+        description,
+        mode,
+        time_limit_seconds,
+        max_attempts,
+        sort_order,
+    ) in &source_quizzes
+    {
+        let new_module_id = module_id.and_then(|mid| module_remap.get(&mid).copied());
+        let new_quiz_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO quizzes
+                (tenant_id, course_id, module_id, title, description, mode,
+                 time_limit_seconds, max_attempts, status, sort_order, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft',$9,$10) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(new_course_id)
+        .bind(new_module_id)
+        .bind(title)
+        .bind(description)
+        .bind(mode)
+        .bind(time_limit_seconds)
+        .bind(max_attempts)
+        .bind(sort_order)
+        .bind(owner_user_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        // Questions copy with the answer key intact (set-based; positions and
+        // payload are preserved exactly).
+        sqlx::query(
+            "INSERT INTO quiz_questions
+                (tenant_id, quiz_id, position, prompt_text, prompt, explanation, points)
+             SELECT $1, $2, position, prompt_text, prompt, explanation, points
+               FROM quiz_questions WHERE quiz_id = $3",
+        )
+        .bind(tenant_id)
+        .bind(new_quiz_id)
+        .bind(old_quiz_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(new_course)
 }
 
 /// Allowed status transitions: draft → published → archived. Never backward.

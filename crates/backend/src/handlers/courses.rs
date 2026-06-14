@@ -26,6 +26,8 @@ pub struct CourseDto {
     pub status: String,
     pub cover_asset_id: Option<Uuid>,
     pub owner_user_id: Uuid,
+    pub syllabus_md: Option<String>,
+    pub grading_policy_md: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -39,9 +41,31 @@ impl From<db::courses::CourseRow> for CourseDto {
             status: r.status,
             cover_asset_id: r.cover_asset_id,
             owner_user_id: r.owner_user_id,
+            syllabus_md: r.syllabus_md,
+            grading_policy_md: r.grading_policy_md,
             created_at: r.created_at,
         }
     }
+}
+
+/// Public-ish syllabus payload: the two markdown fields plus title/slug for
+/// context. Returned by `GET /v1/courses/:id/syllabus` for anyone who can read
+/// the course.
+#[derive(Serialize)]
+pub struct CourseSyllabusDto {
+    pub course_id: Uuid,
+    pub title: String,
+    pub syllabus_md: Option<String>,
+    pub grading_policy_md: Option<String>,
+}
+
+/// Response of a successful duplicate: enough for the client to navigate to
+/// the freshly-created draft.
+#[derive(Serialize)]
+pub struct DuplicateCourseDto {
+    pub id: Uuid,
+    pub slug: String,
+    pub title: String,
 }
 
 #[derive(Serialize)]
@@ -152,6 +176,11 @@ pub struct PatchCourse {
     pub status: Option<String>,
     #[serde(default, with = "::serde_with::rust::double_option")]
     pub cover_asset_id: Option<Option<Uuid>>,
+    // Double-Option: omitted = leave as-is, null = clear, value = set.
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub syllabus_md: Option<Option<String>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub grading_policy_md: Option<Option<String>>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -163,6 +192,8 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/courses/:cid/sessions", routing::get(sessions))
         .route("/v1/courses/:cid/members", routing::get(members))
+        .route("/v1/courses/:cid/duplicate", routing::post(duplicate))
+        .route("/v1/courses/:cid/syllabus", routing::get(syllabus))
         .route(
             "/v1/courses/:cid",
             routing::get(get_one).patch(patch).delete(delete_one),
@@ -179,6 +210,8 @@ pub fn router_for_tests(pool: PgPool) -> Router {
         )
         .route("/v1/courses/:cid/sessions", routing::get(sessions_t))
         .route("/v1/courses/:cid/members", routing::get(members_t))
+        .route("/v1/courses/:cid/duplicate", routing::post(duplicate_t))
+        .route("/v1/courses/:cid/syllabus", routing::get(syllabus_t))
         .route(
             "/v1/courses/:cid",
             routing::get(get_one_t).patch(patch_t).delete(delete_one_t),
@@ -248,6 +281,20 @@ async fn delete_one(
 ) -> Result<axum::http::StatusCode, ApiError> {
     delete_inner(&state.pool, &ctx, id).await
 }
+async fn duplicate(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DuplicateCourseDto>, ApiError> {
+    duplicate_inner(&state.pool, &ctx, id).await
+}
+async fn syllabus(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CourseSyllabusDto>, ApiError> {
+    syllabus_inner(&state.pool, &ctx, id).await
+}
 
 // Test mirrors
 async fn create_t(
@@ -305,6 +352,20 @@ async fn delete_one_t(
     Path(id): Path<Uuid>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     delete_inner(&state.pool, &ctx, id).await
+}
+async fn duplicate_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DuplicateCourseDto>, ApiError> {
+    duplicate_inner(&state.pool, &ctx, id).await
+}
+async fn syllabus_t(
+    State(state): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CourseSyllabusDto>, ApiError> {
+    syllabus_inner(&state.pool, &ctx, id).await
 }
 
 // Inner logic (state-agnostic)
@@ -596,10 +657,15 @@ async fn patch_inner(
     let updated = db::courses::update_course(
         &mut tx,
         id,
-        body.title.as_deref(),
-        body.description.as_deref(),
-        body.status.as_deref(),
-        body.cover_asset_id,
+        db::courses::UpdateCourse {
+            title: body.title.as_deref(),
+            description: body.description.as_deref(),
+            status: body.status.as_deref(),
+            cover_asset_id: body.cover_asset_id,
+            // Map Option<Option<String>> -> Option<Option<&str>> per element.
+            syllabus_md: body.syllabus_md.as_ref().map(|o| o.as_deref()),
+            grading_policy_md: body.grading_policy_md.as_ref().map(|o| o.as_deref()),
+        },
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -667,4 +733,120 @@ async fn delete_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// Deep-copy a course into a new draft. Staff/org-admin only. The new course
+/// is owned by the caller; its title is "<original> (copy)" with a deduped
+/// slug. Modules, lessons, assignments, quizzes (+ questions) carry over;
+/// enrollments/submissions/grades/attempts are reset (none copied).
+async fn duplicate_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<DuplicateCourseDto>, ApiError> {
+    // Staff (owner/teacher/TA) or org-admin on THIS course may duplicate it.
+    let allowed = db::courses::caller_can_staff_course(pool, id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Re-read the source under the tx so we have the original title (and to
+    // confirm it lives in the active tenant under RLS).
+    let source = db::courses::fetch_course(&mut *tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::CourseNotFound)?;
+    if source.tenant_id != tenant_id {
+        return Err(ApiError::CourseNotFound);
+    }
+
+    let new_title = format!("{} (copy)", source.title);
+    let base = slugger::slugify(&new_title);
+    let base = if base.is_empty() {
+        slugger::slugify(&format!("{} copy", source.slug))
+    } else {
+        base
+    };
+    let existing: Vec<String> =
+        sqlx::query_scalar("SELECT slug FROM courses WHERE tenant_id = $1 AND slug LIKE $2")
+            .bind(tenant_id)
+            .bind(format!("{base}%"))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let new_slug = slugger::dedup(&base, &existing);
+
+    let new_course = db::courses::duplicate_course(
+        &mut tx,
+        tenant_id,
+        id,
+        &new_slug,
+        &new_title,
+        ctx.user_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // The caller becomes the teacher on the copy so it shows up in their list.
+    db::courses::insert_owner_membership(&mut tx, new_course.id, ctx.user_id, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "course.duplicate",
+        "course",
+        new_course.id,
+        Some(serde_json::json!({ "source_course_id": id })),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(DuplicateCourseDto {
+        id: new_course.id,
+        slug: new_course.slug,
+        title: new_course.title,
+    }))
+}
+
+/// Course syllabus (syllabus_md + grading_policy_md). Readable by anyone who
+/// can read the course (students included), so they can see the policy without
+/// staff access.
+async fn syllabus_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<CourseSyllabusDto>, ApiError> {
+    require_can_read_course_detail(pool, ctx, id).await?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::courses::fetch_course(&mut *tx, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::CourseNotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(CourseSyllabusDto {
+        course_id: row.id,
+        title: row.title,
+        syllabus_md: row.syllabus_md,
+        grading_policy_md: row.grading_policy_md,
+    }))
 }

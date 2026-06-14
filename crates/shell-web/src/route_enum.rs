@@ -9,11 +9,11 @@ use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
-    CourseDetail, CourseEdit,
+    CourseDetail, CourseDiscussionsPage, CourseEdit,
     CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CourseList, CourseNew,
-    CoursePeople, CourseRecordings, CourseSchedule,
-    Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCertificatesPage, MySchedule,
-    NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
+    CoursePeople, CourseRecordings, CourseSchedule, CourseSyllabusPage,
+    Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCalendar, MyCertificatesPage,
+    MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
     QuizTakePage, Redeem, Search, Signup,
 };
 #[cfg(debug_assertions)]
@@ -66,6 +66,10 @@ pub enum Route {
     CourseLeaderboardPage { slug: String },
     #[route("/courses/:slug/announcements")]
     CourseAnnouncementsPage { slug: String },
+    #[route("/courses/:slug/discussions")]
+    CourseDiscussionsPage { slug: String },
+    #[route("/courses/:slug/syllabus")]
+    CourseSyllabusPage { slug: String },
     #[route("/courses/:slug/gradebook")]
     CourseGradebookPage { slug: String },
     #[route("/courses/:slug/certificates")]
@@ -92,6 +96,8 @@ pub enum Route {
     Redeem {},
     #[route("/schedule")]
     MySchedule {},
+    #[route("/calendar")]
+    MyCalendar {},
     #[route("/parent")]
     ParentHome {},
     #[route("/settings/notifications")]

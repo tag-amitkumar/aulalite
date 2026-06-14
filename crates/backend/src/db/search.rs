@@ -13,6 +13,17 @@
 //!    course staff (org_admin, owner, or active teacher/ta member) may see
 //!    drafts; everyone else sees only `published` assignments. Assignments are
 //!    further constrained to the set of courses the caller can read.
+//!  * Lesson search (`search_lessons`) matches lesson title + body_md, scoped to
+//!    the same course-read visibility as `search_courses`. Lessons carry no
+//!    independent publish gate today (the lesson list handler exposes every
+//!    lesson of a readable course), so course-read visibility is the only gate.
+//!
+//! Search uses the existing pg_trgm approach consistently across all three hit
+//! types: an ILIKE substring match (term treated as data, not wildcards) OR a
+//! trigram (`%`) match, ranked by `similarity()` on the title. Lessons and
+//! assignments rely on the per-column GIN trigram indexes added in the
+//! `lesson_assignment_search_trgm` migration so these substring/`%` predicates
+//! stay index-backed.
 //!
 //! All queries run inside a single transaction with the RLS GUCs
 //! (`app.user_id`, `app.tenant_id`) set, so tenant isolation is enforced both
@@ -38,6 +49,18 @@ pub struct AssignmentHitRow {
     pub course_slug: String,
     pub title: String,
     pub status: String,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct LessonHitRow {
+    pub id: Uuid,
+    pub course_id: Uuid,
+    pub course_slug: String,
+    pub module_id: Uuid,
+    pub title: String,
+    /// A short plain-ish snippet of the lesson body for display. NULL when the
+    /// lesson has no body (e.g. video/live lessons).
+    pub snippet: Option<String>,
 }
 
 /// Search courses the caller may read, ranked by trigram similarity on the
@@ -161,6 +184,68 @@ pub async fn search_assignments(
     );
 
     let rows = sqlx::query_as::<_, AssignmentHitRow>(&sql)
+        .bind(tenant_id)
+        .bind(user_id)
+        .bind(q)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Search lessons within courses the caller may read, matching lesson title OR
+/// body_md (ILIKE substring OR `% q` trigram), ranked by trigram similarity on
+/// the title. Joins `courses` to expose `course_slug` and to apply the SAME
+/// course-read visibility as `search_courses` (org_admin → all in tenant;
+/// otherwise owner OR active membership). A short body snippet is returned when
+/// the lesson has a body. The `course_id`/`module_id` let the caller build a
+/// deep link to the lesson page.
+pub async fn search_lessons(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    is_org_admin: bool,
+    q: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<LessonHitRow>> {
+    let mut tx = pool.begin().await?;
+    super::set_request_guc(&mut tx, user_id, Some(tenant_id)).await?;
+
+    // Course-read visibility (same expression as search_courses / search_assignments).
+    let course_visible = if is_org_admin {
+        "TRUE"
+    } else {
+        "(c.owner_user_id = $2 OR EXISTS (
+             SELECT 1 FROM course_memberships cm
+              WHERE cm.course_id = c.id
+                AND cm.user_id = $2
+                AND cm.tenant_id = $1
+                AND cm.status = 'active'))"
+    };
+
+    // The snippet is a left-trimmed 160-char window of body_md; NULL bodies stay
+    // NULL. Substring extraction is display-only and never widens visibility.
+    let sql = format!(
+        "SELECT l.id, l.course_id, c.slug AS course_slug, l.module_id, l.title,
+                CASE WHEN l.body_md IS NULL THEN NULL
+                     ELSE left(l.body_md, 160) END AS snippet
+           FROM lessons l
+           JOIN courses c ON c.id = l.course_id
+          WHERE l.tenant_id = $1
+            AND c.tenant_id = $1
+            AND {course_visible}
+            AND (
+                  l.title ILIKE '%' || $3 || '%'
+               OR l.body_md ILIKE '%' || $3 || '%'
+               OR l.title % $3
+               OR l.body_md % $3
+            )
+          ORDER BY similarity(l.title, $3) DESC, l.title ASC
+          LIMIT $4"
+    );
+
+    let rows = sqlx::query_as::<_, LessonHitRow>(&sql)
         .bind(tenant_id)
         .bind(user_id)
         .bind(q)

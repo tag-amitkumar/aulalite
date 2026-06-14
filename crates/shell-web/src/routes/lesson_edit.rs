@@ -98,6 +98,17 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
                     let course_slug = slug.clone();
                     let mod_id = module_id.clone();
                     let les_id = lesson_id.clone();
+                    // Prerequisite candidates: every other lesson in the course.
+                    let sibling_lessons: Vec<features_courses::lesson_editor::SiblingLesson> =
+                        modules
+                            .iter()
+                            .flat_map(|m| m.lessons.iter())
+                            .filter(|sl| sl.id != l.id)
+                            .map(|sl| features_courses::lesson_editor::SiblingLesson {
+                                id: sl.id.clone(),
+                                title: sl.title.clone(),
+                            })
+                            .collect();
                     rsx! {
                         LessonEditor {
                             lesson_id: l.id.clone(),
@@ -106,6 +117,12 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
                             body_md: l.body_md.clone().unwrap_or_default(),
                             linked_session_id: l.live_session_id.clone(),
                             linked_video_asset_id: l.video_asset_id.clone(),
+                            // Staff prerequisite + drip controls (the editor seeds
+                            // current prerequisites on mount via the lessons API).
+                            course_id: course_id.clone(),
+                            module_id: mod_id.clone(),
+                            sibling_lessons,
+                            current_release_at: None,
                             // Available-sessions picker for `live_session`
                             // lessons is a follow-up that needs a separate
                             // "unscheduled sessions" backend listing.

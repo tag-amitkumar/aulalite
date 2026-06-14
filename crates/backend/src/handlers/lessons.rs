@@ -26,6 +26,16 @@ pub struct PatchLesson {
     pub video_asset_id: Option<Option<Uuid>>,
     #[serde(default, with = "::serde_with::rust::double_option")]
     pub live_session_id: Option<Option<Uuid>>,
+    /// Drip/time-gate setter. Omitted = leave alone; `null` = clear the gate;
+    /// a timestamp = lock for students until then.
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub release_at: Option<Option<chrono::DateTime<chrono::Utc>>>,
+}
+
+/// Replace a lesson's prerequisite set (staff). An empty list clears it.
+#[derive(Deserialize)]
+pub struct SetPrerequisites {
+    pub required_lesson_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +54,7 @@ pub struct LessonDto {
     pub video_asset_id: Option<Uuid>,
     pub live_session_id: Option<Uuid>,
     pub sort_order: i32,
+    pub release_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl From<db::lessons::LessonRow> for LessonDto {
@@ -58,6 +69,40 @@ impl From<db::lessons::LessonRow> for LessonDto {
             video_asset_id: r.video_asset_id,
             live_session_id: r.live_session_id,
             sort_order: r.sort_order,
+            release_at: r.release_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct PrerequisiteDto {
+    pub required_lesson_id: Uuid,
+    pub required_lesson_title: String,
+}
+
+impl From<db::lessons::PrerequisiteRow> for PrerequisiteDto {
+    fn from(r: db::lessons::PrerequisiteRow) -> Self {
+        Self {
+            required_lesson_id: r.required_lesson_id,
+            required_lesson_title: r.required_lesson_title,
+        }
+    }
+}
+
+/// Per-lesson lock state for a student. Staff always receive `locked = false`.
+#[derive(Serialize)]
+pub struct LessonLockDto {
+    pub lesson_id: Uuid,
+    pub locked: bool,
+    pub reason: Option<String>,
+}
+
+impl From<db::lessons::LessonLockState> for LessonLockDto {
+    fn from(s: db::lessons::LessonLockState) -> Self {
+        Self {
+            lesson_id: s.lesson_id,
+            locked: s.locked,
+            reason: s.reason,
         }
     }
 }
@@ -76,6 +121,20 @@ pub fn routes() -> Router<AppState> {
             "/v1/courses/:cid/modules/:mid/lessons/:lid",
             routing::patch(patch).delete(delete_one),
         )
+        // Prerequisite CRUD (staff): list / replace / clear a lesson's
+        // required-lesson set.
+        .route(
+            "/v1/courses/:cid/lessons/:lid/prerequisites",
+            routing::get(get_prereqs)
+                .put(put_prereqs)
+                .delete(delete_prereqs),
+        )
+        // Per-lesson lock state for the caller across a whole course
+        // (student-facing; staff always unlocked).
+        .route(
+            "/v1/courses/:cid/lessons/lock-state",
+            routing::get(course_lock_state),
+        )
 }
 
 #[doc(hidden)]
@@ -92,6 +151,16 @@ pub fn router_for_tests(pool: PgPool) -> Router {
         .route(
             "/v1/courses/:cid/modules/:mid/lessons/:lid",
             routing::patch(patch_t).delete(delete_one_t),
+        )
+        .route(
+            "/v1/courses/:cid/lessons/:lid/prerequisites",
+            routing::get(get_prereqs_t)
+                .put(put_prereqs_t)
+                .delete(delete_prereqs_t),
+        )
+        .route(
+            "/v1/courses/:cid/lessons/lock-state",
+            routing::get(course_lock_state_t),
         )
         .with_state(TestState { pool })
 }
@@ -137,6 +206,36 @@ async fn delete_one(
     delete_inner(&s.pool, &ctx, cid, mid, lid).await
 }
 
+async fn get_prereqs(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((cid, lid)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
+    get_prereqs_inner(&s.pool, &ctx, cid, lid).await
+}
+async fn put_prereqs(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((cid, lid)): Path<(Uuid, Uuid)>,
+    Json(b): Json<SetPrerequisites>,
+) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
+    put_prereqs_inner(&s.pool, &ctx, cid, lid, b).await
+}
+async fn delete_prereqs(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((cid, lid)): Path<(Uuid, Uuid)>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    delete_prereqs_inner(&s.pool, &ctx, cid, lid).await
+}
+async fn course_lock_state(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<Vec<LessonLockDto>>, ApiError> {
+    course_lock_state_inner(&s.pool, &ctx, cid).await
+}
+
 async fn create_t(
     State(s): State<TestState>,
     Extension(ctx): Extension<RequestContext>,
@@ -167,6 +266,36 @@ async fn delete_one_t(
     Path((cid, mid, lid)): Path<(Uuid, Uuid, Uuid)>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     delete_inner(&s.pool, &ctx, cid, mid, lid).await
+}
+
+async fn get_prereqs_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((cid, lid)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
+    get_prereqs_inner(&s.pool, &ctx, cid, lid).await
+}
+async fn put_prereqs_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((cid, lid)): Path<(Uuid, Uuid)>,
+    Json(b): Json<SetPrerequisites>,
+) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
+    put_prereqs_inner(&s.pool, &ctx, cid, lid, b).await
+}
+async fn delete_prereqs_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((cid, lid)): Path<(Uuid, Uuid)>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    delete_prereqs_inner(&s.pool, &ctx, cid, lid).await
+}
+async fn course_lock_state_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<Vec<LessonLockDto>>, ApiError> {
+    course_lock_state_inner(&s.pool, &ctx, cid).await
 }
 
 async fn create_inner(
@@ -331,6 +460,7 @@ async fn patch_inner(
         b.body_md.as_deref(),
         b.video_asset_id,
         b.live_session_id,
+        b.release_at,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -372,4 +502,161 @@ async fn delete_inner(
         return Err(ApiError::NotFound);
     }
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+// ─── Prerequisites + lock-state ──────────────────────────────────────────────
+
+async fn get_prereqs_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+    lesson_id: Uuid,
+) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
+    // Staff-only: the picker lives on the lesson editor.
+    let allowed =
+        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::lessons::list_prerequisites(&mut *tx, lesson_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+async fn put_prereqs_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+    lesson_id: Uuid,
+    b: SetPrerequisites,
+) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
+    let allowed =
+        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // The lesson and every required lesson must live in this course (which
+    // also pins them to this tenant under RLS) — reject cross-course edges.
+    if !db::lessons::lesson_exists_in_course(&mut *tx, course_id, lesson_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::NotFound);
+    }
+    for req in &b.required_lesson_ids {
+        if *req == lesson_id {
+            return Err(ApiError::BadRequest(
+                "a lesson cannot require itself".into(),
+            ));
+        }
+        if !db::lessons::lesson_exists_in_course(&mut *tx, course_id, *req)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+        {
+            return Err(ApiError::BadRequest(
+                "prerequisite lesson is not in this course".into(),
+            ));
+        }
+    }
+
+    db::lessons::set_prerequisites(&mut tx, tenant_id, lesson_id, &b.required_lesson_ids)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "lesson.prerequisites.set",
+        "lesson",
+        lesson_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::lessons::list_prerequisites(&mut *tx, lesson_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+async fn delete_prereqs_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+    lesson_id: Uuid,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let allowed =
+        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::lessons::clear_prerequisites(&mut tx, lesson_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+async fn course_lock_state_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<Json<Vec<LessonLockDto>>, ApiError> {
+    // Anyone who can read the course can ask for lock state.
+    if !db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    // Staff are never gated: short-circuit to all-unlocked so the editor and
+    // teacher preview always see every lesson.
+    let is_staff =
+        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let states = if is_staff {
+        Vec::new()
+    } else {
+        db::lessons::course_lock_state_for_user(&mut *tx, course_id, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+    };
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(states.into_iter().map(Into::into).collect()))
 }

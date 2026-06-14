@@ -30,6 +30,11 @@ struct UrlResponse {
     url: String,
 }
 
+/// Optional drip/prerequisite lock reason. When `Some`, the lesson body is
+/// replaced by a locked notice. Callers compute this from
+/// `GET /v1/courses/:cid/lessons/lock-state` (see `course_progress.rs`) and
+/// pass it in — kept as a prop (not self-fetched) so this component does not
+/// add conditional hooks that could violate Dioxus's rules of hooks.
 #[derive(Props, Clone, PartialEq)]
 pub struct LessonOutlineViewProps {
     pub lesson: LessonView,
@@ -38,12 +43,31 @@ pub struct LessonOutlineViewProps {
     /// compiling; without it the live-session CTA renders without a link.
     #[props(default)]
     pub course_slug: Option<String>,
+    /// When set, the lesson is locked for the caller and the body is replaced
+    /// by a notice carrying this reason (drip date / unmet prerequisites).
+    #[props(default)]
+    pub locked_reason: Option<String>,
 }
 
 #[component]
 pub fn LessonOutlineView(props: LessonOutlineViewProps) -> Element {
     let lesson = props.lesson.clone();
     let cx = api::use_api();
+
+    if let Some(reason) = props.locked_reason.clone() {
+        return rsx! {
+            Card {
+                h3 { "{lesson.title}" }
+                div { class: "lesson-locked-notice",
+                    span { class: "lesson-locked-notice-icon", "🔒" }
+                    div {
+                        p { class: "lesson-locked-notice-title", "This lesson is locked" }
+                        p { class: "lesson-locked-notice-reason", "{reason}" }
+                    }
+                }
+            }
+        };
+    }
 
     rsx! {
         Card {

@@ -27,17 +27,20 @@ pub use course_new::CourseNew;
 
 pub mod course_detail;
 pub use course_detail::{
-    CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail, CourseEdit,
-    CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CoursePeople, CourseSchedule,
+    CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail,
+    CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
+    CourseLeaderboardPage, CoursePeople, CourseSchedule, CourseSyllabusPage,
 };
 
 pub mod certificates;
 pub use certificates::{CertificateVerifyPage, MyCertificatesPage};
 
 pub mod accept_invite;
+pub mod my_calendar;
 pub mod my_schedule;
 pub mod redeem;
 pub use accept_invite::AcceptInvite;
+pub use my_calendar::MyCalendar;
 pub use my_schedule::MySchedule;
 pub use redeem::Redeem;
 

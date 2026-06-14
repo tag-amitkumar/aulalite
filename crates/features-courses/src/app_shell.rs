@@ -148,8 +148,11 @@ pub fn AppShell(props: AppShellProps) -> Element {
     };
 
     // Common items shown to every role (appended after the role-specific links
-    // so existing per-role entries are preserved). The Notifications link is the
-    // discoverable entry point to the notification-preferences settings page.
+    // so existing per-role entries are preserved). Calendar is a personal agenda
+    // of the caller's sessions + assignment due dates (with an .ics feed). The
+    // Notifications link is the discoverable entry point to the
+    // notification-preferences settings page.
+    menu.push(("Calendar", "/calendar", UiIcon::Schedule));
     menu.push(("Notifications", "/settings/notifications", UiIcon::Settings));
 
     // Admin section: shown only to platform admins or org admins. Appended so
