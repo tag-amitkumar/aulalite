@@ -2676,10 +2676,17 @@ async fn handle_client_envelope(
                     .await;
                 return;
             }
-            if body.is_empty() || body.len() > 2000 {
-                send_command_failed(sender, "chat", "validation error").await;
-                return;
-            }
+            // Validate (trim + non-empty + length cap) then sanitize (strip
+            // control chars) the plain-text chat line before persistence.
+            let body = match crate::services::validate::chat(&body) {
+                Ok(c) => {
+                    crate::services::sanitize::clean_text(c, crate::services::validate::MAX_CHAT_LEN)
+                }
+                Err(_) => {
+                    send_command_failed(sender, "chat", "validation error").await;
+                    return;
+                }
+            };
             let mut tx = match pool.begin().await {
                 Ok(t) => t,
                 Err(e) => {

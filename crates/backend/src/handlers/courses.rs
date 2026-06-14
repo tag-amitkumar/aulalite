@@ -451,7 +451,10 @@ async fn create_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
 
-    let base = slugger::slugify(&body.title);
+    // Sanitize the title before it is slugged + stored (defense-in-depth).
+    let clean_title =
+        crate::services::sanitize::clean_text(&body.title, crate::services::validate::MAX_TITLE_LEN);
+    let base = slugger::slugify(&clean_title);
     if base.is_empty() {
         return Err(ApiError::BadRequest("title produces empty slug".into()));
     }
@@ -471,7 +474,7 @@ async fn create_inner(
         &mut tx,
         tenant_id,
         &slug,
-        &body.title,
+        &clean_title,
         body.description.as_deref(),
         ctx.user_id,
     )

@@ -152,7 +152,11 @@ async fn create(
         return Err(ApiError::Validation("body_too_long".into()));
     }
 
-    let row = db::announcements::insert(&s.pool, tenant, cid, ctx.user_id, title, body_md)
+    // Defense-in-depth: sanitize the stored title/body (strip control chars,
+    // raw HTML, and dangerous URL schemes) before persistence.
+    let title = crate::services::sanitize::clean_text(title, MAX_TITLE_LEN);
+    let body_md = crate::services::sanitize::clean_markdown(body_md, MAX_BODY_LEN);
+    let row = db::announcements::insert(&s.pool, tenant, cid, ctx.user_id, &title, &body_md)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 

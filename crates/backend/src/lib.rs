@@ -72,7 +72,12 @@ pub fn router(state: AppState) -> Router {
         local_login: state.local_login.clone(),
     };
 
-    let mut public = Router::new().route("/healthz", get(handlers::health::healthz));
+    let mut public = Router::new()
+        .route("/healthz", get(handlers::health::healthz))
+        // Unauthenticated Prometheus scrape endpoint (network-restricted at the
+        // proxy/firewall, like /healthz). Emits only method/route-template/status
+        // labels — no tenant data or secrets.
+        .route("/metrics", get(crate::services::metrics::metrics_handler));
 
     // Dev-only routes — registered ONLY when their gating flag is true at
     // startup. The handlers also have runtime guards (defence-in-depth), but
@@ -241,6 +246,15 @@ pub fn router(state: AppState) -> Router {
             crate::services::rate_limit::rate_limit,
         ));
     }
+
+    // Metrics timing layer: records per-route request count + duration into the
+    // process-global registry exposed at GET /metrics. Installed on the merged
+    // router so axum's MatchedPath (route template) is available to the
+    // middleware. Inside the trace layer (below) so spans still cover it, and
+    // after the rate-limit layer so throttled 429s are still counted.
+    app = app.layer(axum::middleware::from_fn(
+        crate::services::metrics::track_metrics,
+    ));
 
     // Outermost: per-request tracing span with auth secrets scrubbed from
     // the logged URI (access_token / jwt / token / shared).

@@ -229,7 +229,10 @@ async fn create_thread(
         return Err(ApiError::Validation("body_too_long".into()));
     }
 
-    let row = db::discussions::insert_thread(&s.pool, tenant, cid, ctx.user_id, title, body_md)
+    // Defense-in-depth: sanitize the stored title/body before persistence.
+    let title = crate::services::sanitize::clean_text(title, MAX_TITLE_LEN);
+    let body_md = crate::services::sanitize::clean_markdown(body_md, MAX_BODY_LEN);
+    let row = db::discussions::insert_thread(&s.pool, tenant, cid, ctx.user_id, &title, &body_md)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(ThreadDto::from(row)))
@@ -299,13 +302,15 @@ async fn create_post(
         }
     }
 
+    // Defense-in-depth: sanitize the stored reply body before persistence.
+    let body_md = crate::services::sanitize::clean_markdown(body_md, MAX_BODY_LEN);
     let row = db::discussions::insert_post(
         &s.pool,
         tenant,
         id,
         body.parent_post_id,
         ctx.user_id,
-        body_md,
+        &body_md,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
