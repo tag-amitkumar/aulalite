@@ -324,6 +324,7 @@ fn whiteboard_renders_seeded_strokes() {
                         tool: WhiteboardTool::Pen,
                         kind: WhiteboardKind::Freehand,
                         text: None,
+                        author: None,
                     }],
                     ..WhiteboardState::default()
                 },

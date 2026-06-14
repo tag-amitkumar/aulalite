@@ -258,6 +258,59 @@
     }
   }
 
+  // setSource(newStream) — swap the INPUT camera stream feeding the
+  // segmentation / passthrough <video> WITHOUT touching the output canvas
+  // track. This is the FX-aware camera switch: the published track is the
+  // canvas.captureStream() video track, which never changes — only the pixels
+  // the render loop reads from change — so there is NO WebRTC renegotiation.
+  //
+  // Audio handling mirrors start(): the output stream carries the camera's
+  // audio track directly (the bridge only processes video). On a video-only
+  // camera switch the new stream has no audio track, so the published audio
+  // is untouched. If the new stream DOES carry audio (full getUserMedia), we
+  // reconcile the output stream's audio track to match the new source so the
+  // bridge stays consistent with what start() would have produced.
+  function setSource(newStream) {
+    if (!S || S.stopped || !newStream) return;
+    var oldVideo = S.video;
+    // Build a fresh hidden <video> bound to the new stream and start it before
+    // swapping, so the render loop never reads a half-torn-down element.
+    var nv = makeVideo(newStream);
+    nv.play().catch(function () {});
+    S.stream = newStream;
+    S.video = nv;
+    // Detach the previous hidden <video> from its source so the browser can
+    // release it. We do NOT stop the old stream's tracks here: the raw camera
+    // lifecycle (stopping the prior camera's video track) is owned by the Rust
+    // caller, which knows whether the track is shared with anything else.
+    try {
+      if (oldVideo) oldVideo.srcObject = null;
+    } catch (_e) {}
+    // Reconcile audio on the published output stream, if one exists. The output
+    // canvas video track is left in place (no renegotiation). Only audio tracks
+    // are reconciled to the new source's audio, matching start()'s contract.
+    if (S.out) {
+      try {
+        var newAudio = newStream.getAudioTracks();
+        if (newAudio.length > 0) {
+          S.out.getAudioTracks().forEach(function (t) {
+            S.out.removeTrack(t);
+          });
+          newAudio.forEach(function (t) {
+            S.out.addTrack(t);
+          });
+        }
+      } catch (_e) {}
+    }
+  }
+
+  // isActive() — true when a pipeline is currently running (start() has been
+  // called and stop() has not). Lets the Rust caller decide between the
+  // FX-aware setSource() path and the raw replaceTrack() path.
+  function isActive() {
+    return !!(S && !S.stopped);
+  }
+
   function setBackground(url) {
     if (!S) return;
     if (!url) {
@@ -300,6 +353,8 @@
   window.aula.blur = {
     isSupported: isSupported,
     start: start,
+    setSource: setSource,
+    isActive: isActive,
     setMode: setMode,
     setBackground: setBackground,
     setInvert: setInvert,

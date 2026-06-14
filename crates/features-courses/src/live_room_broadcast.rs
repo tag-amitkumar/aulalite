@@ -8,7 +8,7 @@ use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
 use crate::live_room_shell::SessionStatus;
 use design_system::{
-    Badge, BadgeTone, Button, ButtonVariant, FormError, HeadingLevel, Loading, PageHeader,
+    Badge, BadgeTone, Button, ButtonVariant, FormError, HeadingLevel, Loading, PageHeader, Select,
 };
 use dioxus::prelude::*;
 
@@ -48,6 +48,10 @@ struct BroadcastSidebarState {
     reactions: Vec<crate::live_room_reactions::FloatingReaction>,
     /// Monotonic sequence backing the stable keys of `reactions`.
     reaction_seq: u64,
+    /// Live per-user whiteboard cursors (ephemeral, not persisted).
+    cursors: Vec<crate::live_room_whiteboard::RemoteCursor>,
+    /// Whether the teacher has opened the whiteboard for student drawing.
+    draw_open: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +117,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // live (see the poll effect below). Cross-target so the badge renders under
     // host SSR.
     let quality = use_signal(|| crate::live_room_stats::NetQuality::Unknown);
+
+    // In-call camera picker: the available cameras + the selected device id.
+    // Populated on first Live entry (see the effect below). Switching is
+    // FX-aware. Cross-target so the <select> renders under host SSR.
+    let cameras = use_signal(Vec::<crate::live_room_devices::MediaDevice>::new);
+    let selected_camera = use_signal(String::new);
 
     // Attach the local stream to the self-preview element once we're live. Runs
     // after render (so the `<video>` exists) and re-runs when either the
@@ -436,6 +446,40 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
     };
 
+    let on_whiteboard_cursor = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |(x, y): (f32, f32)| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "whiteboard_cursor", "x": x, "y": y}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (x, y);
+        }
+    };
+
+    let on_set_draw_permission = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |open: bool| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "set_draw_permission", "open": open}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = open;
+        }
+    };
+
     let session_id = props.session_id.clone();
     let on_go_live = {
         let session_id = session_id.clone();
@@ -567,6 +611,44 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         });
     }
 
+    // Populate the in-call camera list once Live (enumerateDevices yields
+    // labels only after getUserMedia has granted permission, which
+    // go_live_flow does). Re-arms when leaving Live.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let state_eff = state;
+        let mut cameras_w = cameras;
+        let mut selected_w = selected_camera;
+        let loaded: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        use_effect(move || {
+            let is_live = matches!(*state_eff.read(), PublishState::Live { .. });
+            if !is_live {
+                loaded.set(false);
+                return;
+            }
+            if loaded.get() {
+                return;
+            }
+            loaded.set(true);
+            let loaded = loaded.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let devices = crate::live_room_devices::enumerate().await;
+                let (cams, _m, _s) = crate::live_room_devices::partition_by_kind(&devices);
+                if cams.is_empty() {
+                    loaded.set(false); // permission not ready yet — retry next render
+                    return;
+                }
+                if selected_w.read().is_empty() {
+                    if let Some(first) = cams.first() {
+                        selected_w.set(first.device_id.clone());
+                    }
+                }
+                cameras_w.set(cams);
+            });
+        });
+    }
+
     let current = state.read().clone();
     rsx! {
         div { class: "live-room-broadcast",
@@ -661,6 +743,42 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                         cam_enabled.set(next);
                                     }
                                 },
+                            }
+                        }
+                        // In-call camera switch. FX-aware: when blur is active
+                        // it feeds the new camera into the bridge (the published
+                        // canvas track is unchanged, so blur stays intact);
+                        // otherwise it replaceTrack's the publisher. Shown only
+                        // when more than one camera is available.
+                        {
+                            let cam_opts = crate::live_room_prejoin::device_options(&cameras.read());
+                            if cam_opts.len() > 1 {
+                                rsx! {
+                                    label { class: "broadcast-camera-switch",
+                                        span { class: "broadcast-camera-switch-label", "Camera" }
+                                        Select {
+                                            value: selected_camera.read().clone(),
+                                            options: cam_opts,
+                                            on_change: move |new_id: String| {
+                                                let mut selected_camera = selected_camera;
+                                                selected_camera.set(new_id.clone());
+                                                #[cfg(target_arch = "wasm32")]
+                                                {
+                                                    let session = session;
+                                                    let self_stream = self_stream;
+                                                    let camera_stream = camera_stream;
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        switch_camera_flow(session, self_stream, camera_stream, new_id).await;
+                                                    });
+                                                }
+                                                #[cfg(not(target_arch = "wasm32"))]
+                                                let _ = new_id;
+                                            },
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
                             }
                         }
                         // Background effect: Normal / Blur / Studio virtual
@@ -818,10 +936,15 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             crate::live_room_whiteboard::LiveRoomWhiteboard {
                 state: sidebar_state.read().whiteboard.clone(),
                 is_teacher: true,
+                local_user_id: String::new(),
+                cursors: sidebar_state.read().cursors.clone(),
+                draw_open: sidebar_state.read().draw_open,
                 on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
                 on_clear: EventHandler::new(on_whiteboard_clear),
                 on_undo: EventHandler::new(on_whiteboard_undo),
                 on_erase: EventHandler::new(on_whiteboard_erase),
+                on_cursor: EventHandler::new(on_whiteboard_cursor),
+                on_set_draw_permission: EventHandler::new(on_set_draw_permission),
             }
 
             // Teacher sidebars — is_teacher = true
@@ -1072,6 +1195,23 @@ fn apply_event_to_broadcast_state(
                 &mut state.reaction_seq,
                 emoji,
             );
+        }
+        ServerEvent::WhiteboardCursor {
+            user_id,
+            display_name,
+            x,
+            y,
+        } => {
+            crate::live_room_whiteboard::apply_cursor_event(
+                &mut state.cursors,
+                user_id,
+                display_name,
+                x,
+                y,
+            );
+        }
+        ServerEvent::DrawPermissionChanged { open } => {
+            state.draw_open = open;
         }
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }
@@ -1377,6 +1517,71 @@ fn stop_media_stream_tracks(stream: &web_sys::MediaStream) {
     for i in 0..tracks.length() {
         if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
             track.stop();
+        }
+    }
+}
+
+/// In-call camera switch. Opens the chosen camera, then either feeds it INTO the
+/// blur bridge (FX active → published canvas track unchanged, no renegotiation,
+/// blur preserved) or replaces the publisher's outbound video track (FX off).
+/// Only the OLD camera's video track is stopped; the mic is never touched.
+#[cfg(target_arch = "wasm32")]
+async fn switch_camera_flow(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut self_stream: Signal<Option<web_sys::MediaStream>>,
+    mut camera_stream: Signal<Option<web_sys::MediaStream>>,
+    device_id: String,
+) {
+    use wasm_bindgen::JsCast;
+    let Some(s) = session else {
+        return;
+    };
+
+    let new_stream = match s.read().open_camera(&device_id).await {
+        Ok(st) => st,
+        Err(e) => {
+            web_sys::console::warn_1(&format!("[live_room_broadcast] open_camera failed: {e}").into());
+            return;
+        }
+    };
+
+    let prev_camera = camera_stream.read().clone();
+
+    if crate::live_room_video_fx::is_active() {
+        // FX path: swap the bridge's INPUT camera; published canvas track stays.
+        crate::live_room_video_fx::set_source(&new_stream);
+        camera_stream.set(Some(new_stream));
+    } else {
+        // Non-FX path: replace the publisher's outbound video track.
+        let track = new_stream
+            .get_video_tracks()
+            .get(0)
+            .dyn_into::<web_sys::MediaStreamTrack>()
+            .ok();
+        let Some(track) = track else {
+            stop_media_stream_tracks(&new_stream);
+            return;
+        };
+        if let Err(e) = s.read().replace_main_video_track(&track).await {
+            web_sys::console::warn_1(
+                &format!("[live_room_broadcast] replace_main_video_track failed: {e}").into(),
+            );
+            stop_media_stream_tracks(&new_stream);
+            return;
+        }
+        camera_stream.set(Some(new_stream.clone()));
+        // Re-fires the self-preview effect (depends on self_stream) to attach
+        // the new feed to #broadcast-self-video.
+        self_stream.set(Some(new_stream));
+    }
+
+    // Stop ONLY the previous camera's VIDEO track(s); leave audio alone.
+    if let Some(old) = prev_camera {
+        let vtracks = old.get_video_tracks();
+        for i in 0..vtracks.length() {
+            if let Ok(t) = vtracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                t.stop();
+            }
         }
     }
 }

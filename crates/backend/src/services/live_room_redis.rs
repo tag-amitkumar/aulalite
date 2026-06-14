@@ -51,6 +51,10 @@ fn whiteboard_key(session_id: Uuid) -> String {
     format!("aulalite:room:{}:whiteboard", simple(session_id))
 }
 
+fn draw_open_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:draw_open", simple(session_id))
+}
+
 fn kicks_key(session_id: Uuid, user_id: Uuid) -> String {
     format!(
         "aulalite:room:{}:kicks:{}",
@@ -389,6 +393,52 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         Ok(Some(stroke.id))
     }
 
+    async fn whiteboard_remove_last_by_author(
+        &self,
+        session_id: Uuid,
+        author: Uuid,
+    ) -> Result<Option<crate::services::live_room::WhiteboardStroke>, BrokerError> {
+        // Strokes are stored as serialized JSON list elements, oldest first.
+        // Re-read the list, find the LAST element authored by `author`, then
+        // LREM that exact serialized value with count = -1 (remove the last
+        // occurrence, walking from the tail) so the most-recent stroke is the
+        // one dropped even when an identical serialization appears earlier.
+        let key = whiteboard_key(session_id);
+        let raw: Vec<fred::prelude::Value> = self
+            .client
+            .lrange(key.clone(), 0, -1)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let mut found: Option<(String, crate::services::live_room::WhiteboardStroke)> = None;
+        for v in raw {
+            let Some(s) = v.into_string() else {
+                continue;
+            };
+            let stroke: crate::services::live_room::WhiteboardStroke =
+                match serde_json::from_str(&s) {
+                    Ok(stroke) => stroke,
+                    Err(_) => continue,
+                };
+            if stroke.author == Some(author) {
+                // Keep overwriting so the final hit is the most-recent stroke.
+                found = Some((s, stroke));
+            }
+        }
+        let Some((serialized, stroke)) = found else {
+            return Ok(None);
+        };
+        let removed: i64 = self
+            .client
+            .lrem(key, -1, serialized)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        if removed > 0 {
+            Ok(Some(stroke))
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn whiteboard_remove_by_id(
         &self,
         session_id: Uuid,
@@ -455,11 +505,39 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         Ok(())
     }
 
+    // ── draw permission flag ───────────────────────────────────────────────
+
+    async fn set_draw_open(&self, session_id: Uuid, open: bool) -> Result<(), BrokerError> {
+        let key = draw_open_key(session_id);
+        // Store "1"/"0" with no expiry; cleared by clear_room_state on end.
+        let _: fred::prelude::Value = self
+            .client
+            .set(key, if open { "1" } else { "0" }, None, None, false)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn draw_open(&self, session_id: Uuid) -> Result<bool, BrokerError> {
+        let key = draw_open_key(session_id);
+        let raw: Option<fred::prelude::Value> = self
+            .client
+            .get(key)
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        // Absent flag → teacher-only (false). Any value other than "1" is false.
+        Ok(raw
+            .and_then(|v| v.into_string())
+            .map(|s| s == "1")
+            .unwrap_or(false))
+    }
+
     async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError> {
         let keys = vec![
             whiteboard_key(session_id),
             presence_key(session_id),
             queue_key(session_id),
+            draw_open_key(session_id),
         ];
         let _: i64 = self
             .client

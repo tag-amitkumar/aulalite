@@ -85,6 +85,11 @@ pub struct WhiteboardStroke {
     /// Body for `WhiteboardKind::Text` elements. Omitted for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The user who authored this stroke. Added additively for per-author
+    /// undo/redo; `#[serde(default)]` keeps older strokes (no `author`)
+    /// parsing as `None`, which falls back to the global undo behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Uuid>,
 }
 
 /// Server → client events on the live-room WebSocket.
@@ -114,6 +119,21 @@ pub enum ServerEvent {
         stroke: WhiteboardStroke,
     },
     WhiteboardClear,
+    /// Ephemeral per-user cursor position over the whiteboard. NOT persisted
+    /// (no snapshot hydration) — it is only meaningful in real time. `x`/`y`
+    /// are normalized board coordinates in `0.0..=1.0`.
+    WhiteboardCursor {
+        user_id: Uuid,
+        display_name: String,
+        x: f32,
+        y: f32,
+    },
+    /// The teacher toggled whether non-teachers may draw on the board. The
+    /// server gates `WhiteboardStroke`/`WhiteboardErase` from non-teachers on
+    /// this flag and hydrates the current value on connect.
+    DrawPermissionChanged {
+        open: bool,
+    },
     /// A client-issued command failed server-side. The client should surface
     /// `reason` (already user-facing) and not retry automatically.
     CommandFailed {
@@ -198,6 +218,7 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Freehand,
                 text: None,
+                author: None,
             },
         };
         let s = serde_json::to_string(&evt).unwrap();
@@ -234,6 +255,7 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Text,
                 text: Some("hello".into()),
+                author: None,
             },
         };
         let s = serde_json::to_string(&evt).unwrap();
@@ -250,5 +272,60 @@ mod tests {
         assert_eq!(s, "{\"type\":\"whiteboard_clear\"}");
         let d: ServerEvent = serde_json::from_str(&s).unwrap();
         assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn whiteboard_cursor_round_trips_json() {
+        let evt = ServerEvent::WhiteboardCursor {
+            user_id: Uuid::nil(),
+            display_name: "Ada".into(),
+            x: 0.42,
+            y: 0.73,
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"whiteboard_cursor\""));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn draw_permission_changed_round_trips_json() {
+        let evt = ServerEvent::DrawPermissionChanged { open: true };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"draw_permission_changed\""));
+        assert!(s.contains("\"open\":true"));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+    }
+
+    #[test]
+    fn whiteboard_stroke_with_author_round_trips_and_legacy_defaults_none() {
+        // With an author present.
+        let evt = ServerEvent::WhiteboardStroke {
+            stroke: WhiteboardStroke {
+                id: "a1".into(),
+                points: vec![
+                    WhiteboardPoint { x: 0.1, y: 0.2 },
+                    WhiteboardPoint { x: 0.3, y: 0.4 },
+                ],
+                color: "#111827".into(),
+                width: 4.0,
+                tool: WhiteboardTool::Pen,
+                kind: WhiteboardKind::Freehand,
+                text: None,
+                author: Some(Uuid::nil()),
+            },
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"author\":"));
+        let d: ServerEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(d, evt);
+
+        // Legacy stroke (no `author`) defaults to None.
+        let raw = r##"{"type":"whiteboard_stroke","stroke":{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}}"##;
+        match serde_json::from_str::<ServerEvent>(raw).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => assert_eq!(stroke.author, None),
+            other => panic!("wrong variant: {other:?}"),
+        }
     }
 }

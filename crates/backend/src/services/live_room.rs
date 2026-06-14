@@ -70,6 +70,11 @@ pub struct WhiteboardStroke {
     /// Body for `WhiteboardKind::Text` elements; omitted for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// User who authored this stroke. Added additively for per-author
+    /// undo/redo; `#[serde(default)]` keeps older strokes (no `author`)
+    /// parsing as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Uuid>,
 }
 
 /// Maximum length (in chars) of a whiteboard text-box body.
@@ -136,6 +141,20 @@ pub enum BrokerEvent {
         stroke_id: String,
     },
     WhiteboardClear,
+    /// Ephemeral per-user cursor over the whiteboard. NOT persisted: it never
+    /// touches the board history and is dropped from snapshot hydration. `x`/`y`
+    /// are normalized board coordinates in `0.0..=1.0`.
+    WhiteboardCursor {
+        user_id: Uuid,
+        #[serde(default)]
+        display_name: String,
+        x: f32,
+        y: f32,
+    },
+    /// The teacher toggled whether non-teachers may draw on the board.
+    DrawPermissionChanged {
+        open: bool,
+    },
     /// An ephemeral emoji reaction from a participant, broadcast to the room and
     /// rendered as a brief floating burst. Not persisted.
     Reaction {
@@ -328,6 +347,14 @@ pub trait LiveRoomBroker: Send + Sync {
     /// `None` when the board is empty.
     async fn whiteboard_remove_last(&self, session_id: Uuid)
         -> Result<Option<String>, BrokerError>;
+    /// Remove the most recent stroke authored by `author` (per-author undo).
+    /// Returns the removed stroke (so the caller can push it onto a redo
+    /// stack / re-emit it on redo), or `None` when the author has no strokes.
+    async fn whiteboard_remove_last_by_author(
+        &self,
+        session_id: Uuid,
+        author: Uuid,
+    ) -> Result<Option<WhiteboardStroke>, BrokerError>;
     /// Remove a specific stroke by id (geometric eraser hit-test). Returns
     /// `true` if a stroke with that id existed and was removed.
     async fn whiteboard_remove_by_id(
@@ -342,6 +369,12 @@ pub trait LiveRoomBroker: Send + Sync {
     ) -> Result<Vec<WhiteboardStroke>, BrokerError>;
     /// Drop the board history (teacher clear).
     async fn whiteboard_clear(&self, session_id: Uuid) -> Result<(), BrokerError>;
+    /// Set the per-room "students may draw" flag (teacher toggle). Persisted so
+    /// late joiners hydrate the current value on connect.
+    async fn set_draw_open(&self, session_id: Uuid, open: bool) -> Result<(), BrokerError>;
+    /// Read the current per-room "students may draw" flag. Defaults to `false`
+    /// (teacher-only) when no flag has been set.
+    async fn draw_open(&self, session_id: Uuid) -> Result<bool, BrokerError>;
     /// Drop all per-room state (board history, presence, hand queue) once a
     /// session ends so nothing lingers in the broker store.
     async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError>;
@@ -372,6 +405,7 @@ struct MockBrokerInner {
     queue: HashMap<Uuid, VecDeque<HandRaiseEntry>>,
     kicks: HashMap<Uuid, HashSet<Uuid>>,
     whiteboard: HashMap<Uuid, Vec<WhiteboardStroke>>,
+    draw_open: HashMap<Uuid, bool>,
 }
 
 impl MockLiveRoomBroker {
@@ -565,6 +599,22 @@ impl LiveRoomBroker for MockLiveRoomBroker {
             .map(|s| s.id))
     }
 
+    async fn whiteboard_remove_last_by_author(
+        &self,
+        session_id: Uuid,
+        author: Uuid,
+    ) -> Result<Option<WhiteboardStroke>, BrokerError> {
+        let mut g = self.inner.lock().unwrap();
+        let Some(board) = g.whiteboard.get_mut(&session_id) else {
+            return Ok(None);
+        };
+        // Most-recent-first: find the last stroke this author owns.
+        let idx = board
+            .iter()
+            .rposition(|s| s.author == Some(author));
+        Ok(idx.map(|i| board.remove(i)))
+    }
+
     async fn whiteboard_remove_by_id(
         &self,
         session_id: Uuid,
@@ -598,11 +648,32 @@ impl LiveRoomBroker for MockLiveRoomBroker {
         Ok(())
     }
 
+    async fn set_draw_open(&self, session_id: Uuid, open: bool) -> Result<(), BrokerError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .draw_open
+            .insert(session_id, open);
+        Ok(())
+    }
+
+    async fn draw_open(&self, session_id: Uuid) -> Result<bool, BrokerError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .draw_open
+            .get(&session_id)
+            .copied()
+            .unwrap_or(false))
+    }
+
     async fn clear_room_state(&self, session_id: Uuid) -> Result<(), BrokerError> {
         let mut g = self.inner.lock().unwrap();
         g.whiteboard.remove(&session_id);
         g.presence.remove(&session_id);
         g.queue.remove(&session_id);
+        g.draw_open.remove(&session_id);
         Ok(())
     }
 }
@@ -623,6 +694,14 @@ mod tests {
             tool: WhiteboardTool::Pen,
             kind: WhiteboardKind::Freehand,
             text: None,
+            author: None,
+        }
+    }
+
+    fn stroke_by(id: &str, author: Uuid) -> WhiteboardStroke {
+        WhiteboardStroke {
+            author: Some(author),
+            ..stroke(id)
         }
     }
 
@@ -897,6 +976,7 @@ mod tests {
             tool: WhiteboardTool::Pen,
             kind: WhiteboardKind::Freehand,
             text: None,
+            author: None,
         }
     }
 
@@ -1099,6 +1179,118 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(broker.whiteboard_strokes(session).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mock_broker_whiteboard_remove_last_by_author_is_per_author() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+
+        broker
+            .whiteboard_append(session, stroke_by("a1", alice))
+            .await
+            .unwrap();
+        broker
+            .whiteboard_append(session, stroke_by("b1", bob))
+            .await
+            .unwrap();
+        broker
+            .whiteboard_append(session, stroke_by("a2", alice))
+            .await
+            .unwrap();
+
+        // Undo for Alice removes her most recent stroke ("a2"), not Bob's.
+        let removed = broker
+            .whiteboard_remove_last_by_author(session, alice)
+            .await
+            .unwrap()
+            .expect("alice has strokes");
+        assert_eq!(removed.id, "a2");
+        let ids: Vec<String> = broker
+            .whiteboard_strokes(session)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, vec!["a1".to_string(), "b1".to_string()]);
+
+        // A second undo for Alice removes "a1"; a third returns None.
+        assert_eq!(
+            broker
+                .whiteboard_remove_last_by_author(session, alice)
+                .await
+                .unwrap()
+                .map(|s| s.id),
+            Some("a1".to_string())
+        );
+        assert!(broker
+            .whiteboard_remove_last_by_author(session, alice)
+            .await
+            .unwrap()
+            .is_none());
+        // Bob's stroke is untouched.
+        assert_eq!(broker.whiteboard_strokes(session).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mock_broker_draw_open_defaults_false_and_toggles() {
+        let broker = MockLiveRoomBroker::new();
+        let session = Uuid::new_v4();
+        // Default is teacher-only.
+        assert!(!broker.draw_open(session).await.unwrap());
+        broker.set_draw_open(session, true).await.unwrap();
+        assert!(broker.draw_open(session).await.unwrap());
+        broker.set_draw_open(session, false).await.unwrap();
+        assert!(!broker.draw_open(session).await.unwrap());
+        // clear_room_state drops the flag back to the default.
+        broker.set_draw_open(session, true).await.unwrap();
+        broker.clear_room_state(session).await.unwrap();
+        assert!(!broker.draw_open(session).await.unwrap());
+    }
+
+    #[test]
+    fn broker_event_whiteboard_cursor_round_trips_json() {
+        let evt = BrokerEvent::WhiteboardCursor {
+            user_id: Uuid::nil(),
+            display_name: "Ada".into(),
+            x: 0.25,
+            y: 0.5,
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"whiteboard_cursor\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::WhiteboardCursor { x, y, .. } => {
+                assert!((x - 0.25).abs() < 1e-6);
+                assert!((y - 0.5).abs() < 1e-6);
+            }
+            other => panic!("wrong event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_draw_permission_changed_round_trips_json() {
+        let evt = BrokerEvent::DrawPermissionChanged { open: true };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"draw_permission_changed\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        assert!(matches!(
+            d,
+            BrokerEvent::DrawPermissionChanged { open: true }
+        ));
+    }
+
+    #[test]
+    fn whiteboard_stroke_legacy_json_defaults_author_none() {
+        // A stroke serialized before the `author` field existed must still
+        // parse, defaulting `author` to None.
+        let raw = r##"{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}"##;
+        let stroke: WhiteboardStroke = serde_json::from_str(raw).unwrap();
+        assert_eq!(stroke.author, None);
+        assert_eq!(validate_whiteboard_stroke(&stroke), Ok(()));
     }
 
     #[test]

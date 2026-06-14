@@ -2277,13 +2277,33 @@ enum ClientEnvelope {
     WhiteboardStroke {
         stroke: crate::services::live_room::WhiteboardStroke,
     },
-    WhiteboardUndo,
+    /// Undo a stroke. When `author` is present (per-author undo) the server
+    /// removes that author's most-recent stroke; when absent the legacy global
+    /// undo removes the board's most-recent stroke. The client may only request
+    /// an undo for its OWN strokes — the server stamps strokes with the sender's
+    /// id and ignores a mismatched `author` (see the handler).
+    WhiteboardUndo {
+        #[serde(default)]
+        author: Option<Uuid>,
+    },
     /// Geometric eraser: remove a single element by id (the client hit-tests
     /// the eraser path against existing elements). Broadcasts the removal.
     WhiteboardErase {
         stroke_id: String,
     },
     WhiteboardClear,
+    /// Ephemeral per-user cursor over the whiteboard. Permitted senders
+    /// (teacher, or any participant when the draw-permission flag is open)
+    /// broadcast their pointer position; never persisted. `x`/`y` are
+    /// normalized board coordinates in `0.0..=1.0`.
+    WhiteboardCursor {
+        x: f32,
+        y: f32,
+    },
+    /// Teacher toggles whether non-teachers may draw on the board.
+    SetDrawPermission {
+        open: bool,
+    },
     Reaction {
         emoji: String,
     },
@@ -2387,6 +2407,23 @@ async fn run_socket(
         }
     }
 
+    // Hydrate the current draw-permission flag so a late joiner knows whether
+    // students may draw. Point-to-point. Best-effort: a flag read failure just
+    // leaves the client at its default (teacher-only).
+    match broker.draw_open(session_id).await {
+        Ok(open) => {
+            let _ = sender
+                .send(axum::extract::ws::Message::Text(
+                    serde_json::to_string(&BrokerEvent::DrawPermissionChanged { open })
+                        .expect("BrokerEvent::DrawPermissionChanged must serialize"),
+                ))
+                .await;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, %session_id, "draw permission hydrate failed");
+        }
+    }
+
     let mut chat_bucket = TokenBucket::new(1, Duration::from_secs(2));
     let mut hand_bucket = TokenBucket::new(5, Duration::from_secs(60));
     // Whiteboard strokes are emitted once per completed pen stroke (on
@@ -2398,6 +2435,10 @@ async fn run_socket(
     // Reactions are bursty (a few quick taps) but must not flood the room; a
     // small burst with a steady ~2/sec refill is plenty.
     let mut reaction_bucket = TokenBucket::new(8, Duration::from_millis(500));
+    // Cursor moves are throttled client-side (~60ms) but the server also caps
+    // them so a misbehaving client can't flood the room. A generous burst with
+    // a sustained ~20/sec refill matches the client throttle headroom.
+    let mut cursor_bucket = TokenBucket::new(30, Duration::from_millis(50));
 
     loop {
         tokio::select! {
@@ -2410,7 +2451,7 @@ async fn run_socket(
                                 user_id, tenant_id, session_id, course_id,
                                 is_teacher, &display_name, &public_webrtc_url,
                                 &mut chat_bucket, &mut hand_bucket, &mut whiteboard_bucket,
-                                &mut reaction_bucket,
+                                &mut reaction_bucket, &mut cursor_bucket,
                                 env, &mut sender,
                             ).await;
                         }
@@ -2495,6 +2536,7 @@ async fn handle_client_envelope(
     hand_bucket: &mut crate::services::live_room::TokenBucket,
     whiteboard_bucket: &mut crate::services::live_room::TokenBucket,
     reaction_bucket: &mut crate::services::live_room::TokenBucket,
+    cursor_bucket: &mut crate::services::live_room::TokenBucket,
     env: ClientEnvelope,
     sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
 ) {
@@ -2847,8 +2889,10 @@ async fn handle_client_envelope(
                 )
                 .await;
         }
-        ClientEnvelope::WhiteboardStroke { stroke } => {
-            if !is_teacher {
+        ClientEnvelope::WhiteboardStroke { mut stroke } => {
+            // Non-teachers may draw only while the room's draw-permission flag
+            // is open. Teachers always may.
+            if !is_teacher && !broker.draw_open(session_id).await.unwrap_or(false) {
                 send_command_failed(
                     sender,
                     "whiteboard_stroke",
@@ -2868,6 +2912,10 @@ async fn handle_client_envelope(
                     .await;
                 return;
             }
+            // Stamp the author server-side so a client cannot spoof another
+            // user's id (the per-author undo trusts this field). This also
+            // backfills `author` for clients that don't set it.
+            stroke.author = Some(user_id);
             if let Err(reason) =
                 crate::services::live_room::validate_whiteboard_stroke(&stroke)
             {
@@ -2883,17 +2931,35 @@ async fn handle_client_envelope(
                 .publish(session_id, BrokerEvent::WhiteboardStroke { stroke })
                 .await;
         }
-        ClientEnvelope::WhiteboardUndo => {
+        ClientEnvelope::WhiteboardUndo { author } => {
+            // A teacher may undo globally (no author) or undo their own most
+            // recent stroke (author == self). A non-teacher may only undo their
+            // OWN strokes, and only while drawing is open. Any author value
+            // other than the sender's own id is rejected for non-teachers.
+            let draw_open = broker.draw_open(session_id).await.unwrap_or(false);
             if !is_teacher {
-                send_command_failed(
-                    sender,
-                    "whiteboard_undo",
-                    &ApiError::Forbidden.user_facing(),
-                )
-                .await;
-                return;
+                let permitted =
+                    draw_open && author.is_some_and(|a| a == user_id);
+                if !permitted {
+                    send_command_failed(
+                        sender,
+                        "whiteboard_undo",
+                        &ApiError::Forbidden.user_facing(),
+                    )
+                    .await;
+                    return;
+                }
             }
-            match broker.whiteboard_remove_last(session_id).await {
+            // Per-author undo when an author is supplied; otherwise the legacy
+            // global undo (teacher-only path).
+            let removed_id = match author {
+                Some(a) => broker
+                    .whiteboard_remove_last_by_author(session_id, a)
+                    .await
+                    .map(|opt| opt.map(|s| s.id)),
+                None => broker.whiteboard_remove_last(session_id).await,
+            };
+            match removed_id {
                 Ok(Some(stroke_id)) => {
                     let _ = broker
                         .publish(
@@ -2915,7 +2981,9 @@ async fn handle_client_envelope(
             }
         }
         ClientEnvelope::WhiteboardErase { stroke_id } => {
-            if !is_teacher {
+            // Non-teachers may erase only while the draw-permission flag is
+            // open (mirrors the stroke gate). Teachers always may.
+            if !is_teacher && !broker.draw_open(session_id).await.unwrap_or(false) {
                 send_command_failed(
                     sender,
                     "whiteboard_erase",
@@ -2969,6 +3037,58 @@ async fn handle_client_envelope(
             }
             let _ = broker
                 .publish(session_id, BrokerEvent::WhiteboardClear)
+                .await;
+        }
+        ClientEnvelope::WhiteboardCursor { x, y } => {
+            // Permitted senders: the teacher always, or any participant while
+            // drawing is open. Silently drop otherwise (no CommandFailed — a
+            // cursor is best-effort and high-frequency).
+            if !is_teacher && !broker.draw_open(session_id).await.unwrap_or(false) {
+                return;
+            }
+            // Coordinates must be finite and on-board; clamp into 0..=1 so a
+            // jittery client can't broadcast off-canvas dots.
+            if !x.is_finite() || !y.is_finite() {
+                return;
+            }
+            // Server-side throttle backstop (client throttles to ~60ms).
+            if cursor_bucket.try_consume().is_err() {
+                return;
+            }
+            let _ = broker
+                .publish(
+                    session_id,
+                    BrokerEvent::WhiteboardCursor {
+                        user_id,
+                        display_name: display_name.to_string(),
+                        x: x.clamp(0.0, 1.0),
+                        y: y.clamp(0.0, 1.0),
+                    },
+                )
+                .await;
+        }
+        ClientEnvelope::SetDrawPermission { open } => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "set_draw_permission",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            if let Err(e) = broker.set_draw_open(session_id, open).await {
+                tracing::warn!(error = %e, command = "set_draw_permission", "flag set failed");
+                send_command_failed(
+                    sender,
+                    "set_draw_permission",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
+                return;
+            }
+            let _ = broker
+                .publish(session_id, BrokerEvent::DrawPermissionChanged { open })
                 .await;
         }
         ClientEnvelope::Reaction { emoji } => {

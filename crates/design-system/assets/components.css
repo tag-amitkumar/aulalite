@@ -4959,3 +4959,41 @@ body .ui-data-table-th { color: var(--color-green-800); }
 [data-ui-theme="dark"] .net-quality { background: rgba(255, 255, 255, 0.06); }
 [data-ui-theme="dark"] .live-pip-button { background: rgba(255, 255, 255, 0.06); border-color: var(--color-border, #2a352f); color: var(--color-text, #e9e6df); }
 [data-ui-theme="dark"] .live-pip-button:hover { background: rgba(255, 255, 255, 0.12); }
+
+/* ── In-call camera switch (Live arm) ─────────────────────────────────────── */
+.broadcast-camera-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  flex-wrap: wrap;
+  margin-top: var(--space-2, 0.5rem);
+}
+.broadcast-camera-switch-label {
+  font-size: var(--font-size-sm, 0.85rem);
+  font-weight: 600;
+  color: var(--color-text-muted, #6d6558);
+  margin-right: var(--space-1, 0.25rem);
+}
+.broadcast-camera-switch .ds-select {
+  max-width: 18rem;
+}
+
+/* ── Whiteboard live per-user cursors (ephemeral, drawn over the SVG) ──────── */
+.whiteboard-cursor,
+.whiteboard-cursor * {
+  pointer-events: none;
+}
+.whiteboard-cursor circle {
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+}
+.whiteboard-cursor-label {
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 22px;
+  font-weight: 600;
+  dominant-baseline: hanging;
+  paint-order: stroke;
+  stroke: var(--whiteboard-surface, #fffdf8);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  user-select: none;
+}

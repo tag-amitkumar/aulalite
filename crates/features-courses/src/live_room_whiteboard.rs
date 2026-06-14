@@ -98,11 +98,89 @@ pub struct WhiteboardStroke {
     /// Body for `WhiteboardKind::Text` elements; omitted for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// User who authored this stroke (UUID string). Added additively for
+    /// per-author undo/redo; `#[serde(default)]` keeps older strokes (no
+    /// `author`) parsing as `None`. The server stamps this on every received
+    /// stroke, so locally-originated strokes leave it `None` until they echo
+    /// back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 /// Maximum length (in chars) of a whiteboard text-box body. Mirrors the
 /// server-side `MAX_WHITEBOARD_TEXT_LEN`.
 pub const MAX_WHITEBOARD_TEXT_LEN: usize = 280;
+
+/// A remote participant's live cursor over the board. Ephemeral: never
+/// persisted, never part of a snapshot. `x`/`y` are normalized board
+/// coordinates in `0.0..=1.0`. Passed in as a prop so the view/broadcast
+/// shells own the cursor map (keyed by `user_id`, refreshed on each
+/// `WhiteboardCursor` event).
+#[derive(Clone, PartialEq, Debug)]
+pub struct RemoteCursor {
+    pub user_id: String,
+    pub display_name: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Maximum number of distinct remote cursors tracked at once. A safety cap so
+/// a large room (or a hostile flood that slipped past the rate limit) can't
+/// grow the overlay unbounded. Oldest-inserted entries are evicted first.
+pub const MAX_REMOTE_CURSORS: usize = 64;
+
+/// Upsert a remote cursor into `cursors` (keyed by `user_id`), evicting the
+/// oldest when over [`MAX_REMOTE_CURSORS`]. Pure so the view/broadcast shells
+/// can call it from their `WhiteboardCursor` dispatch without owning the merge
+/// logic, and so it is unit-testable. Out-of-range coords are clamped.
+pub fn apply_cursor_event(
+    cursors: &mut Vec<RemoteCursor>,
+    user_id: String,
+    display_name: String,
+    x: f32,
+    y: f32,
+) {
+    let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let y = if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 };
+    if let Some(existing) = cursors.iter_mut().find(|c| c.user_id == user_id) {
+        existing.display_name = display_name;
+        existing.x = x;
+        existing.y = y;
+        return;
+    }
+    if cursors.len() >= MAX_REMOTE_CURSORS {
+        cursors.remove(0);
+    }
+    cursors.push(RemoteCursor {
+        user_id,
+        display_name,
+        x,
+        y,
+    });
+}
+
+/// Drop a participant's cursor (e.g. on a `Demoted`/`Kicked`/leave event, if
+/// the shell wires it). Safe no-op when the id is absent.
+pub fn remove_cursor(cursors: &mut Vec<RemoteCursor>, user_id: &str) {
+    cursors.retain(|c| c.user_id != user_id);
+}
+
+/// Derive a stable, readable cursor/label color from a user id. A tiny FNV-1a
+/// hash picks a hue on a fixed palette so the same user always gets the same
+/// color across clients without any coordination. Kept pure for unit testing.
+pub fn cursor_color_for(user_id: &str) -> &'static str {
+    // 8-stop palette — distinct hues, all legible on the light board surface.
+    const CURSOR_COLORS: [&str; 8] = [
+        "#b8324a", "#2d5f88", "#2f6b45", "#b08842", "#6b4ea0", "#1f7a8c", "#c2570c", "#8a2d4d",
+    ];
+    // FNV-1a over the bytes — small, allocation-free, good enough spread.
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in user_id.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    CURSOR_COLORS[(hash as usize) % CURSOR_COLORS.len()]
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct WhiteboardState {
@@ -319,6 +397,20 @@ pub fn remove_stroke(state: &mut WhiteboardState, stroke_id: &str) {
     state.strokes.retain(|s| s.id != stroke_id);
 }
 
+/// Index of the stroke an undo for `user_id` should drop: this user's
+/// most-recent stroke (matched by server-stamped `author`, or a not-yet-echoed
+/// local stroke with `author == None`). When `user_id` is empty (the shell
+/// didn't supply the local id) it falls back to the board's most-recent stroke
+/// so undo still removes something. Pure, so it is unit-tested directly.
+pub fn last_stroke_index_for_author(strokes: &[WhiteboardStroke], user_id: &str) -> Option<usize> {
+    if user_id.is_empty() {
+        return strokes.len().checked_sub(1);
+    }
+    strokes
+        .iter()
+        .rposition(|s| s.author.as_deref() == Some(user_id) || s.author.is_none())
+}
+
 /// Geometric eraser: hit-test the pointer against committed elements, remove
 /// every hit from the local board, and notify the server (per id) so it drops
 /// them too. A free fn (taking the `Copy` `Signal` + `EventHandler`) rather than
@@ -340,6 +432,45 @@ fn erase_at(
     });
     for id in hits {
         on_erase.call(id);
+    }
+}
+
+/// Minimum gap (ms) between two emitted cursor positions. Keeps a smooth drag
+/// from spamming the socket; the server caps it again as a backstop.
+pub const CURSOR_THROTTLE_MS: f64 = 60.0;
+
+/// Current wall-clock time in ms since the epoch (wasm: `Date.now()`). On the
+/// host target there is no DOM clock, so this returns a monotonically-unhelpful
+/// constant; the cursor path is wasm-only in practice (pointer events), and the
+/// throttle logic is unit-tested via [`should_emit_cursor`].
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> f64 {
+    0.0
+}
+
+/// Pure throttle predicate: emit if at least [`CURSOR_THROTTLE_MS`] elapsed
+/// since `last_ms`. Extracted so it can be unit-tested without a clock.
+pub fn should_emit_cursor(now: f64, last_ms: f64) -> bool {
+    now - last_ms >= CURSOR_THROTTLE_MS
+}
+
+/// Emit the local cursor position through `on_cursor` at most once per
+/// [`CURSOR_THROTTLE_MS`]. Updates `last_cursor_ms` on each emit. `x`/`y` are
+/// normalized board coords (already clamped by `event_point`).
+fn emit_cursor_throttled(
+    on_cursor: &EventHandler<(f32, f32)>,
+    last_cursor_ms: &mut Signal<f64>,
+    x: f32,
+    y: f32,
+) {
+    let now = now_ms();
+    if should_emit_cursor(now, *last_cursor_ms.read()) {
+        last_cursor_ms.set(now);
+        on_cursor.call((x, y));
     }
 }
 
@@ -549,6 +680,32 @@ pub struct LiveRoomWhiteboardProps {
     /// never erases, need not pass it.
     #[props(default)]
     pub on_erase: EventHandler<String>,
+    /// This client's own user id (UUID string), used to (a) filter the local
+    /// user out of the remote-cursor overlay and (b) author the per-user
+    /// undo/redo request. Empty when unknown (SSR / tests): cursors still
+    /// render and undo falls back to the global path.
+    #[props(default)]
+    pub local_user_id: String,
+    /// Live remote cursors to overlay (already excludes the local user upstream
+    /// is fine too; the component double-checks against `local_user_id`).
+    /// Keyed/refreshed by the view/broadcast shell from `WhiteboardCursor`
+    /// events. Defaulted so call sites that don't wire cursors compile.
+    #[props(default)]
+    pub cursors: Vec<RemoteCursor>,
+    /// Emit the local pointer position (normalized board coords) so the shell
+    /// can broadcast it as a `whiteboard_cursor`. Throttled inside the
+    /// component (~60ms). Defaulted to a no-op.
+    #[props(default)]
+    pub on_cursor: EventHandler<(f32, f32)>,
+    /// Whether non-teachers may currently draw. Drives the toolbar visibility
+    /// for students and the teacher's toggle state. Hydrated/updated by the
+    /// shell from `DrawPermissionChanged`. Defaulted to `false` (teacher-only).
+    #[props(default)]
+    pub draw_open: bool,
+    /// Teacher-only: toggle whether students may draw. Defaulted to a no-op so
+    /// the student call site need not pass it.
+    #[props(default)]
+    pub on_set_draw_permission: EventHandler<bool>,
 }
 
 #[allow(non_snake_case)]
@@ -563,9 +720,25 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     let mut color = use_signal(|| PEN_COLORS[0].to_string());
     let mut width = use_signal(|| PEN_WIDTHS[1].0);
 
+    // Per-author redo stack: strokes this user undid, newest last. A redo pops
+    // the top and re-emits it as a normal stroke (the server re-appends and
+    // fans it out). Pushing a fresh stroke clears the stack (standard undo/redo
+    // semantics: a new edit invalidates the redo history).
+    let mut redo_stack = use_signal(Vec::<WhiteboardStroke>::new);
+
+    // Whether this client may draw at all: the teacher always may; a non-teacher
+    // only while the room's draw-permission flag is open.
+    let can_draw = props.is_teacher || props.draw_open;
+    let local_user_id = props.local_user_id.clone();
+
     // Rendered canvas size, captured at mount, used to normalize mouse
     // positions (see `event_point`). The viewBox stays 1000×600 for drawing.
     let mut canvas_size = use_signal(|| (1000.0_f64, 600.0_f64));
+
+    // Cursor throttle: last emit time (ms since epoch). Capped at ~60ms so a
+    // smooth drag doesn't spam the socket. Kept as a signal so the (Copy)
+    // pointer-move handler can read/update it without borrowing `props`.
+    let mut last_cursor_ms = use_signal(|| 0.0_f64);
 
     let incoming_state = props.state.clone();
     use_effect(move || {
@@ -642,9 +815,47 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         on_clear.call(());
     };
 
+    // Undo: drop this user's most-recent stroke locally, push it onto the redo
+    // stack, then ask the server to remove it (per-author on the wire). Falls
+    // back to the board's global last stroke when no author info is available
+    // (keeps the legacy teacher global-undo working). `mine` matches strokes
+    // the server stamped with our id OR not-yet-echoed local strokes
+    // (`author == None`).
     let on_undo = props.on_undo;
+    let undo_user_id = local_user_id.clone();
     let undo = move |_| {
+        let uid = undo_user_id.clone();
+        let undone = board.with_mut(|state| {
+            // Prefer this user's most-recent stroke (server-stamped author, or a
+            // not-yet-echoed local stroke with `author == None`); falls back to
+            // the board's most-recent stroke when our id is unknown.
+            last_stroke_index_for_author(&state.strokes, &uid).map(|i| state.strokes.remove(i))
+        });
+        if let Some(stroke) = undone {
+            redo_stack.with_mut(|stack| {
+                stack.push(stroke);
+                // Bound the redo history so it can't grow without limit.
+                if stack.len() > MAX_STROKES {
+                    let overflow = stack.len() - MAX_STROKES;
+                    stack.drain(..overflow);
+                }
+            });
+        }
+        // Tell the server to remove our most-recent stroke (it authoritatively
+        // re-broadcasts a `whiteboard_stroke_removed`, which is idempotent with
+        // the local removal above).
         on_undo.call(());
+    };
+
+    // Redo: pop the most-recently-undone stroke and re-emit it as a fresh
+    // stroke. The server re-appends + fans it out; the echo lands it back on
+    // the local board (so we don't add it locally here to avoid a duplicate).
+    let on_emit_redo = props.on_emit_stroke;
+    let redo = move |_| {
+        let stroke = redo_stack.with_mut(|stack| stack.pop());
+        if let Some(stroke) = stroke {
+            on_emit_redo.call(stroke);
+        }
     };
 
     // Client-only PNG export: serialize the live SVG surface to a canvas and
@@ -665,7 +876,7 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     // arise from moving a mutating closure into two places.
 
     let start_stroke = move |evt: PointerEvent| {
-        if !props.is_teacher {
+        if !can_draw {
             return;
         }
         let stroke_tool = tool.read().clone();
@@ -694,9 +905,13 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                     tool: WhiteboardTool::Pen,
                     kind: WhiteboardKind::Text,
                     text: Some(text),
+                    // Author is stamped server-side on echo; left None locally.
+                    author: None,
                 };
                 let appended = board.with_mut(|state| append_stroke(state, stroke.clone()).is_ok());
                 if appended {
+                    // A fresh edit invalidates the redo history.
+                    redo_stack.with_mut(Vec::clear);
                     on_emit_stroke.call(stroke);
                 }
             }
@@ -749,15 +964,21 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                 tool: ink,
                 kind,
                 text: None,
+                author: None,
             });
         });
     };
 
+    let on_cursor = props.on_cursor;
     let extend_stroke = move |evt: PointerEvent| {
-        if !props.is_teacher {
+        if !can_draw {
             return;
         }
         let point = event_point(&evt, *canvas_size.read());
+        // Broadcast the live cursor position (throttled ~60ms) so other
+        // participants see where this user is pointing. Best-effort and
+        // independent of whether a stroke is in progress.
+        emit_cursor_throttled(&on_cursor, &mut last_cursor_ms, point.x, point.y);
         if *tool.read() == WhiteboardTool::Eraser {
             erase_at(board, on_erase, &point);
             return;
@@ -780,7 +1001,7 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     };
 
     let finish_stroke = move |evt: PointerEvent| {
-        if !props.is_teacher {
+        if !can_draw {
             return;
         }
         if *tool.read() == WhiteboardTool::Eraser {
@@ -789,12 +1010,14 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         let release_point = event_point(&evt, *canvas_size.read());
         let finalized = board.with_mut(|state| finish_active_stroke(state, release_point));
         if let Some(stroke) = finalized {
+            // A fresh edit invalidates the redo history.
+            redo_stack.with_mut(Vec::clear);
             on_emit_stroke.call(stroke);
         }
     };
 
     let cancel_stroke = move |_| {
-        if props.is_teacher {
+        if can_draw {
             board.with_mut(|state| state.active_stroke = None);
         }
     };
@@ -811,12 +1034,30 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     let current_color = color.read().clone();
     let current_width = *width.read();
 
+    // Remote cursors to overlay: everyone except the local user (we never draw
+    // our own cursor — the browser already shows it). Filtering here makes the
+    // component robust even if the shell forgets to exclude self.
+    let cursor_self = local_user_id.clone();
+    let remote_cursors: Vec<RemoteCursor> = props
+        .cursors
+        .iter()
+        .filter(|c| c.user_id != cursor_self)
+        .cloned()
+        .collect();
+
+    // Teacher draw-permission toggle state + handler.
+    let draw_open = props.draw_open;
+    let on_set_draw_permission = props.on_set_draw_permission;
+    let toggle_draw = move |_| {
+        on_set_draw_permission.call(!draw_open);
+    };
+
     rsx! {
         section { class: "live-room-whiteboard live-panel",
             div { class: "live-panel-header",
                 h3 { class: "live-panel-title", "Whiteboard" }
             }
-            if props.is_teacher {
+            if can_draw {
                 div { class: "whiteboard-toolbar", role: "toolbar", "aria-label": "Whiteboard tools",
                     div { class: "whiteboard-toolbar-group", "aria-label": "Pen color",
                         for swatch in PEN_COLORS {
@@ -900,9 +1141,34 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                     }
                     button {
                         r#type: "button",
-                        class: "whiteboard-clear",
-                        onclick: clear,
-                        "Clear"
+                        class: "whiteboard-tool",
+                        onclick: redo,
+                        title: "Redo the last undone stroke",
+                        "Redo"
+                    }
+                    if props.is_teacher {
+                        button {
+                            r#type: "button",
+                            class: if draw_open {
+                                "whiteboard-tool whiteboard-tool--active"
+                            } else {
+                                "whiteboard-tool"
+                            },
+                            "aria-pressed": "{draw_open}",
+                            title: if draw_open {
+                                "Students can draw — click to lock the board"
+                            } else {
+                                "Only you can draw — click to let students draw"
+                            },
+                            onclick: toggle_draw,
+                            if draw_open { "Students: on" } else { "Students: off" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "whiteboard-clear",
+                            onclick: clear,
+                            "Clear"
+                        }
                     }
                 }
             }
@@ -930,6 +1196,48 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                 for stroke in rendered_strokes.iter() {
                     {render_element(stroke)}
                 }
+                for cursor in remote_cursors.iter() {
+                    {render_cursor(cursor)}
+                }
+            }
+        }
+    }
+}
+
+/// Render a single remote cursor as a small labeled dot in board (viewBox)
+/// coordinates. The label sits to the upper-right of the dot; the color is
+/// derived deterministically from the user id so the same user is the same
+/// color for everyone. `key`ed on the user id so Dioxus diffs them stably.
+fn render_cursor(cursor: &RemoteCursor) -> Element {
+    let (cx, cy) = scaled(&WhiteboardPoint {
+        x: cursor.x,
+        y: cursor.y,
+    });
+    let color = cursor_color_for(&cursor.user_id);
+    let uid = cursor.user_id.clone();
+    // Trim absurdly long names so a crafted display_name can't blow out the
+    // overlay; the wire already bounds these but defense in depth is cheap.
+    let label: String = cursor.display_name.chars().take(24).collect();
+    let label = if label.trim().is_empty() {
+        "Guest".to_string()
+    } else {
+        label
+    };
+    let label_x = cx + 14.0;
+    let label_y = cy - 8.0;
+    rsx! {
+        g { key: "{uid}", class: "whiteboard-cursor", "aria-hidden": "true",
+            circle {
+                cx: "{cx}", cy: "{cy}", r: "6",
+                fill: "{color}",
+                stroke: "#ffffff",
+                stroke_width: "2",
+            }
+            text {
+                class: "whiteboard-cursor-label",
+                x: "{label_x}", y: "{label_y}",
+                fill: "{color}",
+                "{label}"
             }
         }
     }
@@ -992,6 +1300,7 @@ mod tests {
             tool: WhiteboardTool::Pen,
             kind: WhiteboardKind::Freehand,
             text: None,
+            author: None,
         }
     }
 
@@ -1007,6 +1316,7 @@ mod tests {
             tool,
             kind,
             text: None,
+            author: None,
         }
     }
 
@@ -1090,6 +1400,7 @@ mod tests {
                 tool: WhiteboardTool::Pen,
                 kind: WhiteboardKind::Freehand,
                 text: None,
+                author: None,
             }),
             ..WhiteboardState::default()
         };
@@ -1119,6 +1430,7 @@ mod tests {
                 tool: WhiteboardTool::Rect,
                 kind: WhiteboardKind::Rect,
                 text: None,
+                author: None,
             }),
             ..WhiteboardState::default()
         };
@@ -1247,6 +1559,7 @@ mod tests {
             tool: WhiteboardTool::Text,
             kind: WhiteboardKind::Text,
             text: None,
+            author: None,
         };
         assert_eq!(
             validate_stroke(&stroke),
@@ -1346,6 +1659,7 @@ mod tests {
                     tool: WhiteboardTool::Text,
                     kind: WhiteboardKind::Text,
                     text: Some("Geometry".into()),
+                    author: None,
                 },
             )
             .unwrap();
@@ -1363,5 +1677,170 @@ mod tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("<text"), "text markup missing: {html}");
         assert!(html.contains("Geometry"), "text body missing: {html}");
+    }
+
+    #[test]
+    fn cursor_color_is_deterministic_and_from_palette() {
+        // Same id → same color across calls.
+        let a1 = cursor_color_for("user-abc");
+        let a2 = cursor_color_for("user-abc");
+        assert_eq!(a1, a2);
+        // It's one of the known palette stops.
+        const PALETTE: [&str; 8] = [
+            "#b8324a", "#2d5f88", "#2f6b45", "#b08842", "#6b4ea0", "#1f7a8c", "#c2570c", "#8a2d4d",
+        ];
+        assert!(PALETTE.contains(&a1));
+        // An empty id still yields a stable palette color (no panic / OOB).
+        assert!(PALETTE.contains(&cursor_color_for("")));
+    }
+
+    #[test]
+    fn apply_cursor_event_upserts_clamps_and_caps() {
+        let mut cursors = Vec::new();
+        // Insert, then update the same user in place (no duplicate).
+        apply_cursor_event(&mut cursors, "u1".into(), "Ada".into(), 0.5, 0.5);
+        apply_cursor_event(&mut cursors, "u1".into(), "Ada B".into(), 0.7, 0.2);
+        assert_eq!(cursors.len(), 1);
+        assert_eq!(cursors[0].display_name, "Ada B");
+        assert!((cursors[0].x - 0.7).abs() < 1e-6);
+
+        // Out-of-range coords clamp into 0..=1.
+        apply_cursor_event(&mut cursors, "u2".into(), "Bo".into(), 2.0, -1.0);
+        let u2 = cursors.iter().find(|c| c.user_id == "u2").unwrap();
+        assert_eq!(u2.x, 1.0);
+        assert_eq!(u2.y, 0.0);
+
+        // Cap: filling past MAX evicts the oldest.
+        let mut many = Vec::new();
+        for i in 0..(MAX_REMOTE_CURSORS + 5) {
+            apply_cursor_event(&mut many, format!("u{i}"), "x".into(), 0.1, 0.1);
+        }
+        assert_eq!(many.len(), MAX_REMOTE_CURSORS);
+        // The first few ids were evicted.
+        assert!(many.iter().all(|c| c.user_id != "u0"));
+    }
+
+    #[test]
+    fn last_stroke_index_for_author_picks_users_own_or_unstamped() {
+        let mk = |id: &str, author: Option<&str>| WhiteboardStroke {
+            author: author.map(|a| a.to_string()),
+            ..{
+                let mut s = sample_stroke();
+                s.id = id.to_string();
+                s
+            }
+        };
+        let strokes = vec![
+            mk("a1", Some("alice")),
+            mk("b1", Some("bob")),
+            mk("a2", Some("alice")),
+            mk("local", None), // not-yet-echoed local stroke
+        ];
+        // Alice: most recent matching hers OR the unstamped local one — the
+        // unstamped "local" is last, so it wins (we treat None as "mine").
+        assert_eq!(
+            last_stroke_index_for_author(&strokes, "alice"),
+            Some(3)
+        );
+        // Bob: his only stroke is "b1" (index 1); the unstamped local also
+        // counts as "mine" for whoever asks, and it's later → index 3.
+        assert_eq!(last_stroke_index_for_author(&strokes, "bob"), Some(3));
+        // Empty id → board's most-recent stroke.
+        assert_eq!(last_stroke_index_for_author(&strokes, ""), Some(3));
+        // Empty board → None.
+        assert_eq!(last_stroke_index_for_author(&[], "alice"), None);
+
+        // A board with only other authors' (stamped) strokes and no unstamped
+        // ones: a stranger finds nothing of their own.
+        let others = vec![mk("b1", Some("bob")), mk("c1", Some("carol"))];
+        assert_eq!(last_stroke_index_for_author(&others, "alice"), None);
+    }
+
+    #[test]
+    fn remove_cursor_drops_matching_id_only() {
+        let mut cursors = vec![
+            RemoteCursor { user_id: "a".into(), display_name: "A".into(), x: 0.1, y: 0.1 },
+            RemoteCursor { user_id: "b".into(), display_name: "B".into(), x: 0.2, y: 0.2 },
+        ];
+        remove_cursor(&mut cursors, "a");
+        assert_eq!(cursors.len(), 1);
+        assert_eq!(cursors[0].user_id, "b");
+        remove_cursor(&mut cursors, "missing"); // no-op
+        assert_eq!(cursors.len(), 1);
+    }
+
+    #[test]
+    fn cursor_throttle_predicate_respects_gap() {
+        // Below the gap → suppress.
+        assert!(!should_emit_cursor(1000.0, 1000.0));
+        assert!(!should_emit_cursor(1000.0 + CURSOR_THROTTLE_MS - 1.0, 1000.0));
+        // At/above the gap → emit.
+        assert!(should_emit_cursor(1000.0 + CURSOR_THROTTLE_MS, 1000.0));
+        assert!(should_emit_cursor(5000.0, 1000.0));
+    }
+
+    #[test]
+    fn render_cursor_emits_dot_and_label_via_component() {
+        // SSR-render a student board with a remote cursor in props; the overlay
+        // must render the labeled dot and skip the local user's own cursor.
+        fn app() -> Element {
+            rsx! {
+                LiveRoomWhiteboard {
+                    state: WhiteboardState::default(),
+                    is_teacher: false,
+                    on_emit_stroke: EventHandler::new(|_| {}),
+                    on_clear: EventHandler::new(|_| {}),
+                    local_user_id: "me".to_string(),
+                    cursors: vec![
+                        RemoteCursor {
+                            user_id: "me".to_string(),
+                            display_name: "Should be hidden".to_string(),
+                            x: 0.5,
+                            y: 0.5,
+                        },
+                        RemoteCursor {
+                            user_id: "other".to_string(),
+                            display_name: "Ada".to_string(),
+                            x: 0.5,
+                            y: 0.5,
+                        },
+                    ],
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("whiteboard-cursor"), "cursor markup missing: {html}");
+        assert!(html.contains("Ada"), "remote label missing: {html}");
+        assert!(
+            !html.contains("Should be hidden"),
+            "local user's own cursor must not render: {html}"
+        );
+    }
+
+    #[test]
+    fn empty_display_name_cursor_falls_back_to_guest() {
+        fn app() -> Element {
+            rsx! {
+                LiveRoomWhiteboard {
+                    state: WhiteboardState::default(),
+                    is_teacher: false,
+                    on_emit_stroke: EventHandler::new(|_| {}),
+                    on_clear: EventHandler::new(|_| {}),
+                    local_user_id: "me".to_string(),
+                    cursors: vec![RemoteCursor {
+                        user_id: "u1".to_string(),
+                        display_name: "   ".to_string(),
+                        x: 0.1,
+                        y: 0.1,
+                    }],
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Guest"), "blank name should fall back to Guest: {html}");
     }
 }

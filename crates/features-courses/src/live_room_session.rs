@@ -224,24 +224,21 @@ impl LiveRoomSession {
         Ok(())
     }
 
-    /// In-call camera switch by device id: open a fresh camera stream on the
-    /// chosen `device_id`, hand its video track to the publisher via
-    /// `replace_video_track`, and stop the now-orphaned old track once the
-    /// swap lands. The audio track is left untouched (mic switching is a
-    /// separate concern). Returns the new `MediaStream` so the caller can wire
-    /// it onto the local self-view `<video>`.
+    /// Open a fresh **video-only** camera stream on the chosen `device_id` via
+    /// `getUserMedia` — and nothing else. No track replacement, no publisher
+    /// touch. This is the clean primitive the broadcast uses to drive an
+    /// FX-aware camera switch: the broadcast decides whether to feed the new
+    /// stream into the blur bridge (`video_fx::set_source`) or to replace the
+    /// publisher's raw video track (`replace_main_video_track`), then handles
+    /// stopping the old camera track and updating its own signals.
+    ///
+    /// Video-only because mic switching is a separate concern; the publisher /
+    /// blur bridge keeps whatever audio it already carries. Does NOT require an
+    /// active publisher, so it can be called even before/independently of WHIP.
     #[cfg(target_arch = "wasm32")]
-    pub async fn switch_camera(
-        &self,
-        device_id: &str,
-    ) -> Result<web_sys::MediaStream, String> {
+    pub async fn open_camera(&self, device_id: &str) -> Result<web_sys::MediaStream, String> {
         use wasm_bindgen::JsCast;
         use wasm_bindgen_futures::JsFuture;
-
-        let publisher = self
-            .publisher
-            .as_ref()
-            .ok_or_else(|| "no active publisher".to_string())?;
 
         let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
         let media = win
@@ -249,10 +246,12 @@ impl LiveRoomSession {
             .media_devices()
             .map_err(|e| format!("media_devices: {e:?}"))?;
 
-        // Constrain to the requested camera; mic stays on whatever the
-        // publisher already carries, so request video-only here.
+        // Constrain to the requested camera; request video-only so the prior
+        // mic / audio pipeline is never disturbed.
         let mut video_constraints = web_sys::MediaTrackConstraints::new();
-        video_constraints.device_id(&wasm_bindgen::JsValue::from_str(device_id));
+        if !device_id.is_empty() {
+            video_constraints.device_id(&wasm_bindgen::JsValue::from_str(device_id));
+        }
         let mut constraints = web_sys::MediaStreamConstraints::new();
         constraints.video(video_constraints.as_ref());
         constraints.audio(&wasm_bindgen::JsValue::FALSE);
@@ -266,6 +265,39 @@ impl LiveRoomSession {
         let stream: web_sys::MediaStream = stream_value
             .dyn_into()
             .map_err(|_| "stream cast".to_string())?;
+        Ok(stream)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_camera(&self, _device_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// In-call camera switch by device id for the **non-FX path**: open a fresh
+    /// camera stream on the chosen `device_id` (via [`open_camera`]) and hand
+    /// its video track to the publisher via `replace_video_track`. The audio
+    /// track is left untouched (mic switching is a separate concern). Returns
+    /// the new `MediaStream` so the caller can wire it onto the local self-view
+    /// `<video>` and stop the now-orphaned old camera track.
+    ///
+    /// NOTE: This BYPASSES the background-blur canvas — when FX is active the
+    /// published track is the bridge's canvas captureStream, so replacing the
+    /// publisher's video track here would publish the raw camera and break the
+    /// blur. The broadcast must call `video_fx::is_active()` first and, when
+    /// true, route through `open_camera` + `video_fx::set_source` instead of
+    /// this method. See the broadcast camera-switch handler.
+    ///
+    /// [`open_camera`]: Self::open_camera
+    #[cfg(target_arch = "wasm32")]
+    pub async fn switch_camera(&self, device_id: &str) -> Result<web_sys::MediaStream, String> {
+        use wasm_bindgen::JsCast;
+
+        let publisher = self
+            .publisher
+            .as_ref()
+            .ok_or_else(|| "no active publisher".to_string())?;
+
+        let stream = self.open_camera(device_id).await?;
 
         let tracks = stream.get_video_tracks();
         let new_track: web_sys::MediaStreamTrack = tracks

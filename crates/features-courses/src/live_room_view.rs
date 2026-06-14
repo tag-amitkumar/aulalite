@@ -37,6 +37,10 @@ pub struct LiveRoomState {
     pub reactions: Vec<crate::live_room_reactions::FloatingReaction>,
     /// Monotonic sequence backing the stable keys of `reactions`.
     pub reaction_seq: u64,
+    /// Live per-user whiteboard cursors (ephemeral, not persisted).
+    pub cursors: Vec<crate::live_room_whiteboard::RemoteCursor>,
+    /// Whether the teacher has opened the whiteboard for student drawing.
+    pub draw_open: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +166,23 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         }
     };
 
+    let on_whiteboard_cursor = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |(x, y): (f32, f32)| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload =
+                    serde_json::json!({"type": "whiteboard_cursor", "x": x, "y": y}).to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (x, y);
+        }
+    };
+
     let on_react = {
         #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
@@ -263,8 +284,15 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             crate::live_room_whiteboard::LiveRoomWhiteboard {
                 state: state.read().whiteboard.clone(),
                 is_teacher: false,
+                // Empty local_user_id: per-author undo/cursor self-filter need the
+                // signed-in user's UUID, deferred (see plan). Students can draw
+                // only when the teacher opens the board (draw_open).
+                local_user_id: String::new(),
+                cursors: state.read().cursors.clone(),
+                draw_open: state.read().draw_open,
                 on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
                 on_clear: EventHandler::new(on_whiteboard_clear),
+                on_cursor: EventHandler::new(on_whiteboard_cursor),
             }
 
             LiveRoomSidebars {
@@ -705,6 +733,23 @@ fn apply_event_to_state(
                 emoji,
             );
         }
+        ServerEvent::WhiteboardCursor {
+            user_id,
+            display_name,
+            x,
+            y,
+        } => {
+            crate::live_room_whiteboard::apply_cursor_event(
+                &mut state.cursors,
+                user_id,
+                display_name,
+                x,
+                y,
+            );
+        }
+        ServerEvent::DrawPermissionChanged { open } => {
+            state.draw_open = open;
+        }
         ServerEvent::CommandFailed { command, reason } => {
             // Surface server-side command failures as a `.system-state--error`
             // toast in the right rail. The reason is already user-facing per
@@ -752,6 +797,7 @@ pub(crate) fn map_socket_stroke(
             }
         },
         text: stroke.text,
+        author: stroke.author,
     }
 }
 

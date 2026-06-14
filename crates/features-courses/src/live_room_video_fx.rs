@@ -92,6 +92,31 @@ mod imp {
             .unwrap_or_else(|_| stream.clone())
     }
 
+    /// True when a pipeline is currently running (the bridge's `start()` has
+    /// been called and `stop()` has not). The broadcast uses this to decide
+    /// between the FX-aware `set_source` path and the raw `replace_video_track`
+    /// path on an in-call camera switch.
+    pub fn is_active() -> bool {
+        match blur_obj() {
+            Some(obj) => call(&obj, "isActive", &js_sys::Array::new())
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// Swap the INPUT camera stream feeding the segmentation / passthrough
+    /// pipeline without changing the published canvas track (so no WebRTC
+    /// renegotiation). The bridge keeps the new stream's audio handling
+    /// consistent with `start()`. No-op when no pipeline is running.
+    pub fn set_source(stream: &MediaStream) {
+        if let Some(obj) = blur_obj() {
+            let args = js_sys::Array::new();
+            args.push(stream);
+            let _ = call(&obj, "setSource", &args);
+        }
+    }
+
     pub fn set_mode(mode: &str) {
         if let Some(obj) = blur_obj() {
             let args = js_sys::Array::new();
@@ -123,6 +148,33 @@ mod imp {
     pub fn is_supported() -> bool {
         false
     }
+
+    /// Host stub: no pipeline ever runs off the browser.
+    pub fn is_active() -> bool {
+        false
+    }
 }
 
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_mode_wire_strings_match_bridge_contract() {
+        assert_eq!(FxMode::Off.as_wire(), "off");
+        assert_eq!(FxMode::Blur.as_wire(), "blur");
+        assert_eq!(FxMode::Image.as_wire(), "image");
+    }
+
+    /// On host (no browser / no bridge), both capability probes report false so
+    /// the broadcast hides the FX control and never routes through the
+    /// FX-aware camera switch.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn host_probes_report_inactive() {
+        assert!(!is_supported());
+        assert!(!is_active());
+    }
+}

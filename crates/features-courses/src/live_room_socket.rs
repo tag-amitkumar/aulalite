@@ -49,6 +49,11 @@ pub struct WhiteboardStroke {
     pub kind: WhiteboardKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// User who authored this stroke (UUID string). Added additively for
+    /// per-author undo/redo; `#[serde(default)]` keeps older event streams
+    /// (no `author`) parsing as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -114,6 +119,20 @@ pub enum ServerEvent {
         stroke_id: String,
     },
     WhiteboardClear,
+    /// Ephemeral per-user cursor over the whiteboard. NOT persisted; rendered
+    /// as a small labeled dot for every user except the local one. `x`/`y` are
+    /// normalized board coordinates in `0.0..=1.0`.
+    WhiteboardCursor {
+        user_id: String,
+        #[serde(default)]
+        display_name: String,
+        x: f32,
+        y: f32,
+    },
+    /// The teacher toggled whether non-teachers may draw on the board.
+    DrawPermissionChanged {
+        open: bool,
+    },
     /// An ephemeral emoji reaction from a participant — rendered as a brief
     /// floating burst for everyone in the room.
     Reaction {
@@ -368,6 +387,49 @@ mod tests {
     fn parses_whiteboard_clear_event() {
         match parse_event(r#"{"type":"whiteboard_clear"}"#).unwrap() {
             ServerEvent::WhiteboardClear => {}
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_whiteboard_cursor_event() {
+        let raw = r#"{"type":"whiteboard_cursor","user_id":"u1","display_name":"Ada","x":0.25,"y":0.5}"#;
+        match parse_event(raw).unwrap() {
+            ServerEvent::WhiteboardCursor {
+                user_id,
+                display_name,
+                x,
+                y,
+            } => {
+                assert_eq!(user_id, "u1");
+                assert_eq!(display_name, "Ada");
+                assert!((x - 0.25).abs() < 1e-6);
+                assert!((y - 0.5).abs() < 1e-6);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_draw_permission_changed_event() {
+        match parse_event(r#"{"type":"draw_permission_changed","open":true}"#).unwrap() {
+            ServerEvent::DrawPermissionChanged { open } => assert!(open),
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_whiteboard_stroke_with_author_and_legacy_defaults_none() {
+        let with_author = r##"{"type":"whiteboard_stroke","stroke":{"id":"a1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen","author":"u1"}}"##;
+        match parse_event(with_author).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => {
+                assert_eq!(stroke.author.as_deref(), Some("u1"));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        let legacy = r##"{"type":"whiteboard_stroke","stroke":{"id":"s1","points":[{"x":0.1,"y":0.2},{"x":0.3,"y":0.4}],"color":"#111827","width":4.0,"tool":"pen"}}"##;
+        match parse_event(legacy).unwrap() {
+            ServerEvent::WhiteboardStroke { stroke } => assert_eq!(stroke.author, None),
             other => panic!("wrong variant: {other:?}"),
         }
     }
