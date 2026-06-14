@@ -13,6 +13,7 @@
         <meta name="description" content="AulaLite is a premium live learning workspace for modern academies.">
         <link rel="icon" type="image/svg+xml" href="/assets/brand/aulalite-mark.svg">
         <link rel="apple-touch-icon" href="/assets/brand/aulalite-mark.svg">
+        <link rel="manifest" href="/manifest.webmanifest">
         <script>
             // Paint the right theme before the stylesheets/WASM load (no flash
             // of the wrong theme). `aula-theme` mirrors the backend preference;
@@ -80,6 +81,21 @@
                 }
                 window.dispatchEvent(new PopStateEvent("popstate"));
             });
+        </script>
+        <script>
+            // Register the PWA app-shell service worker (offline navigations +
+            // static-asset cache). Scope "/" controls the whole app. This is
+            // separate from the on-demand FCM worker (/firebase-messaging-sw.js,
+            // registered by fcm-bridge.js); the app-shell SW bypasses that URL.
+            if ("serviceWorker" in navigator) {
+                window.addEventListener("load", function () {
+                    navigator.serviceWorker
+                        .register("/service-worker.js")
+                        .catch(function (err) {
+                            console.warn("SW registration failed", err);
+                        });
+                });
+            }
         </script>
     </head>
     <body>

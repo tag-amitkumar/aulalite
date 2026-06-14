@@ -4997,3 +4997,292 @@ body .ui-data-table-th { color: var(--color-green-800); }
   stroke-linejoin: round;
   user-select: none;
 }
+
+/* ========================================================================
+   Wave 5 — Privacy panel + i18n/RTL + a11y/PWA/mobile (appended together)
+   ======================================================================== */
+
+/* ---- Privacy & data settings panel (PrivacySettings) ---- */
+.privacy-pref-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.privacy-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.privacy-pref-row:last-child {
+  border-bottom: none;
+}
+.privacy-pref-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.privacy-pref-row-title {
+  display: block;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.privacy-pref-row-help {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.privacy-pref-row--danger .privacy-pref-row-title {
+  color: var(--color-danger, #b42318);
+}
+.privacy-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.privacy-delete-confirm-warn {
+  font-weight: 600;
+  color: var(--color-danger, #b42318);
+}
+.privacy-delete-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* ===========================================================================
+   RTL (right-to-left) overrides. Activated by `[dir=rtl]` on <html>, which
+   design_system::LocaleProvider sets via apply_locale() when an RTL locale
+   (Arabic) is active. Logical-property flips + float/text-align mirroring so
+   the app shell, nav, auth screens, and the locale switcher render correctly.
+   =========================================================================== */
+
+/* Document baseline: the cascade resolves text direction from <html dir>, but
+   pin the body too so detached overlays inherit it. */
+[dir="rtl"] body { direction: rtl; }
+
+/* App shell: sidebar moves to the right; the column order flips. */
+[dir="rtl"] .app-shell-layout {
+  grid-template-columns: minmax(0, 1fr) 260px;
+}
+[dir="rtl"] .app-side {
+  grid-column: 2;
+  border-right: none;
+  border-left: 1px solid var(--color-on-ink-subtle);
+}
+[dir="rtl"] .app-main { grid-column: 1; }
+
+/* Dark-theme sidebar uses a right border + inset highlight; mirror both. */
+[dir="rtl"][data-ui-theme] .app-side,
+[dir="rtl"] .app-side {
+  box-shadow: -1px 0 0 rgba(255, 255, 255, 0.6) inset;
+}
+
+/* Nav active-indicator bar: pin to the right edge in RTL. */
+[dir="rtl"] .nav-link[aria-current="page"]::before,
+[dir="rtl"] .nav-link.is-active::before {
+  left: auto;
+  right: 0;
+}
+
+/* Topbar + user menu: right-align the user meta in RTL. */
+[dir="rtl"] .user-meta { align-items: flex-start; }
+
+/* Auth screens + generic content: mirror text alignment & link rows. */
+[dir="rtl"] .auth-screen,
+[dir="rtl"] .auth-form,
+[dir="rtl"] .page-header { text-align: right; }
+[dir="rtl"] .auth-links { flex-direction: row-reverse; }
+@media (max-width: 900px) {
+  [dir="rtl"] .auth-links { align-items: flex-end; }
+}
+
+/* Locale switcher: compact inline control for the topbar / settings. */
+.locale-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.locale-switcher-glyph { font-size: 1rem; line-height: 1; opacity: 0.8; }
+.locale-switcher .ds-select { min-width: 7.5rem; }
+/* In RTL the glyph sits to the right of the select via the flex flow already;
+   keep the menu text right-aligned. */
+[dir="rtl"] .locale-switcher .ds-select { text-align: right; }
+
+/* Mobile drawer: the sidebar collapses to a stacked block (single column) at
+   <=900px, so no horizontal side to flip there — the row order already follows
+   the single-column stack. Ensure padding stays logical. */
+@media (max-width: 900px) {
+  [dir="rtl"] .app-shell-layout { grid-template-columns: 1fr; }
+  [dir="rtl"] .app-side { grid-column: auto; border-left: none; }
+}
+
+/* ============================================================
+   a11y + mobile-responsive layer (additive). Owned by the
+   a11y/PWA/mobile agent. Reversible; dark-mode parity included.
+   ============================================================ */
+
+/* ---- Skip-to-content link (WCAG 2.4.1). Hidden until focused. ---- */
+.skip-to-content {
+  position: fixed;
+  top: 0;
+  left: var(--space-3, 12px);
+  z-index: 1000;
+  transform: translateY(-150%);
+  padding: 10px 16px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--color-green-700, #1f4d3f);
+  color: #fff;
+  font-weight: 600;
+  border-radius: 0 0 var(--radius-md, 8px) var(--radius-md, 8px);
+  box-shadow: var(--shadow-lg, 0 12px 28px rgba(0,0,0,.24));
+  text-decoration: none;
+  transition: transform var(--motion-fast, 120ms) ease;
+}
+.skip-to-content:focus,
+.skip-to-content:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--color-gold-400, #d9bd7e);
+  outline-offset: 2px;
+}
+[data-ui-theme="dark"] .skip-to-content {
+  background: var(--color-green-500, #2f6552);
+  color: #fff;
+}
+/* The main-content landmark is programmatically focusable (tabindex=-1) but
+   must not show a focus ring when the skip link sends focus to it. */
+#main-content:focus,
+#main-content:focus-visible { outline: none; }
+
+/* ---- Focus-trap sentinels: focusable but visually + AT hidden. ---- */
+.a11y-focus-guard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- Reinforced focus-visible outline ----
+   Complements the existing gold box-shadow ring with a real `outline` so
+   focus stays visible inside overflow:hidden / clipping containers (chat
+   lists, dropdowns, the live-room rails) where box-shadow can be cut off. */
+a:focus-visible,
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="menuitem"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--color-gold-400, #d9bd7e);
+  outline-offset: 2px;
+}
+[data-ui-theme="dark"] a:focus-visible,
+[data-ui-theme="dark"] button:focus-visible,
+[data-ui-theme="dark"] [role="button"]:focus-visible,
+[data-ui-theme="dark"] [role="menuitem"]:focus-visible,
+[data-ui-theme="dark"] [tabindex]:not([tabindex="-1"]):focus-visible,
+[data-ui-theme="dark"] input:focus-visible,
+[data-ui-theme="dark"] select:focus-visible,
+[data-ui-theme="dark"] textarea:focus-visible,
+[data-ui-theme="dark"] summary:focus-visible {
+  outline-color: var(--color-gold-300, #e7cf99);
+}
+
+/* ============================================================
+   Mobile-responsive: phones & small tablets.
+   Layers below the existing 900px rules; tuned for the
+   live-room (stage + side panels), nav collapse, tap targets.
+   ============================================================ */
+@media (max-width: 768px) {
+  /* Live room: stack the stage and the side panels into one column. */
+  .live-room-shell,
+  .live-room-view,
+  .live-room-broadcast,
+  .live-room-replay {
+    grid-template-columns: 1fr;
+    gap: var(--space-4);
+  }
+  .live-room-view > .live-pill,
+  .live-room-view > .live-room-status-row,
+  .live-room-broadcast > h2,
+  .live-room-broadcast > .ds-page-header,
+  .live-room-broadcast > header.ds-page-header {
+    grid-column: 1 / -1;
+  }
+  .live-room-sidebars { gap: var(--space-3); }
+  .live-room-video-area,
+  .live-room-broadcast-controls,
+  .replay-video-pane { padding: var(--space-4); }
+  .live-video-main,
+  .replay-video,
+  .lesson-video { min-height: 220px; }
+
+  /* Sidebar nav collapses to a horizontally scrollable strip across the top. */
+  .app-side {
+    position: static;
+    height: auto;
+    padding: var(--space-3) var(--space-4);
+  }
+  .app-nav {
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    gap: var(--space-2);
+    scrollbar-width: thin;
+  }
+  .app-nav .nav-link { white-space: nowrap; }
+  /* The active-indicator bar reads better under the link on a horizontal nav. */
+  .nav-link[aria-current="page"]::before,
+  .nav-link.is-active::before {
+    top: auto;
+    left: 50%;
+    bottom: 2px;
+    width: 1.4em;
+    height: 3px;
+    transform: translateX(-50%);
+  }
+
+  /* Topbar wraps; search grows full-width. */
+  .app-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+  .topbar-search { flex: 1 1 100%; }
+  .topbar-search-input { flex: 1 1 auto; min-width: 0; }
+  .app-content { padding: var(--space-4) var(--space-4) var(--space-7); }
+
+  /* Tap targets: WCAG 2.5.8 — interactive controls >= 44x44px. */
+  .nav-link,
+  .topbar-search-submit,
+  .modal-close,
+  .ds-sheet-close,
+  .notif-bell-trigger,
+  .linkish,
+  .reaction-bar button,
+  .hand-raise-cta button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .nav-link {
+    display: flex;
+    align-items: center;
+    min-width: 0; /* allow text to ellipsize within the horizontal strip */
+  }
+}
+[data-ui-theme="dark"] .app-nav { scrollbar-color: var(--color-on-ink-subtle, #3a4b44) transparent; }

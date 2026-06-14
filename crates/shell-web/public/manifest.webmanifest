@@ -1,0 +1,23 @@
+{
+  "name": "AulaLite — Live Learning Workspace",
+  "short_name": "AulaLite",
+  "description": "AulaLite is a premium live learning workspace for modern academies.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["education", "productivity"],
+  "theme_color": "#10251f",
+  "background_color": "#10251f",
+  "icons": [
+    {
+      "src": "/assets/brand/aulalite-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

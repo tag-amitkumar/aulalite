@@ -17,6 +17,7 @@ pub mod empty_state;
 pub mod field;
 pub mod file_card;
 pub mod form_error;
+pub mod i18n;
 pub mod icon;
 pub mod input;
 /// Curated `dioxus-kinetics` component re-exports (glass, metrics, command
@@ -59,6 +60,7 @@ pub use empty_state::{EmptyState, EmptyStateVariant};
 pub use field::{Field, FieldProps};
 pub use file_card::FileCard;
 pub use form_error::{FormError, FormErrorProps};
+pub use i18n::*;
 pub use icon::{UiIcon, UiIconProps, UiIconView};
 pub use input::{Input, InputProps};
 pub use kinetics_styles::{kinetics_css, KineticsStyles};

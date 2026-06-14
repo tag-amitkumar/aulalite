@@ -1,6 +1,8 @@
 // crates/features-courses/src/app_shell.rs
+use crate::a11y::{SkipToContent, MAIN_CONTENT_ID};
 use crate::api::{self, ApiContext, BrandingDto};
 use crate::command_palette::CommandPalette;
+use crate::locale_switcher::LocaleSwitcher;
 use crate::notification_bell::NotificationBell;
 use design_system::kinetics_ui::{Tour, TourStep};
 use design_system::{
@@ -304,6 +306,9 @@ pub fn AppShell(props: AppShellProps) -> Element {
 
     rsx! {
         div { class: "app-shell-layout",
+            // First focusable element on the page: lets keyboard / screen-reader
+            // users bypass the nav chrome and jump straight to main content.
+            SkipToContent {}
             // Per-tenant token overrides. Injected only when at least one
             // accent field is set; otherwise the default theme is untouched.
             if let Some(css) = override_css {
@@ -372,6 +377,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                         button { class: "topbar-search-submit", r#type: "submit", "Search" }
                     }
                     div { class: "user-menu",
+                        LocaleSwitcher {}
                         ThemeToggle { value: theme_pref(), on_change: on_theme_change }
                         NotificationBell {}
                         div { class: "user-meta",
@@ -381,7 +387,14 @@ pub fn AppShell(props: AppShellProps) -> Element {
                         button { class: "linkish", onclick: move |_| on_signout.call(()), "Sign out" }
                     }
                 }
-                section { class: "app-content", {props.children} }
+                section {
+                    class: "app-content",
+                    id: MAIN_CONTENT_ID,
+                    // `tabindex=-1` lets the skip link move focus here (without
+                    // adding it to the natural tab order).
+                    tabindex: "-1",
+                    {props.children}
+                }
             }
         }
     }

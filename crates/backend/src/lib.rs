@@ -153,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::discussions::routes())
         .merge(handlers::calendar::routes())
         .merge(handlers::notes::routes())
+        .merge(handlers::privacy::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 

@@ -25,6 +25,7 @@ pub mod modules;
 pub mod notes;
 pub mod notifications;
 pub mod parent;
+pub mod privacy;
 pub mod session_feedback;
 pub mod gamification;
 pub mod progress;

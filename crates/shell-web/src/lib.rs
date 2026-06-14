@@ -191,16 +191,18 @@ pub fn App() -> Element {
         // watches the `data-ui-theme` / `data-ui-density` attributes that the
         // boot script and `design_system::apply_theme_preference` set on
         // <html>, so `use_theme_mode()` consumers stay in sync with the CSS.
-        design_system::kinetics_ui::ThemeProvider {
-            ToastProvider {
-                // Hold routing until the auth bootstrap resolves: every route
-                // guard treats "no user" as logged-out, so rendering them
-                // mid-bootstrap bounced signed-in users to /login on reload.
-                if *auth_ready.read() {
-                    Router::<route_enum::Route> {}
-                } else {
-                    div { class: "app-auth-splash", "aria-busy": "true",
-                        span { class: "app-auth-splash-mark", "Aula", span { class: "gold", "Lite" } }
+        design_system::LocaleProvider {
+            design_system::kinetics_ui::ThemeProvider {
+                ToastProvider {
+                    // Hold routing until the auth bootstrap resolves: every route
+                    // guard treats "no user" as logged-out, so rendering them
+                    // mid-bootstrap bounced signed-in users to /login on reload.
+                    if *auth_ready.read() {
+                        Router::<route_enum::Route> {}
+                    } else {
+                        div { class: "app-auth-splash", "aria-busy": "true",
+                            span { class: "app-auth-splash-mark", "Aula", span { class: "gold", "Lite" } }
+                        }
                     }
                 }
             }

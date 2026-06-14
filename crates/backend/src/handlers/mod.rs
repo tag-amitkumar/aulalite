@@ -26,6 +26,7 @@ pub mod modules;
 pub mod notes;
 pub mod notifications;
 pub mod parent;
+pub mod privacy;
 pub mod gamification;
 pub mod progress;
 pub mod quizzes;

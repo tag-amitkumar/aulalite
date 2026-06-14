@@ -79,12 +79,24 @@ pub async fn require_auth(
         .await
         .map_err(|err| ApiError::Internal(format!("transaction commit failed: {err}")))?;
 
-    let is_platform_admin: bool =
-        sqlx::query_scalar("SELECT is_platform_admin FROM users WHERE id = $1")
+    // Single-row lookup: platform-admin flag + the token-revocation cutoff.
+    let (is_platform_admin, tokens_valid_after): (bool, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT is_platform_admin, tokens_valid_after FROM users WHERE id = $1")
             .bind(user.user_id)
             .fetch_one(&state.pool)
             .await
             .map_err(|err| ApiError::Internal(err.to_string()))?;
+
+    // Token revocation ("sign out everywhere" / account deletion): reject any
+    // token issued before the user's cutoff. Fail-CLOSED only when the column
+    // is non-null; a null cutoff (the common case) never rejects. `iat` is in
+    // whole seconds, so compare against the cutoff second to avoid racing a
+    // token minted in the same second as the revocation.
+    if let Some(cutoff) = tokens_valid_after {
+        if claims.iat < cutoff.timestamp() {
+            return Err(ApiError::Unauthorized("token revoked".into()));
+        }
+    }
 
     let (tenant_id, tenant_role) = match membership {
         Some((tenant_id, role)) => (Some(tenant_id), Some(parse_role(&role)?)),

@@ -1,6 +1,8 @@
 //! Phase 1a feature crate: courses, modules, lessons, enrollment, schedule.
 //! Real screens added in subsequent tasks.
 
+pub mod a11y;
+pub use a11y::{use_focus_trap, FocusTrap, SkipToContent, MAIN_CONTENT_ID};
 pub mod accept_invite;
 pub mod active_session;
 pub mod announcements;
@@ -38,6 +40,10 @@ pub use course_syllabus::{CourseSyllabusSettings, CourseSyllabusView};
 pub mod discussions;
 pub mod lesson_notes;
 pub use lesson_notes::LessonNotes;
+pub mod locale_switcher;
+pub use locale_switcher::LocaleSwitcher;
+pub mod privacy_settings;
+pub use privacy_settings::PrivacySettings;
 pub mod file_picker;
 pub mod flashcards_panel;
 pub mod gamify_panel;
