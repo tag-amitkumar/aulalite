@@ -86,6 +86,11 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
             disabled: false,
         });
         tabs.push(Tab {
+            key: "gradebook".to_string(),
+            label: "Gradebook".to_string(),
+            disabled: false,
+        });
+        tabs.push(Tab {
             key: "edit".to_string(),
             label: "Edit".to_string(),
             disabled: false,

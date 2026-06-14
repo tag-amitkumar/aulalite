@@ -20,6 +20,7 @@ use features_courses::course_detail::CourseDetail as CourseDetailView;
 use features_courses::course_people::{
     ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
 };
+use features_courses::bulk_import::BulkImport;
 use features_courses::invite_modal::InviteModal;
 use features_courses::live_now_banner::LiveNowBanner;
 use features_courses::schedule_view::{ScheduleEntry, ScheduleView};
@@ -480,6 +481,12 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                         is_teacher: user.is_teacher(),
                     }
                 },
+                "gradebook" => rsx! {
+                    features_courses::gradebook_panel::GradebookPanel {
+                        course_id: course_id.clone(),
+                        is_teacher: user.is_teacher(),
+                    }
+                },
                 _ => rsx! { p { "Unknown course tab." } },
             };
             // Trail: My Courses › {course} [› {tab}] — one insertion covers
@@ -497,6 +504,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "certificates" => Some("Certificates"),
                 "flashcards" => Some("Flashcards"),
                 "announcements" => Some("Announcements"),
+                "gradebook" => Some("Gradebook"),
                 _ => None,
             };
             let mut crumbs = vec![BreadcrumbItem::link("My Courses", "/courses")];
@@ -530,6 +538,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                             "certificates" => { nav.push(Route::CourseCertificatesPage { slug }); }
                             "flashcards" => { nav.push(Route::CourseFlashcardsPage { slug }); }
                             "announcements" => { nav.push(Route::CourseAnnouncementsPage { slug }); }
+                            "gradebook" if can_admin => { nav.push(Route::CourseGradebookPage { slug }); }
                             _ => {}
                         };
                     },
@@ -1130,6 +1139,7 @@ fn PeopleTab(course_id: String) -> Element {
 
     rsx! {
         { content }
+        BulkImport { course_id: course_id.clone() }
         InviteModal {
             open: invite_open_val,
             on_close: move |_| {
@@ -1635,9 +1645,15 @@ fn analytics_quiz_distribution(q: &api::QuizScoreDistributionDto) -> Element {
 /// Render the loaded analytics body: metric cards, then the chart sections
 /// (each with an accessible data fallback). Pure so it's SSR-testable.
 fn analytics_body(a: &api::CourseAnalyticsDto) -> Element {
+    use features_courses::analytics_panel::{
+        analytics_at_risk, analytics_grade_distribution, analytics_grade_trend,
+    };
     let assignments = analytics_assignments_chart(&a.assignments);
     let funnel = analytics_funnel(&a.funnel);
     let quiz_distribution = analytics_quiz_distribution(&a.quiz_scores);
+    let grade_trend = analytics_grade_trend(&a.grade_trend);
+    let grade_distribution = analytics_grade_distribution(&a.grade_distribution);
+    let at_risk = analytics_at_risk(&a.at_risk, a.at_risk_threshold);
     rsx! {
         div { class: "course-analytics-tab",
             div { class: "course-analytics-metrics",
@@ -1665,6 +1681,9 @@ fn analytics_body(a: &api::CourseAnalyticsDto) -> Element {
             }
             { funnel }
             { quiz_distribution }
+            { grade_trend }
+            { grade_distribution }
+            { at_risk }
             { assignments }
         }
     }
@@ -1838,6 +1857,11 @@ pub fn CourseLeaderboardPage(slug: String) -> Element {
 #[component]
 pub fn CourseAnnouncementsPage(slug: String) -> Element {
     render_with_tab(slug, "announcements")
+}
+
+#[component]
+pub fn CourseGradebookPage(slug: String) -> Element {
+    render_with_tab(slug, "gradebook")
 }
 
 #[component]
@@ -2058,6 +2082,10 @@ mod tests {
                 from_70_to_89: 12,
                 from_90_up: 8,
             },
+            grade_distribution: vec![],
+            grade_trend: vec![],
+            at_risk: vec![],
+            at_risk_threshold: 0.60,
         }
     }
 

@@ -2,6 +2,9 @@
 pub mod analytics;
 pub mod announcements;
 pub mod assignments;
+pub mod bulk;
+pub mod gradebook;
+pub mod rubrics;
 pub mod attendance;
 pub mod audit;
 pub mod billing;

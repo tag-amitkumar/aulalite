@@ -106,6 +106,90 @@ pub struct QuizScoreDistributionDto {
     pub from_90_up: i64,
 }
 
+/// Per-assignment grade distribution (percentage-based) over graded numeric
+/// submissions. Mirrors `db::analytics::GradeDistributionRow`.
+#[derive(Serialize)]
+pub struct GradeDistributionDto {
+    pub assignment_id: Uuid,
+    pub title: String,
+    pub graded_count: i64,
+    pub under_50: i64,
+    pub from_50_to_69: i64,
+    pub from_70_to_89: i64,
+    pub from_90_up: i64,
+    /// Median percentage (0.0–1.0+), None when no graded work.
+    pub median_pct: Option<f64>,
+    /// Population stddev of the percentage, None when no graded work.
+    pub stddev_pct: Option<f64>,
+}
+
+impl From<db::analytics::GradeDistributionRow> for GradeDistributionDto {
+    fn from(r: db::analytics::GradeDistributionRow) -> Self {
+        Self {
+            assignment_id: r.assignment_id,
+            title: r.title,
+            graded_count: r.graded_count,
+            under_50: r.under_50,
+            from_50_to_69: r.from_50_to_69,
+            from_70_to_89: r.from_70_to_89,
+            from_90_up: r.from_90_up,
+            median_pct: r.median_pct,
+            stddev_pct: r.stddev_pct,
+        }
+    }
+}
+
+/// One point on the class-average trend across recently-graded assignments.
+/// Mirrors `db::analytics::ClassAverageTrendRow`. Ordered oldest→newest.
+#[derive(Serialize)]
+pub struct ClassAverageTrendDto {
+    pub assignment_id: Uuid,
+    pub title: String,
+    pub graded_count: i64,
+    /// Mean percentage (0.0–1.0+) across graded submissions.
+    pub avg_pct: f64,
+}
+
+impl From<db::analytics::ClassAverageTrendRow> for ClassAverageTrendDto {
+    fn from(r: db::analytics::ClassAverageTrendRow) -> Self {
+        Self {
+            assignment_id: r.assignment_id,
+            title: r.title,
+            graded_count: r.graded_count,
+            avg_pct: r.avg_pct,
+        }
+    }
+}
+
+/// A student flagged as at-risk (average below the threshold across graded
+/// numeric work). Mirrors `db::analytics::AtRiskStudentRow`.
+#[derive(Serialize)]
+pub struct AtRiskStudentDto {
+    pub student_user_id: Uuid,
+    pub display_name: String,
+    /// Mean percentage (0.0–1.0+) across the student's graded numeric work.
+    pub avg_pct: f64,
+    pub graded_count: i64,
+}
+
+impl From<db::analytics::AtRiskStudentRow> for AtRiskStudentDto {
+    fn from(r: db::analytics::AtRiskStudentRow) -> Self {
+        Self {
+            student_user_id: r.student_user_id,
+            display_name: r.display_name,
+            avg_pct: r.avg_pct,
+            graded_count: r.graded_count,
+        }
+    }
+}
+
+/// Grade-analytics threshold used for at-risk flagging: students averaging
+/// below 60% across graded numeric work are surfaced.
+const AT_RISK_THRESHOLD: f64 = 0.60;
+/// How many of the most-recently-graded assignments feed the class-average
+/// trend line.
+const TREND_LAST_N: i64 = 10;
+
 #[derive(Serialize)]
 pub struct CourseAnalyticsDto {
     pub course_id: Uuid,
@@ -117,6 +201,15 @@ pub struct CourseAnalyticsDto {
     pub assignments: Vec<AssignmentProgressDto>,
     pub funnel: ProgressFunnelDto,
     pub quiz_scores: QuizScoreDistributionDto,
+    // --- Grade analytics (additive; new optional fields) ---
+    /// Per-assignment grade distribution over graded numeric submissions.
+    pub grade_distribution: Vec<GradeDistributionDto>,
+    /// Class-average trend across the last N graded numeric assignments.
+    pub grade_trend: Vec<ClassAverageTrendDto>,
+    /// Students averaging below the at-risk threshold across graded work.
+    pub at_risk: Vec<AtRiskStudentDto>,
+    /// The threshold (0.0–1.0) used to compute `at_risk`, so the UI can label it.
+    pub at_risk_threshold: f64,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -256,6 +349,15 @@ async fn course_inner(
     let quiz_scores = db::analytics::quiz_score_distribution(pool, tenant_id, cid)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let grade_distribution = db::analytics::assignment_grade_distribution(pool, tenant_id, cid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let grade_trend = db::analytics::class_average_trend(pool, tenant_id, cid, TREND_LAST_N)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let at_risk = db::analytics::at_risk_students(pool, tenant_id, cid, AT_RISK_THRESHOLD)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(CourseAnalyticsDto {
         course_id: rollup.course_id,
@@ -280,6 +382,16 @@ async fn course_inner(
             from_70_to_89: quiz_scores.from_70_to_89,
             from_90_up: quiz_scores.from_90_up,
         },
+        grade_distribution: grade_distribution
+            .into_iter()
+            .map(GradeDistributionDto::from)
+            .collect(),
+        grade_trend: grade_trend
+            .into_iter()
+            .map(ClassAverageTrendDto::from)
+            .collect(),
+        at_risk: at_risk.into_iter().map(AtRiskStudentDto::from).collect(),
+        at_risk_threshold: AT_RISK_THRESHOLD,
     }))
 }
 

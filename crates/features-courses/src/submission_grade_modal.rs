@@ -1,10 +1,15 @@
 // crates/features-courses/src/submission_grade_modal.rs
 //! Inline grade-entry modal. Numeric input + optional letter, OR pass/fail
-//! radio (per assignment.grading_mode). Buttons: Save, Save & Release, Save & Return.
+//! radio (per assignment.grading_mode). When the (numeric) assignment carries a
+//! rubric, the numeric field is replaced by per-criterion score inputs whose
+//! sum is the grade. Buttons: Save, Save & Release, Save & Return.
 
-use crate::api::{self, ApiContext, AssignmentDto, GradeBody, SubmissionDto};
+use crate::api::{
+    self, ApiContext, AssignmentDto, CriterionScoreInput, GradeBody, RubricDto, SubmissionDto,
+};
 use design_system::{Button, ButtonVariant, Field, FormError, Input, Modal, ModalSize, Radio};
 use dioxus::prelude::*;
+use std::collections::HashMap;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct SubmissionGradeModalProps {
@@ -28,6 +33,9 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
     });
     let mut error: Signal<Option<String>> = use_signal(|| None);
 
+    // Per-criterion points keyed by criterion id, populated as the grader types.
+    let criterion_points: Signal<HashMap<String, f64>> = use_signal(HashMap::new);
+
     let api = props.api.clone();
     let sid = props.submission.id.clone();
     let mode = props.assignment.grading_mode.clone();
@@ -41,17 +49,77 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
     let penalty_will_apply =
         mode == "numeric" && submission_is_late && late_penalty_percent > 0;
 
+    // Fetch the assignment's rubric (numeric mode only). `None` => no rubric =>
+    // the legacy numeric input is shown. Staff-only endpoint; the grader is
+    // already course staff here.
+    let rubric_api = api.clone();
+    let rubric_aid = props.assignment.id.clone();
+    let mode_for_rubric = mode.clone();
+    let rubric_res = use_resource(move || {
+        let api = rubric_api.clone();
+        let aid = rubric_aid.clone();
+        let mode = mode_for_rubric.clone();
+        async move {
+            if mode == "numeric" {
+                api::get_assignment_rubric(&api, &aid).await
+            } else {
+                Ok(None)
+            }
+        }
+    });
+    let rubric: Option<RubricDto> = match &*rubric_res.read_unchecked() {
+        Some(Ok(r)) => r.clone(),
+        _ => None,
+    };
+    let use_rubric = rubric.is_some();
+
+    // Live rubric total (sum of entered per-criterion points).
+    let rubric_total: f64 = {
+        let pts = criterion_points.read();
+        rubric
+            .as_ref()
+            .map(|r| {
+                r.criteria
+                    .iter()
+                    .map(|c| pts.get(&c.id).copied().unwrap_or(0.0))
+                    .sum()
+            })
+            .unwrap_or(0.0)
+    };
+
     let on_close_save = props.on_close.clone();
     let api_save = api.clone();
     let sid_save = sid.clone();
     let mode_save = mode.clone();
+    let rubric_save = rubric.clone();
     let on_save = move |_| {
         let api = api_save.clone();
         let sid = sid_save.clone();
         let mode = mode_save.clone();
+        let rubric = rubric_save.clone();
         let on_close = on_close_save.clone();
         spawn(async move {
-            let n = if mode == "numeric" {
+            // Rubric path (numeric + rubric present): send per-criterion scores;
+            // the backend sums them into the numeric grade.
+            let criteria: Vec<CriterionScoreInput> = if mode == "numeric" {
+                if let Some(r) = rubric.as_ref() {
+                    let pts = criterion_points.read();
+                    r.criteria
+                        .iter()
+                        .map(|c| CriterionScoreInput {
+                            criterion_id: c.id.clone(),
+                            points: pts.get(&c.id).copied().unwrap_or(0.0),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            // Legacy numeric value only when there is no rubric.
+            let n = if mode == "numeric" && criteria.is_empty() {
                 *numeric.read()
             } else {
                 None
@@ -82,6 +150,7 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
                     Some(fb.as_str())
                 },
                 teacher_only_notes: None,
+                criteria,
             };
             match api::grade_submission(&api, &sid, &body).await {
                 Ok(_) => on_close.call(()),
@@ -138,14 +207,54 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
                 }
             }
             if mode == "numeric" {
-                Field {
-                    label: format!("Numeric grade (max {max_points})"),
-                    Input {
-                        value: format!("{}", numeric.read().unwrap_or(0.0)),
-                        input_type: "number".to_string(),
-                        on_input: move |v: String| {
-                            if let Ok(n) = v.parse::<f64>() { numeric.set(Some(n)); }
-                        },
+                if use_rubric {
+                    {
+                        let r = rubric.clone();
+                        rsx! {
+                            fieldset { class: "submission-grade-modal__rubric",
+                                legend { "{r.as_ref().map(|r| r.title.clone()).unwrap_or_default()}" }
+                                if let Some(r) = r.as_ref() {
+                                    for c in r.criteria.iter() {
+                                        {
+                                            let cid = c.id.clone();
+                                            let cmax = c.max_points;
+                                            let current = criterion_points.read().get(&cid).copied().unwrap_or(0.0);
+                                            rsx! {
+                                                Field {
+                                                    label: format!("{} (max {})", c.label, cmax),
+                                                    Input {
+                                                        value: format!("{current}"),
+                                                        input_type: "number".to_string(),
+                                                        on_input: move |v: String| {
+                                                            if let Ok(n) = v.parse::<f64>() {
+                                                                let mut criterion_points = criterion_points;
+                                                                let mut map = criterion_points.read().clone();
+                                                                map.insert(cid.clone(), n.clamp(0.0, cmax as f64));
+                                                                criterion_points.set(map);
+                                                            }
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                p { class: "submission-grade-modal__rubric-total",
+                                    "Total: {rubric_total} / {max_points}"
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Field {
+                        label: format!("Numeric grade (max {max_points})"),
+                        Input {
+                            value: format!("{}", numeric.read().unwrap_or(0.0)),
+                            input_type: "number".to_string(),
+                            on_input: move |v: String| {
+                                if let Ok(n) = v.parse::<f64>() { numeric.set(Some(n)); }
+                            },
+                        }
                     }
                 }
                 Field {

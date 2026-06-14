@@ -140,6 +140,9 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::search::routes())
         .merge(handlers::announcements::routes())
         .merge(handlers::attendance_export::routes())
+        .merge(handlers::gradebook::routes())
+        .merge(handlers::rubrics::routes())
+        .merge(handlers::bulk::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 

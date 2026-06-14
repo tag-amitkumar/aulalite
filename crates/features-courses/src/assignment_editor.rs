@@ -121,6 +121,22 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     let course_slug = props.course_slug.clone();
     let existing_assignment_id = initial.as_ref().map(|a| a.id.clone());
 
+    // Fetch any rubric already attached to this (existing) assignment so the
+    // builder can prefill. Only meaningful for a saved assignment; for a fresh
+    // draft there is no id yet, so the resource resolves to `None`.
+    let rubric_api = api.clone();
+    let rubric_aid = existing_assignment_id.clone();
+    let rubric_res = use_resource(move || {
+        let api = rubric_api.clone();
+        let aid = rubric_aid.clone();
+        async move {
+            match aid {
+                Some(aid) => api::get_assignment_rubric(&api, &aid).await,
+                None => Ok(None),
+            }
+        }
+    });
+
     let save_api = api.clone();
     let save_assignment_id = existing_assignment_id.clone();
     let on_save = move |_| {
@@ -419,6 +435,53 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                         }
                     }
                 }
+            }
+
+            // Rubric builder. Only meaningful for a saved, numeric assignment:
+            // the per-criterion scores sum to the numeric grade. Drafts (no id)
+            // and pass/fail assignments prompt the teacher to save/switch first.
+            // Wrapped in a `{}` Rust-expression block so the inner match/rsx!
+            // branches are plain Rust (not rsx-native if-children).
+            {
+            if let Some(assignment_id) = existing_assignment_id.clone() {
+                if grading_mode.read().as_str() == "numeric" {
+                    match &*rubric_res.read_unchecked() {
+                        Some(Ok(maybe_rubric)) => rsx! {
+                            crate::rubric_editor::RubricEditor {
+                                api: api.clone(),
+                                assignment_id: assignment_id.clone(),
+                                initial: maybe_rubric.clone(),
+                            }
+                        },
+                        Some(Err(_)) => rsx! {
+                            fieldset { class: "assignment-editor__fieldset",
+                                legend { "Rubric (optional)" }
+                                p { class: "muted", "Couldn't load the rubric. Reload to try again." }
+                            }
+                        },
+                        None => rsx! {
+                            fieldset { class: "assignment-editor__fieldset",
+                                legend { "Rubric (optional)" }
+                                p { class: "muted", "Loading rubric…" }
+                            }
+                        },
+                    }
+                } else {
+                    rsx! {
+                        fieldset { class: "assignment-editor__fieldset",
+                            legend { "Rubric (optional)" }
+                            p { class: "muted", "Rubrics apply to numeric assignments. Switch the grading mode to Numeric to add one." }
+                        }
+                    }
+                }
+            } else {
+                rsx! {
+                    fieldset { class: "assignment-editor__fieldset",
+                        legend { "Rubric (optional)" }
+                        p { class: "muted", "Save the assignment draft before building a rubric." }
+                    }
+                }
+            }
             }
 
             FormError { message: error.read().clone() }

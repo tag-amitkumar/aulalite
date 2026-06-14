@@ -10,8 +10,8 @@ use crate::routes::{
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
     CourseDetail, CourseEdit,
-    CourseFlashcardsPage, CourseLeaderboardPage, CourseList, CourseNew, CoursePeople,
-    CourseRecordings, CourseSchedule,
+    CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CourseList, CourseNew,
+    CoursePeople, CourseRecordings, CourseSchedule,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCertificatesPage, MySchedule,
     NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
     QuizTakePage, Redeem, Search, Signup,
@@ -66,6 +66,8 @@ pub enum Route {
     CourseLeaderboardPage { slug: String },
     #[route("/courses/:slug/announcements")]
     CourseAnnouncementsPage { slug: String },
+    #[route("/courses/:slug/gradebook")]
+    CourseGradebookPage { slug: String },
     #[route("/courses/:slug/certificates")]
     CourseCertificatesPage { slug: String },
     #[route("/courses/:slug/flashcards")]

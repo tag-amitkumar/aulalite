@@ -449,6 +449,14 @@ pub async fn list_assignment_submissions(
     .await
 }
 
+/// One per-criterion score sent with a rubric-based grade. The backend sums the
+/// `points` into the numeric grade and persists each pair.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct CriterionScoreInput {
+    pub criterion_id: String,
+    pub points: f64,
+}
+
 #[derive(serde::Serialize)]
 pub struct GradeBody<'a> {
     pub numeric_grade: Option<f64>,
@@ -456,6 +464,86 @@ pub struct GradeBody<'a> {
     pub passed: Option<bool>,
     pub student_visible_feedback: Option<&'a str>,
     pub teacher_only_notes: Option<&'a str>,
+    /// Optional rubric per-criterion scores. Omitted when empty so the backend
+    /// stays on the legacy numeric/letter/pass path (the field is
+    /// `#[serde(default)]` server-side, so a missing key means "no rubric").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<CriterionScoreInput>,
+}
+
+// --- Rubric-based grading ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct RubricCriterionDto {
+    pub id: String,
+    pub label: String,
+    pub max_points: i32,
+    pub sort_order: i32,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct RubricDto {
+    pub id: String,
+    pub course_id: String,
+    pub assignment_id: String,
+    pub title: String,
+    pub criteria: Vec<RubricCriterionDto>,
+}
+
+#[derive(serde::Serialize)]
+pub struct CriterionInput<'a> {
+    pub label: &'a str,
+    pub max_points: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct UpsertRubricBody<'a> {
+    pub title: &'a str,
+    pub criteria: Vec<CriterionInput<'a>>,
+}
+
+/// GET the rubric attached to an assignment. The endpoint returns `null` (=>
+/// `None`) when the assignment has no rubric. Staff-only on the backend.
+pub async fn get_assignment_rubric(
+    ctx: &ApiContext,
+    assignment_id: &str,
+) -> Result<Option<RubricDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/assignments/{assignment_id}/rubric"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// Create or replace the rubric for an assignment (title + ordered criteria).
+pub async fn upsert_assignment_rubric(
+    ctx: &ApiContext,
+    assignment_id: &str,
+    body: &UpsertRubricBody<'_>,
+) -> Result<RubricDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/assignments/{assignment_id}/rubric"),
+        Some(body),
+    )
+    .await
+}
+
+/// Delete the rubric attached to an assignment. 204 on success → `()`.
+pub async fn delete_assignment_rubric(
+    ctx: &ApiContext,
+    assignment_id: &str,
+) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/assignments/{assignment_id}/rubric"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn grade_submission(
@@ -1621,6 +1709,15 @@ pub struct CourseAnalyticsDto {
     pub funnel: ProgressFunnelDto,
     #[serde(default)]
     pub quiz_scores: QuizScoreDistributionDto,
+    // Grade analytics (Wave 2) — additive, serde-default so older payloads decode.
+    #[serde(default)]
+    pub grade_distribution: Vec<crate::analytics_panel::GradeDistributionDto>,
+    #[serde(default)]
+    pub grade_trend: Vec<crate::analytics_panel::ClassAverageTrendDto>,
+    #[serde(default)]
+    pub at_risk: Vec<crate::analytics_panel::AtRiskStudentDto>,
+    #[serde(default)]
+    pub at_risk_threshold: f64,
 }
 
 /// Mirrors the backend `ProgressFunnelDto` (lesson-progress funnel).

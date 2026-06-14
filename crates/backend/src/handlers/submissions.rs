@@ -27,6 +27,21 @@ pub struct GradeBody {
     pub passed: Option<bool>,
     pub student_visible_feedback: Option<String>,
     pub teacher_only_notes: Option<String>,
+    /// Optional rubric-driven per-criterion scores. When present (and
+    /// non-empty), the assignment must be in numeric grading mode and carry a
+    /// rubric; the supplied scores are validated against that rubric's criteria
+    /// (each `criterion_id` must belong to it and `points` must be within the
+    /// criterion's `max_points`), summed to form the numeric grade (any
+    /// explicit `numeric_grade` is ignored in favor of the sum), and persisted.
+    /// Absent or empty → fully backward-compatible numeric/letter/pass grading.
+    #[serde(default)]
+    pub criteria: Vec<CriterionScoreInput>,
+}
+
+#[derive(Deserialize)]
+pub struct CriterionScoreInput {
+    pub criterion_id: Uuid,
+    pub points: f64,
 }
 
 #[derive(Serialize)]
@@ -428,11 +443,49 @@ async fn grade_inner(
     let mut effective_numeric: Option<f64> = None;
     let mut applied_late_penalty_percent: i32 = 0;
 
+    // Rubric-driven scoring: when the caller supplied per-criterion scores, we
+    // resolve the assignment's rubric, validate every score against its real
+    // criteria, sum them into the numeric grade, and persist the scores after
+    // the grade is saved. Empty `criteria` ⇒ legacy path, fully unchanged.
+    let use_rubric = !body.criteria.is_empty();
+    let mut rubric_scores: Vec<db::rubrics::ScoreInput> = Vec::new();
+
     match assn.grading_mode.as_str() {
         "numeric" => {
-            let n = body
-                .numeric_grade
-                .ok_or(ApiError::Validation("numeric_grade_required".into()))?;
+            let n = if use_rubric {
+                // The grade is the sum of the per-criterion points. Validate the
+                // supplied scores against the assignment's rubric criteria.
+                let rubric = db::rubrics::rubric_for_assignment_tx(&mut tx, row.assignment_id)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?
+                    .ok_or(ApiError::Validation("assignment_has_no_rubric".into()))?;
+                let criteria = db::rubrics::criteria_for_rubric_tx(&mut tx, rubric.id)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                let mut sum = 0.0_f64;
+                for s in &body.criteria {
+                    let crit = criteria
+                        .iter()
+                        .find(|c| c.id == s.criterion_id)
+                        .ok_or(ApiError::Validation("unknown_criterion".into()))?;
+                    if s.points < 0.0 || s.points > crit.max_points as f64 {
+                        return Err(ApiError::Validation(
+                            "criterion_points_out_of_range".into(),
+                        ));
+                    }
+                    sum += s.points;
+                    let points = BigDecimal::from_str(&s.points.to_string())
+                        .map_err(|_| ApiError::Validation("criterion_points_out_of_range".into()))?;
+                    rubric_scores.push(db::rubrics::ScoreInput {
+                        criterion_id: s.criterion_id,
+                        points,
+                    });
+                }
+                sum
+            } else {
+                body.numeric_grade
+                    .ok_or(ApiError::Validation("numeric_grade_required".into()))?
+            };
             let max = assn.max_points.unwrap_or(0);
             if n < 0.0 || n > max as f64 {
                 return Err(ApiError::Validation("numeric_grade_out_of_range".into()));
@@ -462,6 +515,11 @@ async fn grade_inner(
             }
         }
         "pass_fail" => {
+            if use_rubric {
+                return Err(ApiError::Validation(
+                    "criteria_not_allowed_for_pass_fail".into(),
+                ));
+            }
             if body.passed.is_none() {
                 return Err(ApiError::Validation("passed_required".into()));
             }
@@ -492,6 +550,13 @@ async fn grade_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Persist the per-criterion scores (replacing any prior set) when rubric
+    // grading was used. The numeric grade just saved is the sum of these.
+    if use_rubric {
+        db::rubrics::replace_scores_tx(&mut tx, tenant, updated.id, &rubric_scores)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    }
     db::audit::emit_audit_event(
         &mut tx,
         tenant,
@@ -507,6 +572,7 @@ async fn grade_inner(
             "letter_grade": body.letter_grade,
             "passed": body.passed,
             "released_now": release_now,
+            "rubric_criteria_count": body.criteria.len(),
         })),
     )
     .await

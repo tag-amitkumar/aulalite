@@ -330,3 +330,191 @@ pub async fn assignment_progress(
     tx.commit().await?;
     Ok(rows)
 }
+
+// ---------------------------------------------------------------------------
+// Grade analytics (additive): per-assignment grade distribution, the class
+// average trend across recently-graded assignments, and an at-risk student
+// list. All percentage-based so numeric assignments with different `max_points`
+// are comparable. Only `grading_mode = 'numeric'` assignments with a positive
+// `max_points` contribute (pass/fail carries no numeric grade).
+// ---------------------------------------------------------------------------
+
+/// Per-assignment grade distribution over graded numeric submissions.
+/// Percentage = `numeric_grade / max_points`. Buckets mirror the quiz
+/// distribution bands; `median_pct` / `stddev_pct` summarise the spread. Only
+/// assignments that have at least one graded numeric submission appear.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct GradeDistributionRow {
+    pub assignment_id: Uuid,
+    pub title: String,
+    pub graded_count: i64,
+    pub under_50: i64,
+    pub from_50_to_69: i64,
+    pub from_70_to_89: i64,
+    pub from_90_up: i64,
+    /// Median percentage (0.0–1.0+) over graded submissions. Always present
+    /// here (the inner join guarantees ≥1 graded row per returned assignment);
+    /// modelled as Option for forward-compatibility / a safe NULL decode.
+    pub median_pct: Option<f64>,
+    /// Population stddev of the percentage (0.0 for a single graded submission).
+    pub stddev_pct: Option<f64>,
+}
+
+pub async fn assignment_grade_distribution(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    course_id: Uuid,
+) -> sqlx::Result<Vec<GradeDistributionRow>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    let rows = sqlx::query_as::<_, GradeDistributionRow>(
+        "SELECT
+            a.id AS assignment_id,
+            a.title,
+            count(*) AS graded_count,
+            count(*) FILTER (WHERE pct < 0.5) AS under_50,
+            count(*) FILTER (WHERE pct >= 0.5 AND pct < 0.7) AS from_50_to_69,
+            count(*) FILTER (WHERE pct >= 0.7 AND pct < 0.9) AS from_70_to_89,
+            count(*) FILTER (WHERE pct >= 0.9) AS from_90_up,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY pct)::float8 AS median_pct,
+            stddev_pop(pct)::float8 AS stddev_pct
+           FROM (
+                SELECT a.id, a.title, a.created_at,
+                       sub.numeric_grade::float8 / NULLIF(a.max_points, 0) AS pct
+                  FROM assignments a
+                  JOIN submissions sub ON sub.assignment_id = a.id
+                 WHERE a.course_id = $1
+                   AND a.grading_mode = 'numeric'
+                   AND a.max_points IS NOT NULL AND a.max_points > 0
+                   AND sub.status = 'graded'
+                   AND sub.numeric_grade IS NOT NULL
+           ) a
+          GROUP BY a.id, a.title, a.created_at
+          ORDER BY a.created_at ASC",
+    )
+    .bind(course_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// One point on the class-average trend: a graded numeric assignment and the
+/// mean percentage scored across its graded submissions. Ordered oldest→newest
+/// so the caller can plot it directly.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ClassAverageTrendRow {
+    pub assignment_id: Uuid,
+    pub title: String,
+    pub graded_count: i64,
+    /// Mean percentage (0.0–1.0+) over graded submissions for this assignment.
+    pub avg_pct: f64,
+}
+
+/// Class-average trend across the most recent `last_n` graded numeric
+/// assignments (by `created_at`), returned oldest→newest. `last_n` is clamped
+/// by the caller; we still bind it so the SQL stays parameterised.
+pub async fn class_average_trend(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    last_n: i64,
+) -> sqlx::Result<Vec<ClassAverageTrendRow>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    let rows = sqlx::query_as::<_, ClassAverageTrendRow>(
+        "SELECT assignment_id, title, graded_count, avg_pct
+           FROM (
+                SELECT a.id AS assignment_id,
+                       a.title,
+                       a.created_at,
+                       count(*) AS graded_count,
+                       AVG(sub.numeric_grade::float8 / NULLIF(a.max_points, 0))::float8 AS avg_pct
+                  FROM assignments a
+                  JOIN submissions sub ON sub.assignment_id = a.id
+                 WHERE a.course_id = $1
+                   AND a.grading_mode = 'numeric'
+                   AND a.max_points IS NOT NULL AND a.max_points > 0
+                   AND sub.status = 'graded'
+                   AND sub.numeric_grade IS NOT NULL
+                 GROUP BY a.id, a.title, a.created_at
+                 ORDER BY a.created_at DESC
+                 LIMIT $2
+           ) recent
+          ORDER BY created_at ASC",
+    )
+    .bind(course_id)
+    .bind(last_n)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// A student whose mean percentage across graded numeric work is below the
+/// at-risk threshold. `display_name` falls back to the email when unset.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct AtRiskStudentRow {
+    pub student_user_id: Uuid,
+    pub display_name: String,
+    /// Mean percentage (0.0–1.0+) across the student's graded numeric work.
+    pub avg_pct: f64,
+    /// Number of graded numeric submissions backing the average.
+    pub graded_count: i64,
+}
+
+/// Active students enrolled in the course whose average percentage across
+/// graded numeric work is strictly below `threshold` (e.g. 0.60). Requires at
+/// least one graded numeric submission — students with no graded work are not
+/// flagged (no signal yet). Worst average first.
+pub async fn at_risk_students(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    threshold: f64,
+) -> sqlx::Result<Vec<AtRiskStudentRow>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    let rows = sqlx::query_as::<_, AtRiskStudentRow>(
+        "SELECT
+            cm.user_id AS student_user_id,
+            COALESCE(NULLIF(u.display_name, ''), u.email::text) AS display_name,
+            AVG(sub.numeric_grade::float8 / NULLIF(a.max_points, 0))::float8 AS avg_pct,
+            count(*) AS graded_count
+           FROM course_memberships cm
+           JOIN users u ON u.id = cm.user_id
+           JOIN submissions sub ON sub.student_user_id = cm.user_id
+                               AND sub.course_id = cm.course_id
+           JOIN assignments a ON a.id = sub.assignment_id
+          WHERE cm.course_id = $1
+            AND cm.role = 'student' AND cm.status = 'active'
+            AND a.grading_mode = 'numeric'
+            AND a.max_points IS NOT NULL AND a.max_points > 0
+            AND sub.status = 'graded'
+            AND sub.numeric_grade IS NOT NULL
+          GROUP BY cm.user_id, u.display_name, u.email
+         HAVING AVG(sub.numeric_grade::float8 / NULLIF(a.max_points, 0)) < $2
+          ORDER BY avg_pct ASC, display_name ASC",
+    )
+    .bind(course_id)
+    .bind(threshold)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(rows)
+}
