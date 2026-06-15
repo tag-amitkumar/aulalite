@@ -101,11 +101,23 @@ async fn start(
     let nonce = oidc::random_token();
     let our_redirect = redirect_uri(&state.app_origin);
 
-    db::sso::insert_login_state(&state.pool, &csrf_state, cfg.tenant_id, &nonce, &our_redirect)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // PKCE (RFC 7636): persist the verifier with the login state; send only the
+    // S256 challenge to the IdP. The verifier is replayed at token exchange.
+    let code_verifier = oidc::pkce_code_verifier();
+    let code_challenge = oidc::pkce_code_challenge_s256(&code_verifier);
 
-    let url = oidc::build_authorize_url(&ep, &our_redirect, &csrf_state, &nonce);
+    db::sso::insert_login_state(
+        &state.pool,
+        &csrf_state,
+        cfg.tenant_id,
+        &nonce,
+        &our_redirect,
+        &code_verifier,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let url = oidc::build_authorize_url(&ep, &our_redirect, &csrf_state, &nonce, &code_challenge);
     Ok(Redirect::to(&url).into_response())
 }
 
@@ -158,8 +170,9 @@ async fn callback(
         .ok_or_else(|| ApiError::Unauthorized("sso disabled".into()))?;
     let ep = endpoints_from_config(&cfg);
 
-    // Exchange code -> id_token at the IdP token endpoint.
-    let id_token = oidc::exchange_code(&ep, code, &login.redirect_uri)
+    // Exchange code -> id_token at the IdP token endpoint, replaying the PKCE
+    // verifier we persisted at `/start`.
+    let id_token = oidc::exchange_code(&ep, code, &login.redirect_uri, &login.code_verifier)
         .await
         .map_err(|e| ApiError::Unauthorized(format!("token exchange failed: {e}")))?;
 

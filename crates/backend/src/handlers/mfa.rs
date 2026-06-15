@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/me/mfa/enroll", routing::post(enroll))
         .route("/v1/me/mfa/verify", routing::post(verify))
         .route("/v1/me/mfa/disable", routing::post(disable))
+        .route("/v1/auth/mfa/challenge", routing::post(challenge))
 }
 
 #[derive(Serialize)]
@@ -158,6 +159,88 @@ async fn disable(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(DisableResponse { disabled }))
+}
+
+// ---------------------------------------------------------------------------
+// POST /v1/auth/mfa/challenge — step-up second factor
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct ChallengeRequest {
+    /// A current 6-digit TOTP code OR a one-time recovery code (the handler
+    /// tries TOTP first, then a recovery code). Exactly one is needed.
+    pub code: String,
+}
+
+#[derive(Serialize)]
+pub struct ChallengeResponse {
+    /// True once the second factor verified.
+    pub stepped_up: bool,
+    /// A short-lived bearer the client SWAPS IN for its primary token. It is a
+    /// self-signed SSO-session-style JWT (`iss == SSO_SESSION_ISS`) which the
+    /// auth middleware accepts AND already exempts from the `mfa_required` gate,
+    /// so presenting it satisfies the step-up requirement without any new
+    /// middleware branch. Bound to the SAME account (its `sub` is the caller's
+    /// existing `firebase_uid`, which `ensure_user` resolves idempotently).
+    pub stepup_token: String,
+    /// True when the presented code was a one-time recovery code (now consumed).
+    pub used_recovery_code: bool,
+}
+
+/// Step-up MFA: the caller is ALREADY primary-authenticated (this route is inside
+/// `require_auth`). If their account has MFA enabled, consume a TOTP code OR a
+/// recovery code and hand back a stepped-up bearer the middleware accepts past
+/// the enforce gate. Additive: it never weakens the existing fail-open
+/// `AULALITE_MFA_ENFORCE` behavior.
+async fn challenge(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<ChallengeRequest>,
+) -> Result<Json<ChallengeResponse>, ApiError> {
+    let presented = body.code.trim();
+    if presented.is_empty() {
+        return Err(ApiError::BadRequest("code_required".into()));
+    }
+
+    let row = db::mfa::get(&s.pool, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| ApiError::BadRequest("mfa_not_enabled".into()))?;
+    if !row.enabled {
+        return Err(ApiError::BadRequest("mfa_not_enabled".into()));
+    }
+
+    // Try TOTP first; fall back to consuming a one-time recovery code.
+    let used_recovery_code = if totp::verify(&row.secret, presented) {
+        false
+    } else {
+        let hash = db::api_keys::hash_secret(presented);
+        let consumed = db::mfa::consume_recovery_code(&s.pool, ctx.user_id, &hash)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if !consumed {
+            return Err(ApiError::BadRequest("invalid_code".into()));
+        }
+        true
+    };
+
+    // Mint the stepped-up bearer (reuses the SSO session minter so the auth
+    // middleware accepts it AND skips the MFA gate, since iss == SSO_SESSION_ISS).
+    let secret = crate::services::oidc::session_secret_from_env()
+        .ok_or_else(|| ApiError::Internal("sso_session_secret_unset".into()))?;
+    let stepup_token = crate::services::oidc::mint_session_token(
+        &secret,
+        &ctx.firebase_uid,
+        &ctx.email,
+        ctx.display_name.as_deref(),
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(ChallengeResponse {
+        stepped_up: true,
+        stepup_token,
+        used_recovery_code,
+    }))
 }
 
 /// A human-readable one-time recovery code: two 5-char crockford-ish groups,

@@ -80,12 +80,16 @@ pub struct OidcEndpoints {
 
 /// Build the authorization-code redirect URL to the IdP. `redirect_uri` is our
 /// own `/v1/sso/callback`; `state` + `nonce` are server-generated opaque values
-/// we persist and re-check at callback time.
+/// we persist and re-check at callback time. `code_challenge` is the S256 PKCE
+/// challenge derived from the `code_verifier` we persist with the login state
+/// (RFC 7636) — it defends the code exchange against interception even when the
+/// IdP does not enforce `client_secret`.
 pub fn build_authorize_url(
     ep: &OidcEndpoints,
     redirect_uri: &str,
     state: &str,
     nonce: &str,
+    code_challenge: &str,
 ) -> String {
     let q = form_urlencode(&[
         ("response_type", "code"),
@@ -94,9 +98,27 @@ pub fn build_authorize_url(
         ("scope", "openid email profile"),
         ("state", state),
         ("nonce", nonce),
+        ("code_challenge", code_challenge),
+        ("code_challenge_method", "S256"),
     ]);
     let sep = if ep.authorize_url.contains('?') { '&' } else { '?' };
     format!("{}{}{}", ep.authorize_url, sep, q)
+}
+
+/// Generate a PKCE (RFC 7636) `code_verifier`: a high-entropy, URL-safe random
+/// string. Reuses `random_token` (32 CSPRNG bytes -> 43-char base64url), which
+/// satisfies the spec's 43..=128 unreserved-char requirement.
+pub fn pkce_code_verifier() -> String {
+    random_token()
+}
+
+/// Derive the S256 PKCE `code_challenge` from a `code_verifier`:
+/// `BASE64URL-NO-PAD(SHA256(ASCII(code_verifier)))` (RFC 7636 §4.2).
+pub fn pkce_code_challenge_s256(code_verifier: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(code_verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
 
 #[derive(Deserialize)]
@@ -107,17 +129,21 @@ struct TokenResponse {
 
 /// Exchange an authorization `code` for tokens at the IdP token endpoint and
 /// return the raw `id_token` JWT string. Uses HTTP Basic client authentication
-/// (the most widely supported `client_secret_basic` method).
+/// (the most widely supported `client_secret_basic` method) AND sends the PKCE
+/// `code_verifier` (RFC 7636) so the IdP can confirm this token request comes
+/// from the same client that started the authorization request.
 pub async fn exchange_code(
     ep: &OidcEndpoints,
     code: &str,
     redirect_uri: &str,
+    code_verifier: &str,
 ) -> Result<String, OidcError> {
     let client = reqwest::Client::new();
     let form = [
         ("grant_type", "authorization_code"),
         ("code", code),
         ("redirect_uri", redirect_uri),
+        ("code_verifier", code_verifier),
     ];
     let resp = client
         .post(&ep.token_url)
@@ -327,6 +353,7 @@ mod tests {
             "https://app.example.com/v1/sso/callback",
             "state-abc",
             "nonce-xyz",
+            "challenge-123",
         );
         assert!(url.starts_with("https://idp.example.com/authorize?"));
         assert!(url.contains("response_type=code"));
@@ -335,14 +362,35 @@ mod tests {
         assert!(url.contains("scope=openid%20email%20profile"));
         assert!(url.contains("state=state-abc"));
         assert!(url.contains("nonce=nonce-xyz"));
+        assert!(url.contains("code_challenge=challenge-123"));
+        assert!(url.contains("code_challenge_method=S256"));
     }
 
     #[test]
     fn authorize_url_appends_with_amp_when_query_present() {
         let mut ep = endpoints();
         ep.authorize_url = "https://idp.example.com/authorize?foo=bar".into();
-        let url = build_authorize_url(&ep, "https://app/cb", "s", "n");
+        let url = build_authorize_url(&ep, "https://app/cb", "s", "n", "c");
         assert!(url.contains("/authorize?foo=bar&response_type=code"));
+    }
+
+    #[test]
+    fn pkce_s256_challenge_matches_rfc7636_appendix_b() {
+        // RFC 7636 Appendix B reference vector.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_code_challenge_s256(verifier);
+        assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn pkce_verifier_is_unique_and_unreserved() {
+        let a = pkce_code_verifier();
+        let b = pkce_code_verifier();
+        assert_ne!(a, b);
+        assert!(a.len() >= 43 && a.len() <= 128);
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     }
 
     #[test]

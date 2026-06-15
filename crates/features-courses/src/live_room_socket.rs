@@ -183,6 +183,49 @@ pub enum ServerEvent {
         poll_id: String,
         counts: Vec<u32>,
     },
+    /// The teacher opened breakout rooms. Carries the full layout so every
+    /// client renders the same set of rooms + assignments.
+    BreakoutOpened {
+        rooms: Vec<BreakoutRoom>,
+    },
+    /// The breakout layout changed while open (rooms created/renamed, or a
+    /// participant reassigned). Same full-layout payload as `BreakoutOpened`.
+    BreakoutUpdated {
+        rooms: Vec<BreakoutRoom>,
+    },
+    /// The teacher closed all breakouts; everyone returns to the main room.
+    BreakoutClosed,
+    /// Full breakout state sent point-to-point on (re)connect. `open` is false
+    /// (and `rooms` empty) when no breakouts are running.
+    BreakoutSnapshot {
+        open: bool,
+        rooms: Vec<BreakoutRoom>,
+    },
+    /// Targeted at a single participant: their breakout assignment changed. The
+    /// client (re)subscribes its main WHEP viewer to `whep_url` while assigned,
+    /// and falls back to the main room when `room_id` is `None`.
+    BreakoutAssignment {
+        #[serde(default)]
+        user_id: String,
+        #[serde(default)]
+        room_id: Option<String>,
+        #[serde(default)]
+        room_key: String,
+        #[serde(default)]
+        whep_url: String,
+        #[serde(default)]
+        room_name: String,
+    },
+}
+
+/// One breakout room as it arrives on the wire. Mirrors the backend
+/// `services::live_room::BreakoutRoom` (UUIDs serialize as strings).
+#[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
+pub struct BreakoutRoom {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -499,6 +542,66 @@ mod tests {
             ServerEvent::PollEnded { poll_id, counts } => {
                 assert_eq!(poll_id, "p1");
                 assert_eq!(counts, vec![2, 0, 1]);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_breakout_events() {
+        let opened = r#"{"type":"breakout_opened","rooms":[{"id":"r1","name":"Group 1","members":["u1","u2"]}]}"#;
+        match parse_event(opened).unwrap() {
+            ServerEvent::BreakoutOpened { rooms } => {
+                assert_eq!(rooms.len(), 1);
+                assert_eq!(rooms[0].name, "Group 1");
+                assert_eq!(rooms[0].members.len(), 2);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        let updated = r#"{"type":"breakout_updated","rooms":[]}"#;
+        assert!(matches!(
+            parse_event(updated).unwrap(),
+            ServerEvent::BreakoutUpdated { .. }
+        ));
+
+        let closed = r#"{"type":"breakout_closed"}"#;
+        assert!(matches!(
+            parse_event(closed).unwrap(),
+            ServerEvent::BreakoutClosed
+        ));
+
+        let snapshot = r#"{"type":"breakout_snapshot","open":true,"rooms":[{"id":"r1","name":"A","members":[]}]}"#;
+        match parse_event(snapshot).unwrap() {
+            ServerEvent::BreakoutSnapshot { open, rooms } => {
+                assert!(open);
+                assert_eq!(rooms.len(), 1);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        // Assignment to a room.
+        let assigned = r#"{"type":"breakout_assignment","user_id":"u1","room_id":"r1","room_key":"aula/t/c/s/breakout/r1","whep_url":"http://w/aula/t/c/s/breakout/r1/whep","room_name":"A"}"#;
+        match parse_event(assigned).unwrap() {
+            ServerEvent::BreakoutAssignment {
+                user_id,
+                room_id,
+                whep_url,
+                ..
+            } => {
+                assert_eq!(user_id, "u1");
+                assert_eq!(room_id.as_deref(), Some("r1"));
+                assert!(whep_url.ends_with("/whep"));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+
+        // Assignment back to the main room (room_id null).
+        let main = r#"{"type":"breakout_assignment","user_id":"u1","room_id":null,"whep_url":""}"#;
+        match parse_event(main).unwrap() {
+            ServerEvent::BreakoutAssignment { room_id, whep_url, .. } => {
+                assert_eq!(room_id, None);
+                assert!(whep_url.is_empty());
             }
             other => panic!("wrong variant: {other:?}"),
         }

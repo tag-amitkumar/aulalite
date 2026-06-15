@@ -1383,6 +1383,14 @@ async fn join_inner(
             action: "read".into(),
             path: format!("{main_path}/student/*"),
         });
+        // Breakout sub-rooms publish to `<main_path>/breakout/<id_simple>`.
+        // Grant a single-segment wildcard read so an assigned student can open
+        // a WHEP subscription onto their breakout room's feed. (See
+        // `matches_wildcard_path` — the `/*` matches exactly one segment.)
+        perms.push(MediaMtxPermission {
+            action: "read".into(),
+            path: format!("{main_path}/breakout/*"),
+        });
         let claims = ViewerClaims {
             iss: "aulalite".into(),
             sub: ctx.user_id.to_string(),
@@ -1553,6 +1561,13 @@ async fn refresh_token_inner(
     perms.push(MediaMtxPermission {
         action: "read".into(),
         path: format!("{main_path}/student/*"),
+    });
+    // Breakout sub-room feeds (`<main_path>/breakout/<id>`), matching the
+    // join-response grant so a refreshed token keeps the ability to subscribe
+    // to a breakout room the student is assigned to.
+    perms.push(MediaMtxPermission {
+        action: "read".into(),
+        path: format!("{main_path}/breakout/*"),
     });
     let claims = ViewerClaims {
         iss: "aulalite".into(),
@@ -2333,6 +2348,29 @@ enum ClientEnvelope {
     EndPoll {
         poll_id: Uuid,
     },
+    /// Teacher creates a fresh breakout layout from explicit room names (the
+    /// rooms start empty). Replaces any existing layout; does NOT open them.
+    CreateBreakouts {
+        names: Vec<String>,
+    },
+    /// Teacher auto-splits everyone currently present into `room_count`
+    /// round-robin rooms and (re)builds the layout. Does NOT open them.
+    AutoSplitBreakouts {
+        room_count: u32,
+    },
+    /// Teacher moves `user_id` into `room_id` (or back to the main room when
+    /// `room_id` is `None`). Re-broadcasts the updated layout + targeted
+    /// assignments.
+    AssignBreakout {
+        user_id: Uuid,
+        #[serde(default)]
+        room_id: Option<Uuid>,
+    },
+    /// Teacher opens the created breakout rooms (transitions the layout to
+    /// `open` and fans assignments out so assigned students re-subscribe).
+    OpenBreakouts,
+    /// Teacher closes all breakout rooms; everyone returns to the main room.
+    CloseBreakouts,
     Kick {
         user_id: Uuid,
     },
@@ -2469,6 +2507,54 @@ async fn run_socket(
     // a small burst tolerates rapid taps / accidental double-clicks while still
     // capping a hostile client. Shared across start/vote/end (all low-rate).
     let mut poll_bucket = TokenBucket::new(5, Duration::from_secs(2));
+    // Breakout actions (create/auto-split/assign/open/close) — teacher-only and
+    // low-rate, but assignment fine-tuning can come in quick bursts as the
+    // teacher drags participants between rooms. A generous burst with a steady
+    // ~2/sec refill keeps the UI responsive without letting a buggy client
+    // hammer the broker.
+    let mut breakout_bucket = TokenBucket::new(10, Duration::from_millis(500));
+
+    // Hydrate the current breakout layout point-to-point so a (re)joining client
+    // picks up open breakouts (and a student re-subscribes to their assigned
+    // sub-room). Best-effort; sent even when closed so a reconnecting client can
+    // drop a stale local layout. Filtered server-side is unnecessary — the
+    // snapshot carries the full layout and each client picks its own assignment
+    // from the targeted `BreakoutAssignment` that follows for assigned users.
+    match broker.breakout_get(session_id).await {
+        Ok(bk) => {
+            let _ = sender
+                .send(axum::extract::ws::Message::Text(
+                    serde_json::to_string(&BrokerEvent::BreakoutSnapshot {
+                        open: bk.open,
+                        rooms: bk.rooms.clone(),
+                    })
+                    .expect("BrokerEvent::BreakoutSnapshot must serialize"),
+                ))
+                .await;
+            // If this socket's user is assigned to a room, send the targeted
+            // assignment too so they immediately re-subscribe their WHEP viewer.
+            if bk.room_for(user_id).is_some() {
+                let main_path = crate::services::mediamtx::path_for_session(
+                    tenant_id, course_id, session_id,
+                );
+                let evt = crate::handlers::breakout::assignment_event(
+                    &bk,
+                    user_id,
+                    &main_path,
+                    &public_webrtc_url,
+                );
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&evt)
+                            .expect("BrokerEvent::BreakoutAssignment must serialize"),
+                    ))
+                    .await;
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, %session_id, "breakout snapshot hydrate failed");
+        }
+    }
 
     loop {
         tokio::select! {
@@ -2482,6 +2568,7 @@ async fn run_socket(
                                 is_teacher, &display_name, &public_webrtc_url,
                                 &mut chat_bucket, &mut hand_bucket, &mut whiteboard_bucket,
                                 &mut reaction_bucket, &mut cursor_bucket, &mut poll_bucket,
+                                &mut breakout_bucket,
                                 env, &mut sender,
                             ).await;
                         }
@@ -2501,6 +2588,10 @@ async fn run_socket(
                     }
                     Some(BrokerEvent::PresenceList { .. }) if !is_teacher => continue,
                     Some(BrokerEvent::Promoted { user_id: target, .. }) if target != user_id => continue,
+                    // Targeted assignment: only the recipient (re)subscribes
+                    // their WHEP viewer. Everyone else ignores it (the shared
+                    // layout already reached them via BreakoutOpened/Updated).
+                    Some(BrokerEvent::BreakoutAssignment { user_id: target, .. }) if target != user_id => continue,
                     Some(BrokerEvent::Kicked { user_id: target }) if target == user_id => {
                         let _ = sender.send(axum::extract::ws::Message::Text(
                             serde_json::to_string(&BrokerEvent::Kicked { user_id: target })
@@ -2663,6 +2754,7 @@ async fn handle_client_envelope(
     reaction_bucket: &mut crate::services::live_room::TokenBucket,
     cursor_bucket: &mut crate::services::live_room::TokenBucket,
     poll_bucket: &mut crate::services::live_room::TokenBucket,
+    breakout_bucket: &mut crate::services::live_room::TokenBucket,
     env: ClientEnvelope,
     sender: &mut futures_util::stream::SplitSink<WebSocket, axum::extract::ws::Message>,
 ) {
@@ -3428,6 +3520,273 @@ async fn handle_client_envelope(
                     )
                     .await;
                 }
+            }
+        }
+        ClientEnvelope::CreateBreakouts { names } => {
+            if !is_teacher {
+                send_command_failed(sender, "create_breakouts", &ApiError::Forbidden.user_facing())
+                    .await;
+                return;
+            }
+            if breakout_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
+                            .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            let rooms = match crate::handlers::breakout::build_rooms(&names) {
+                Ok(r) => r,
+                Err(e) => {
+                    send_command_failed(sender, "create_breakouts", &e.message()).await;
+                    return;
+                }
+            };
+            // Fresh layout with empty rooms — the teacher assigns participants
+            // next (manually or via auto-split). Replaces any prior layout.
+            let new_state = crate::services::live_room::BreakoutState {
+                open: false,
+                rooms,
+            };
+            // Not yet open: persist + broadcast the layout (BreakoutUpdated) but
+            // don't fan assignments — students re-subscribe only on open.
+            if let Err(e) = crate::handlers::breakout::commit_and_broadcast(
+                broker,
+                session_id,
+                new_state,
+                false,
+                &crate::services::mediamtx::path_for_session(tenant_id, course_id, session_id),
+                public_webrtc_url,
+                &[],
+            )
+            .await
+            {
+                tracing::warn!(error = %e, command = "create_breakouts", "command failed");
+                send_command_failed(sender, "create_breakouts", &e).await;
+            }
+        }
+        ClientEnvelope::AutoSplitBreakouts { room_count } => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "auto_split_breakouts",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            if breakout_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
+                            .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            // Split the students currently present (exclude the teacher) into
+            // round-robin rooms.
+            let participants: Vec<Uuid> = match broker.presence_list(session_id).await {
+                Ok(list) => list
+                    .into_iter()
+                    .filter(|p| p.role != "teacher")
+                    .map(|p| p.user_id)
+                    .collect(),
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "auto_split_breakouts", "presence read failed");
+                    send_command_failed(
+                        sender,
+                        "auto_split_breakouts",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let rooms =
+                match crate::handlers::breakout::auto_split(&participants, room_count as usize) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        send_command_failed(sender, "auto_split_breakouts", &e.message()).await;
+                        return;
+                    }
+                };
+            let new_state = crate::services::live_room::BreakoutState {
+                open: false,
+                rooms,
+            };
+            if let Err(e) = crate::handlers::breakout::commit_and_broadcast(
+                broker,
+                session_id,
+                new_state,
+                false,
+                &crate::services::mediamtx::path_for_session(tenant_id, course_id, session_id),
+                public_webrtc_url,
+                &[],
+            )
+            .await
+            {
+                tracing::warn!(error = %e, command = "auto_split_breakouts", "command failed");
+                send_command_failed(sender, "auto_split_breakouts", &e).await;
+            }
+        }
+        ClientEnvelope::AssignBreakout {
+            user_id: target_user_id,
+            room_id,
+        } => {
+            if !is_teacher {
+                send_command_failed(
+                    sender,
+                    "assign_breakout",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
+                return;
+            }
+            if breakout_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
+                            .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            let mut state = match broker.breakout_get(session_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "assign_breakout", "breakout read failed");
+                    send_command_failed(
+                        sender,
+                        "assign_breakout",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            if state.rooms.is_empty() {
+                send_command_failed(
+                    sender,
+                    "assign_breakout",
+                    &crate::handlers::breakout::BreakoutError::NotInitialized.message(),
+                )
+                .await;
+                return;
+            }
+            if let Err(e) =
+                crate::handlers::breakout::assign(&mut state, target_user_id, room_id)
+            {
+                send_command_failed(sender, "assign_breakout", &e.message()).await;
+                return;
+            }
+            // Re-broadcast the layout + fan assignments. Include the moved user
+            // in `also_notify` so a move back to the main room still tells them
+            // to re-subscribe to the main feed. `just_opened = false`: this is a
+            // layout edit, not an open transition (BreakoutUpdated, not Opened).
+            if let Err(e) = crate::handlers::breakout::commit_and_broadcast(
+                broker,
+                session_id,
+                state,
+                false,
+                &crate::services::mediamtx::path_for_session(tenant_id, course_id, session_id),
+                public_webrtc_url,
+                &[target_user_id],
+            )
+            .await
+            {
+                tracing::warn!(error = %e, command = "assign_breakout", "command failed");
+                send_command_failed(sender, "assign_breakout", &e).await;
+            }
+        }
+        ClientEnvelope::OpenBreakouts => {
+            if !is_teacher {
+                send_command_failed(sender, "open_breakouts", &ApiError::Forbidden.user_facing())
+                    .await;
+                return;
+            }
+            if breakout_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
+                            .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            let mut state = match broker.breakout_get(session_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "open_breakouts", "breakout read failed");
+                    send_command_failed(
+                        sender,
+                        "open_breakouts",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            if state.rooms.is_empty() {
+                send_command_failed(
+                    sender,
+                    "open_breakouts",
+                    &crate::handlers::breakout::BreakoutError::NotInitialized.message(),
+                )
+                .await;
+                return;
+            }
+            state.open = true;
+            if let Err(e) = crate::handlers::breakout::commit_and_broadcast(
+                broker,
+                session_id,
+                state,
+                true,
+                &crate::services::mediamtx::path_for_session(tenant_id, course_id, session_id),
+                public_webrtc_url,
+                &[],
+            )
+            .await
+            {
+                tracing::warn!(error = %e, command = "open_breakouts", "command failed");
+                send_command_failed(sender, "open_breakouts", &e).await;
+            }
+        }
+        ClientEnvelope::CloseBreakouts => {
+            if !is_teacher {
+                send_command_failed(sender, "close_breakouts", &ApiError::Forbidden.user_facing())
+                    .await;
+                return;
+            }
+            if breakout_bucket.try_consume().is_err() {
+                let _ = sender
+                    .send(axum::extract::ws::Message::Text(
+                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
+                            .expect("BrokerEvent::RateLimited must serialize"),
+                    ))
+                    .await;
+                return;
+            }
+            let prev = match broker.breakout_get(session_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, command = "close_breakouts", "breakout read failed");
+                    send_command_failed(
+                        sender,
+                        "close_breakouts",
+                        &ApiError::Internal(e.to_string()).user_facing(),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            if let Err(e) =
+                crate::handlers::breakout::close_and_broadcast(broker, session_id, &prev).await
+            {
+                tracing::warn!(error = %e, command = "close_breakouts", "command failed");
+                send_command_failed(sender, "close_breakouts", &e).await;
             }
         }
         ClientEnvelope::Kick {

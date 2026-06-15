@@ -181,21 +181,51 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
         .clone()
         .ok_or_else(|| ApiError::BadRequest("lti launch missing email claim".into()))?;
     let synthetic = synthetic_claims(&platform.issuer, &claims.subject, &email, claims.name.clone());
-    let _user = ensure_user(&s.pool, &synthetic)
+    let user = ensure_user(&s.pool, &synthetic)
         .await
         .map_err(|e| ApiError::Internal(format!("lti provisioning failed: {e}")))?;
 
-    // Resolve where to land. Preference order: explicit per-launch
-    // target_link_uri → platform default course → app home. Course resolution
-    // from the custom/context claim is left to the SPA landing page (it has the
-    // session); here we just build a same-origin path.
-    let landing = resolve_landing(s, &platform, &claims, target_link_uri.as_deref());
+    // Ensure the launched user is an ACTIVE member of the platform's tenant so
+    // the SPA's `/v1/me` resolves a membership (mirrors the SSO callback). The
+    // LTI registration is tenant-scoped, so `platform.tenant_id` is authoritative.
+    db::sso::ensure_tenant_membership(
+        &s.pool,
+        platform.tenant_id,
+        user.user_id,
+        if claims.is_staff { "teacher" } else { "student" },
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    Ok(Redirect::to(&landing).into_response())
+    // Mint an app session bearer for the launched user by reusing the SSO
+    // session minter (iss == SSO_SESSION_ISS) so the auth middleware accepts it
+    // exactly like an OIDC-SSO session. The secret comes from SSO_SESSION_SECRET;
+    // when unset, LTI sign-in is unavailable (clear error rather than an unsigned
+    // session) — same posture as the SSO start handler.
+    let session_secret = crate::services::oidc::session_secret_from_env()
+        .ok_or_else(|| ApiError::Internal("sso_session_secret_unset".into()))?;
+    let token = crate::services::oidc::mint_session_token(
+        &session_secret,
+        &synthetic.sub,
+        &email,
+        claims.name.as_deref(),
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Resolve where to land. Preference order: explicit per-launch
+    // target_link_uri → custom course mapping → app home. The token rides in the
+    // URL fragment (never logged / sent in Referer), exactly like the SSO finish.
+    let landing = resolve_landing(s, &platform, &claims, target_link_uri.as_deref());
+    let redirect = format!("{landing}#token={}", urlencode(&token));
+
+    Ok(Redirect::to(&redirect).into_response())
 }
 
-/// Build the same-origin landing path the browser is redirected to post-launch.
-/// The SPA `/lti/landing` route completes sign-in for the provisioned user.
+/// Build the same-origin landing URL (without the token fragment) the browser is
+/// redirected to post-launch. The SPA `/lti/landing` route stores the token from
+/// the fragment, then routes to this destination. We always land on
+/// `/lti/landing` with a `?next=` same-origin destination so the SPA performs
+/// the credential handoff before navigating.
 fn resolve_landing(
     s: &AppState,
     platform: &db::lti::LtiPlatformRow,
@@ -204,22 +234,34 @@ fn resolve_landing(
 ) -> String {
     let origin = s.app_origin.trim_end_matches('/');
 
-    // If the platform handed us a same-origin target_link_uri, honor its path
-    // (open-redirect-safe: only same-origin paths are accepted).
+    // Resolve the in-app destination path (open-redirect-safe: only same-origin
+    // paths are ever honored).
+    let next_path = resolve_next_path(origin, platform, claims, target_link_uri);
+    format!("{origin}/lti/landing?next={}", urlencode(&next_path))
+}
+
+/// Resolve the same-origin in-app destination path for a launch.
+fn resolve_next_path(
+    origin: &str,
+    platform: &db::lti::LtiPlatformRow,
+    claims: &lti::LaunchClaims,
+    target_link_uri: Option<&str>,
+) -> String {
+    // If the platform handed us a same-origin target_link_uri, honor its path.
     if let Some(t) = target_link_uri {
         if let Some(path) = same_origin_path(origin, t) {
-            return format!("{origin}{path}");
+            return path;
         }
     }
     // Custom course mapping → deep link the SPA to the course by slug.
     if let Some(course) = claims.custom_course.as_deref() {
-        return format!("{origin}/courses/{}", urlencode(course));
+        return format!("/courses/{}", urlencode(course));
     }
     // Otherwise land on the learner's course list. (A platform `default_course_id`
     // is stored on the registration; mapping it to a slug-based deep link is a
     // follow-up — see pending.)
     let _ = platform.default_course_id;
-    format!("{origin}/courses")
+    "/courses".to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -479,6 +521,68 @@ mod tests {
         let a = synthetic_claims("https://canvas.test", "u", "u@e.edu", None);
         let b = synthetic_claims("https://moodle.test", "u", "u@e.edu", None);
         assert_ne!(a.sub, b.sub);
+    }
+
+    fn launch_claims(custom_course: Option<&str>, target: Option<&str>) -> lti::LaunchClaims {
+        lti::LaunchClaims {
+            subject: "s".into(),
+            email: Some("u@e.edu".into()),
+            name: None,
+            deployment_id: "d".into(),
+            is_staff: false,
+            resource_link_id: None,
+            context_id: None,
+            custom_course: custom_course.map(str::to_string),
+            target_link_uri: target.map(str::to_string),
+        }
+    }
+
+    fn platform_row(default_course: Option<Uuid>) -> db::lti::LtiPlatformRow {
+        let now = chrono::Utc::now();
+        db::lti::LtiPlatformRow {
+            id: Uuid::nil(),
+            tenant_id: Uuid::nil(),
+            name: "P".into(),
+            issuer: "https://p.test".into(),
+            client_id: "c".into(),
+            auth_login_url: "https://p.test/auth".into(),
+            jwks_url: "https://p.test/jwks".into(),
+            deployment_id: "d".into(),
+            default_course_id: default_course,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn resolve_next_path_prefers_same_origin_target() {
+        let origin = "https://app.test";
+        let p = platform_row(None);
+        // Same-origin target wins.
+        let c = launch_claims(Some("intro-bio"), Some("https://app.test/courses/x/lessons/1"));
+        assert_eq!(resolve_next_path(origin, &p, &c, c.target_link_uri.as_deref()), "/courses/x/lessons/1");
+    }
+
+    #[test]
+    fn resolve_next_path_falls_back_to_custom_course_then_list() {
+        let origin = "https://app.test";
+        let p = platform_row(None);
+        // Foreign target ignored; custom course used.
+        let c = launch_claims(Some("intro bio"), Some("https://evil.test/x"));
+        assert_eq!(resolve_next_path(origin, &p, &c, c.target_link_uri.as_deref()), "/courses/intro%20bio");
+        // No target, no custom course → course list.
+        let c2 = launch_claims(None, None);
+        assert_eq!(resolve_next_path(origin, &p, &c2, None), "/courses");
+    }
+
+    #[test]
+    fn resolve_landing_routes_through_lti_landing_with_next() {
+        let origin = "https://app.test";
+        let p = platform_row(None);
+        let c = launch_claims(None, None);
+        let path = resolve_next_path(origin, &p, &c, None);
+        let landing = format!("{origin}/lti/landing?next={}", urlencode(&path));
+        assert_eq!(landing, "https://app.test/lti/landing?next=%2Fcourses");
     }
 
     #[test]

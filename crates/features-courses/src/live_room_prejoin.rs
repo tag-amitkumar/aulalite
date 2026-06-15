@@ -39,6 +39,22 @@ pub struct LiveRoomPrejoinProps {
     pub heading: String,
 }
 
+/// The deviceId of the camera AFTER `current` in `cameras`, wrapping around to
+/// the first. Used by the prejoin flip control to cycle through cameras. When
+/// `current` is unknown (or the list is short) it returns the first camera's id
+/// (or empty when there are none). Pure so it is unit-testable on host.
+pub fn next_camera_id(cameras: &[MediaDevice], current: &str) -> String {
+    if cameras.is_empty() {
+        return String::new();
+    }
+    let idx = cameras
+        .iter()
+        .position(|c| c.device_id == current)
+        .unwrap_or(0);
+    let next = (idx + 1) % cameras.len();
+    cameras[next].device_id.clone()
+}
+
 /// Build `SelectOption`s from a device list, applying the numbered-fallback
 /// labels. Pure so it is unit-testable on host.
 pub fn device_options(devices: &[MediaDevice]) -> Vec<SelectOption> {
@@ -76,6 +92,12 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
     let snapshot_cameras = cameras.read().clone();
     let snapshot_mics = mics.read().clone();
     let snapshot_speakers = speakers.read().clone();
+    // Show a one-tap flip control on mobile (or whenever 2+ cameras exist). It
+    // cycles `camera_id` to the next enumerated camera, which re-fires the
+    // capture effect against the new deviceId. Best-effort: on a phone the
+    // deviceIds are opaque but enumerable, so cycling still toggles front/back.
+    let show_flip = crate::live_room_devices::is_mobile()
+        || crate::live_room_devices::has_multiple_cameras(&snapshot_cameras);
     let camera_opts = device_options(&snapshot_cameras);
     let mic_opts = device_options(&snapshot_mics);
     let speaker_opts = device_options(&snapshot_speakers);
@@ -134,6 +156,23 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
                             let mut camera_id = camera_id;
                             camera_id.set(v);
                         },
+                    }
+                    // Best-effort flip: cycle to the next enumerated camera.
+                    // Re-fires the capture effect (it subscribes to camera_id).
+                    if show_flip {
+                        button {
+                            r#type: "button",
+                            class: "prejoin-camera-flip",
+                            title: "Switch between cameras",
+                            onclick: move |_| {
+                                let mut camera_id = camera_id;
+                                let next = next_camera_id(&cameras.read(), &camera_id.read());
+                                if !next.is_empty() {
+                                    camera_id.set(next);
+                                }
+                            },
+                            "Flip camera"
+                        }
                     }
                 }
                 label { class: "prejoin-field",
@@ -483,6 +522,21 @@ mod tests {
         assert!(html.contains("prejoin-preview-video"), "preview video missing: {html}");
         assert!(html.contains("prejoin-mic-meter"), "mic meter missing: {html}");
         assert!(html.contains("Join"), "CTA label missing: {html}");
+    }
+
+    #[test]
+    fn next_camera_id_cycles_and_wraps() {
+        let cams = vec![
+            dev("c1", "Front", DeviceKind::VideoInput),
+            dev("c2", "Back", DeviceKind::VideoInput),
+        ];
+        // From c1 → c2, from c2 → wraps to c1.
+        assert_eq!(next_camera_id(&cams, "c1"), "c2");
+        assert_eq!(next_camera_id(&cams, "c2"), "c1");
+        // Unknown current → first camera.
+        assert_eq!(next_camera_id(&cams, "unknown"), "c2");
+        // Empty list → empty id.
+        assert_eq!(next_camera_id(&[], "c1"), "");
     }
 
     #[test]

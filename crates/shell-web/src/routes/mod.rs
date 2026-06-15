@@ -101,6 +101,12 @@ pub use notification_settings::NotificationSettings;
 pub mod search;
 pub use search::Search;
 
+pub mod sso_finish;
+pub use sso_finish::SsoFinish;
+
+pub mod lti_landing;
+pub use lti_landing::LtiLanding;
+
 /// Shorthand to read the signed-in user from context (None until /v1/me resolves).
 pub fn use_user_context() -> UserContextSignal {
     use_context::<UserContextSignal>()

@@ -54,6 +54,9 @@ struct BroadcastSidebarState {
     draw_open: bool,
     /// Active in-class poll (ephemeral, broker-driven; see `live_room_polls`).
     polls: crate::live_room_polls::PollClientState,
+    /// Live breakout-room state (ephemeral, broker-driven). Drives the teacher
+    /// breakout panel.
+    breakout: crate::breakout_rooms::BreakoutClientState,
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +137,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // FX-aware. Cross-target so the <select> renders under host SSR.
     let cameras = use_signal(Vec::<crate::live_room_devices::MediaDevice>::new);
     let selected_camera = use_signal(String::new);
+
+    // Mobile front/back camera selection. Starts on the front (selfie) camera;
+    // the in-call flip button toggles it and re-captures via `facingMode`. Only
+    // surfaced on mobile/touch devices (see `is_mobile()` below). Cross-target so
+    // the control renders inert under host SSR.
+    let facing = use_signal(|| crate::live_room_devices::Facing::Front);
 
     // Attach the local stream to the self-preview element once we're live. Runs
     // after render (so the `<video>` exists) and re-runs when either the
@@ -529,6 +538,101 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
     };
 
+    // Breakout-room socket commands. Each mirrors the existing send-through-
+    // socket pattern: build the JSON envelope and write it if the socket is up.
+    let on_breakout_auto_split = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |room_count: usize| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({
+                    "type": "auto_split_breakouts",
+                    "room_count": room_count,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = room_count;
+        }
+    };
+
+    let on_breakout_create = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |names: Vec<String>| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let payload = serde_json::json!({
+                    "type": "create_breakouts",
+                    "names": names,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = names;
+        }
+    };
+
+    let on_breakout_assign = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |(user_id, room_id): (String, String)| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                // An empty room_id means "back to the main room" → send `null`.
+                let room_id_val = if room_id.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::Value::String(room_id)
+                };
+                let payload = serde_json::json!({
+                    "type": "assign_breakout",
+                    "user_id": user_id,
+                    "room_id": room_id_val,
+                })
+                .to_string();
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(&payload);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (user_id, room_id);
+        }
+    };
+
+    let on_breakout_open = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |_| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(r#"{"type":"open_breakouts"}"#);
+                }
+            }
+        }
+    };
+
+    let on_breakout_close = {
+        #[cfg(target_arch = "wasm32")]
+        let socket = socket.clone();
+        move |_| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(s) = socket.borrow().as_ref() {
+                    let _ = s.send_text(r#"{"type":"close_breakouts"}"#);
+                }
+            }
+        }
+    };
+
     let session_id = props.session_id.clone();
     let on_go_live = {
         let session_id = session_id.clone();
@@ -830,6 +934,36 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 rsx! {}
                             }
                         }
+                        // Mobile flip-camera control. On phones the deviceId
+                        // picker above is hidden (opaque mobile ids), so this
+                        // one-tap front/back toggle is the camera switch. Shown
+                        // only when the UA looks mobile. FX-aware via
+                        // `flip_camera_flow`.
+                        if crate::live_room_devices::is_mobile() {
+                            button {
+                                r#type: "button",
+                                class: "broadcast-camera-flip",
+                                title: match facing() {
+                                    crate::live_room_devices::Facing::Front => "Switch to the back camera",
+                                    crate::live_room_devices::Facing::Back => "Switch to the front camera",
+                                },
+                                onclick: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let mut facing = facing;
+                                        let next = facing().flipped();
+                                        facing.set(next);
+                                        let session = session;
+                                        let self_stream = self_stream;
+                                        let camera_stream = camera_stream;
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            flip_camera_flow(session, self_stream, camera_stream, next).await;
+                                        });
+                                    }
+                                },
+                                "Flip camera"
+                            }
+                        }
                         // Background effect: Normal / Blur / Studio virtual
                         // background. Rendered only when the MediaPipe bridge is
                         // available; otherwise the raw camera publishes and this
@@ -1033,9 +1167,39 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     on_accept: on_accept,
                     on_demote: on_demote,
                 }
+                // Teacher breakout-room panel. Participants come from the
+                // presence list (students only — the teacher manages, isn't
+                // assigned). Auto-split / create / assign / open / close all
+                // forward onto the live-room socket.
+                crate::breakout_rooms::BreakoutPanel {
+                    state: sidebar_state.read().breakout.clone(),
+                    participants: breakout_participants(&sidebar_state.read().participants),
+                    on_auto_split: EventHandler::new(on_breakout_auto_split),
+                    on_create: EventHandler::new(on_breakout_create),
+                    on_assign: EventHandler::new(on_breakout_assign),
+                    on_open: EventHandler::new(on_breakout_open),
+                    on_close: EventHandler::new(on_breakout_close),
+                }
             }
         }
     }
+}
+
+/// Build the `(user_id, display_name)` participant list the breakout panel
+/// assigns from. Drawn from the presence list, filtered to students (the
+/// teacher manages breakouts but is never assigned to one). Pure + testable.
+fn breakout_participants(
+    presence: &Option<Vec<PresenceParticipant>>,
+) -> Vec<(String, String)> {
+    presence
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .filter(|p| p.role != "teacher")
+                .map(|p| (p.user_id.clone(), p.display_name.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -1283,6 +1447,27 @@ fn apply_event_to_broadcast_state(
         ServerEvent::PollEnded { poll_id, counts } => {
             state.polls.on_ended(&poll_id, counts);
         }
+        ServerEvent::BreakoutOpened { rooms } => {
+            state
+                .breakout
+                .on_opened(crate::live_room_view::map_socket_breakout_rooms(rooms));
+        }
+        ServerEvent::BreakoutUpdated { rooms } => {
+            state
+                .breakout
+                .on_updated(crate::live_room_view::map_socket_breakout_rooms(rooms));
+        }
+        ServerEvent::BreakoutClosed => {
+            state.breakout.on_closed();
+        }
+        ServerEvent::BreakoutSnapshot { open, rooms } => {
+            state
+                .breakout
+                .on_snapshot(open, crate::live_room_view::map_socket_breakout_rooms(rooms));
+        }
+        // The teacher manages breakouts but is never assigned to one, so a
+        // targeted assignment is a no-op for the teacher's panel state.
+        ServerEvent::BreakoutAssignment { .. } => {}
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }
         | ServerEvent::Demoted { .. }
@@ -1662,6 +1847,77 @@ async fn switch_camera_flow(
     }
 }
 
+/// Mobile flip-camera switch. Opens the chosen front/back camera via
+/// `open_camera_facing` (no audio — the mic is untouched), then either feeds it
+/// INTO the blur bridge (FX active → published canvas track unchanged, blur
+/// preserved) or replaces the publisher's outbound video track (FX off). Only
+/// the OLD camera's video track is stopped. Mirrors `switch_camera_flow`, but
+/// selects by `facingMode` instead of an opaque mobile deviceId.
+#[cfg(target_arch = "wasm32")]
+async fn flip_camera_flow(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut self_stream: Signal<Option<web_sys::MediaStream>>,
+    mut camera_stream: Signal<Option<web_sys::MediaStream>>,
+    facing: crate::live_room_devices::Facing,
+) {
+    use wasm_bindgen::JsCast;
+
+    let new_stream = match crate::live_room_devices::open_camera_facing(facing, false).await {
+        Ok(st) => st,
+        Err(e) => {
+            web_sys::console::warn_1(
+                &format!("[live_room_broadcast] flip open_camera_facing failed: {e}").into(),
+            );
+            return;
+        }
+    };
+
+    let prev_camera = camera_stream.read().clone();
+
+    if crate::live_room_video_fx::is_active() {
+        // FX path: swap the bridge's INPUT camera; published canvas track stays.
+        crate::live_room_video_fx::set_source(&new_stream);
+        camera_stream.set(Some(new_stream));
+    } else {
+        // Non-FX path: replace the publisher's outbound video track.
+        let track = new_stream
+            .get_video_tracks()
+            .get(0)
+            .dyn_into::<web_sys::MediaStreamTrack>()
+            .ok();
+        let Some(track) = track else {
+            stop_media_stream_tracks(&new_stream);
+            return;
+        };
+        // No active publisher yet (not live) → just stop the freshly-opened
+        // stream so the camera light doesn't stay on.
+        let Some(s) = session else {
+            stop_media_stream_tracks(&new_stream);
+            return;
+        };
+        if let Err(e) = s.read().replace_main_video_track(&track).await {
+            web_sys::console::warn_1(
+                &format!("[live_room_broadcast] flip replace_main_video_track failed: {e}").into(),
+            );
+            stop_media_stream_tracks(&new_stream);
+            return;
+        }
+        camera_stream.set(Some(new_stream.clone()));
+        // Re-fires the self-preview effect (depends on self_stream).
+        self_stream.set(Some(new_stream));
+    }
+
+    // Stop ONLY the previous camera's VIDEO track(s); leave audio alone.
+    if let Some(old) = prev_camera {
+        let vtracks = old.get_video_tracks();
+        for i in 0..vtracks.length() {
+            if let Ok(t) = vtracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                t.stop();
+            }
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn end_class_flow(
     session_id: &str,
@@ -1686,4 +1942,35 @@ async fn end_class_flow(
     .await
     .map_err(|e: ApiError| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(uid: &str, name: &str, role: &str) -> PresenceParticipant {
+        PresenceParticipant {
+            user_id: uid.into(),
+            display_name: name.into(),
+            role: role.into(),
+        }
+    }
+
+    #[test]
+    fn breakout_participants_filters_out_teacher() {
+        let presence = Some(vec![
+            p("t1", "Teacher", "teacher"),
+            p("s1", "Ada", "student"),
+            p("s2", "Babbage", "student"),
+        ]);
+        let got = breakout_participants(&presence);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], ("s1".to_string(), "Ada".to_string()));
+        assert_eq!(got[1], ("s2".to_string(), "Babbage".to_string()));
+    }
+
+    #[test]
+    fn breakout_participants_empty_when_none() {
+        assert!(breakout_participants(&None).is_empty());
+    }
 }

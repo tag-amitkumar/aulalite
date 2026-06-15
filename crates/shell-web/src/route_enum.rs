@@ -14,7 +14,7 @@ use crate::routes::{
     CoursePeople, CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCalendar, MyCertificatesPage,
     MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
-    QuizTakePage, Redeem, Search, Signup,
+    QuizTakePage, Redeem, Search, Signup, SsoFinish, LtiLanding,
 };
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
@@ -24,6 +24,10 @@ use crate::routes::DevComponents;
 pub enum Route {
     #[route("/login")]
     Login {},
+    #[route("/sso/finish")]
+    SsoFinish {},
+    #[route("/lti/landing")]
+    LtiLanding {},
     #[route("/signup")]
     Signup {},
     #[route("/forgot")]

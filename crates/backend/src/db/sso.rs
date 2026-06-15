@@ -187,6 +187,9 @@ pub struct LoginState {
     pub tenant_id: Uuid,
     pub nonce: String,
     pub redirect_uri: String,
+    /// PKCE (RFC 7636) `code_verifier` we minted at `/start`; replayed on the
+    /// token exchange so the IdP can bind the code to this client.
+    pub code_verifier: String,
 }
 
 /// Persist one in-flight authorization request keyed by the random `state`.
@@ -197,16 +200,18 @@ pub async fn insert_login_state(
     tenant_id: Uuid,
     nonce: &str,
     redirect_uri: &str,
+    code_verifier: &str,
 ) -> sqlx::Result<()> {
     let mut tx = begin_system_context(pool).await?;
     sqlx::query(
-        "INSERT INTO sso_login_states (state, tenant_id, nonce, redirect_uri)
-         VALUES ($1, $2, $3, $4)",
+        "INSERT INTO sso_login_states (state, tenant_id, nonce, redirect_uri, code_verifier)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(state)
     .bind(tenant_id)
     .bind(nonce)
     .bind(redirect_uri)
+    .bind(code_verifier)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -218,10 +223,13 @@ pub async fn insert_login_state(
 /// unknown or expired — both treated as an invalid callback. Cross-context.
 pub async fn take_login_state(pool: &PgPool, state: &str) -> sqlx::Result<Option<LoginState>> {
     let mut tx = begin_system_context(pool).await?;
-    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+    // `code_verifier` may be NULL on rows written before the PKCE migration; we
+    // coalesce to '' so the (transitional) row still resolves and the token
+    // exchange simply omits a verifier the IdP never received a challenge for.
+    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
         "DELETE FROM sso_login_states
           WHERE state = $1 AND created_at > now() - interval '15 minutes'
-         RETURNING tenant_id, nonce, redirect_uri",
+         RETURNING tenant_id, nonce, redirect_uri, COALESCE(code_verifier, '')",
     )
     .bind(state)
     .fetch_optional(&mut *tx)
@@ -231,11 +239,14 @@ pub async fn take_login_state(pool: &PgPool, state: &str) -> sqlx::Result<Option
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(row.map(|(tenant_id, nonce, redirect_uri)| LoginState {
-        tenant_id,
-        nonce,
-        redirect_uri,
-    }))
+    Ok(row.map(
+        |(tenant_id, nonce, redirect_uri, code_verifier)| LoginState {
+            tenant_id,
+            nonce,
+            redirect_uri,
+            code_verifier,
+        },
+    ))
 }
 
 /// JIT-provision an SSO-authenticated user into `tenant_id` as a member: ensure

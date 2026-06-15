@@ -43,6 +43,13 @@ pub struct LiveRoomState {
     pub draw_open: bool,
     /// Active in-class poll (ephemeral, broker-driven; see `live_room_polls`).
     pub polls: crate::live_room_polls::PollClientState,
+    /// Live breakout-room state (ephemeral, broker-driven). Drives the student
+    /// banner + the WHEP re-subscribe on assignment / close.
+    pub breakout: crate::breakout_rooms::BreakoutClientState,
+    /// The main-room WHEP URL this client subscribes to by default. Seeded at
+    /// mount from the join response so a breakout close can re-attach the main
+    /// feed. Empty when unavailable (HLS / SSR).
+    pub main_url: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -64,6 +71,19 @@ pub struct LiveRoomViewProps {
 
 pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let state = use_signal(LiveRoomState::default);
+
+    // Seed the main-room WHEP URL once so a breakout close can re-attach the
+    // main feed (the breakout assignment carries its own whep_url). Done in a
+    // mount-only effect so a later state mutation doesn't clobber it.
+    {
+        let main_url_seed = props.main_url.clone().unwrap_or_default();
+        let mut state_seed = state;
+        use_effect(move || {
+            if state_seed.read().main_url != main_url_seed {
+                state_seed.write().main_url = main_url_seed.clone();
+            }
+        });
+    }
 
     // Signed-in user's id (sub claim) for per-author whiteboard undo/redo +
     // cursor self-filter. Read from the ApiContext token; empty if unavailable
@@ -299,6 +319,16 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 
             if !session_ended {
                 {banner_body}
+            }
+
+            // Breakout banner — visible only while breakouts are open. Tells the
+            // student whether they've been moved to a named sub-room (their feed
+            // follows automatically via the WHEP re-subscribe) or are waiting in
+            // the main room for an assignment.
+            if !session_ended {
+                crate::breakout_rooms::BreakoutBanner {
+                    state: state.read().breakout.clone(),
+                }
             }
 
             // Main video area
@@ -812,6 +842,50 @@ fn apply_event_to_state(
         ServerEvent::PollEnded { poll_id, counts } => {
             state.polls.on_ended(&poll_id, counts);
         }
+        ServerEvent::BreakoutOpened { rooms } => {
+            state
+                .breakout
+                .on_opened(map_socket_breakout_rooms(rooms));
+        }
+        ServerEvent::BreakoutUpdated { rooms } => {
+            state
+                .breakout
+                .on_updated(map_socket_breakout_rooms(rooms));
+        }
+        ServerEvent::BreakoutClosed => {
+            state.breakout.on_closed();
+            // Everyone returns to the main room — re-attach the main WHEP feed
+            // so the student's video flips back from the breakout sub-room.
+            reattach_main_whep(session, &state.main_url, &viewer_jwt);
+        }
+        ServerEvent::BreakoutSnapshot { open, rooms } => {
+            state
+                .breakout
+                .on_snapshot(open, map_socket_breakout_rooms(rooms));
+        }
+        ServerEvent::BreakoutAssignment {
+            room_id,
+            room_name,
+            whep_url,
+            ..
+        } => {
+            // The targeted assignment is already filtered to this recipient
+            // server-side. Update local state and re-subscribe the main WHEP
+            // viewer to the assigned room (or back to the main feed).
+            let resub = state
+                .breakout
+                .on_my_assignment(room_id, room_name, whep_url);
+            match resub {
+                // Assigned to a breakout room → subscribe to its feed.
+                Some(url) if !url.is_empty() => {
+                    reattach_main_whep(session, &url, &viewer_jwt);
+                }
+                // Back to the main room (or an empty url) → main feed.
+                _ => {
+                    reattach_main_whep(session, &state.main_url, &viewer_jwt);
+                }
+            }
+        }
         ServerEvent::CommandFailed { command, reason } => {
             // Surface server-side command failures as a `.system-state--error`
             // toast in the right rail. The reason is already user-facing per
@@ -822,6 +896,62 @@ fn apply_event_to_state(
             state.command_error = Some(format!("{command}: {reason}"));
         }
     }
+}
+
+/// Re-attach the main WHEP viewer to `url` (the breakout sub-room feed while
+/// assigned, or the main-room feed on return / close), then wire the resulting
+/// remote stream onto the `#live-room-main-video` element. No-op when the
+/// session aggregate is absent (SSR) or `url` is empty.
+#[cfg(target_arch = "wasm32")]
+fn reattach_main_whep(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    url: &str,
+    viewer_jwt: &str,
+) {
+    let Some(mut session_sig) = session else {
+        return;
+    };
+    if url.is_empty() {
+        return;
+    }
+    let url = url.to_string();
+    let viewer_jwt = viewer_jwt.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = session_sig.write().attach_main(&url, &viewer_jwt).await {
+            web_sys::console::error_1(
+                &format!("breakout re-attach_main failed: {e}").into(),
+            );
+            return;
+        }
+        // Wire the freshly-attached remote stream onto the main video element.
+        let stream = session_sig.read().main_remote_stream();
+        if let (Some(stream), Some(doc)) =
+            (stream, web_sys::window().and_then(|w| w.document()))
+        {
+            if let Some(el) = doc.get_element_by_id("live-room-main-video") {
+                use wasm_bindgen::JsCast;
+                if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                    media_el.set_src_object(Some(&stream));
+                }
+            }
+        }
+    });
+}
+
+/// Map socket-layer breakout rooms into the breakout component vocabulary.
+/// Pure + cross-target so it is unit-testable on host and reusable by the
+/// broadcast view.
+pub(crate) fn map_socket_breakout_rooms(
+    rooms: Vec<crate::live_room_socket::BreakoutRoom>,
+) -> Vec<crate::breakout_rooms::BreakoutRoomView> {
+    rooms
+        .into_iter()
+        .map(|r| crate::breakout_rooms::BreakoutRoomView {
+            id: r.id,
+            name: r.name,
+            members: r.members,
+        })
+        .collect()
 }
 
 /// Map a socket-layer stroke into the whiteboard component vocabulary.
@@ -1096,5 +1226,53 @@ fn render_hls(props: &LiveRoomViewProps) -> Element {
             controls: true,
             class: "live-video-main",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live_room_socket::BreakoutRoom as WireRoom;
+
+    #[test]
+    fn map_socket_breakout_rooms_preserves_fields() {
+        let wire = vec![
+            WireRoom {
+                id: "r1".into(),
+                name: "Group 1".into(),
+                members: vec!["u1".into(), "u2".into()],
+            },
+            WireRoom {
+                id: "r2".into(),
+                name: "Group 2".into(),
+                members: vec![],
+            },
+        ];
+        let view = map_socket_breakout_rooms(wire);
+        assert_eq!(view.len(), 2);
+        assert_eq!(view[0].id, "r1");
+        assert_eq!(view[0].name, "Group 1");
+        assert_eq!(view[0].members.len(), 2);
+        assert!(view[1].members.is_empty());
+    }
+
+    #[test]
+    fn breakout_banner_renders_when_state_open_and_assigned() {
+        // SSR smoke test: a state seeded with an open breakout + this client's
+        // assignment renders the banner with the room name.
+        fn app() -> Element {
+            let mut bk = crate::breakout_rooms::BreakoutClientState::default();
+            bk.on_opened(vec![crate::breakout_rooms::BreakoutRoomView {
+                id: "r1".into(),
+                name: "Group 1".into(),
+                members: vec!["u1".into()],
+            }]);
+            bk.on_my_assignment(Some("r1".into()), "Group 1".into(), "url".into());
+            rsx! { crate::breakout_rooms::BreakoutBanner { state: bk } }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Group 1"), "room name missing: {html}");
     }
 }
