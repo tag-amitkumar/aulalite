@@ -221,6 +221,13 @@
   --motion-medium: var(--duration-medium) var(--ease-snappy);
   --motion-page: var(--duration-page-in) var(--ease-page-in);
 
+  /* ---- Live-session stage z-index scale (single-sourced, replaces magic 5s) */
+  --z-stage: 0;
+  --z-reactions: 20;
+  --z-pip: 30;
+  --z-pip-toggle: 31;
+  --z-stage-toast: 40;
+
   /* ===========================================================
    * Design System v1 — shadcn-feel-on-warm-cream (2026-05-17)
    * Additive only. Existing tokens above are unchanged.

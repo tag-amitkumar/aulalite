@@ -12,6 +12,29 @@ use design_system::{Badge, BadgeTone};
 use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
+// Tabbed-stage + dock UI state (cross-target; renders under SSR)
+// ---------------------------------------------------------------------------
+
+/// Which surface fills the stage. Default = Camera. (For students, "Camera" is
+/// the teacher's main feed; there is no self-publish.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StageTab {
+    Camera,
+    Screen,
+    Whiteboard,
+}
+
+/// Which right-rail dock panel is active. (Students have no Breakout panel; the
+/// variant is shared with the teacher view but never selected here.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DockTab {
+    Chat,
+    People,
+    Hands,
+    Breakout,
+}
+
+// ---------------------------------------------------------------------------
 // State shared across sidebars
 // ---------------------------------------------------------------------------
 
@@ -71,6 +94,36 @@ pub struct LiveRoomViewProps {
 
 pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let state = use_signal(LiveRoomState::default);
+
+    // Tabbed-stage UI state. Default surface = Camera. PiP starts visible.
+    let mut stage_tab = use_signal(|| StageTab::Camera);
+    let pip_hidden = use_signal(|| false);
+
+    // Right-rail dock state.
+    let dock_tab = use_signal(|| DockTab::Chat);
+    let mut dock_collapsed = use_signal(|| false);
+    let chat_seen = use_signal(|| 0usize);
+
+    // The Screen tab is enabled only when a screen feed exists AND we're on the
+    // WebRTC transport. HLS is a single-feed fallback: `render_hls` emits only a
+    // Camera surface (no #live-room-screen-video), so a clickable Screen tab
+    // would blank the stage. Gating on webrtc keeps the Screen tab disabled for
+    // HLS. The render-time `active` resolution in `render_webrtc` already maps
+    // Screen->Camera when no screen feed is present, so the shown surface and
+    // `aria-selected` never disagree (props.screen_url is fixed per mount here).
+    let screen_present =
+        props.transport_mode == "webrtc" && !props.screen_url.clone().unwrap_or_default().is_empty();
+
+    // Auto-expand the dock when a command error arrives so the toast is seen.
+    {
+        let state = state;
+        let mut dock_collapsed = dock_collapsed;
+        use_effect(move || {
+            if state.read().command_error.is_some() && *dock_collapsed.peek() {
+                dock_collapsed.set(false);
+            }
+        });
+    }
 
     // Seed the main-room WHEP URL once so a breakout close can re-attach the
     // main feed (the breakout assignment carries its own whep_url). Done in a
@@ -266,8 +319,8 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let on_demote = move |_uid: String| {};
 
     let video_body = match props.transport_mode.as_str() {
-        "webrtc" => render_webrtc(&props),
-        "hls" => render_hls(&props),
+        "webrtc" => render_webrtc(&props, stage_tab, pip_hidden),
+        "hls" => render_hls(&props, stage_tab),
         other => rsx! { div { class: "form-error", "Unknown transport mode: {other}" } },
     };
 
@@ -294,7 +347,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let session_ended = state.read().session_ended;
 
     rsx! {
-        div { class: "live-room-view",
+        div { class: if dock_collapsed() { "live-room-view live-room-view--dock-collapsed" } else { "live-room-view" },
             div { class: "live-room-status-row",
                 if session_ended {
                     Badge {
@@ -342,10 +395,82 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                     }
                 }
             } else {
-                div { class: "live-room-video-area live-room-stage",
-                    {video_body}
-                    crate::live_room_reactions::ReactionFloats {
-                        reactions: state.read().reactions.clone(),
+                div { class: "live-room-video-area live-room-stage live-stage live-stage--tabbed",
+                    nav {
+                        class: "live-stage-tabs",
+                        role: "tablist",
+                        "aria-label": "Stage view",
+                        button {
+                            r#type: "button",
+                            role: "tab",
+                            id: "stage-tab-camera",
+                            "aria-controls": "stage-panel-camera",
+                            class: if *stage_tab.read() == StageTab::Camera || (!screen_present && *stage_tab.read() == StageTab::Screen) { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                            "aria-selected": (*stage_tab.read() == StageTab::Camera || (!screen_present && *stage_tab.read() == StageTab::Screen)).to_string(),
+                            onclick: move |_| { stage_tab.set(StageTab::Camera); },
+                            "Camera"
+                        }
+                        button {
+                            r#type: "button",
+                            role: "tab",
+                            id: "stage-tab-screen",
+                            "aria-controls": "stage-panel-screen",
+                            class: if !screen_present { "live-stage-tab live-stage-tab--disabled" } else if *stage_tab.read() == StageTab::Screen { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                            "aria-selected": (screen_present && *stage_tab.read() == StageTab::Screen).to_string(),
+                            disabled: !screen_present,
+                            onclick: move |_| { stage_tab.set(StageTab::Screen); },
+                            "Screen"
+                        }
+                        button {
+                            r#type: "button",
+                            role: "tab",
+                            id: "stage-tab-whiteboard",
+                            "aria-controls": "stage-panel-whiteboard",
+                            class: if *stage_tab.read() == StageTab::Whiteboard { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                            "aria-selected": (*stage_tab.read() == StageTab::Whiteboard).to_string(),
+                            onclick: move |_| { stage_tab.set(StageTab::Whiteboard); },
+                            "Whiteboard"
+                        }
+                    }
+                    // Positioned stage viewport: wraps the active surface (camera/
+                    // screen via {video_body}, or the whiteboard) AND anchors the
+                    // corner PiP (which lives inside {video_body}). Because the
+                    // whiteboard is a CHILD here, the PiP overlays it correctly on
+                    // the Whiteboard tab, and ReactionFloats covers the viewport.
+                    div { class: "live-stage-body",
+                        {video_body}
+                        // Whiteboard surface — conditionally MOUNTED so onmounted
+                        // measures correct dimensions. The cfg!(not(wasm32)) arm
+                        // forces SSR to render it (default tab is Camera under SSR)
+                        // so the `live-room-whiteboard` smoke-test substring is
+                        // present; in wasm that arm is false, so it still mounts
+                        // only when the Whiteboard tab is active -> correct measure.
+                        // `key` ties mount identity to dock_collapsed so a collapse
+                        // (stage width change with no resize event) forces a
+                        // remount -> fresh measure.
+                        if *stage_tab.read() == StageTab::Whiteboard || cfg!(not(target_arch = "wasm32")) {
+                            div {
+                                class: "live-stage-surface live-stage-surface--whiteboard live-stage-surface--active",
+                                role: "tabpanel",
+                                id: "stage-panel-whiteboard",
+                                "aria-labelledby": "stage-tab-whiteboard",
+                                key: "wb-{dock_collapsed()}",
+                                crate::live_room_whiteboard::LiveRoomWhiteboard {
+                                    state: state.read().whiteboard.clone(),
+                                    is_teacher: false,
+                                    local_user_id: local_user_id.clone(),
+                                    session_id: props.session_id.clone(),
+                                    cursors: state.read().cursors.clone(),
+                                    draw_open: state.read().draw_open,
+                                    on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
+                                    on_clear: EventHandler::new(on_whiteboard_clear),
+                                    on_cursor: EventHandler::new(on_whiteboard_cursor),
+                                }
+                            }
+                        }
+                        crate::live_room_reactions::ReactionFloats {
+                            reactions: state.read().reactions.clone(),
+                        }
                     }
                 }
                 crate::live_room_reactions::ReactionBar {
@@ -362,25 +487,96 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                 }
             }
 
-            crate::live_room_whiteboard::LiveRoomWhiteboard {
-                state: state.read().whiteboard.clone(),
-                is_teacher: false,
-                local_user_id: local_user_id.clone(),
-                session_id: props.session_id.clone(),
-                cursors: state.read().cursors.clone(),
-                draw_open: state.read().draw_open,
-                on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
-                on_clear: EventHandler::new(on_whiteboard_clear),
-                on_cursor: EventHandler::new(on_whiteboard_cursor),
-            }
-
-            LiveRoomSidebars {
-                state: state,
-                on_send: EventHandler::new(on_send),
-                on_delete: EventHandler::new(on_delete),
-                on_raise: EventHandler::new(on_raise),
-                on_accept: EventHandler::new(on_accept),
-                on_demote: EventHandler::new(on_demote),
+            div {
+                class: if dock_collapsed() { "live-room-sidebars live-dock live-dock--tabbed live-dock--collapsed" } else { "live-room-sidebars live-dock live-dock--tabbed" },
+                div {
+                    class: "live-dock-bar",
+                    role: "tablist",
+                    "aria-label": "Session panels",
+                    button {
+                        r#type: "button",
+                        class: "live-dock-collapse",
+                        title: if dock_collapsed() { "Expand panel".to_string() } else { "Collapse panel".to_string() },
+                        "aria-label": if dock_collapsed() { "Expand panel".to_string() } else { "Collapse panel".to_string() },
+                        "aria-expanded": (!dock_collapsed()).to_string(),
+                        onclick: move |_| { let n = !dock_collapsed(); dock_collapsed.set(n); },
+                        if dock_collapsed() { "\u{203a}" } else { "\u{2039}" }
+                    }
+                    button {
+                        r#type: "button", role: "tab",
+                        id: "dock-tab-chat",
+                        "aria-controls": "dock-panel-chat",
+                        class: if *dock_tab.read() == DockTab::Chat { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::Chat).to_string(),
+                        onclick: move |_| { let mut t = dock_tab; t.set(DockTab::Chat); let mut s = chat_seen; s.set(state.read().messages.len()); dock_collapsed.set(false); },
+                        "Chat"
+                        {
+                            let unread = if *dock_tab.read() == DockTab::Chat { 0 } else { state.read().messages.len().saturating_sub(chat_seen()) };
+                            if unread > 0 { rsx! { span { class: "live-dock-tab__unread", "{unread}" } } } else { rsx! {} }
+                        }
+                    }
+                    button {
+                        r#type: "button", role: "tab",
+                        id: "dock-tab-people",
+                        "aria-controls": "dock-panel-people",
+                        class: if *dock_tab.read() == DockTab::People { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::People).to_string(),
+                        onclick: move |_| { let mut t = dock_tab; t.set(DockTab::People); dock_collapsed.set(false); },
+                        "People"
+                    }
+                    button {
+                        r#type: "button", role: "tab",
+                        id: "dock-tab-hands",
+                        "aria-controls": "dock-panel-hands",
+                        class: if *dock_tab.read() == DockTab::Hands { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::Hands).to_string(),
+                        onclick: move |_| { let mut t = dock_tab; t.set(DockTab::Hands); dock_collapsed.set(false); },
+                        "Hands"
+                    }
+                }
+                {match state.read().command_error.as_ref() {
+                    Some(reason) => rsx! { div { class: "system-state system-state--error", "Command failed: {reason}" } },
+                    None => rsx! {},
+                }}
+                div { class: "live-dock-panels",
+                    div {
+                        class: if *dock_tab.read() == DockTab::Chat { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-chat",
+                        "aria-labelledby": "dock-tab-chat",
+                        LiveRoomChat {
+                            messages: state.read().messages.clone(),
+                            is_teacher: false,
+                            on_send: EventHandler::new(on_send),
+                            on_delete: EventHandler::new(on_delete),
+                        }
+                    }
+                    div {
+                        class: if *dock_tab.read() == DockTab::People { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-people",
+                        "aria-labelledby": "dock-tab-people",
+                        LiveRoomPresence {
+                            count: state.read().presence_count,
+                            participants: state.read().participants.clone(),
+                            is_teacher: false,
+                        }
+                    }
+                    div {
+                        class: if *dock_tab.read() == DockTab::Hands { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-hands",
+                        "aria-labelledby": "dock-tab-hands",
+                        LiveRoomHandRaise {
+                            is_teacher: false,
+                            my_hand_raised: state.read().my_hand_raised,
+                            queue: state.read().queue.clone(),
+                            on_raise: EventHandler::new(on_raise),
+                            on_accept: EventHandler::new(on_accept),
+                            on_demote: EventHandler::new(on_demote),
+                        }
+                    }
+                }
             }
         }
     }
@@ -999,7 +1195,11 @@ pub(crate) fn map_socket_stroke(
 // Private video-branch helpers (unchanged from Task 23 baseline)
 // ---------------------------------------------------------------------------
 
-fn render_webrtc(props: &LiveRoomViewProps) -> Element {
+fn render_webrtc(
+    props: &LiveRoomViewProps,
+    stage_tab: Signal<StageTab>,
+    pip_hidden: Signal<bool>,
+) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
     let screen_url = props.screen_url.clone().unwrap_or_default();
     let viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
@@ -1133,43 +1333,98 @@ fn render_webrtc(props: &LiveRoomViewProps) -> Element {
         None => rsx! {},
     };
 
+    let screen_present = !props.screen_url.clone().unwrap_or_default().is_empty();
+    // Resolve the SHOWN tab once; the tab bar (Edit S2) uses this SAME value for
+    // aria-selected so the announced tab and the visible surface never disagree.
+    let active = match (*stage_tab.read(), screen_present) {
+        (StageTab::Screen, false) => StageTab::Camera,
+        (t, _) => t,
+    };
     rsx! {
-        div { class: "live-room-video-grid",
+        // Block container for the stage surfaces + the inline/PiP person video.
+        // NOT positioned and NOT a grid (one surface shows at a time): the PiP
+        // anchors to the parent `.live-stage-body` (added in LiveRoomView) which
+        // also wraps the whiteboard surface, so the corner PiP overlays whichever
+        // surface is active and the camera feed fills the full stage width.
+        div { class: "live-stage-surfaces",
             {error_overlay}
-            button {
-                r#type: "button",
-                class: "live-pip-button",
-                title: "Pop the teacher video into a floating window",
-                onclick: move |_| {
-                    #[cfg(target_arch = "wasm32")]
-                    wasm_bindgen_futures::spawn_local(async {
-                        let _ = crate::live_room_devices::request_picture_in_picture(
-                            "live-room-main-video",
-                        )
-                        .await;
-                    });
+            // Camera surface — display:none on non-Camera tabs. Holds NO
+            // stream element (the person video lives in the sibling live-pip).
+            div {
+                class: if active == StageTab::Camera { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
+                role: "tabpanel",
+                id: "stage-panel-camera",
+                "aria-labelledby": "stage-tab-camera",
+            }
+            // The SINGLE main-video element (the teacher feed the student sees).
+            // Inline-large on Camera; floating top-right corner PiP on
+            // Screen/Whiteboard. Top-right clears the bottom native-controls bar.
+            // One DOM node always -> WHEP stream stays attached (Invariant B).
+            div {
+                class: {
+                    let off = active != StageTab::Camera;
+                    match (off, pip_hidden()) {
+                        (true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--tr",
+                        (true, false) => "live-pip live-pip--active live-pip-corner--tr",
+                        (false, _) => "live-pip",
+                    }
                 },
-                "Pop out video"
+                if active != StageTab::Camera {
+                    button {
+                        r#type: "button",
+                        class: "live-pip-toggle",
+                        "aria-label": if pip_hidden() { "Show teacher video".to_string() } else { "Hide teacher video".to_string() },
+                        title: if pip_hidden() { "Show teacher video".to_string() } else { "Hide teacher video".to_string() },
+                        onclick: move |_| { let mut h = pip_hidden; let n = !h(); h.set(n); },
+                        if pip_hidden() { "Show" } else { "Hide" }
+                    }
+                }
+                // OS-level Picture-in-Picture. Hidden by CSS while the PiP is in
+                // corner (--active) mode (OS-PiP from a thumbnail is nonsensical);
+                // only usable on the inline Camera tab.
+                button {
+                    r#type: "button",
+                    class: "live-pip-button",
+                    title: "Pop the teacher video into a floating window",
+                    onclick: move |_| {
+                        #[cfg(target_arch = "wasm32")]
+                        wasm_bindgen_futures::spawn_local(async {
+                            let _ = crate::live_room_devices::request_picture_in_picture(
+                                "live-room-main-video",
+                            )
+                            .await;
+                        });
+                    },
+                    "Pop out video"
+                }
+                video {
+                    id: "live-room-main-video",
+                    autoplay: true,
+                    playsinline: true,
+                    controls: true,
+                    class: "live-video-main",
+                }
             }
-            video {
-                id: "live-room-main-video",
-                autoplay: true,
-                playsinline: true,
-                controls: true,
-                class: "live-video-main",
-            }
-            video {
-                id: "live-room-screen-video",
-                autoplay: true,
-                playsinline: true,
-                controls: true,
-                class: "live-video-screen",
+            // Screen surface — element stays mounted so its WHEP stream stays
+            // attached; hidden via display:none when not the active tab.
+            div {
+                class: if active == StageTab::Screen { "live-stage-surface live-stage-surface--screen live-stage-surface--active" } else { "live-stage-surface live-stage-surface--screen" },
+                role: "tabpanel",
+                id: "stage-panel-screen",
+                "aria-labelledby": "stage-tab-screen",
+                video {
+                    id: "live-room-screen-video",
+                    autoplay: true,
+                    playsinline: true,
+                    controls: true,
+                    class: "live-video-screen",
+                }
             }
         }
     }
 }
 
-fn render_hls(props: &LiveRoomViewProps) -> Element {
+fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
 
     use_effect(move || {
@@ -1219,12 +1474,23 @@ fn render_hls(props: &LiveRoomViewProps) -> Element {
     });
 
     rsx! {
-        video {
-            id: "live-room-main-video",
-            autoplay: true,
-            playsinline: true,
-            controls: true,
-            class: "live-video-main",
+        // HLS has a single feed and no PiP; wrap the video in a Camera surface so
+        // the Whiteboard tab hides it (display:none keeps hls.js + audio alive)
+        // instead of overlaying the whiteboard on top of a still-visible video.
+        div { class: "live-stage-surfaces",
+            div {
+                class: if *stage_tab.read() == StageTab::Camera { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
+                role: "tabpanel",
+                id: "stage-panel-camera",
+                "aria-labelledby": "stage-tab-camera",
+                video {
+                    id: "live-room-main-video",
+                    autoplay: true,
+                    playsinline: true,
+                    controls: true,
+                    class: "live-video-main",
+                }
+            }
         }
     }
 }

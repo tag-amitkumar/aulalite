@@ -13,6 +13,27 @@ use design_system::{
 use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
+// Tabbed-stage + dock UI state (cross-target; renders under SSR)
+// ---------------------------------------------------------------------------
+
+/// Which surface fills the stage. Default = Camera.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StageTab {
+    Camera,
+    Screen,
+    Whiteboard,
+}
+
+/// Which right-rail dock panel is active. `Breakout` is teacher-only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DockTab {
+    Chat,
+    People,
+    Hands,
+    Breakout,
+}
+
+// ---------------------------------------------------------------------------
 // Broadcast publish state (unchanged)
 // ---------------------------------------------------------------------------
 
@@ -802,9 +823,54 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         });
     }
 
+    // Tabbed-stage UI state. Default surface = Camera. PiP starts visible.
+    let mut stage_tab = use_signal(|| StageTab::Camera);
+    let pip_hidden = use_signal(|| false);
+
+    // Right-rail dock state.
+    let dock_tab = use_signal(|| DockTab::Chat);
+    let mut dock_collapsed = use_signal(|| false);
+
+    // Unread chat marker (nice-to-have). Compared against message count.
+    let chat_seen = use_signal(|| 0usize);
+
+    // Edge-triggered auto-switch: track the previous sharing state so a manual
+    // Camera-tab click during a share is NOT reverted. `.peek()` reads stage_tab
+    // WITHOUT subscribing, so this effect only re-runs when `state` changes.
+    let was_sharing = use_signal(|| false);
+    {
+        let state_eff = state;
+        let mut stage_tab = stage_tab;
+        let mut was_sharing = was_sharing;
+        use_effect(move || {
+            let now = matches!(
+                *state_eff.read(),
+                PublishState::Live { screen_active: true, .. }
+            );
+            let prev = *was_sharing.peek();
+            if now && !prev {
+                stage_tab.set(StageTab::Screen);
+            } else if !now && prev && *stage_tab.peek() == StageTab::Screen {
+                stage_tab.set(StageTab::Camera);
+            }
+            was_sharing.set(now);
+        });
+    }
+
+    // Auto-expand the dock when a command error arrives so the toast is seen.
+    {
+        let sidebar_state = sidebar_state;
+        let mut dock_collapsed = dock_collapsed;
+        use_effect(move || {
+            if sidebar_state.read().command_error.is_some() && *dock_collapsed.peek() {
+                dock_collapsed.set(false);
+            }
+        });
+    }
+
     let current = state.read().clone();
     rsx! {
-        div { class: "live-room-broadcast",
+        div { class: if dock_collapsed() { "live-room-broadcast live-room-broadcast--dock-collapsed" } else { "live-room-broadcast" },
             PageHeader {
                 kicker: "Live session".to_string(),
                 title: "Broadcast".to_string(),
@@ -830,6 +896,45 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         }
                     },
                     PublishState::Live { main_active, screen_active } => rsx! {
+                        // Stage tab bar: Camera always; Screen only while sharing;
+                        // Whiteboard always. Edge-triggered auto-switch (see above)
+                        // handles Camera<->Screen on share start/stop.
+                        nav {
+                            class: "live-stage-tabs",
+                            role: "tablist",
+                            "aria-label": "Stage view",
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                id: "stage-tab-camera",
+                                "aria-controls": "stage-panel-camera",
+                                class: if *stage_tab.read() == StageTab::Camera { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                                "aria-selected": (*stage_tab.read() == StageTab::Camera).to_string(),
+                                onclick: move |_| { stage_tab.set(StageTab::Camera); },
+                                "Camera"
+                            }
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                id: "stage-tab-screen",
+                                "aria-controls": "stage-panel-screen",
+                                class: if !screen_active { "live-stage-tab live-stage-tab--disabled" } else if *stage_tab.read() == StageTab::Screen { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                                "aria-selected": (*stage_tab.read() == StageTab::Screen).to_string(),
+                                disabled: !screen_active,
+                                onclick: move |_| { stage_tab.set(StageTab::Screen); },
+                                "Screen"
+                            }
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                id: "stage-tab-whiteboard",
+                                "aria-controls": "stage-panel-whiteboard",
+                                class: if *stage_tab.read() == StageTab::Whiteboard { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                                "aria-selected": (*stage_tab.read() == StageTab::Whiteboard).to_string(),
+                                onclick: move |_| { stage_tab.set(StageTab::Whiteboard); },
+                                "Whiteboard"
+                            }
+                        }
                         div { class: "broadcast-status",
                             Badge {
                                 label: "\u{25cf} LIVE".to_string(),
@@ -854,262 +959,348 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 }
                             }
                         }
-                        // Local self-preview of the teacher's own camera. Muted
-                        // (avoids mic feedback) and mirrored (the conventional
-                        // self-view). The `go_live_flow` getUserMedia stream is
-                        // attached to this element by the effect above.
-                        div { class: "broadcast-self-wrap",
-                            video {
-                                id: "broadcast-self-video",
-                                class: "broadcast-self-video",
-                                autoplay: true,
-                                muted: true,
-                                playsinline: true,
-                            }
-                            span { class: "broadcast-self-tag", "You" }
-                        }
-                        // Mic / camera toggles: flip `enabled` on the captured
-                        // tracks (no renegotiation, instant for viewers).
-                        div { class: "broadcast-av-toggles",
-                            Button {
-                                label: if mic_enabled() { "Mute mic".to_string() } else { "Unmute mic".to_string() },
-                                variant: if mic_enabled() { ButtonVariant::Secondary } else { ButtonVariant::Danger },
-                                on_click: move |_| {
-                                    #[cfg(target_arch = "wasm32")]
-                                    {
-                                        let mut mic_enabled = mic_enabled;
-                                        let next = !mic_enabled();
-                                        set_tracks_enabled(&self_stream, TrackKind::Audio, next);
-                                        mic_enabled.set(next);
-                                    }
-                                },
-                            }
-                            Button {
-                                label: if cam_enabled() { "Camera off".to_string() } else { "Camera on".to_string() },
-                                variant: if cam_enabled() { ButtonVariant::Secondary } else { ButtonVariant::Danger },
-                                on_click: move |_| {
-                                    #[cfg(target_arch = "wasm32")]
-                                    {
-                                        let mut cam_enabled = cam_enabled;
-                                        let next = !cam_enabled();
-                                        set_tracks_enabled(&self_stream, TrackKind::Video, next);
-                                        cam_enabled.set(next);
-                                    }
-                                },
-                            }
-                        }
-                        // In-call camera switch. FX-aware: when blur is active
-                        // it feeds the new camera into the bridge (the published
-                        // canvas track is unchanged, so blur stays intact);
-                        // otherwise it replaceTrack's the publisher. Shown only
-                        // when more than one camera is available.
-                        {
-                            let cam_opts = crate::live_room_prejoin::device_options(&cameras.read());
-                            if cam_opts.len() > 1 {
-                                rsx! {
-                                    label { class: "broadcast-camera-switch",
-                                        span { class: "broadcast-camera-switch-label", "Camera" }
-                                        Select {
-                                            value: selected_camera.read().clone(),
-                                            options: cam_opts,
-                                            on_change: move |new_id: String| {
-                                                let mut selected_camera = selected_camera;
-                                                selected_camera.set(new_id.clone());
-                                                #[cfg(target_arch = "wasm32")]
-                                                {
-                                                    let session = session;
-                                                    let self_stream = self_stream;
-                                                    let camera_stream = camera_stream;
-                                                    wasm_bindgen_futures::spawn_local(async move {
-                                                        switch_camera_flow(session, self_stream, camera_stream, new_id).await;
-                                                    });
-                                                }
-                                                #[cfg(not(target_arch = "wasm32"))]
-                                                let _ = new_id;
-                                            },
-                                        }
-                                    }
-                                }
-                            } else {
-                                rsx! {}
-                            }
-                        }
-                        // Mobile flip-camera control. On phones the deviceId
-                        // picker above is hidden (opaque mobile ids), so this
-                        // one-tap front/back toggle is the camera switch. Shown
-                        // only when the UA looks mobile. FX-aware via
-                        // `flip_camera_flow`.
-                        if crate::live_room_devices::is_mobile() {
-                            button {
-                                r#type: "button",
-                                class: "broadcast-camera-flip",
-                                title: match facing() {
-                                    crate::live_room_devices::Facing::Front => "Switch to the back camera",
-                                    crate::live_room_devices::Facing::Back => "Switch to the front camera",
-                                },
-                                onclick: move |_| {
-                                    #[cfg(target_arch = "wasm32")]
-                                    {
-                                        let mut facing = facing;
-                                        let next = facing().flipped();
-                                        facing.set(next);
-                                        let session = session;
-                                        let self_stream = self_stream;
-                                        let camera_stream = camera_stream;
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            flip_camera_flow(session, self_stream, camera_stream, next).await;
-                                        });
-                                    }
-                                },
-                                "Flip camera"
-                            }
-                        }
-                        // Background effect: Normal / Blur / Studio virtual
-                        // background. Rendered only when the MediaPipe bridge is
-                        // available; otherwise the raw camera publishes and this
-                        // control is hidden. Switching is instant (no
-                        // renegotiation) because the published track is the
-                        // bridge's canvas stream and we only change what it
-                        // composites.
-                        if crate::live_room_video_fx::is_supported() {
+                        // ALWAYS-displayed positioning context. Holds the camera /
+                        // screen / whiteboard surfaces AND the floating PiP as
+                        // SIBLINGS, so the PiP is never trapped inside a
+                        // display:none surface. position:relative anchors the PiP
+                        // corner overlay. Closed in Edit T4 after the whiteboard.
+                        div { class: "live-stage-body",
+                            // Camera surface. display:none on non-Camera tabs.
+                            // Holds NO stream-attached element (the person video
+                            // lives in the sibling live-pip), so hiding it is safe.
                             div {
-                                class: "broadcast-fx",
-                                role: "group",
-                                "aria-label": "Background effect",
-                                span { class: "broadcast-fx-label", "Background" }
-                                button {
-                                    r#type: "button",
-                                    class: if blur_mode() == crate::live_room_video_fx::FxMode::Off {
-                                        "broadcast-fx-btn broadcast-fx-btn--active"
-                                    } else {
-                                        "broadcast-fx-btn"
-                                    },
-                                    onclick: move |_| {
-                                        let mut blur_mode = blur_mode;
-                                        blur_mode.set(crate::live_room_video_fx::FxMode::Off);
-                                        #[cfg(target_arch = "wasm32")]
-                                        crate::live_room_video_fx::set_mode("off");
-                                    },
-                                    "Normal"
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: if blur_mode() == crate::live_room_video_fx::FxMode::Blur {
-                                        "broadcast-fx-btn broadcast-fx-btn--active"
-                                    } else {
-                                        "broadcast-fx-btn"
-                                    },
-                                    onclick: move |_| {
-                                        let mut blur_mode = blur_mode;
-                                        blur_mode.set(crate::live_room_video_fx::FxMode::Blur);
-                                        #[cfg(target_arch = "wasm32")]
-                                        crate::live_room_video_fx::set_mode("blur");
-                                    },
-                                    "Blur"
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: if blur_mode() == crate::live_room_video_fx::FxMode::Image {
-                                        "broadcast-fx-btn broadcast-fx-btn--active"
-                                    } else {
-                                        "broadcast-fx-btn"
-                                    },
-                                    onclick: move |_| {
-                                        let mut blur_mode = blur_mode;
-                                        blur_mode.set(crate::live_room_video_fx::FxMode::Image);
-                                        #[cfg(target_arch = "wasm32")]
-                                        {
-                                            crate::live_room_video_fx::set_background(&studio_bg_data_url());
-                                            crate::live_room_video_fx::set_mode("image");
-                                        }
-                                    },
-                                    "Studio"
-                                }
+                                class: if *stage_tab.read() == StageTab::Camera { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
+                                role: "tabpanel",
+                                id: "stage-panel-camera",
+                                "aria-labelledby": "stage-tab-camera",
                             }
-                        }
-                        if screen_active {
-                            div { class: "broadcast-screen-wrap",
+                            // The SINGLE self-video element. Inline-large on the
+                            // Camera tab; floating corner PiP on Screen/Whiteboard
+                            // (live-pip--active). Element is one DOM node always —
+                            // stream + audio survive every tab switch (Invariant B).
+                            div {
+                                class: {
+                                    let off_camera = *stage_tab.read() != StageTab::Camera;
+                                    match (off_camera, pip_hidden()) {
+                                        (true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--br broadcast-self-wrap",
+                                        (true, false) => "live-pip live-pip--active live-pip-corner--br broadcast-self-wrap",
+                                        (false, _) => "live-pip broadcast-self-wrap",
+                                    }
+                                },
                                 video {
-                                    id: "broadcast-screen-video",
-                                    class: "broadcast-screen-video",
+                                    id: "broadcast-self-video",
+                                    class: "broadcast-self-video",
                                     autoplay: true,
                                     muted: true,
                                     playsinline: true,
                                 }
-                                span { class: "broadcast-self-tag", "Screen" }
-                            }
-                            Button {
-                                label: "Stop sharing".to_string(),
-                                variant: ButtonVariant::Secondary,
-                                on_click: move |_| {
-                                    #[cfg(target_arch = "wasm32")]
-                                    {
-                                        let session = session;
-                                        let screen_stream = screen_stream;
-                                        let mut state_for_async = state;
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            stop_screen_share_flow(session, screen_stream).await;
-                                            state_for_async.set(PublishState::Live {
-                                                main_active: true,
-                                                screen_active: false,
-                                            });
-                                        });
+                                span { class: "broadcast-self-tag", "You" }
+                                if *stage_tab.read() != StageTab::Camera {
+                                    button {
+                                        r#type: "button",
+                                        class: "live-pip-toggle",
+                                        "aria-label": if pip_hidden() { "Show self-view".to_string() } else { "Hide self-view".to_string() },
+                                        title: if pip_hidden() { "Show self-view".to_string() } else { "Hide self-view".to_string() },
+                                        onclick: move |_| { let mut h = pip_hidden; let n = !h(); h.set(n); },
+                                        if pip_hidden() { "Show" } else { "Hide" }
                                     }
-                                },
+                                }
                             }
-                        } else {
-                            Button {
-                                label: "Share screen".to_string(),
-                                variant: ButtonVariant::Secondary,
-                                on_click: {
-                                    let session_id = session_id.clone();
-                                    move |_| {
+                            // Screen surface — lives inside the stage body so the
+                            // PiP overlays it. Mounted only while screen_active
+                            // (unchanged); CSS-hidden when the Screen tab isn't the
+                            // active one. The Stop/Share control sits in the toolbar
+                            // below, outside the positioned body.
+                            if screen_active {
+                                div {
+                                    class: if *stage_tab.read() == StageTab::Screen { "live-stage-surface live-stage-surface--screen live-stage-surface--active" } else { "live-stage-surface live-stage-surface--screen" },
+                                    role: "tabpanel",
+                                    id: "stage-panel-screen",
+                                    "aria-labelledby": "stage-tab-screen",
+                                    div { class: "broadcast-screen-wrap",
+                                        video {
+                                            id: "broadcast-screen-video",
+                                            class: "broadcast-screen-video",
+                                            autoplay: true,
+                                            muted: true,
+                                            playsinline: true,
+                                        }
+                                        span { class: "broadcast-self-tag", "Screen" }
+                                    }
+                                }
+                            }
+                            // Whiteboard surface — conditionally MOUNTED only when
+                            // its tab is active, so `live-room-whiteboard-canvas`
+                            // mounts visible and `onmounted` measures correct
+                            // dimensions. Persistent stroke state lives in
+                            // sidebar_state, so unmount/remount loses nothing. The
+                            // `key` ties mount identity to dock_collapsed so a
+                            // collapse (stage-width change with no window resize)
+                            // forces a remount -> fresh measure.
+                            if *stage_tab.read() == StageTab::Whiteboard {
+                                div {
+                                    class: "live-stage-surface live-stage-surface--whiteboard live-stage-surface--active",
+                                    role: "tabpanel",
+                                    id: "stage-panel-whiteboard",
+                                    "aria-labelledby": "stage-tab-whiteboard",
+                                    key: "wb-{dock_collapsed()}",
+                                    crate::live_room_whiteboard::LiveRoomWhiteboard {
+                                        state: sidebar_state.read().whiteboard.clone(),
+                                        is_teacher: true,
+                                        local_user_id: local_user_id.clone(),
+                                        session_id: props.session_id.clone(),
+                                        cursors: sidebar_state.read().cursors.clone(),
+                                        draw_open: sidebar_state.read().draw_open,
+                                        on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
+                                        on_clear: EventHandler::new(on_whiteboard_clear),
+                                        on_undo: EventHandler::new(on_whiteboard_undo),
+                                        on_erase: EventHandler::new(on_whiteboard_erase),
+                                        on_cursor: EventHandler::new(on_whiteboard_cursor),
+                                        on_set_draw_permission: EventHandler::new(on_set_draw_permission),
+                                    }
+                                }
+                            }
+                            // Floating emoji reactions overlay the stage viewport.
+                            crate::live_room_reactions::ReactionFloats {
+                                reactions: sidebar_state.read().reactions.clone(),
+                            }
+                        }
+                        // Stage controls live OUTSIDE the positioned stage body so
+                        // the corner PiP anchors to the stage viewport, not the
+                        // full control column.
+                        div { class: "broadcast-controls",
+                            // Mic / camera toggles: flip `enabled` on the captured
+                            // tracks (no renegotiation, instant for viewers).
+                            div { class: "broadcast-av-toggles",
+                                Button {
+                                    label: if mic_enabled() { "Mute mic".to_string() } else { "Unmute mic".to_string() },
+                                    variant: if mic_enabled() { ButtonVariant::Secondary } else { ButtonVariant::Danger },
+                                    on_click: move |_| {
+                                        #[cfg(target_arch = "wasm32")]
+                                        {
+                                            let mut mic_enabled = mic_enabled;
+                                            let next = !mic_enabled();
+                                            set_tracks_enabled(&self_stream, TrackKind::Audio, next);
+                                            mic_enabled.set(next);
+                                        }
+                                    },
+                                }
+                                Button {
+                                    label: if cam_enabled() { "Camera off".to_string() } else { "Camera on".to_string() },
+                                    variant: if cam_enabled() { ButtonVariant::Secondary } else { ButtonVariant::Danger },
+                                    on_click: move |_| {
+                                        #[cfg(target_arch = "wasm32")]
+                                        {
+                                            let mut cam_enabled = cam_enabled;
+                                            let next = !cam_enabled();
+                                            set_tracks_enabled(&self_stream, TrackKind::Video, next);
+                                            cam_enabled.set(next);
+                                        }
+                                    },
+                                }
+                            }
+                            // In-call camera switch. FX-aware: when blur is active
+                            // it feeds the new camera into the bridge (the published
+                            // canvas track is unchanged, so blur stays intact);
+                            // otherwise it replaceTrack's the publisher. Shown only
+                            // when more than one camera is available.
+                            {
+                                let cam_opts = crate::live_room_prejoin::device_options(&cameras.read());
+                                if cam_opts.len() > 1 {
+                                    rsx! {
+                                        label { class: "broadcast-camera-switch",
+                                            span { class: "broadcast-camera-switch-label", "Camera" }
+                                            Select {
+                                                value: selected_camera.read().clone(),
+                                                options: cam_opts,
+                                                on_change: move |new_id: String| {
+                                                    let mut selected_camera = selected_camera;
+                                                    selected_camera.set(new_id.clone());
+                                                    #[cfg(target_arch = "wasm32")]
+                                                    {
+                                                        let session = session;
+                                                        let self_stream = self_stream;
+                                                        let camera_stream = camera_stream;
+                                                        wasm_bindgen_futures::spawn_local(async move {
+                                                            switch_camera_flow(session, self_stream, camera_stream, new_id).await;
+                                                        });
+                                                    }
+                                                    #[cfg(not(target_arch = "wasm32"))]
+                                                    let _ = new_id;
+                                                },
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    rsx! {}
+                                }
+                            }
+                            // Mobile flip-camera control. On phones the deviceId
+                            // picker above is hidden (opaque mobile ids), so this
+                            // one-tap front/back toggle is the camera switch. Shown
+                            // only when the UA looks mobile. FX-aware via
+                            // `flip_camera_flow`.
+                            if crate::live_room_devices::is_mobile() {
+                                button {
+                                    r#type: "button",
+                                    class: "broadcast-camera-flip",
+                                    title: match facing() {
+                                        crate::live_room_devices::Facing::Front => "Switch to the back camera",
+                                        crate::live_room_devices::Facing::Back => "Switch to the front camera",
+                                    },
+                                    onclick: move |_| {
+                                        #[cfg(target_arch = "wasm32")]
+                                        {
+                                            let mut facing = facing;
+                                            let next = facing().flipped();
+                                            facing.set(next);
+                                            let session = session;
+                                            let self_stream = self_stream;
+                                            let camera_stream = camera_stream;
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                flip_camera_flow(session, self_stream, camera_stream, next).await;
+                                            });
+                                        }
+                                    },
+                                    "Flip camera"
+                                }
+                            }
+                            // Background effect: Normal / Blur / Studio virtual
+                            // background. Rendered only when the MediaPipe bridge is
+                            // available; otherwise the raw camera publishes and this
+                            // control is hidden. Switching is instant (no
+                            // renegotiation) because the published track is the
+                            // bridge's canvas stream and we only change what it
+                            // composites.
+                            if crate::live_room_video_fx::is_supported() {
+                                div {
+                                    class: "broadcast-fx",
+                                    role: "group",
+                                    "aria-label": "Background effect",
+                                    span { class: "broadcast-fx-label", "Background" }
+                                    button {
+                                        r#type: "button",
+                                        class: if blur_mode() == crate::live_room_video_fx::FxMode::Off {
+                                            "broadcast-fx-btn broadcast-fx-btn--active"
+                                        } else {
+                                            "broadcast-fx-btn"
+                                        },
+                                        onclick: move |_| {
+                                            let mut blur_mode = blur_mode;
+                                            blur_mode.set(crate::live_room_video_fx::FxMode::Off);
+                                            #[cfg(target_arch = "wasm32")]
+                                            crate::live_room_video_fx::set_mode("off");
+                                        },
+                                        "Normal"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if blur_mode() == crate::live_room_video_fx::FxMode::Blur {
+                                            "broadcast-fx-btn broadcast-fx-btn--active"
+                                        } else {
+                                            "broadcast-fx-btn"
+                                        },
+                                        onclick: move |_| {
+                                            let mut blur_mode = blur_mode;
+                                            blur_mode.set(crate::live_room_video_fx::FxMode::Blur);
+                                            #[cfg(target_arch = "wasm32")]
+                                            crate::live_room_video_fx::set_mode("blur");
+                                        },
+                                        "Blur"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if blur_mode() == crate::live_room_video_fx::FxMode::Image {
+                                            "broadcast-fx-btn broadcast-fx-btn--active"
+                                        } else {
+                                            "broadcast-fx-btn"
+                                        },
+                                        onclick: move |_| {
+                                            let mut blur_mode = blur_mode;
+                                            blur_mode.set(crate::live_room_video_fx::FxMode::Image);
+                                            #[cfg(target_arch = "wasm32")]
+                                            {
+                                                crate::live_room_video_fx::set_background(&studio_bg_data_url());
+                                                crate::live_room_video_fx::set_mode("image");
+                                            }
+                                        },
+                                        "Studio"
+                                    }
+                                }
+                            }
+                            // Share / Stop screen control (the screen video itself
+                            // lives in the stage body above).
+                            if screen_active {
+                                Button {
+                                    label: "Stop sharing".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    on_click: move |_| {
                                         #[cfg(target_arch = "wasm32")]
                                         {
                                             let session = session;
                                             let screen_stream = screen_stream;
                                             let mut state_for_async = state;
-                                            let session_id = session_id.clone();
                                             wasm_bindgen_futures::spawn_local(async move {
-                                                match start_screen_share_flow(
-                                                    &session_id,
-                                                    session,
-                                                    screen_stream,
-                                                )
-                                                .await
-                                                {
-                                                    Ok(()) => state_for_async.set(PublishState::Live {
-                                                        main_active: true,
-                                                        screen_active: true,
-                                                    }),
-                                                    Err(e) => state_for_async.set(PublishState::Error(e)),
-                                                }
+                                                stop_screen_share_flow(session, screen_stream).await;
+                                                state_for_async.set(PublishState::Live {
+                                                    main_active: true,
+                                                    screen_active: false,
+                                                });
                                             });
                                         }
-                                        #[cfg(not(target_arch = "wasm32"))]
-                                        let _ = &session_id;
-                                    }
-                                },
+                                    },
+                                }
+                            } else {
+                                Button {
+                                    label: "Share screen".to_string(),
+                                    variant: ButtonVariant::Secondary,
+                                    on_click: {
+                                        let session_id = session_id.clone();
+                                        move |_| {
+                                            #[cfg(target_arch = "wasm32")]
+                                            {
+                                                let session = session;
+                                                let screen_stream = screen_stream;
+                                                let mut state_for_async = state;
+                                                let session_id = session_id.clone();
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    match start_screen_share_flow(
+                                                        &session_id,
+                                                        session,
+                                                        screen_stream,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(()) => state_for_async.set(PublishState::Live {
+                                                            main_active: true,
+                                                            screen_active: true,
+                                                        }),
+                                                        Err(e) => state_for_async.set(PublishState::Error(e)),
+                                                    }
+                                                });
+                                            }
+                                            #[cfg(not(target_arch = "wasm32"))]
+                                            let _ = &session_id;
+                                        }
+                                    },
+                                }
                             }
-                        }
-                        p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
-                        Button {
-                            label: "End Class".to_string(),
-                            variant: ButtonVariant::Danger,
-                            on_click: on_end,
-                        }
-                        crate::live_room_reactions::ReactionBar {
-                            on_react: EventHandler::new(on_react),
-                        }
-                        crate::live_room_reactions::ReactionFloats {
-                            reactions: sidebar_state.read().reactions.clone(),
-                        }
-                        // Teacher poll composer: editor when idle, live tally +
-                        // End control while a poll runs.
-                        crate::live_room_polls::PollComposer {
-                            active: sidebar_state.read().polls.active.clone(),
-                            on_start: EventHandler::new(on_start_poll),
-                            on_end: EventHandler::new(on_end_poll),
+                            p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
+                            Button {
+                                label: "End Class".to_string(),
+                                variant: ButtonVariant::Danger,
+                                on_click: on_end,
+                            }
+                            crate::live_room_reactions::ReactionBar {
+                                on_react: EventHandler::new(on_react),
+                            }
+                            // Teacher poll composer: editor when idle, live tally +
+                            // End control while a poll runs.
+                            crate::live_room_polls::PollComposer {
+                                active: sidebar_state.read().polls.active.clone(),
+                                on_start: EventHandler::new(on_start_poll),
+                                on_end: EventHandler::new(on_end_poll),
+                            }
                         }
                     },
                     PublishState::Error(msg) => rsx! {
@@ -1123,23 +1314,75 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 }
             }
 
-            crate::live_room_whiteboard::LiveRoomWhiteboard {
-                state: sidebar_state.read().whiteboard.clone(),
-                is_teacher: true,
-                local_user_id: local_user_id.clone(),
-                session_id: props.session_id.clone(),
-                cursors: sidebar_state.read().cursors.clone(),
-                draw_open: sidebar_state.read().draw_open,
-                on_emit_stroke: EventHandler::new(on_whiteboard_stroke),
-                on_clear: EventHandler::new(on_whiteboard_clear),
-                on_undo: EventHandler::new(on_whiteboard_undo),
-                on_erase: EventHandler::new(on_whiteboard_erase),
-                on_cursor: EventHandler::new(on_whiteboard_cursor),
-                on_set_draw_permission: EventHandler::new(on_set_draw_permission),
-            }
-
-            // Teacher sidebars — is_teacher = true
-            div { class: "live-room-sidebars",
+            // Teacher dock — tabbed, collapsible. All panels stay MOUNTED so
+            // chat/presence/hand-raise/breakout keep accumulating socket events;
+            // only `live-dock-panel--active` is shown (display:none on the rest).
+            div {
+                class: if dock_collapsed() { "live-room-sidebars live-dock live-dock--tabbed live-dock--collapsed" } else { "live-room-sidebars live-dock live-dock--tabbed" },
+                div {
+                    class: "live-dock-bar",
+                    role: "tablist",
+                    "aria-label": "Session panels",
+                    button {
+                        r#type: "button",
+                        class: "live-dock-collapse",
+                        title: if dock_collapsed() { "Expand panel".to_string() } else { "Collapse panel".to_string() },
+                        "aria-label": if dock_collapsed() { "Expand panel".to_string() } else { "Collapse panel".to_string() },
+                        "aria-expanded": (!dock_collapsed()).to_string(),
+                        onclick: move |_| { let n = !dock_collapsed(); dock_collapsed.set(n); },
+                        if dock_collapsed() { "\u{203a}" } else { "\u{2039}" }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        id: "dock-tab-chat",
+                        "aria-controls": "dock-panel-chat",
+                        class: if *dock_tab.read() == DockTab::Chat { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::Chat).to_string(),
+                        onclick: move |_| {
+                            let mut t = dock_tab; t.set(DockTab::Chat);
+                            let mut seen = chat_seen; seen.set(sidebar_state.read().messages.len());
+                            dock_collapsed.set(false);
+                        },
+                        "Chat"
+                        {
+                            let unread = if *dock_tab.read() == DockTab::Chat { 0 } else { sidebar_state.read().messages.len().saturating_sub(chat_seen()) };
+                            if unread > 0 { rsx! { span { class: "live-dock-tab__unread", "{unread}" } } } else { rsx! {} }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        id: "dock-tab-people",
+                        "aria-controls": "dock-panel-people",
+                        class: if *dock_tab.read() == DockTab::People { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::People).to_string(),
+                        onclick: move |_| { let mut t = dock_tab; t.set(DockTab::People); dock_collapsed.set(false); },
+                        "People"
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        id: "dock-tab-hands",
+                        "aria-controls": "dock-panel-hands",
+                        class: if *dock_tab.read() == DockTab::Hands { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::Hands).to_string(),
+                        onclick: move |_| { let mut t = dock_tab; t.set(DockTab::Hands); dock_collapsed.set(false); },
+                        "Hands"
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        id: "dock-tab-breakout",
+                        "aria-controls": "dock-panel-breakout",
+                        class: if *dock_tab.read() == DockTab::Breakout { "live-dock-tab live-dock-tab--active" } else { "live-dock-tab" },
+                        "aria-selected": (*dock_tab.read() == DockTab::Breakout).to_string(),
+                        onclick: move |_| { let mut t = dock_tab; t.set(DockTab::Breakout); dock_collapsed.set(false); },
+                        "Breakout"
+                    }
+                }
+                // Command-failed toast stays visible regardless of active tab AND
+                // when collapsed (CSS does NOT hide .system-state on collapse).
                 {match sidebar_state.read().command_error.as_ref() {
                     Some(reason) => rsx! {
                         div { class: "system-state system-state--error",
@@ -1148,37 +1391,63 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     },
                     None => rsx! {},
                 }}
-                LiveRoomChat {
-                    messages: sidebar_state.read().messages.clone(),
-                    is_teacher: true,
-                    on_send: on_send,
-                    on_delete: on_delete,
-                }
-                LiveRoomPresence {
-                    count: sidebar_state.read().presence_count,
-                    participants: sidebar_state.read().participants.clone(),
-                    is_teacher: true,
-                }
-                LiveRoomHandRaise {
-                    is_teacher: true,
-                    my_hand_raised: false,
-                    queue: sidebar_state.read().queue.clone(),
-                    on_raise: on_raise,
-                    on_accept: on_accept,
-                    on_demote: on_demote,
-                }
-                // Teacher breakout-room panel. Participants come from the
-                // presence list (students only — the teacher manages, isn't
-                // assigned). Auto-split / create / assign / open / close all
-                // forward onto the live-room socket.
-                crate::breakout_rooms::BreakoutPanel {
-                    state: sidebar_state.read().breakout.clone(),
-                    participants: breakout_participants(&sidebar_state.read().participants),
-                    on_auto_split: EventHandler::new(on_breakout_auto_split),
-                    on_create: EventHandler::new(on_breakout_create),
-                    on_assign: EventHandler::new(on_breakout_assign),
-                    on_open: EventHandler::new(on_breakout_open),
-                    on_close: EventHandler::new(on_breakout_close),
+                div { class: "live-dock-panels",
+                    div {
+                        class: if *dock_tab.read() == DockTab::Chat { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-chat",
+                        "aria-labelledby": "dock-tab-chat",
+                        LiveRoomChat {
+                            messages: sidebar_state.read().messages.clone(),
+                            is_teacher: true,
+                            on_send: on_send,
+                            on_delete: on_delete,
+                        }
+                    }
+                    div {
+                        class: if *dock_tab.read() == DockTab::People { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-people",
+                        "aria-labelledby": "dock-tab-people",
+                        LiveRoomPresence {
+                            count: sidebar_state.read().presence_count,
+                            participants: sidebar_state.read().participants.clone(),
+                            is_teacher: true,
+                        }
+                    }
+                    div {
+                        class: if *dock_tab.read() == DockTab::Hands { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-hands",
+                        "aria-labelledby": "dock-tab-hands",
+                        LiveRoomHandRaise {
+                            is_teacher: true,
+                            my_hand_raised: false,
+                            queue: sidebar_state.read().queue.clone(),
+                            on_raise: on_raise,
+                            on_accept: on_accept,
+                            on_demote: on_demote,
+                        }
+                    }
+                    div {
+                        class: if *dock_tab.read() == DockTab::Breakout { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
+                        role: "tabpanel",
+                        id: "dock-panel-breakout",
+                        "aria-labelledby": "dock-tab-breakout",
+                        // Teacher breakout-room panel. Participants come from the
+                        // presence list (students only — the teacher manages, isn't
+                        // assigned). Auto-split / create / assign / open / close all
+                        // forward onto the live-room socket.
+                        crate::breakout_rooms::BreakoutPanel {
+                            state: sidebar_state.read().breakout.clone(),
+                            participants: breakout_participants(&sidebar_state.read().participants),
+                            on_auto_split: EventHandler::new(on_breakout_auto_split),
+                            on_create: EventHandler::new(on_breakout_create),
+                            on_assign: EventHandler::new(on_breakout_assign),
+                            on_open: EventHandler::new(on_breakout_open),
+                            on_close: EventHandler::new(on_breakout_close),
+                        }
+                    }
                 }
             }
         }

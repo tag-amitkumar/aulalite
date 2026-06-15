@@ -1305,6 +1305,12 @@ select:disabled {
   align-items: start;
 }
 
+/* Collapsed dock → stage spans full width; the dock shrinks to a toggle strip. */
+.live-room-view--dock-collapsed,
+.live-room-broadcast--dock-collapsed {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
 .live-room-view > .live-pill,
 .live-room-view > .live-room-status-row,
 .live-room-broadcast > h2,
@@ -1529,6 +1535,226 @@ select:disabled {
   box-shadow: var(--shadow-sm);
 }
 
+/* ===========================================================================
+   Tabbed stage + floating PiP + tabbed dock (live-session redesign)
+   =========================================================================== */
+
+/* --- Stage shell: tab bar above an ALWAYS-displayed body ------------------ */
+.live-stage--tabbed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.live-stage-tabs {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-on-ink-subtle);
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.live-stage-tab {
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-on-ink-strong);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  transition: background var(--duration-fast) var(--ease-snappy),
+              color var(--duration-fast) var(--ease-snappy);
+}
+.live-stage-tab:hover { color: #fff; }
+.live-stage-tab--active { background: #fff; color: var(--color-ink-stage-deep); }
+.live-stage-tab--disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
+
+/* --- Stage body: the ALWAYS-displayed positioning context ----------------- */
+/* Holds the surfaces AND the floating PiP as siblings. Never display:none, so
+   the PiP (a child here, NOT a child of the camera surface) is always rendered
+   and visible — it floats over whichever surface is active. */
+.live-stage-body { position: relative; z-index: var(--z-stage); }
+
+/* Block wrapper render_webrtc/render_hls return: one surface shows at a time, so
+   it is NOT a grid (the old 2-col grid squeezed the feed into a narrow column).
+   NOT positioned, so the PiP inside it anchors to the parent .live-stage-body. */
+.live-stage-surfaces { display: block; min-width: 0; }
+
+/* Teacher control toolbar — lives OUTSIDE the positioned stage body so the
+   corner PiP anchors to the stage viewport, not this column. */
+.broadcast-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+/* One surface per tab; only the active one is shown. Inactive surfaces stay in
+   the DOM (display:none). The screen surface's <video> keeps its stream
+   attached + audio playing while hidden (Invariant B). The camera surface holds
+   NO stream element, so hiding it is safe. */
+.live-stage-surface { display: none; min-width: 0; }
+.live-stage-surface--active { display: block; }
+
+/* --- Floating self/teacher PiP (sibling of the surfaces) ------------------ */
+/* Inline (occupies the camera region) on the Camera tab; absolute corner
+   overlay on other tabs. */
+.live-pip { position: relative; }
+
+.live-pip--active {
+  position: absolute;
+  width: clamp(140px, 22%, 280px);
+  margin: 0;
+  z-index: var(--z-pip);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--color-on-ink-subtle);
+  background: var(--color-ink-stage-deep);
+}
+
+/* Student default = top-right (clears the bottom native <video controls> bar).
+   Teacher default = bottom-right (self-view carries no native controls). */
+.live-pip-corner--tr { right: var(--space-3); top: var(--space-3); }
+.live-pip-corner--br { right: var(--space-3); bottom: var(--space-3); }
+
+/* Hide keeps the element MOUNTED (visibility, not display) so audio + stream
+   attachment never break. */
+.live-pip--hidden { visibility: hidden; }
+.live-pip--hidden .live-pip-toggle { visibility: visible; } /* Show stays usable */
+
+.live-pip-toggle {
+  position: absolute;
+  right: var(--space-1);
+  top: var(--space-1);
+  z-index: var(--z-pip-toggle);
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: rgba(5, 7, 6, 0.62);
+  color: #fff;
+  font-size: var(--text-xs);
+  font-weight: 800;
+  backdrop-filter: blur(6px);
+}
+
+/* The bulky OS-PiP "Pop out video" pill is meaningless on a corner thumbnail —
+   show it only on the inline Camera tab. */
+.live-pip--active .live-pip-button { display: none; }
+
+/* --- Tabbed, collapsible dock -------------------------------------------- */
+.live-dock--tabbed {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: var(--space-2);
+  align-content: start;
+}
+
+.live-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: nowrap;       /* scroll, do not wrap to 3 rows in a 280px column */
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.live-dock-collapse {
+  appearance: none;
+  cursor: pointer;
+  flex: none;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  color: var(--color-text-muted);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-md);
+  font-weight: 700;
+  line-height: 1;
+}
+.live-dock-collapse:hover { background: var(--surface-muted); }
+
+.live-dock-tab {
+  appearance: none;
+  cursor: pointer;
+  position: relative;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-muted);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background var(--duration-fast) var(--ease-snappy),
+              color var(--duration-fast) var(--ease-snappy);
+}
+.live-dock-tab:hover { color: var(--color-text); }
+.live-dock-tab--active {
+  background: var(--surface-card);
+  color: var(--color-text);
+  border-color: var(--color-rule);
+  box-shadow: var(--shadow-xs);
+}
+
+.live-dock-tab__unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: var(--space-1);
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-live);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* Panels stay mounted; only the active one shows. */
+.live-dock-panel { display: none; }
+.live-dock-panel--active { display: block; }
+
+/* Collapsed: hide the tabs + panels but KEEP the collapse toggle AND the
+   command-error toast visible (errors must never be silently hidden). */
+.live-dock--collapsed { gap: 0; }
+.live-dock--collapsed .live-dock-tab,
+.live-dock--collapsed .live-dock-tab__unread,
+.live-dock--collapsed .live-dock-panels {
+  display: none;
+}
+.live-dock--collapsed .live-dock-bar { overflow: visible; }
+
+/* Shared focus ring (single source) for all new live-session controls. */
+.live-stage-tab:focus-visible,
+.live-dock-tab:focus-visible,
+.live-dock-collapse:focus-visible,
+.live-pip-toggle:focus-visible {
+  outline: 2px solid var(--color-gold-400);
+  outline-offset: 2px;
+}
+
+/* Nested whiteboard now lives inside the dark stage, not the page grid: kill
+   the dead grid-column rule and match the dark surface chrome. */
+.live-stage-surface--whiteboard .live-room-whiteboard {
+  grid-column: auto;
+  background: var(--color-ink-stage);
+  border-color: var(--color-on-ink-subtle);
+  box-shadow: none;
+}
+
 .whiteboard-toolbar {
   display: flex;
   align-items: center;
@@ -1751,6 +1977,22 @@ select:disabled {
   .live-room-broadcast {
     grid-template-columns: 1fr;
   }
+
+  /* Collapsed modifiers also flatten to one column on phones. */
+  .live-room-view--dock-collapsed,
+  .live-room-broadcast--dock-collapsed {
+    grid-template-columns: 1fr;
+  }
+
+  /* Collapse is a desktop affordance; on phones the dock is a full-width row,
+     so the toggle would be a no-op — hide it. */
+  .live-dock--tabbed .live-dock-collapse { display: none; }
+
+  /* Dock drops below the stage full-width; tabs still scroll, not wrap. */
+  .live-dock--tabbed { grid-template-columns: 1fr; }
+
+  /* PiP stays a corner overlay but smaller. */
+  .live-pip--active { width: clamp(96px, 32%, 160px); }
 
   .app-side {
     position: static;
@@ -4712,7 +4954,7 @@ body .ui-data-table-th { color: var(--color-green-800); }
   inset: 0;
   overflow: hidden;
   pointer-events: none;
-  z-index: 5;
+  z-index: var(--z-reactions);
 }
 .live-reaction-float {
   position: absolute;
