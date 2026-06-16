@@ -241,6 +241,7 @@ fn parse_role(role: &str) -> Result<core_types::TenantRole, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::sync::Mutex;
 
     use axum::body::Body;
@@ -251,6 +252,29 @@ mod tests {
     };
 
     static MFA_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvVarGuard {
+        key: &'static str,
+        original: Option<OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn capture(key: &'static str) -> Self {
+            Self {
+                key,
+                original: std::env::var_os(key),
+            }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match self.original.as_ref() {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
 
     #[test]
     fn parse_role_maps_database_values() {
@@ -323,6 +347,7 @@ mod tests {
     #[test]
     fn mfa_enforcement_enabled_reads_truthy_values() {
         let _guard = MFA_ENV_LOCK.lock().unwrap();
+        let _env = EnvVarGuard::capture("AULALITE_MFA_ENFORCE");
 
         for value in ["1", "true", "yes", "on", " TRUE "] {
             std::env::set_var("AULALITE_MFA_ENFORCE", value);
