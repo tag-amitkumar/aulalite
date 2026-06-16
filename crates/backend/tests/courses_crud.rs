@@ -238,13 +238,14 @@ async fn owner_patch_preserves_and_clears_optional_syllabus_fields() {
         },
     );
 
-    let (_, body) = fire(
+    let (status, body) = fire(
         &app,
         "POST",
         "/v1/courses",
         Some(json!({ "title": "Patch Semantics" })),
     )
     .await;
+    assert_eq!(status, 200, "{body}");
     let id = body["id"].as_str().unwrap().to_string();
 
     let (status, body) = fire(
@@ -281,7 +282,11 @@ async fn owner_patch_preserves_and_clears_optional_syllabus_fields() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["syllabus_md"].is_null(), "{body}");
+    assert_eq!(
+        body.get("syllabus_md"),
+        Some(&serde_json::Value::Null),
+        "{body}"
+    );
     assert_eq!(
         body["grading_policy_md"].as_str(),
         Some("Grade by **rubric**")
@@ -295,8 +300,29 @@ async fn owner_patch_preserves_and_clears_optional_syllabus_fields() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["syllabus_md"].is_null(), "{body}");
-    assert!(body["grading_policy_md"].is_null(), "{body}");
+    assert_eq!(
+        body.get("syllabus_md"),
+        Some(&serde_json::Value::Null),
+        "{body}"
+    );
+    assert_eq!(
+        body.get("grading_policy_md"),
+        Some(&serde_json::Value::Null),
+        "{body}"
+    );
+
+    let (status, body) = fire(&app, "GET", &format!("/v1/courses/{id}/syllabus"), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body.get("syllabus_md"),
+        Some(&serde_json::Value::Null),
+        "{body}"
+    );
+    assert_eq!(
+        body.get("grading_policy_md"),
+        Some(&serde_json::Value::Null),
+        "{body}"
+    );
 }
 
 #[tokio::test]
