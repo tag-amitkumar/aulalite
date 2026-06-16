@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, CONNECTION, UPGRADE};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::Response;
 use percent_encoding::percent_decode_str;
@@ -111,17 +111,23 @@ pub async fn require_auth(
     }
 
     // MFA step-up gate (opt-in via AULALITE_MFA_ENFORCE=on; default OFF => fail
-    // open so no one is locked out before a challenge endpoint exists). When a
-    // user has TOTP enabled, only tokens that carry a verified second factor may
-    // proceed. The SSO session token (iss == SSO_SESSION_ISS) is exempt for now.
-    // `is_enabled` itself fails open (returns false on any DB/table error).
-    if std::env::var("AULALITE_MFA_ENFORCE")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false)
-        && crate::db::mfa::is_enabled(&state.pool, user.user_id).await
-        && claims.iss != crate::services::oidc::SSO_SESSION_ISS
-    {
-        return Err(ApiError::Unauthorized("mfa_required".into()));
+    // open). When a user has TOTP enabled, only tokens that carry a verified
+    // second factor may proceed. The SSO session token (iss == SSO_SESSION_ISS)
+    // and MFA challenge route are exempt for now. `is_enabled` itself fails open
+    // (returns false on any DB/table error).
+    let mfa_enforced = mfa_enforcement_enabled();
+    let challenge_request = is_mfa_challenge_request(&req);
+    if mfa_enforced {
+        let user_mfa_enabled = crate::db::mfa::is_enabled(&state.pool, user.user_id).await;
+        let sso_session_token = claims.iss == crate::services::oidc::SSO_SESSION_ISS;
+        if should_require_mfa_step_up(
+            mfa_enforced,
+            user_mfa_enabled,
+            sso_session_token,
+            challenge_request,
+        ) {
+            return Err(ApiError::Unauthorized("mfa_required".into()));
+        }
     }
 
     let (tenant_id, tenant_role) = match membership {
@@ -153,6 +159,30 @@ fn resolve_token(req: &Request) -> Option<String> {
         }
     }
     None
+}
+
+fn mfa_enforcement_enabled() -> bool {
+    std::env::var("AULALITE_MFA_ENFORCE")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn is_mfa_challenge_request(req: &Request) -> bool {
+    req.method() == Method::POST && req.uri().path() == "/v1/auth/mfa/challenge"
+}
+
+fn should_require_mfa_step_up(
+    enforcement_enabled: bool,
+    user_mfa_enabled: bool,
+    sso_session_token: bool,
+    challenge_request: bool,
+) -> bool {
+    enforcement_enabled && user_mfa_enabled && !sso_session_token && !challenge_request
 }
 
 fn bearer_header(headers: &HeaderMap) -> Option<&str> {
@@ -211,7 +241,16 @@ fn parse_role(role: &str) -> Result<core_types::TenantRole, ApiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_role;
+    use std::sync::Mutex;
+
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+
+    use super::{
+        is_mfa_challenge_request, mfa_enforcement_enabled, parse_role, should_require_mfa_step_up,
+    };
+
+    static MFA_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn parse_role_maps_database_values() {
@@ -232,5 +271,76 @@ mod tests {
             parse_role("parent").unwrap(),
             core_types::TenantRole::Parent
         );
+    }
+
+    #[test]
+    fn mfa_challenge_route_identifies_post_challenge() {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/auth/mfa/challenge")
+            .body(Body::empty())
+            .unwrap();
+
+        assert!(is_mfa_challenge_request(&req));
+    }
+
+    #[test]
+    fn mfa_challenge_route_rejects_other_methods_and_paths() {
+        let get_challenge = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/auth/mfa/challenge")
+            .body(Body::empty())
+            .unwrap();
+        let disable_mfa = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/me/mfa/disable")
+            .body(Body::empty())
+            .unwrap();
+
+        assert!(!is_mfa_challenge_request(&get_challenge));
+        assert!(!is_mfa_challenge_request(&disable_mfa));
+    }
+
+    #[test]
+    fn mfa_step_up_required_only_for_enforced_mfa_user_non_sso_non_challenge() {
+        assert!(should_require_mfa_step_up(true, true, false, false));
+
+        for (enforcement_enabled, user_mfa_enabled, sso_session_token, challenge_request) in [
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+        ] {
+            assert!(!should_require_mfa_step_up(
+                enforcement_enabled,
+                user_mfa_enabled,
+                sso_session_token,
+                challenge_request,
+            ));
+        }
+    }
+
+    #[test]
+    fn mfa_enforcement_enabled_reads_truthy_values() {
+        let _guard = MFA_ENV_LOCK.lock().unwrap();
+
+        for value in ["1", "true", "yes", "on", " TRUE "] {
+            std::env::set_var("AULALITE_MFA_ENFORCE", value);
+            assert!(
+                mfa_enforcement_enabled(),
+                "{value:?} should enable MFA enforcement"
+            );
+        }
+
+        for value in ["0", "false", "no", "off", ""] {
+            std::env::set_var("AULALITE_MFA_ENFORCE", value);
+            assert!(
+                !mfa_enforcement_enabled(),
+                "{value:?} should not enable MFA enforcement"
+            );
+        }
+
+        std::env::remove_var("AULALITE_MFA_ENFORCE");
+        assert!(!mfa_enforcement_enabled());
     }
 }
