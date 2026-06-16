@@ -48,10 +48,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/scorm/:id", routing::delete(delete_package))
         .route("/v1/scorm/:id/launch", routing::get(launch))
-        .route(
-            "/v1/scorm/:id/cmi",
-            routing::get(load_cmi).put(save_cmi),
-        )
+        .route("/v1/scorm/:id/cmi", routing::get(load_cmi).put(save_cmi))
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
@@ -199,8 +196,7 @@ async fn register_package(
     if asset.tenant_id != tenant || asset.status != "available" {
         return Err(ApiError::FileAssetNotFound);
     }
-    if asset.linked_entity_type.as_deref() != Some("course")
-        || asset.linked_entity_id != Some(cid)
+    if asset.linked_entity_type.as_deref() != Some("course") || asset.linked_entity_id != Some(cid)
     {
         return Err(ApiError::BadRequest(
             "asset is not a SCORM package for this course".into(),
@@ -539,15 +535,15 @@ mod tests {
     #[test]
     fn unescapes_href_entities() {
         let xml = r#"<resource adlcp:scormtype="sco" href="a.html?x=1&amp;y=2"></resource>"#;
-        assert_eq!(
-            first_resource_href(xml).as_deref(),
-            Some("a.html?x=1&y=2")
-        );
+        assert_eq!(first_resource_href(xml).as_deref(), Some("a.html?x=1&y=2"));
     }
 
     #[test]
     fn join_key_normalizes() {
-        assert_eq!(join_key("t/scorm-1", "./index.html"), "t/scorm-1/index.html");
+        assert_eq!(
+            join_key("t/scorm-1", "./index.html"),
+            "t/scorm-1/index.html"
+        );
         assert_eq!(join_key("t/scorm-1", "/index.html"), "t/scorm-1/index.html");
         assert_eq!(
             join_key("t/scorm-1", "page.html?x=1#a"),

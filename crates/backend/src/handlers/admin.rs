@@ -354,8 +354,8 @@ async fn patch_tenant(
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<PatchTenantBody>,
 ) -> Result<Json<TenantDto>, ApiError> {
-    let is_admin = ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
     if !is_admin {
         return Err(ApiError::Forbidden);
     }
@@ -437,8 +437,8 @@ async fn patch_membership(
     axum::extract::Path(user_id): axum::extract::Path<Uuid>,
     Json(b): Json<PatchMembershipBody>,
 ) -> Result<Json<MembershipDto>, ApiError> {
-    let is_admin = ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
     if !is_admin {
         return Err(ApiError::Forbidden);
     }
@@ -449,16 +449,12 @@ async fn patch_membership(
     // Validate enums against the CHECK constraints on tenant_memberships
     if let Some(role) = b.role.as_deref() {
         if !matches!(role, "org_admin" | "teacher" | "ta" | "student" | "parent") {
-            return Err(ApiError::BadRequest(format!(
-                "invalid role: {role}"
-            )));
+            return Err(ApiError::BadRequest(format!("invalid role: {role}")));
         }
     }
     if let Some(status) = b.status.as_deref() {
         if !matches!(status, "active" | "invited" | "suspended") {
-            return Err(ApiError::BadRequest(format!(
-                "invalid status: {status}"
-            )));
+            return Err(ApiError::BadRequest(format!("invalid status: {status}")));
         }
     }
 
@@ -574,8 +570,8 @@ async fn list_file_assets(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<FileAssetListResponse>, ApiError> {
-    let is_admin = ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
     if !is_admin {
         return Err(ApiError::Forbidden);
     }
@@ -622,8 +618,8 @@ async fn get_tenant(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<TenantDto>, ApiError> {
-    let is_admin = ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
     if !is_admin {
         return Err(ApiError::Forbidden);
     }
@@ -686,8 +682,8 @@ async fn list_memberships(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<MembershipListResponse>, ApiError> {
-    let is_admin = ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
     if !is_admin {
         return Err(ApiError::Forbidden);
     }
@@ -742,8 +738,8 @@ async fn list_audit(
     Query(q): Query<AuditQuery>,
 ) -> Result<Json<AuditListResponse>, ApiError> {
     // Authorize: must be platform admin OR tenant org_admin.
-    let is_admin = ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
     if !is_admin {
         return Err(ApiError::Forbidden);
     }

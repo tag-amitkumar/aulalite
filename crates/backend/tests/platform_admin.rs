@@ -46,12 +46,7 @@ fn platform_admin_app(pool: &sqlx::PgPool, admin: Uuid, email: String) -> axum::
 }
 
 /// Build a test app under a plain ORG admin of `tenant` — a non-platform-admin.
-fn org_admin_app(
-    pool: &sqlx::PgPool,
-    admin: Uuid,
-    email: String,
-    tenant: Uuid,
-) -> axum::Router {
+fn org_admin_app(pool: &sqlx::PgPool, admin: Uuid, email: String, tenant: Uuid) -> axum::Router {
     build_test_app(
         backend::handlers::platform::router_for_tests(pool.clone()),
         StubAuth {

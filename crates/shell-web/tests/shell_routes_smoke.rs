@@ -123,11 +123,7 @@ fn nav_links_do_not_point_at_unknown_dashboard_route() {
 /// wrong component (or the loading state forever) is detected.
 fn assert_any_of(label: &str, html: &str, needles: &[&str]) {
     let hit = needles.iter().any(|n| html.contains(n));
-    assert!(
-        hit,
-        "[{label}] expected one of {:?}, got: {html}",
-        needles
-    );
+    assert!(hit, "[{label}] expected one of {:?}, got: {html}", needles);
 }
 
 #[test]
@@ -153,7 +149,12 @@ fn course_detail_outline_route_renders() {
     assert_any_of(
         "course_detail_outline",
         &html,
-        &["course-outline", "Loading course", "Loading outline", "Test User"],
+        &[
+            "course-outline",
+            "Loading course",
+            "Loading outline",
+            "Test User",
+        ],
     );
 }
 
@@ -165,7 +166,12 @@ fn course_detail_people_route_renders() {
     assert_any_of(
         "course_people",
         &html,
-        &["course-people", "Loading people", "Loading course", "Test User"],
+        &[
+            "course-people",
+            "Loading people",
+            "Loading course",
+            "Test User",
+        ],
     );
 }
 

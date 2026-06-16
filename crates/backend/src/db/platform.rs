@@ -42,10 +42,7 @@ pub async fn list_tenants(pool: &PgPool) -> sqlx::Result<Vec<TenantSummaryRow>> 
 
 /// Re-read a single tenant's summary (same shape as the list). `None` if the
 /// id does not exist. Used to build the mutation responses.
-pub async fn get_tenant_summary(
-    pool: &PgPool,
-    id: Uuid,
-) -> sqlx::Result<Option<TenantSummaryRow>> {
+pub async fn get_tenant_summary(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<TenantSummaryRow>> {
     sqlx::query_as::<_, TenantSummaryRow>("SELECT * FROM platform_get_tenant_summary($1)")
         .bind(id)
         .fetch_optional(pool)

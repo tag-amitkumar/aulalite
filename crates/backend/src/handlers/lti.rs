@@ -180,7 +180,12 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
         .email
         .clone()
         .ok_or_else(|| ApiError::BadRequest("lti launch missing email claim".into()))?;
-    let synthetic = synthetic_claims(&platform.issuer, &claims.subject, &email, claims.name.clone());
+    let synthetic = synthetic_claims(
+        &platform.issuer,
+        &claims.subject,
+        &email,
+        claims.name.clone(),
+    );
     let user = ensure_user(&s.pool, &synthetic)
         .await
         .map_err(|e| ApiError::Internal(format!("lti provisioning failed: {e}")))?;
@@ -192,7 +197,11 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
         &s.pool,
         platform.tenant_id,
         user.user_id,
-        if claims.is_staff { "teacher" } else { "student" },
+        if claims.is_staff {
+            "teacher"
+        } else {
+            "student"
+        },
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -448,9 +457,7 @@ fn peek_iss_aud(token: &str) -> Option<(String, Option<String>)> {
     let iss = json.get("iss")?.as_str()?.to_string();
     let aud = match json.get("aud") {
         Some(serde_json::Value::String(s)) => Some(s.clone()),
-        Some(serde_json::Value::Array(a)) => {
-            a.first().and_then(|v| v.as_str()).map(str::to_string)
-        }
+        Some(serde_json::Value::Array(a)) => a.first().and_then(|v| v.as_str()).map(str::to_string),
         _ => None,
     };
     Some((iss, aud))
@@ -559,8 +566,14 @@ mod tests {
         let origin = "https://app.test";
         let p = platform_row(None);
         // Same-origin target wins.
-        let c = launch_claims(Some("intro-bio"), Some("https://app.test/courses/x/lessons/1"));
-        assert_eq!(resolve_next_path(origin, &p, &c, c.target_link_uri.as_deref()), "/courses/x/lessons/1");
+        let c = launch_claims(
+            Some("intro-bio"),
+            Some("https://app.test/courses/x/lessons/1"),
+        );
+        assert_eq!(
+            resolve_next_path(origin, &p, &c, c.target_link_uri.as_deref()),
+            "/courses/x/lessons/1"
+        );
     }
 
     #[test]
@@ -569,7 +582,10 @@ mod tests {
         let p = platform_row(None);
         // Foreign target ignored; custom course used.
         let c = launch_claims(Some("intro bio"), Some("https://evil.test/x"));
-        assert_eq!(resolve_next_path(origin, &p, &c, c.target_link_uri.as_deref()), "/courses/intro%20bio");
+        assert_eq!(
+            resolve_next_path(origin, &p, &c, c.target_link_uri.as_deref()),
+            "/courses/intro%20bio"
+        );
         // No target, no custom course → course list.
         let c2 = launch_claims(None, None);
         assert_eq!(resolve_next_path(origin, &p, &c2, None), "/courses");

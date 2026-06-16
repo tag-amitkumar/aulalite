@@ -144,7 +144,11 @@ mod tests {
         // The only <text> nodes are our own literals (LIVE) — no user data is
         // ever interpolated, so there is no injection surface.
         let svg = build_auth_hero_svg();
-        assert_eq!(svg.matches("<text").count(), 1, "unexpected text nodes: {svg}");
+        assert_eq!(
+            svg.matches("<text").count(),
+            1,
+            "unexpected text nodes: {svg}"
+        );
     }
 
     #[test]
@@ -155,7 +159,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("auth-hero-art"), "wrapper class missing: {html}");
+        assert!(
+            html.contains("auth-hero-art"),
+            "wrapper class missing: {html}"
+        );
         assert!(html.contains("<svg"), "svg missing: {html}");
     }
 

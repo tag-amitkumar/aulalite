@@ -60,10 +60,7 @@ fn rows_to_csv(rows: &[db::attendance::AttendanceRow]) -> String {
             .map(|s| s.to_string())
             .unwrap_or_else(|| r.user_id.to_string());
         let first_join = r.first_joined_at.to_rfc3339();
-        let last_leave = r
-            .last_left_at
-            .map(|t| t.to_rfc3339())
-            .unwrap_or_default();
+        let last_leave = r.last_left_at.map(|t| t.to_rfc3339()).unwrap_or_default();
         out.push_str(&csv_escape(&display_name));
         out.push(',');
         out.push_str(&csv_escape(&r.user_id.to_string()));
@@ -86,15 +83,11 @@ async fn attendance_csv_inner(
     session_id: Uuid,
 ) -> Result<Response, ApiError> {
     // Resolve the session (and its course) under the caller's tenant context.
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;

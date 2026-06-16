@@ -236,9 +236,24 @@ macro_rules! me_wrappers {
     };
 }
 
-me_wrappers!(me_gamification, me_gamification_t, me_gamification_inner, Json<GamificationResponse>);
-me_wrappers!(mark_seen, mark_seen_t, mark_seen_inner, Json<serde_json::Value>);
-me_wrappers!(get_opt_out, get_opt_out_t, get_opt_out_inner, Json<OptOutDto>);
+me_wrappers!(
+    me_gamification,
+    me_gamification_t,
+    me_gamification_inner,
+    Json<GamificationResponse>
+);
+me_wrappers!(
+    mark_seen,
+    mark_seen_t,
+    mark_seen_inner,
+    Json<serde_json::Value>
+);
+me_wrappers!(
+    get_opt_out,
+    get_opt_out_t,
+    get_opt_out_inner,
+    Json<OptOutDto>
+);
 
 async fn put_opt_out(
     State(state): State<AppState>,

@@ -240,10 +240,7 @@ pub async fn enqueue_for_event(
 ///
 /// Backoff schedule (capped): 1m, 5m, 15m, 1h, 6h. After `max_attempts` the row
 /// is left as `failed` by `mark_result`, never re-claimed here.
-pub async fn claim_due_deliveries(
-    pool: &PgPool,
-    limit: i64,
-) -> sqlx::Result<Vec<PendingDelivery>> {
+pub async fn claim_due_deliveries(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<PendingDelivery>> {
     let mut tx = crate::db::begin_system_context(pool).await?;
     let rows = sqlx::query_as::<_, PendingDelivery>(
         "WITH due AS (

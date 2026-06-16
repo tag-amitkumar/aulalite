@@ -161,7 +161,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("course-gen-cover"), "wrapper class missing: {html}");
+        assert!(
+            html.contains("course-gen-cover"),
+            "wrapper class missing: {html}"
+        );
         assert!(html.contains("<svg"), "svg missing: {html}");
     }
 }

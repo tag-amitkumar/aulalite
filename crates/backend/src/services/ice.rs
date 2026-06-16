@@ -91,7 +91,11 @@ fn from_env(lookup: impl Fn(&str) -> Option<String>) -> Vec<IceServer> {
     if let Some(turn_url) = lookup(ENV_TURN_URL).filter(|s| !s.trim().is_empty()) {
         let username = lookup(ENV_TURN_USERNAME).filter(|s| !s.trim().is_empty());
         let credential = lookup(ENV_TURN_CREDENTIAL).filter(|s| !s.trim().is_empty());
-        servers.push(IceServer::turn(turn_url.trim().to_string(), username, credential));
+        servers.push(IceServer::turn(
+            turn_url.trim().to_string(),
+            username,
+            credential,
+        ));
     }
 
     servers
@@ -128,7 +132,10 @@ mod tests {
         // STUN default still first.
         assert_eq!(servers[0].urls, vec![DEFAULT_STUN_URL.to_string()]);
         // TURN appended with creds.
-        assert_eq!(servers[1].urls, vec!["turn:turn.example.com:3478".to_string()]);
+        assert_eq!(
+            servers[1].urls,
+            vec!["turn:turn.example.com:3478".to_string()]
+        );
         assert_eq!(servers[1].username.as_deref(), Some("alice"));
         assert_eq!(servers[1].credential.as_deref(), Some("s3cret"));
     }
@@ -153,7 +160,10 @@ mod tests {
     fn turn_url_is_trimmed() {
         let env = HashMap::from([(ENV_TURN_URL, "  turn:turn.example.com:3478  ")]);
         let servers = from_env(lookup_from(&env));
-        assert_eq!(servers[1].urls, vec!["turn:turn.example.com:3478".to_string()]);
+        assert_eq!(
+            servers[1].urls,
+            vec!["turn:turn.example.com:3478".to_string()]
+        );
     }
 
     #[test]
@@ -163,7 +173,10 @@ mod tests {
         let v = serde_json::to_value(&stun).unwrap();
         assert_eq!(v["urls"], serde_json::json!([DEFAULT_STUN_URL]));
         assert!(v.get("username").is_none(), "username must be omitted: {v}");
-        assert!(v.get("credential").is_none(), "credential must be omitted: {v}");
+        assert!(
+            v.get("credential").is_none(),
+            "credential must be omitted: {v}"
+        );
 
         // TURN entry with creds: all three fields present.
         let turn = IceServer::turn(

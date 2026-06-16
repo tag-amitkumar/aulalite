@@ -259,7 +259,10 @@ mod tests {
             html.contains("schedule-join-now"),
             "join CTA class missing: {html}"
         );
-        assert!(!html.contains("Details"), "quiet link leaked on live row: {html}");
+        assert!(
+            !html.contains("Details"),
+            "quiet link leaked on live row: {html}"
+        );
     }
 
     #[test]

@@ -89,9 +89,10 @@ async fn require_staff(
     if ctx.is_platform_admin {
         return Ok(());
     }
-    let allowed = db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(internal)?;
+    let allowed =
+        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(internal)?;
     if allowed {
         Ok(())
     } else {
@@ -280,10 +281,7 @@ async fn issue(
             .course_title
             .clone()
             .unwrap_or_else(|| "your course".to_string());
-        let link = format!(
-            "{}/certificates",
-            s.app_origin.trim_end_matches('/')
-        );
+        let link = format!("{}/certificates", s.app_origin.trim_end_matches('/'));
         crate::services::notifications::notify(
             &s.pool,
             s.email_notifier.as_ref(),

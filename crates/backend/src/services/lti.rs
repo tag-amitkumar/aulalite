@@ -189,8 +189,12 @@ pub async fn jwks_key_for_kid(jwks_url: &str, kid: &str) -> Result<DecodingKey, 
         if jwk.kty != "RSA" || jwk.kid != kid {
             continue;
         }
-        let n = jwk.n.ok_or_else(|| LtiError::Claim("jwk missing n".into()))?;
-        let e = jwk.e.ok_or_else(|| LtiError::Claim("jwk missing e".into()))?;
+        let n = jwk
+            .n
+            .ok_or_else(|| LtiError::Claim("jwk missing n".into()))?;
+        let e = jwk
+            .e
+            .ok_or_else(|| LtiError::Claim("jwk missing e".into()))?;
         return DecodingKey::from_rsa_components(&n, &e)
             .map_err(|err| LtiError::InvalidToken(err.to_string()));
     }
@@ -209,8 +213,7 @@ pub async fn verify_launch(
     expected_deployment_id: &str,
     expected_nonce: &str,
 ) -> Result<LaunchClaims, LtiError> {
-    let header =
-        decode_header(id_token).map_err(|e| LtiError::InvalidToken(e.to_string()))?;
+    let header = decode_header(id_token).map_err(|e| LtiError::InvalidToken(e.to_string()))?;
     let kid = header.kid.ok_or(LtiError::MissingKid)?;
     let key = jwks_key_for_kid(jwks_url, &kid).await?;
 
@@ -251,7 +254,9 @@ fn project_claims(
         .and_then(|v| v.as_str())
         .ok_or_else(|| LtiError::Claim("message_type".into()))?;
     if msg_type != MSG_TYPE_RESOURCE_LINK {
-        return Err(LtiError::Claim(format!("unsupported message_type: {msg_type}")));
+        return Err(LtiError::Claim(format!(
+            "unsupported message_type: {msg_type}"
+        )));
     }
     if let Some(ver) = claims.get(CLAIM_VERSION).and_then(|v| v.as_str()) {
         if !ver.starts_with("1.3") {

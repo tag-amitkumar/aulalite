@@ -57,7 +57,10 @@ impl WhiteboardKind {
     fn is_shape(&self) -> bool {
         matches!(
             self,
-            WhiteboardKind::Line | WhiteboardKind::Rect | WhiteboardKind::Ellipse | WhiteboardKind::Arrow
+            WhiteboardKind::Line
+                | WhiteboardKind::Rect
+                | WhiteboardKind::Ellipse
+                | WhiteboardKind::Arrow
         )
     }
 }
@@ -155,8 +158,16 @@ pub fn apply_cursor_event(
     x: f32,
     y: f32,
 ) {
-    let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
-    let y = if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 };
+    let x = if x.is_finite() {
+        x.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let y = if y.is_finite() {
+        y.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if let Some(existing) = cursors.iter_mut().find(|c| c.user_id == user_id) {
         existing.display_name = display_name;
         existing.x = x;
@@ -806,13 +817,7 @@ fn render_element(stroke: &WhiteboardStroke) -> Element {
 /// shipped over the socket. While the URL is loading or unavailable, a faint
 /// placeholder rect keeps the element's bounds visible.
 #[component]
-fn WhiteboardImageElement(
-    asset_id: String,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-) -> Element {
+fn WhiteboardImageElement(asset_id: String, x: f32, y: f32, width: f32, height: f32) -> Element {
     // `try_consume_context` (not the panicking `use_api`) so SSR/tests without
     // an ApiContext provider render the placeholder instead of panicking.
     let cx = try_consume_context::<Signal<crate::api::ApiContext>>()
@@ -964,8 +969,7 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         use wasm_bindgen::JsCast;
 
         type ResizeClosure = Closure<dyn FnMut(web_sys::Event)>;
-        let listener: Rc<RefCell<Option<ResizeClosure>>> =
-            use_hook(|| Rc::new(RefCell::new(None)));
+        let listener: Rc<RefCell<Option<ResizeClosure>>> = use_hook(|| Rc::new(RefCell::new(None)));
         let listener_setup = listener.clone();
         let listener_drop = listener.clone();
 
@@ -1680,10 +1684,12 @@ mod imp_img {
                     return;
                 }
             };
-            if let Err(msg) =
-                put_via_xhr(&begin.presigned_put_url, &content_type, &file).await
-            {
-                toast.push(design_system::ToastLevel::Danger, "Image upload failed", msg);
+            if let Err(msg) = put_via_xhr(&begin.presigned_put_url, &content_type, &file).await {
+                toast.push(
+                    design_system::ToastLevel::Danger,
+                    "Image upload failed",
+                    msg,
+                );
                 return;
             }
             if let Err(e) = crate::api::upload_complete(&cx, &begin.asset_id).await {
@@ -1697,8 +1703,7 @@ mod imp_img {
             // Add locally for an instant preview, clear redo (a fresh edit), and
             // emit so the server records + fans it out to everyone.
             let stroke = image_stroke(begin.asset_id, default_image_bounds());
-            let appended =
-                board.with_mut(|state| append_stroke(state, stroke.clone()).is_ok());
+            let appended = board.with_mut(|state| append_stroke(state, stroke.clone()).is_ok());
             if appended {
                 redo_stack.with_mut(Vec::clear);
                 on_emit.call(stroke);
@@ -1714,7 +1719,8 @@ mod imp_img {
         file: &web_sys::File,
     ) -> Result<(), String> {
         let xhr = web_sys::XmlHttpRequest::new().map_err(|e| format!("xhr init: {e:?}"))?;
-        xhr.open("PUT", url).map_err(|e| format!("xhr open: {e:?}"))?;
+        xhr.open("PUT", url)
+            .map_err(|e| format!("xhr open: {e:?}"))?;
         xhr.set_request_header("Content-Type", content_type)
             .map_err(|e| format!("xhr header: {e:?}"))?;
 
@@ -2034,7 +2040,10 @@ mod tests {
         assert_eq!(validate_stroke(&stroke), Err("text is empty".to_string()));
 
         stroke.text = Some("x".repeat(MAX_WHITEBOARD_TEXT_LEN + 1));
-        assert_eq!(validate_stroke(&stroke), Err("text is too long".to_string()));
+        assert_eq!(
+            validate_stroke(&stroke),
+            Err("text is too long".to_string())
+        );
 
         stroke.text = Some("Hello".into());
         assert_eq!(validate_stroke(&stroke), Ok(()));
@@ -2091,8 +2100,11 @@ mod tests {
         // in this crate.)
         fn app() -> Element {
             let mut state = WhiteboardState::default();
-            append_stroke(&mut state, shape_stroke(WhiteboardKind::Rect, WhiteboardTool::Rect))
-                .unwrap();
+            append_stroke(
+                &mut state,
+                shape_stroke(WhiteboardKind::Rect, WhiteboardTool::Rect),
+            )
+            .unwrap();
             rsx! {
                 LiveRoomWhiteboard {
                     state: state,
@@ -2106,7 +2118,10 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("<rect"), "rect markup missing: {html}");
-        assert!(html.contains("whiteboard-shape"), "shape class missing: {html}");
+        assert!(
+            html.contains("whiteboard-shape"),
+            "shape class missing: {html}"
+        );
     }
 
     #[test]
@@ -2203,10 +2218,7 @@ mod tests {
         ];
         // Alice: most recent matching hers OR the unstamped local one — the
         // unstamped "local" is last, so it wins (we treat None as "mine").
-        assert_eq!(
-            last_stroke_index_for_author(&strokes, "alice"),
-            Some(3)
-        );
+        assert_eq!(last_stroke_index_for_author(&strokes, "alice"), Some(3));
         // Bob: his only stroke is "b1" (index 1); the unstamped local also
         // counts as "mine" for whoever asks, and it's later → index 3.
         assert_eq!(last_stroke_index_for_author(&strokes, "bob"), Some(3));
@@ -2224,8 +2236,18 @@ mod tests {
     #[test]
     fn remove_cursor_drops_matching_id_only() {
         let mut cursors = vec![
-            RemoteCursor { user_id: "a".into(), display_name: "A".into(), x: 0.1, y: 0.1 },
-            RemoteCursor { user_id: "b".into(), display_name: "B".into(), x: 0.2, y: 0.2 },
+            RemoteCursor {
+                user_id: "a".into(),
+                display_name: "A".into(),
+                x: 0.1,
+                y: 0.1,
+            },
+            RemoteCursor {
+                user_id: "b".into(),
+                display_name: "B".into(),
+                x: 0.2,
+                y: 0.2,
+            },
         ];
         remove_cursor(&mut cursors, "a");
         assert_eq!(cursors.len(), 1);
@@ -2238,7 +2260,10 @@ mod tests {
     fn cursor_throttle_predicate_respects_gap() {
         // Below the gap → suppress.
         assert!(!should_emit_cursor(1000.0, 1000.0));
-        assert!(!should_emit_cursor(1000.0 + CURSOR_THROTTLE_MS - 1.0, 1000.0));
+        assert!(!should_emit_cursor(
+            1000.0 + CURSOR_THROTTLE_MS - 1.0,
+            1000.0
+        ));
         // At/above the gap → emit.
         assert!(should_emit_cursor(1000.0 + CURSOR_THROTTLE_MS, 1000.0));
         assert!(should_emit_cursor(5000.0, 1000.0));
@@ -2276,7 +2301,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("whiteboard-cursor"), "cursor markup missing: {html}");
+        assert!(
+            html.contains("whiteboard-cursor"),
+            "cursor markup missing: {html}"
+        );
         assert!(html.contains("Ada"), "remote label missing: {html}");
         assert!(
             !html.contains("Should be hidden"),
@@ -2306,7 +2334,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Guest"), "blank name should fall back to Guest: {html}");
+        assert!(
+            html.contains("Guest"),
+            "blank name should fall back to Guest: {html}"
+        );
     }
 
     #[test]
@@ -2407,8 +2438,11 @@ mod tests {
         // Image render arm end to end without a live presigned URL.
         fn app() -> Element {
             let mut state = WhiteboardState::default();
-            append_stroke(&mut state, image_stroke("asset-1".into(), default_image_bounds()))
-                .unwrap();
+            append_stroke(
+                &mut state,
+                image_stroke("asset-1".into(), default_image_bounds()),
+            )
+            .unwrap();
             rsx! {
                 LiveRoomWhiteboard {
                     state: state,

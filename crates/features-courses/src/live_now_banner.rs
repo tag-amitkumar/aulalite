@@ -49,11 +49,14 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         let _ = vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Live now"), "missing 'Live now' label: {html}");
         assert!(
-            html.contains("Quick session"),
-            "missing title: {html}"
+            html.contains("Live now"),
+            "missing 'Live now' label: {html}"
         );
-        assert!(html.contains(">Join</button>"), "missing Join button: {html}");
+        assert!(html.contains("Quick session"), "missing title: {html}");
+        assert!(
+            html.contains(">Join</button>"),
+            "missing Join button: {html}"
+        );
     }
 }

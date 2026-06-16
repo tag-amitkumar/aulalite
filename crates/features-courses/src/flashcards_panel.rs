@@ -288,7 +288,11 @@ fn DeckEditor(props: DeckEditorProps) -> Element {
             let cx = cx.clone();
             let course_id = course_id.clone();
             let deck_id = deck_id.clone();
-            let next_status = if deck.status == "published" { "draft" } else { "published" };
+            let next_status = if deck.status == "published" {
+                "draft"
+            } else {
+                "published"
+            };
             let label = if deck.status == "published" {
                 "Unpublish".to_string()
             } else {

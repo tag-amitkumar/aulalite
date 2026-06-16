@@ -66,14 +66,13 @@ async fn caller_can_read_linked_entity(
             let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let course_id = sqlx::query_scalar::<_, Uuid>(
-                "SELECT course_id FROM lessons WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-            .ok_or(ApiError::FileAssetNotFound)?;
+            let course_id =
+                sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?
+                    .ok_or(ApiError::FileAssetNotFound)?;
             tx.commit()
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -97,14 +96,13 @@ async fn caller_can_admin_linked_entity(
             let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let course_id = sqlx::query_scalar::<_, Uuid>(
-                "SELECT course_id FROM lessons WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-            .ok_or(ApiError::FileAssetNotFound)?;
+            let course_id =
+                sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?
+                    .ok_or(ApiError::FileAssetNotFound)?;
             tx.commit()
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -264,13 +262,11 @@ async fn list_lesson_files_inner(
     let mut lesson_tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let course_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT course_id FROM lessons WHERE id = $1",
-    )
-    .bind(lid)
-    .fetch_optional(&mut *lesson_tx)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let course_id: Option<Uuid> = sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")
+        .bind(lid)
+        .fetch_optional(&mut *lesson_tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     lesson_tx
         .commit()
         .await

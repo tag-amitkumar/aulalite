@@ -268,7 +268,10 @@ pub struct ScoredItem {
 ///
 /// Returns `None` when there is no counted coursework (no scorable graded
 /// items, or every contributing weight is zero).
-pub fn compute_weighted_total(items: &[ScoredItem], category_weights: &[(Uuid, i32)]) -> Option<f64> {
+pub fn compute_weighted_total(
+    items: &[ScoredItem],
+    category_weights: &[(Uuid, i32)],
+) -> Option<f64> {
     // Aggregate earned/max per bucket (None = uncategorized).
     let mut earned: HashMap<Option<Uuid>, f64> = HashMap::new();
     let mut maxsum: HashMap<Option<Uuid>, f64> = HashMap::new();
@@ -329,13 +332,11 @@ fn bd_to_f64(v: &BigDecimal) -> f64 {
 /// Build the JSON-ready gradebook from the raw DB pieces. Pure (no IO) so the
 /// matrix assembly + weighting are unit-testable and shared with the CSV path.
 fn build_gradebook(course_id: Uuid, data: db::gradebook::GradebookData) -> GradebookDto {
-    let categories: Vec<CategoryDto> = data
-        .categories
-        .into_iter()
-        .map(CategoryDto::from)
+    let categories: Vec<CategoryDto> = data.categories.into_iter().map(CategoryDto::from).collect();
+    let category_weights: Vec<(Uuid, i32)> = categories
+        .iter()
+        .map(|c| (c.id, c.weight_percent))
         .collect();
-    let category_weights: Vec<(Uuid, i32)> =
-        categories.iter().map(|c| (c.id, c.weight_percent)).collect();
 
     // assignment_id -> (max_points, category)
     let assignment_meta: HashMap<Uuid, (Option<i32>, Option<Uuid>)> = data
@@ -464,8 +465,11 @@ fn gradebook_to_csv(gb: &GradebookDto) -> String {
 
     for st in &gb.students {
         // assignment_id -> grade for this student, for O(1) column lookup.
-        let by_assignment: HashMap<Uuid, f64> =
-            st.grades.iter().map(|g| (g.assignment_id, g.numeric_grade)).collect();
+        let by_assignment: HashMap<Uuid, f64> = st
+            .grades
+            .iter()
+            .map(|g| (g.assignment_id, g.numeric_grade))
+            .collect();
         out.push_str(&csv_escape(&student_label(st)));
         out.push(',');
         out.push_str(&csv_escape(&st.user_id.to_string()));
@@ -526,8 +530,16 @@ mod tests {
         let hw = cat(1);
         let ex = cat(2);
         let items = vec![
-            ScoredItem { earned: 8.0, max_points: 10.0, category: Some(hw) },
-            ScoredItem { earned: 90.0, max_points: 100.0, category: Some(ex) },
+            ScoredItem {
+                earned: 8.0,
+                max_points: 10.0,
+                category: Some(hw),
+            },
+            ScoredItem {
+                earned: 90.0,
+                max_points: 100.0,
+                category: Some(ex),
+            },
         ];
         let weights = vec![(hw, 30), (ex, 70)];
         let total = compute_weighted_total(&items, &weights).unwrap();
@@ -541,7 +553,11 @@ mod tests {
         // contributing weight (70) so it equals that category's own percentage.
         let hw = cat(1);
         let ex = cat(2);
-        let items = vec![ScoredItem { earned: 90.0, max_points: 100.0, category: Some(ex) }];
+        let items = vec![ScoredItem {
+            earned: 90.0,
+            max_points: 100.0,
+            category: Some(ex),
+        }];
         let weights = vec![(hw, 30), (ex, 70)];
         let total = compute_weighted_total(&items, &weights).unwrap();
         assert!((total - 90.0).abs() < 1e-9, "got {total}");
@@ -553,8 +569,16 @@ mod tests {
         // percentages): 8/10 + 30/40 = 38/50 = 76%.
         let hw = cat(1);
         let items = vec![
-            ScoredItem { earned: 8.0, max_points: 10.0, category: Some(hw) },
-            ScoredItem { earned: 30.0, max_points: 40.0, category: Some(hw) },
+            ScoredItem {
+                earned: 8.0,
+                max_points: 10.0,
+                category: Some(hw),
+            },
+            ScoredItem {
+                earned: 30.0,
+                max_points: 40.0,
+                category: Some(hw),
+            },
         ];
         let weights = vec![(hw, 100)];
         let total = compute_weighted_total(&items, &weights).unwrap();
@@ -566,7 +590,11 @@ mod tests {
         // No items at all.
         assert!(compute_weighted_total(&[], &[]).is_none());
         // An item with zero max_points is unscorable → still None.
-        let items = vec![ScoredItem { earned: 5.0, max_points: 0.0, category: None }];
+        let items = vec![ScoredItem {
+            earned: 5.0,
+            max_points: 0.0,
+            category: None,
+        }];
         assert!(compute_weighted_total(&items, &[]).is_none());
     }
 
@@ -577,8 +605,16 @@ mod tests {
         // (50*60 + 100*40)/100 = (3000 + 4000)/100 = 70.
         let c = cat(1);
         let items = vec![
-            ScoredItem { earned: 5.0, max_points: 10.0, category: Some(c) },
-            ScoredItem { earned: 10.0, max_points: 10.0, category: None },
+            ScoredItem {
+                earned: 5.0,
+                max_points: 10.0,
+                category: Some(c),
+            },
+            ScoredItem {
+                earned: 10.0,
+                max_points: 10.0,
+                category: None,
+            },
         ];
         let weights = vec![(c, 60)];
         let total = compute_weighted_total(&items, &weights).unwrap();
@@ -590,8 +626,16 @@ mod tests {
         // With no categories defined, the whole grade is just the pooled
         // uncategorized percentage.
         let items = vec![
-            ScoredItem { earned: 18.0, max_points: 20.0, category: None },
-            ScoredItem { earned: 7.0, max_points: 10.0, category: None },
+            ScoredItem {
+                earned: 18.0,
+                max_points: 20.0,
+                category: None,
+            },
+            ScoredItem {
+                earned: 7.0,
+                max_points: 10.0,
+                category: None,
+            },
         ];
         let total = compute_weighted_total(&items, &[]).unwrap();
         // 25/30 = 83.333…

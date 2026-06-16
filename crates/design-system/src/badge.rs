@@ -89,7 +89,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("badge-premium"), "premium class missing: {html}");
+        assert!(
+            html.contains("badge-premium"),
+            "premium class missing: {html}"
+        );
     }
 
     #[test]

@@ -320,7 +320,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("notif-bell"), "bell container missing: {html}");
+        assert!(
+            html.contains("notif-bell"),
+            "bell container missing: {html}"
+        );
         assert!(
             html.contains("aria-label=\"Notifications\""),
             "aria-label missing: {html}"

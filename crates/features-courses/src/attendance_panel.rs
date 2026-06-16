@@ -7,8 +7,8 @@
 //! nothing. Other errors render a quiet inline message; the loaded state
 //! renders the table (or an empty-state message when no one attended).
 
-use crate::api::{self, AttendanceDto};
 use crate::api::ApiError;
+use crate::api::{self, AttendanceDto};
 use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
 use design_system::{Button, ButtonSize, ButtonVariant, SkeletonLine};
 use dioxus::prelude::*;
@@ -92,10 +92,7 @@ fn download_attendance_csv(cx: &api::ApiContext, session_id: &str) {
         let cb = Closure::once_into_js(move || {
             let _ = web_sys::Url::revoke_object_url(&revoke_url);
         });
-        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-            cb.unchecked_ref(),
-            0,
-        );
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
     });
 }
 

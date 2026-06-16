@@ -134,7 +134,10 @@ async fn user_preference_columns_default_update_and_reject_invalid() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!((theme.as_str(), density.as_str()), ("system", "comfortable"));
+    assert_eq!(
+        (theme.as_str(), density.as_str()),
+        ("system", "comfortable")
+    );
 
     // The PATCH handler's COALESCE update path persists valid values.
     let (theme, density): (String, String) = sqlx::query_as(

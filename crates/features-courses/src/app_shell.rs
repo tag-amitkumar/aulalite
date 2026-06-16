@@ -79,8 +79,16 @@ pub fn tour_steps(is_admin: bool) -> Vec<TourStep> {
 /// Pure so it's unit-/SSR-testable without a live ApiContext. Injected as a
 /// `<style>` via `dangerous_inner_html`, mirroring `KineticsStyles`.
 pub fn branding_override_css(b: &BrandingDto) -> Option<String> {
-    let primary = b.primary_color.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let accent = b.accent_color.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let primary = b
+        .primary_color
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let accent = b
+        .accent_color
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if primary.is_none() && accent.is_none() {
         return None;
     }
@@ -159,8 +167,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
 
     // Admin section: shown only to platform admins or org admins. Appended so
     // existing per-role links are preserved.
-    let is_admin =
-        props.user.is_platform_admin || role == Some(core_types::TenantRole::OrgAdmin);
+    let is_admin = props.user.is_platform_admin || role == Some(core_types::TenantRole::OrgAdmin);
     if is_admin {
         menu.extend([
             ("Set up workspace", "/onboarding", UiIcon::Settings),
@@ -282,9 +289,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             _ => None,
         }
     };
-    let override_css: Option<String> = branding_dto
-        .as_ref()
-        .and_then(branding_override_css);
+    let override_css: Option<String> = branding_dto.as_ref().and_then(branding_override_css);
     let logo_url: Option<String> = branding_dto.as_ref().and_then(|b| {
         b.logo_url
             .as_deref()
@@ -444,7 +449,10 @@ mod ssr_tests {
         assert!(html.contains(">Admin<"));
         assert!(html.contains("/admin\""));
         // The onboarding "Set up workspace" link is in the admin section.
-        assert!(html.contains("/onboarding\""), "onboarding nav link missing: {html}");
+        assert!(
+            html.contains("/onboarding\""),
+            "onboarding nav link missing: {html}"
+        );
         assert!(html.contains("Set up workspace"));
         assert!(html.contains("Audit log"));
         // Analytics link is in the admin section.
@@ -457,7 +465,10 @@ mod ssr_tests {
         assert!(html.contains("/admin/branding\""));
         assert!(html.contains(">Branding<"));
         // An org admin who is NOT a platform admin must NOT see the Platform link.
-        assert!(!html.contains("/platform\""), "org admin leaked platform link: {html}");
+        assert!(
+            !html.contains("/platform\""),
+            "org admin leaked platform link: {html}"
+        );
         assert!(!html.contains(">Platform<"));
     }
 
@@ -564,7 +575,10 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("topbar-search"), "search form missing: {html}");
+        assert!(
+            html.contains("topbar-search"),
+            "search form missing: {html}"
+        );
         assert!(
             html.contains("topbar-search-input"),
             "search input missing: {html}"

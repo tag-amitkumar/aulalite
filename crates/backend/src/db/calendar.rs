@@ -225,10 +225,7 @@ pub async fn due_assignments_for_reminders(
 
 /// Cross-tenant: the ACTIVE student member ids of `course_id`. Runs under the
 /// system context so the reminder sweep can fan out without a tenant GUC.
-pub async fn active_student_ids_system(
-    pool: &PgPool,
-    course_id: Uuid,
-) -> sqlx::Result<Vec<Uuid>> {
+pub async fn active_student_ids_system(pool: &PgPool, course_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
     let mut tx = crate::db::begin_system_context(pool).await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT user_id FROM course_memberships

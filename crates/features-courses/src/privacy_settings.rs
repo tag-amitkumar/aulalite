@@ -18,9 +18,7 @@
 //! a synthetic anchor. Browser-only code is behind `cfg(target_arch = "wasm32")`.
 
 use crate::api::{self, ApiContext, ApiError};
-use design_system::{
-    use_toast_sender, Button, ButtonVariant, Card, Modal, ModalSize, ToastLevel,
-};
+use design_system::{use_toast_sender, Button, ButtonVariant, Card, Modal, ModalSize, ToastLevel};
 use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -343,8 +341,17 @@ mod ssr_tests {
             html.contains("notif-settings-section-title"),
             "section title missing: {html}"
         );
-        assert!(html.contains("Download my data"), "download row missing: {html}");
-        assert!(html.contains("Sign out everywhere"), "revoke row missing: {html}");
-        assert!(html.contains("Delete my account"), "delete row missing: {html}");
+        assert!(
+            html.contains("Download my data"),
+            "download row missing: {html}"
+        );
+        assert!(
+            html.contains("Sign out everywhere"),
+            "revoke row missing: {html}"
+        );
+        assert!(
+            html.contains("Delete my account"),
+            "delete row missing: {html}"
+        );
     }
 }

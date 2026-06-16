@@ -219,13 +219,9 @@ async fn callback(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // Mint the app session token and hand it to the SPA in the URL fragment.
-    let token = oidc::mint_session_token(
-        session_secret,
-        &firebase_uid,
-        email,
-        claims.name.as_deref(),
-    )
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let token =
+        oidc::mint_session_token(session_secret, &firebase_uid, email, claims.name.as_deref())
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(sso_success_redirect(&state.app_origin, &token))
 }
@@ -455,6 +451,9 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert_eq!(loc, "https://app.example.com/sso/finish?error=access%20denied");
+        assert_eq!(
+            loc,
+            "https://app.example.com/sso/finish?error=access%20denied"
+        );
     }
 }

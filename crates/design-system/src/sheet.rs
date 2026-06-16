@@ -45,13 +45,13 @@ pub fn Sheet(props: SheetProps) -> Element {
     }
     let side_class = match props.side {
         SheetSide::Right => "ds-sheet--right",
-        SheetSide::Left  => "ds-sheet--left",
-        SheetSide::Top   => "ds-sheet--top",
+        SheetSide::Left => "ds-sheet--left",
+        SheetSide::Top => "ds-sheet--top",
         SheetSide::Bottom => "ds-sheet--bottom",
     };
     let inline_style = match props.side {
         SheetSide::Right | SheetSide::Left => format!("width: {}px;", props.width),
-        SheetSide::Top   | SheetSide::Bottom => format!("height: {}px;", props.height),
+        SheetSide::Top | SheetSide::Bottom => format!("height: {}px;", props.height),
     };
     let mut open_signal = props.open;
     rsx! {
@@ -88,7 +88,9 @@ pub fn Sheet(props: SheetProps) -> Element {
 }
 
 #[derive(Props, Clone, PartialEq)]
-pub struct SheetSlotProps { pub children: Element }
+pub struct SheetSlotProps {
+    pub children: Element,
+}
 
 #[component]
 pub fn SheetHeader(props: SheetSlotProps) -> Element {
@@ -145,7 +147,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(!html.contains("ds-sheet-backdrop"), "should not render when closed: {html}");
+        assert!(
+            !html.contains("ds-sheet-backdrop"),
+            "should not render when closed: {html}"
+        );
     }
 
     #[test]
@@ -158,7 +163,10 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ds-sheet-backdrop"));
-        assert!(html.contains("ds-sheet--right"), "default side missing: {html}");
+        assert!(
+            html.contains("ds-sheet--right"),
+            "default side missing: {html}"
+        );
         assert!(html.contains("ds-sheet-title"));
         assert!(html.contains("aria-modal=\"true\""));
     }
@@ -172,6 +180,9 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-sheet--left"), "left class missing: {html}");
+        assert!(
+            html.contains("ds-sheet--left"),
+            "left class missing: {html}"
+        );
     }
 }

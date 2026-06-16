@@ -145,8 +145,7 @@ mod tests {
 
     #[test]
     fn escapes_raw_block_and_inline_html() {
-        let input =
-            "<script>alert(1)</script>\n\nText with <img src=x onerror=alert(1)> inline.";
+        let input = "<script>alert(1)</script>\n\nText with <img src=x onerror=alert(1)> inline.";
         let out = render_markdown_safe(input);
 
         // No live tags: the dangerous markup must be escaped, not passed through.
@@ -175,12 +174,13 @@ mod tests {
 
     #[test]
     fn renders_normal_markdown() {
-        let out = render_markdown_safe(
-            "# Heading\n\n**bold** and [link](https://example.com)",
-        );
+        let out = render_markdown_safe("# Heading\n\n**bold** and [link](https://example.com)");
         assert!(out.contains("<h1>"), "heading not rendered: {out}");
         assert!(out.contains("Heading"), "heading text missing: {out}");
-        assert!(out.contains("<strong>bold</strong>"), "bold not rendered: {out}");
+        assert!(
+            out.contains("<strong>bold</strong>"),
+            "bold not rendered: {out}"
+        );
         assert!(
             out.contains("href=\"https://example.com\""),
             "link href not rendered: {out}"

@@ -13,12 +13,12 @@ use dioxus::prelude::*;
 /// The whitelist of reaction emoji. MUST match the server's `ALLOWED` set in
 /// `handlers/live_sessions.rs` (same code points) or the server drops them.
 pub const REACTION_EMOJI: [&str; 6] = [
-    "\u{1f44d}",         // 👍
-    "\u{2764}\u{fe0f}",  // ❤️
-    "\u{1f389}",         // 🎉
-    "\u{1f44f}",         // 👏
-    "\u{1f602}",         // 😂
-    "\u{1f64c}",         // 🙌
+    "\u{1f44d}",        // 👍
+    "\u{2764}\u{fe0f}", // ❤️
+    "\u{1f389}",        // 🎉
+    "\u{1f44f}",        // 👏
+    "\u{1f602}",        // 😂
+    "\u{1f64c}",        // 🙌
 ];
 
 /// Max simultaneously-rendered floating reactions (oldest drained first).

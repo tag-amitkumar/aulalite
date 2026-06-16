@@ -111,11 +111,7 @@ pub async fn is_enabled(pool: &PgPool, user_id: Uuid) -> bool {
 /// Start (or restart) enrollment: upsert the row with a fresh `secret`, set
 /// `enabled = false`, and clear any prior recovery codes. Idempotent — re-enroll
 /// before verifying simply rotates the pending secret. Owner-scoped.
-pub async fn start_enrollment(
-    pool: &PgPool,
-    user_id: Uuid,
-    secret: &[u8],
-) -> sqlx::Result<()> {
+pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
     sqlx::query(

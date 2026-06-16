@@ -56,18 +56,24 @@ pub fn to_outline_modules(
                 .map(|l| {
                     let lock = locks.iter().find(|x| x.lesson_id == l.id && x.locked);
                     let (state, duration) = if let Some(lock) = lock {
-                        let reason = lock
-                            .reason
-                            .clone()
-                            .unwrap_or_else(|| "Locked".to_string());
+                        let reason = lock.reason.clone().unwrap_or_else(|| "Locked".to_string());
                         (LessonState::Locked, format!("🔒 {reason}"))
                     } else if completed_lesson_ids.contains(&l.id) {
-                        (LessonState::Completed, lesson_type_label(&l.r#type).to_string())
+                        (
+                            LessonState::Completed,
+                            lesson_type_label(&l.r#type).to_string(),
+                        )
                     } else if !current_marked {
                         current_marked = true;
-                        (LessonState::Current, lesson_type_label(&l.r#type).to_string())
+                        (
+                            LessonState::Current,
+                            lesson_type_label(&l.r#type).to_string(),
+                        )
                     } else {
-                        (LessonState::Available, lesson_type_label(&l.r#type).to_string())
+                        (
+                            LessonState::Available,
+                            lesson_type_label(&l.r#type).to_string(),
+                        )
                     };
                     CourseLesson {
                         id: l.id.clone(),
@@ -238,7 +244,11 @@ mod tests {
     fn outline_locks_lesson_with_unmet_prereq_and_skips_it_for_current() {
         let modules = vec![module(
             "m1",
-            vec![lesson("l1", "One"), lesson("l2", "Two"), lesson("l3", "Three")],
+            vec![
+                lesson("l1", "One"),
+                lesson("l2", "Two"),
+                lesson("l3", "Three"),
+            ],
         )];
         let locks = vec![LessonLock {
             lesson_id: "l2".into(),

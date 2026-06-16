@@ -87,7 +87,9 @@ pub fn LtiLanding() -> Element {
                 }
                 Err(_) => {
                     platform_bridge::web::clear_local_token();
-                    error.set(Some("We couldn't complete the launch. Please try again.".into()));
+                    error.set(Some(
+                        "We couldn't complete the launch. Please try again.".into(),
+                    ));
                 }
             }
         }

@@ -225,7 +225,9 @@ mod tests {
     fn hash_secret_is_stable_lowercase_hex() {
         let h = hash_secret("hello");
         assert_eq!(h.len(), 64);
-        assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(h
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         // Known SHA-256("hello").
         assert_eq!(
             h,

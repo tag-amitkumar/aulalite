@@ -209,8 +209,14 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("course-checklist-step--done"), "got: {html}");
         assert!(html.contains("Add a quiz"));
-        assert!(html.contains("/courses/x/quizzes"), "pending step links out: {html}");
+        assert!(
+            html.contains("/courses/x/quizzes"),
+            "pending step links out: {html}"
+        );
         // Done steps don't render their hint/link.
-        assert!(!html.contains(">hint<"), "done step should hide hint: {html}");
+        assert!(
+            !html.contains(">hint<"),
+            "done step should hide hint: {html}"
+        );
     }
 }

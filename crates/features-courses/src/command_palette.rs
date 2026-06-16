@@ -140,10 +140,7 @@ fn matches_query(dest: &Destination, query: &str) -> bool {
 
 /// Converts the role-aware model into the kinetics `CommandGroup`/`CommandItem`
 /// shapes, dropping any group whose items are all filtered out by `query`.
-fn filtered_groups(
-    model: &[(&'static str, Vec<Destination>)],
-    query: &str,
-) -> Vec<CommandGroup> {
+fn filtered_groups(model: &[(&'static str, Vec<Destination>)], query: &str) -> Vec<CommandGroup> {
     model
         .iter()
         .filter_map(|(label, dests)| {
@@ -234,8 +231,7 @@ pub fn CommandPalette(props: CommandPaletteProps) -> Element {
         type KeyClosure = Closure<dyn FnMut(web_sys::KeyboardEvent)>;
         // Stored as a cell so `use_drop` can take ownership back out and
         // detach it from the document during teardown.
-        let listener: Rc<RefCell<Option<KeyClosure>>> =
-            use_hook(|| Rc::new(RefCell::new(None)));
+        let listener: Rc<RefCell<Option<KeyClosure>>> = use_hook(|| Rc::new(RefCell::new(None)));
 
         let listener_setup = listener.clone();
         use_effect(move || {
@@ -359,11 +355,7 @@ mod tests {
     #[test]
     fn navigate_group_destinations_present() {
         let groups = build_destinations(None, false);
-        let nav = &groups
-            .iter()
-            .find(|(l, _)| *l == "Navigate")
-            .unwrap()
-            .1;
+        let nav = &groups.iter().find(|(l, _)| *l == "Navigate").unwrap().1;
         let hrefs: Vec<_> = nav.iter().map(|d| d.href).collect();
         assert_eq!(hrefs, vec!["/", "/courses", "/schedule", "/redeem"]);
     }
@@ -432,8 +424,14 @@ mod tests {
             "missing Notification settings: {html}"
         );
         // The kinetics CommandMenu renders an accessible dialog.
-        assert!(html.contains("ui-command-menu"), "missing palette class: {html}");
-        assert!(html.contains("role=\"dialog\""), "missing dialog role: {html}");
+        assert!(
+            html.contains("ui-command-menu"),
+            "missing palette class: {html}"
+        );
+        assert!(
+            html.contains("role=\"dialog\""),
+            "missing dialog role: {html}"
+        );
     }
 
     /// SSR: closed by default, the palette renders nothing (CommandMenu early
@@ -451,7 +449,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(!html.contains("ui-command-menu"), "should be closed: {html}");
+        assert!(
+            !html.contains("ui-command-menu"),
+            "should be closed: {html}"
+        );
     }
 
     /// SSR: a student forced open must NOT see the Admin group's labels.
@@ -470,6 +471,9 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Dashboard"));
-        assert!(!html.contains("Audit log"), "student saw admin item: {html}");
+        assert!(
+            !html.contains("Audit log"),
+            "student saw admin item: {html}"
+        );
     }
 }

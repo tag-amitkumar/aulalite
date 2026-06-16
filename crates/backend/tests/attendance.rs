@@ -85,8 +85,7 @@ async fn join_then_leave_accrues_total_seconds() {
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let (student, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, student, "student").await;
-    let (_course, session) =
-        course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     backend::db::attendance::record_join(&pool, tenant, session, student)
         .await
@@ -129,8 +128,7 @@ async fn rejoin_increments_reconnect_count() {
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let (student, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, student, "student").await;
-    let (_course, session) =
-        course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     backend::db::attendance::record_join(&pool, tenant, session, student)
         .await
@@ -164,8 +162,7 @@ async fn finalize_open_for_session_closes_open_rows() {
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let (student, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, student, "student").await;
-    let (_course, session) =
-        course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     // Student joined and never left (dropped socket): row stays open.
     backend::db::attendance::record_join(&pool, tenant, session, student)
@@ -196,7 +193,10 @@ async fn finalize_open_for_session_closes_open_rows() {
     .await
     .unwrap();
     assert!(!open, "finalize should close the row");
-    assert!(total >= 40, "finalize should accrue the open segment, got {total}");
+    assert!(
+        total >= 40,
+        "finalize should accrue the open segment, got {total}"
+    );
 }
 
 #[tokio::test]
@@ -207,8 +207,7 @@ async fn report_endpoint_returns_rows_for_staff() {
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let (student, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, student, "student").await;
-    let (_course, session) =
-        course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     backend::db::attendance::record_join(&pool, tenant, session, student)
         .await
@@ -257,8 +256,7 @@ async fn report_endpoint_forbidden_for_non_staff() {
     let tenant = create_tenant(&pool).await;
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_course, session) =
-        course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
     // A plain student in the same tenant must NOT be able to read the report.
     let (student, fb, em) = create_user(&pool).await;

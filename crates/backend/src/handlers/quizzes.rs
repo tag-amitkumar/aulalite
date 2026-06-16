@@ -35,10 +35,7 @@ const TIME_LIMIT_GRACE_SECONDS: i64 = 30;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/v1/courses/:cid/quizzes",
-            routing::post(create).get(list),
-        )
+        .route("/v1/courses/:cid/quizzes", routing::post(create).get(list))
         .route(
             "/v1/courses/:cid/quizzes/:qid",
             routing::get(detail).patch(patch).delete(delete_one),
@@ -122,7 +119,11 @@ async fn require_course_read(
     }
 }
 
-async fn course_staff(pool: &PgPool, ctx: &RequestContext, course_id: Uuid) -> Result<bool, ApiError> {
+async fn course_staff(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<bool, ApiError> {
     if ctx.is_platform_admin {
         return Ok(true);
     }
@@ -568,8 +569,7 @@ pub struct AttemptDto {
 }
 
 fn attempt_dto(row: db::quizzes::AttemptRow, time_limit_seconds: Option<i32>) -> AttemptDto {
-    let deadline = time_limit_seconds
-        .map(|s| row.started_at + chrono::Duration::seconds(s as i64));
+    let deadline = time_limit_seconds.map(|s| row.started_at + chrono::Duration::seconds(s as i64));
     AttemptDto {
         id: row.id,
         quiz_id: row.quiz_id,
@@ -690,8 +690,8 @@ async fn submit_attempt_inner(
         ));
     }
     if let Some(limit) = quiz.time_limit_seconds {
-        let deadline = attempt.started_at
-            + chrono::Duration::seconds(limit as i64 + TIME_LIMIT_GRACE_SECONDS);
+        let deadline =
+            attempt.started_at + chrono::Duration::seconds(limit as i64 + TIME_LIMIT_GRACE_SECONDS);
         if chrono::Utc::now() > deadline {
             return Err(ApiError::BadRequest("the time limit has expired".into()));
         }
@@ -711,15 +711,9 @@ async fn submit_attempt_inner(
         let (correct, answer_json) = match submitted {
             Some(a) => {
                 let correct = grade_answer(&prompt, &a.answer).ok_or_else(|| {
-                    ApiError::BadRequest(format!(
-                        "answer shape does not match question {}",
-                        q.id
-                    ))
+                    ApiError::BadRequest(format!("answer shape does not match question {}", q.id))
                 })?;
-                (
-                    correct,
-                    serde_json::to_value(&a.answer).map_err(internal)?,
-                )
+                (correct, serde_json::to_value(&a.answer).map_err(internal)?)
             }
             // Unanswered questions grade as incorrect.
             None => (false, serde_json::Value::Null),

@@ -111,8 +111,7 @@ pub fn AdminAudit() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin
-        || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -290,7 +289,10 @@ mod ssr_tests {
 
     #[test]
     fn humanize_action_splits_and_capitalizes_segments() {
-        assert_eq!(humanize_action("live_session.go_live"), "Live session · Go live");
+        assert_eq!(
+            humanize_action("live_session.go_live"),
+            "Live session · Go live"
+        );
         assert_eq!(humanize_action("course.created"), "Course · Created");
         assert_eq!(humanize_action("role_change"), "Role change");
         assert_eq!(humanize_action(""), "");

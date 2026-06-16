@@ -131,7 +131,9 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/discussions/:id",
-            routing::get(get_thread).delete(delete_thread).patch(patch_thread),
+            routing::get(get_thread)
+                .delete(delete_thread)
+                .patch(patch_thread),
         )
         .route("/v1/discussions/:id/posts", routing::post(create_post))
         .route(

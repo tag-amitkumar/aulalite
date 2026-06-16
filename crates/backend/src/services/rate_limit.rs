@@ -411,7 +411,14 @@ async fn check_and_record(state: &RateLimitState, key: &ClientKey) -> WindowDeci
         let member = format!("{now_ms}-{}", uuid::Uuid::new_v4().simple());
         let zadd_res: Result<i64, _> = state
             .client
-            .zadd(&redis_key, None, None, false, false, (now_ms as f64, member))
+            .zadd(
+                &redis_key,
+                None,
+                None,
+                false,
+                false,
+                (now_ms as f64, member),
+            )
             .await;
         if let Err(e) = zadd_res {
             tracing::warn!(?e, "rate_limit: zadd failed; failing open (not recorded)");
@@ -440,11 +447,7 @@ async fn check_and_record(state: &RateLimitState, key: &ClientKey) -> WindowDeci
 /// Wire with `axum::middleware::from_fn_with_state(rate_limit_state, rate_limit)`
 /// as the OUTERMOST `.layer(...)` on the router (so it guards every route,
 /// including the unauthenticated ones). Whitelisted paths short-circuit.
-pub async fn rate_limit(
-    State(state): State<RateLimitState>,
-    req: Request,
-    next: Next,
-) -> Response {
+pub async fn rate_limit(State(state): State<RateLimitState>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if is_whitelisted(path) {
         return next.run(req).await;
@@ -564,7 +567,10 @@ mod tests {
             ClientKey::Auth("abc".into()).limit(&cfg),
             DEFAULT_AUTH_LIMIT
         );
-        assert_eq!(ClientKey::Anon("1.2.3.4".into()).limit(&cfg), DEFAULT_ANON_LIMIT);
+        assert_eq!(
+            ClientKey::Anon("1.2.3.4".into()).limit(&cfg),
+            DEFAULT_ANON_LIMIT
+        );
         assert!(DEFAULT_AUTH_LIMIT > DEFAULT_ANON_LIMIT);
     }
 

@@ -183,7 +183,9 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
                         &cx,
                         "PUT",
                         &prereq_path,
-                        Some(&SetPrereqBody { required_lesson_ids: prereqs }),
+                        Some(&SetPrereqBody {
+                            required_lesson_ids: prereqs,
+                        }),
                     )
                     .await
                     .is_ok();
@@ -193,7 +195,9 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
                         &cx,
                         "PATCH",
                         &patch_path,
-                        Some(&ReleaseAtBody { release_at: release }),
+                        Some(&ReleaseAtBody {
+                            release_at: release,
+                        }),
                     )
                     .await
                     .is_ok();

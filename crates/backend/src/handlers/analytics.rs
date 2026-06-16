@@ -253,8 +253,7 @@ async fn overview_inner(
     ctx: &RequestContext,
 ) -> Result<Json<OverviewDto>, ApiError> {
     // Org-admin (or platform admin) only.
-    if !(ctx.is_platform_admin
-        || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)))
+    if !(ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)))
     {
         return Err(ApiError::Forbidden);
     }

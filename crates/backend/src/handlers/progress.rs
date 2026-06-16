@@ -151,9 +151,10 @@ async fn set_completion(
         return Err(ApiError::NotFound);
     }
     if completed {
-        let newly = db::progress::mark_complete(&mut tx, tenant_id, course_id, lesson_id, ctx.user_id)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let newly =
+            db::progress::mark_complete(&mut tx, tenant_id, course_id, lesson_id, ctx.user_id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
         // Best-effort XP award (idempotent across unmark/remark via dedup).
         if newly {
             if let Err(e) = db::gamification::award(
@@ -172,8 +173,7 @@ async fn set_completion(
             // Best-effort certificate eligibility (idempotent): this lesson
             // may have been the last completion requirement.
             if let Err(e) =
-                db::certificates::sync_eligibility(&mut tx, tenant_id, course_id, ctx.user_id)
-                    .await
+                db::certificates::sync_eligibility(&mut tx, tenant_id, course_id, ctx.user_id).await
             {
                 tracing::warn!(?e, %course_id, "certificate eligibility sync failed");
             }
@@ -301,13 +301,15 @@ async fn course_student_progress_inner(
 
     Ok(Json(
         rows.into_iter()
-            .map(|(user_id, display_name, email, completed)| StudentProgressRow {
-                user_id,
-                display_name,
-                email,
-                completed,
-                total,
-            })
+            .map(
+                |(user_id, display_name, email, completed)| StudentProgressRow {
+                    user_id,
+                    display_name,
+                    email,
+                    completed,
+                    total,
+                },
+            )
             .collect(),
     ))
 }

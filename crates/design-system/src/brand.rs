@@ -57,10 +57,22 @@ mod tests {
         // The non-compact lockup pairs the emblem mark with a CSS-text wordmark
         // (so the type recolors via currentColor + the gold token in dark mode)
         // rather than the old hard-light wordmark <img>.
-        assert!(html.contains("aula-logo--lockup"), "lockup class missing: {html}");
-        assert!(html.contains("aulalite-mark.svg"), "emblem mark missing: {html}");
-        assert!(html.contains("aula-logo__wordmark"), "css wordmark missing: {html}");
-        assert!(html.contains("aula-logo__lite"), "gold lite span missing: {html}");
+        assert!(
+            html.contains("aula-logo--lockup"),
+            "lockup class missing: {html}"
+        );
+        assert!(
+            html.contains("aulalite-mark.svg"),
+            "emblem mark missing: {html}"
+        );
+        assert!(
+            html.contains("aula-logo__wordmark"),
+            "css wordmark missing: {html}"
+        );
+        assert!(
+            html.contains("aula-logo__lite"),
+            "gold lite span missing: {html}"
+        );
         // Accessible name is preserved on the wordmark.
         assert!(
             html.contains("AulaLite Live Learning Academy"),

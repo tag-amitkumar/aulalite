@@ -106,8 +106,7 @@ impl NativeBridge {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| BridgeError::Io(e.to_string()))?;
         }
-        let json =
-            serde_json::to_vec_pretty(tf).map_err(|e| BridgeError::Io(e.to_string()))?;
+        let json = serde_json::to_vec_pretty(tf).map_err(|e| BridgeError::Io(e.to_string()))?;
         std::fs::write(&path, json).map_err(|e| BridgeError::Io(e.to_string()))
     }
 
@@ -128,9 +127,8 @@ impl NativeBridge {
         password: &str,
     ) -> Result<String, BridgeError> {
         let api_key = Self::api_key()?;
-        let url = format!(
-            "https://identitytoolkit.googleapis.com/v1/accounts:{endpoint}?key={api_key}"
-        );
+        let url =
+            format!("https://identitytoolkit.googleapis.com/v1/accounts:{endpoint}?key={api_key}");
         let body = serde_json::json!({
             "email": email,
             "password": password,
@@ -242,9 +240,8 @@ impl PlatformBridge for NativeBridge {
 
     async fn send_password_reset(&self, email: &str) -> Result<(), BridgeError> {
         let api_key = Self::api_key()?;
-        let url = format!(
-            "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={api_key}"
-        );
+        let url =
+            format!("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={api_key}");
         let body = serde_json::json!({
             "requestType": "PASSWORD_RESET",
             "email": email,

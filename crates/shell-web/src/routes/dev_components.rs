@@ -3,12 +3,12 @@
 #[cfg(debug_assertions)]
 mod inner {
     use design_system::{
-        Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant, Card, CardContent,
-        CardDescription, CardFooter, CardHeader, CardTitle, CardVariant, DropdownAlign,
-        DropdownItemTone, DropdownMenu, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
-        Field, Input, Sheet, SheetBody, SheetClose, SheetFooter, SheetHeader, SheetSide, SheetTitle,
-        SkeletonCard, SkeletonCircle, SkeletonLine, SkeletonTableRow, SortDir, Tab, Table,
-        TableHeaderCell, Tabs, TabsVariant, ToastLevel, use_toast_sender,
+        use_toast_sender, Badge, BadgeSize, BadgeTone, Button, ButtonSize, ButtonVariant, Card,
+        CardContent, CardDescription, CardFooter, CardHeader, CardTitle, CardVariant,
+        DropdownAlign, DropdownItemTone, DropdownMenu, DropdownMenuItem, DropdownMenuLabel,
+        DropdownMenuSeparator, Field, Input, Sheet, SheetBody, SheetClose, SheetFooter,
+        SheetHeader, SheetSide, SheetTitle, SkeletonCard, SkeletonCircle, SkeletonLine,
+        SkeletonTableRow, SortDir, Tab, Table, TableHeaderCell, Tabs, TabsVariant, ToastLevel,
     };
     use dioxus::prelude::*;
 

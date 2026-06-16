@@ -18,9 +18,7 @@
 //! same context the rest of the crate uses.
 
 use crate::api::{self, ApiContext, ApiError};
-use design_system::{
-    use_toast_sender, Button, ButtonVariant, Card, Input, ToastLevel,
-};
+use design_system::{use_toast_sender, Button, ButtonVariant, Card, Input, ToastLevel};
 use dioxus::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -116,9 +114,11 @@ pub fn SecuritySettings() -> Element {
             spawn(async move {
                 match enroll_mfa(&api).await {
                     Ok(resp) => enrollment.set(Some(resp)),
-                    Err(err) => {
-                        toast.push(ToastLevel::Danger, "Could not start setup", format!("{err}"))
-                    }
+                    Err(err) => toast.push(
+                        ToastLevel::Danger,
+                        "Could not start setup",
+                        format!("{err}"),
+                    ),
                 }
                 busy.set(false);
             });

@@ -116,7 +116,14 @@ async fn create_member_invitation(
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<CreateMemberInvitation>,
 ) -> Result<Json<InvitationDto>, ApiError> {
-    create_inner(&s.pool, s.email_link_sender.as_ref(), &s.app_origin, &ctx, b).await
+    create_inner(
+        &s.pool,
+        s.email_link_sender.as_ref(),
+        &s.app_origin,
+        &ctx,
+        b,
+    )
+    .await
 }
 
 async fn list_member_invitations(

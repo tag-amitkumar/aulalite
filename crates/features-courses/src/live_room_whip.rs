@@ -94,9 +94,8 @@ mod imp {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        MediaStream, RtcConfiguration, RtcIceServer, RtcPeerConnection,
-        RtcRtpEncodingParameters, RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType,
-        RtcSessionDescriptionInit,
+        MediaStream, RtcConfiguration, RtcIceServer, RtcPeerConnection, RtcRtpEncodingParameters,
+        RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType, RtcSessionDescriptionInit,
     };
 
     /// Public STUN servers used for ICE candidate gathering so media can

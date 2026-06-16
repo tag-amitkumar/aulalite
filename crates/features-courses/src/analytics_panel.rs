@@ -334,7 +334,10 @@ mod tests {
         let mut vdom = VirtualDom::new_with_props(app, Vec::<ClassAverageTrendDto>::new());
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("No graded numeric assignments yet"), "got: {html}");
+        assert!(
+            html.contains("No graded numeric assignments yet"),
+            "got: {html}"
+        );
     }
 
     #[test]
@@ -358,7 +361,10 @@ mod tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("ui-chart"), "expected a chart: {html}");
         assert!(html.contains("Grade distribution"), "got: {html}");
-        assert!(html.contains("ui-data-table"), "expected a data table: {html}");
+        assert!(
+            html.contains("ui-data-table"),
+            "expected a data table: {html}"
+        );
         // Median rendered as a one-decimal percentage.
         assert!(html.contains("78.0%"), "median missing: {html}");
     }
@@ -377,15 +383,20 @@ mod tests {
         let mut vdom = VirtualDom::new_with_props(app, rows);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ui-data-table"), "expected a data table: {html}");
+        assert!(
+            html.contains("ui-data-table"),
+            "expected a data table: {html}"
+        );
         assert!(html.contains("Avery"), "got: {html}");
         assert!(html.contains("42%"), "avg pct missing: {html}");
 
         // Empty case shows the reassuring note with the threshold.
-        let mut vdom2 =
-            VirtualDom::new_with_props(app, Vec::<AtRiskStudentDto>::new());
+        let mut vdom2 = VirtualDom::new_with_props(app, Vec::<AtRiskStudentDto>::new());
         vdom2.rebuild_in_place();
         let html2 = dioxus_ssr::render(&vdom2);
-        assert!(html2.contains("No students are averaging below 60%"), "got: {html2}");
+        assert!(
+            html2.contains("No students are averaging below 60%"),
+            "got: {html2}"
+        );
     }
 }

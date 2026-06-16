@@ -89,8 +89,7 @@ pub fn Dashboard() -> Element {
     // Org-admins (and platform admins) with zero courses see the onboarding CTA
     // banner. It naturally disappears once a course exists — no backend
     // "onboarded" flag needed.
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
 
     let my_progress: Vec<api::MyCourseProgressDto> = {
         let snap = progress_resource.read_unchecked();

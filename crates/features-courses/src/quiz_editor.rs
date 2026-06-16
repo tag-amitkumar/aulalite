@@ -229,7 +229,11 @@ pub fn QuizEditor(props: QuizEditorProps) -> Element {
                         toast.push(
                             ToastLevel::Success,
                             "Saved",
-                            if publish { "Quiz published." } else { "Quiz saved." },
+                            if publish {
+                                "Quiz published."
+                            } else {
+                                "Quiz saved."
+                            },
                         );
                     }
                     Err(e) => error.set(Some(format!("Save failed: {e}"))),

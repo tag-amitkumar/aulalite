@@ -94,11 +94,7 @@ pub(crate) fn day_key(raw: &str) -> String {
         if !d.get_time().is_nan() {
             let opts = js_sys::Object::new();
             // weekday: short, year: numeric, month: short, day: numeric
-            let _ = js_sys::Reflect::set(
-                &opts,
-                &"weekday".into(),
-                &"short".into(),
-            );
+            let _ = js_sys::Reflect::set(&opts, &"weekday".into(), &"short".into());
             let _ = js_sys::Reflect::set(&opts, &"year".into(), &"numeric".into());
             let _ = js_sys::Reflect::set(&opts, &"month".into(), &"short".into());
             let _ = js_sys::Reflect::set(&opts, &"day".into(), &"numeric".into());
@@ -329,15 +325,20 @@ async fn download_ics(ctx: &ApiContext) {
     let cb = Closure::once_into_js(move || {
         let _ = web_sys::Url::revoke_object_url(&revoke_url);
     });
-    let _ = window
-        .set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn dto(kind: &str, title: &str, ts: &str, status: Option<&str>, dur: Option<i32>) -> CalendarEventDto {
+    fn dto(
+        kind: &str,
+        title: &str,
+        ts: &str,
+        status: Option<&str>,
+        dur: Option<i32>,
+    ) -> CalendarEventDto {
         CalendarEventDto {
             kind: kind.into(),
             id: "00000000-0000-0000-0000-000000000000".into(),
@@ -353,10 +354,22 @@ mod tests {
 
     #[test]
     fn tone_and_label_distinguish_due_from_sessions() {
-        assert!(matches!(event_tone("assignment_due", None), BadgeTone::Warning));
-        assert!(matches!(event_tone("session", Some("live")), BadgeTone::Live));
-        assert!(matches!(event_tone("session", Some("ended")), BadgeTone::Success));
-        assert!(matches!(event_tone("session", Some("scheduled")), BadgeTone::Neutral));
+        assert!(matches!(
+            event_tone("assignment_due", None),
+            BadgeTone::Warning
+        ));
+        assert!(matches!(
+            event_tone("session", Some("live")),
+            BadgeTone::Live
+        ));
+        assert!(matches!(
+            event_tone("session", Some("ended")),
+            BadgeTone::Success
+        ));
+        assert!(matches!(
+            event_tone("session", Some("scheduled")),
+            BadgeTone::Neutral
+        ));
         assert_eq!(event_label("assignment_due", None), "Due");
         assert_eq!(event_label("session", Some("live")), "live");
     }
@@ -377,11 +390,20 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Nothing on your calendar"), "empty state missing: {html}");
+        assert!(
+            html.contains("Nothing on your calendar"),
+            "empty state missing: {html}"
+        );
         // The download/subscribe affordances always render (download is an
         // authenticated action, so it's a Button rather than a bare link).
-        assert!(html.contains("Download .ics"), "download control missing: {html}");
-        assert!(html.contains("Subscribe"), "subscribe control missing: {html}");
+        assert!(
+            html.contains("Download .ics"),
+            "download control missing: {html}"
+        );
+        assert!(
+            html.contains("Subscribe"),
+            "subscribe control missing: {html}"
+        );
     }
 
     #[test]
@@ -412,12 +434,19 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         // Two day groups (different dates).
-        assert_eq!(html.matches("calendar-day-heading").count(), 2, "got: {html}");
+        assert_eq!(
+            html.matches("calendar-day-heading").count(),
+            2,
+            "got: {html}"
+        );
         // Session shows duration; assignment shows the Due badge.
         assert!(html.contains("· 45 min"), "session meta missing: {html}");
         assert!(html.contains(">Due<"), "due badge missing: {html}");
         // Rows deep-link out.
-        assert!(html.contains("/courses/calc-1/x"), "deep link missing: {html}");
+        assert!(
+            html.contains("/courses/calc-1/x"),
+            "deep link missing: {html}"
+        );
     }
 
     #[test]
@@ -435,7 +464,11 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert_eq!(html.matches("calendar-day-heading").count(), 1, "should be one group: {html}");
+        assert_eq!(
+            html.matches("calendar-day-heading").count(),
+            1,
+            "should be one group: {html}"
+        );
         assert!(html.contains("Morning") && html.contains("Evening"));
     }
 }

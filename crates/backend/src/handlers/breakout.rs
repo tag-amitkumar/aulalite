@@ -42,16 +42,14 @@ pub enum BreakoutError {
 impl BreakoutError {
     pub fn message(&self) -> String {
         match self {
-            BreakoutError::RoomCount => format!(
-                "a breakout session needs between 1 and {BREAKOUT_MAX_ROOMS} rooms"
-            ),
+            BreakoutError::RoomCount => {
+                format!("a breakout session needs between 1 and {BREAKOUT_MAX_ROOMS} rooms")
+            }
             BreakoutError::RoomName => format!(
                 "each breakout room needs a name of at most {BREAKOUT_NAME_MAX_LEN} characters"
             ),
             BreakoutError::UnknownRoom => "that breakout room no longer exists".to_string(),
-            BreakoutError::NotInitialized => {
-                "no breakout rooms have been created yet".to_string()
-            }
+            BreakoutError::NotInitialized => "no breakout rooms have been created yet".to_string(),
         }
     }
 }
@@ -239,7 +237,9 @@ pub async fn close_and_broadcast(
         .breakout_set(session_id, BreakoutState::default())
         .await
         .map_err(|e| e.to_string())?;
-    let _ = broker.publish(session_id, BrokerEvent::BreakoutClosed).await;
+    let _ = broker
+        .publish(session_id, BrokerEvent::BreakoutClosed)
+        .await;
     // Every previously-assigned user falls back to the main room.
     for user_id in assigned_users(prev) {
         let _ = broker
@@ -401,7 +401,9 @@ mod tests {
         assert!(stored.open);
         assert_eq!(stored.room_for(user).map(|r| r.id), Some(room));
 
-        close_and_broadcast(&broker, session, &stored).await.unwrap();
+        close_and_broadcast(&broker, session, &stored)
+            .await
+            .unwrap();
         let after = broker.breakout_get(session).await.unwrap();
         assert!(!after.open);
         assert!(after.rooms.is_empty());

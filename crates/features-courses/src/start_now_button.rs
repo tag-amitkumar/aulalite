@@ -87,7 +87,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         let _ = vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Start session now"), "missing primary: {html}");
+        assert!(
+            html.contains("Start session now"),
+            "missing primary: {html}"
+        );
         assert!(html.contains("▾"), "missing caret: {html}");
     }
 
@@ -132,7 +135,13 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         let _ = vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Starting…"), "missing submitting label: {html}");
-        assert!(html.contains("disabled"), "button should be disabled: {html}");
+        assert!(
+            html.contains("Starting…"),
+            "missing submitting label: {html}"
+        );
+        assert!(
+            html.contains("disabled"),
+            "button should be disabled: {html}"
+        );
     }
 }

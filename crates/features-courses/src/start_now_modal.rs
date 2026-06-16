@@ -25,10 +25,22 @@ pub fn StartNowModal(props: StartNowModalProps) -> Element {
     let mut draft = use_signal(|| props.initial.clone());
 
     let duration_options = vec![
-        SelectOption { value: "30".to_string(), label: "30 min".to_string() },
-        SelectOption { value: "45".to_string(), label: "45 min".to_string() },
-        SelectOption { value: "60".to_string(), label: "60 min".to_string() },
-        SelectOption { value: "90".to_string(), label: "90 min".to_string() },
+        SelectOption {
+            value: "30".to_string(),
+            label: "30 min".to_string(),
+        },
+        SelectOption {
+            value: "45".to_string(),
+            label: "45 min".to_string(),
+        },
+        SelectOption {
+            value: "60".to_string(),
+            label: "60 min".to_string(),
+        },
+        SelectOption {
+            value: "90".to_string(),
+            label: "90 min".to_string(),
+        },
     ];
 
     rsx! {
@@ -148,6 +160,9 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         let _ = vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Starting\u{2026}"), "submit-pending label missing: {html}");
+        assert!(
+            html.contains("Starting\u{2026}"),
+            "submit-pending label missing: {html}"
+        );
     }
 }

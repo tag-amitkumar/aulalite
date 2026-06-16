@@ -332,8 +332,14 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("net-quality--fair"), "modifier missing: {html}");
-        assert!(html.contains("net-quality-bar--on"), "filled bar missing: {html}");
+        assert!(
+            html.contains("net-quality--fair"),
+            "modifier missing: {html}"
+        );
+        assert!(
+            html.contains("net-quality-bar--on"),
+            "filled bar missing: {html}"
+        );
         assert!(html.contains("Fair"), "label missing: {html}");
     }
 
@@ -345,6 +351,9 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(!html.contains("net-quality-label"), "label should be hidden: {html}");
+        assert!(
+            !html.contains("net-quality-label"),
+            "label should be hidden: {html}"
+        );
     }
 }

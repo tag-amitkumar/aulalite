@@ -46,8 +46,7 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
     let submission_is_late = props.submission.is_late;
     // A late numeric submission on an assignment with a configured penalty will
     // have the penalty applied automatically when the grade is saved/released.
-    let penalty_will_apply =
-        mode == "numeric" && submission_is_late && late_penalty_percent > 0;
+    let penalty_will_apply = mode == "numeric" && submission_is_late && late_penalty_percent > 0;
 
     // Fetch the assignment's rubric (numeric mode only). `None` => no rubric =>
     // the legacy numeric input is shown. Staff-only endpoint; the grader is

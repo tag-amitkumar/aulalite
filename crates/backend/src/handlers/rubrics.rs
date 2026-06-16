@@ -216,18 +216,22 @@ async fn upsert_inner(
             return Err(ApiError::Validation("criterion_label_too_long".into()));
         }
         if c.max_points <= 0 || c.max_points > MAX_CRITERION_POINTS {
-            return Err(ApiError::Validation("criterion_max_points_out_of_range".into()));
+            return Err(ApiError::Validation(
+                "criterion_max_points_out_of_range".into(),
+            ));
         }
         prepared.push((label.to_string(), c.max_points, idx as i32));
     }
 
     let new_criteria: Vec<db::rubrics::NewCriterion<'_>> = prepared
         .iter()
-        .map(|(label, max_points, sort_order)| db::rubrics::NewCriterion {
-            label: label.as_str(),
-            max_points: *max_points,
-            sort_order: *sort_order,
-        })
+        .map(
+            |(label, max_points, sort_order)| db::rubrics::NewCriterion {
+                label: label.as_str(),
+                max_points: *max_points,
+                sort_order: *sort_order,
+            },
+        )
         .collect();
 
     let (rubric, criteria) =

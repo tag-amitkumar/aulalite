@@ -448,9 +448,7 @@ async fn patch_inner(
     let new_late_penalty_percent = body
         .late_penalty_percent
         .unwrap_or(existing.late_penalty_percent);
-    let new_max_resubmissions = body
-        .max_resubmissions
-        .unwrap_or(existing.max_resubmissions);
+    let new_max_resubmissions = body.max_resubmissions.unwrap_or(existing.max_resubmissions);
     validate_assignment_modes(new_grading_mode, new_release_mode)?;
     validate_assignment_policy(new_late_penalty_percent, new_max_resubmissions)?;
     if new_grading_mode == "numeric" && new_max_points.is_none() {

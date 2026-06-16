@@ -75,11 +75,7 @@ pub fn Dashboard(props: DashboardProps) -> Element {
     // Courses where this user teaches. Pure students always have zero, and a
     // "Teaching 0" tile reads as authoring vocabulary on a student surface —
     // so the Teaching metric only renders when the user actually teaches.
-    let teaching_count = props
-        .courses
-        .iter()
-        .filter(|c| c.role == "teacher")
-        .count();
+    let teaching_count = props.courses.iter().filter(|c| c.role == "teacher").count();
     let session_noun = if props.upcoming_count == 1 {
         "session"
     } else {
@@ -321,7 +317,10 @@ mod ssr_tests {
             html.contains("Finish setting up your workspace"),
             "setup banner missing: {html}"
         );
-        assert!(html.contains("/onboarding"), "onboarding link missing: {html}");
+        assert!(
+            html.contains("/onboarding"),
+            "onboarding link missing: {html}"
+        );
         assert!(html.contains("onboarding-banner"));
     }
 
@@ -352,7 +351,10 @@ mod ssr_tests {
             !html.contains("Finish setting up your workspace"),
             "setup banner leaked: {html}"
         );
-        assert!(!html.contains("/onboarding"), "onboarding link leaked: {html}");
+        assert!(
+            !html.contains("/onboarding"),
+            "onboarding link leaked: {html}"
+        );
     }
 
     #[test]

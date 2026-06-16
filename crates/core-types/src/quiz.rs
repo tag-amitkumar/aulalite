@@ -31,14 +31,18 @@ pub enum QuizPrompt {
         choices: Vec<QuizChoice>,
         correct: Vec<String>,
     },
-    TrueFalse { correct: bool },
+    TrueFalse {
+        correct: bool,
+    },
     /// Arrange the items into `correct` order.
     Ordering {
         items: Vec<QuizChoice>,
         correct: Vec<String>,
     },
     /// Free text, graded against `accepted` after normalization.
-    ShortAnswer { accepted: Vec<String> },
+    ShortAnswer {
+        accepted: Vec<String>,
+    },
 }
 
 /// The student-safe projection of [`QuizPrompt`]: same shapes, no keys.
@@ -283,7 +287,9 @@ mod tests {
         }
         .validate()
         .is_err());
-        assert!(QuizPrompt::ShortAnswer { accepted: vec![] }.validate().is_err());
+        assert!(QuizPrompt::ShortAnswer { accepted: vec![] }
+            .validate()
+            .is_err());
         assert!(QuizPrompt::TrueFalse { correct: false }.validate().is_ok());
     }
 

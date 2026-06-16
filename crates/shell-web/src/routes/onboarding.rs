@@ -36,8 +36,7 @@ pub fn Onboarding() -> Element {
     };
 
     // Only admins onboard a workspace. Non-admins → dashboard.
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         nav.push(Route::Dashboard {});
         return rsx! { p { "Redirecting…" } };
@@ -46,11 +45,7 @@ pub fn Onboarding() -> Element {
     // --- Step 1: workspace name + primary color (best-effort, two legs). ---
     let save_workspace = {
         let api = api.clone();
-        move |(name, primary, cb): (
-            String,
-            String,
-            EventHandler<WorkspaceSaveOutcome>,
-        )| {
+        move |(name, primary, cb): (String, String, EventHandler<WorkspaceSaveOutcome>)| {
             let api = api.clone();
             spawn(async move {
                 // Leg 1: tenant name.
@@ -96,11 +91,7 @@ pub fn Onboarding() -> Element {
     // --- Step 3: create the first course. ---
     let create_course = {
         let api = api.clone();
-        move |(title, description, cb): (
-            String,
-            String,
-            EventHandler<Result<String, String>>,
-        )| {
+        move |(title, description, cb): (String, String, EventHandler<Result<String, String>>)| {
             let api = api.clone();
             spawn(async move {
                 let body = CreateCourseBody {

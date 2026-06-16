@@ -234,10 +234,14 @@ async fn begin_inner(
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             let course_id = course_id.ok_or(ApiError::NotFound)?;
-            let can_read =
-                db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-                    .await
-                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let can_read = db::courses::caller_can_read_course(
+                pool,
+                course_id,
+                ctx.user_id,
+                is_org_admin(ctx),
+            )
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
             if !can_read {
                 return Err(ApiError::Forbidden);
             }
@@ -362,7 +366,9 @@ async fn complete_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     match head {
-        Ok(h) if h.size_bytes == asset.size_bytes && content_type_matches(&h, &asset.content_type) =>
+        Ok(h)
+            if h.size_bytes == asset.size_bytes
+                && content_type_matches(&h, &asset.content_type) =>
         {
             let updated = db::file_assets::mark_available(&mut tx, asset_id)
                 .await

@@ -6,7 +6,7 @@ use crate::api::{self, GamificationDto};
 use design_system::kinetics_ui::{
     AchievementUnlock, Leaderboard, LeaderboardEntry, StreakBadge, XpBar,
 };
-use design_system::{Switch, SkeletonCard};
+use design_system::{SkeletonCard, Switch};
 use dioxus::prelude::*;
 
 /// Dashboard strip: XP bar + streak chip; pops an `AchievementUnlock`

@@ -119,11 +119,7 @@ fn configure_bridge(package_id: &str, token: &str) {
             &JsValue::from_str("cmiUrl"),
             &JsValue::from_str(&cmi_url),
         );
-        let _ = js_sys::Reflect::set(
-            &obj,
-            &JsValue::from_str("token"),
-            &JsValue::from_str(token),
-        );
+        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("token"), &JsValue::from_str(token));
         let _ = js_sys::Reflect::set(win, &JsValue::from_str("__SCORM__"), &obj);
         // Call window.aulaScorm.install() if the bridge script is present.
         if let Ok(scorm) = js_sys::Reflect::get(win, &JsValue::from_str("aulaScorm")) {
@@ -259,7 +255,11 @@ fn ScormRow(props: ScormRowProps) -> Element {
         spawn(async move {
             match delete_package(&api, &id).await {
                 Ok(_) => {
-                    toast.push(ToastLevel::Success, "Package removed", "The SCORM package was deleted.");
+                    toast.push(
+                        ToastLevel::Success,
+                        "Package removed",
+                        "The SCORM package was deleted.",
+                    );
                     on_deleted.call(());
                 }
                 Err(e) => {
@@ -430,7 +430,11 @@ fn ScormComposer(props: ScormComposerProps) -> Element {
             .await
             {
                 Ok(_) => {
-                    toast.push(ToastLevel::Success, "Package registered", "The SCORM package is ready to launch.");
+                    toast.push(
+                        ToastLevel::Success,
+                        "Package registered",
+                        "The SCORM package is ready to launch.",
+                    );
                     title.set(String::new());
                     asset_id.set(String::new());
                     manifest_xml.set(String::new());

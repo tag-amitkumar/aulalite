@@ -199,6 +199,9 @@ mod ssr_tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Analytics"), "expected Analytics tab: {html}");
-        assert!(html.contains("Recordings"), "expected Recordings tab: {html}");
+        assert!(
+            html.contains("Recordings"),
+            "expected Recordings tab: {html}"
+        );
     }
 }

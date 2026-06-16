@@ -262,7 +262,11 @@ fn AnnouncementComposer(props: AnnouncementComposerProps) -> Element {
                 }
                 Err(e) => {
                     let msg = format!("{e}");
-                    toast.push(ToastLevel::Danger, "Couldn't post announcement", msg.clone());
+                    toast.push(
+                        ToastLevel::Danger,
+                        "Couldn't post announcement",
+                        msg.clone(),
+                    );
                     error.set(Some(msg));
                 }
             }
@@ -335,7 +339,11 @@ fn AnnouncementRow(props: AnnouncementRowProps) -> Element {
         spawn(async move {
             match delete_announcement(&api, &course_id, &id).await {
                 Ok(_) => {
-                    toast.push(ToastLevel::Success, "Announcement deleted", "The post was removed.");
+                    toast.push(
+                        ToastLevel::Success,
+                        "Announcement deleted",
+                        "The post was removed.",
+                    );
                     on_deleted.call(());
                 }
                 Err(e) => {
@@ -394,7 +402,10 @@ mod tests {
     fn author_label_prefers_name_then_email_then_short_id() {
         let a = sample();
         assert_eq!(author_label(&a), "Ada Lovelace");
-        let email_only = AnnouncementDto { author_display_name: None, ..sample() };
+        let email_only = AnnouncementDto {
+            author_display_name: None,
+            ..sample()
+        };
         assert_eq!(author_label(&email_only), "ada@example.com");
         let id_only = AnnouncementDto {
             author_display_name: None,

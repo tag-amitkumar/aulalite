@@ -95,8 +95,8 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let storage: Arc<dyn backend::storage::S3Client> = Arc::new(
-        backend::storage::object_store::S3CompatClient::new(
+    let storage: Arc<dyn backend::storage::S3Client> =
+        Arc::new(backend::storage::object_store::S3CompatClient::new(
             backend::storage::object_store::S3CompatConfig {
                 endpoint_url: s3_endpoint_url,
                 region: s3_region,
@@ -104,8 +104,7 @@ async fn main() -> anyhow::Result<()> {
                 access_key_id: aws_access_key_id,
                 secret_access_key: aws_secret_access_key,
             },
-        ),
-    );
+        ));
     // The object store (RustFS) may not accept connections the instant the
     // backend starts — `docker compose` gates this service on `service_started`,
     // not a healthcheck — so retry bucket bootstrap with a fixed backoff rather
@@ -170,56 +169,58 @@ async fn main() -> anyhow::Result<()> {
     //   the secret rotates on every restart, so operators must keep
     //   MediaMTX's `serverApiKey` in sync (or set MEDIAMTX_AUTH_SHARED_HEADER
     //   explicitly for stable local runs).
-    let mediamtx_auth_shared_secret: Option<String> = match std::env::var("MEDIAMTX_AUTH_SHARED_HEADER")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s != "changeme-mediamtx-auth-shared-secret")
-    {
-        Some(s) => Some(s),
-        None if is_production => {
-            anyhow::bail!(
-                "MEDIAMTX_AUTH_SHARED_HEADER must be set to a non-default value in production"
-            );
-        }
-        None => {
-            use base64::Engine;
-            use rand::RngCore;
-            let mut buf = [0u8; 24];
-            rand::thread_rng().fill_bytes(&mut buf);
-            let generated = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
-            tracing::warn!(
-                "MEDIAMTX_AUTH_SHARED_HEADER unset/default; generated an ephemeral \
+    let mediamtx_auth_shared_secret: Option<String> =
+        match std::env::var("MEDIAMTX_AUTH_SHARED_HEADER")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "changeme-mediamtx-auth-shared-secret")
+        {
+            Some(s) => Some(s),
+            None if is_production => {
+                anyhow::bail!(
+                    "MEDIAMTX_AUTH_SHARED_HEADER must be set to a non-default value in production"
+                );
+            }
+            None => {
+                use base64::Engine;
+                use rand::RngCore;
+                let mut buf = [0u8; 24];
+                rand::thread_rng().fill_bytes(&mut buf);
+                let generated = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
+                tracing::warn!(
+                    "MEDIAMTX_AUTH_SHARED_HEADER unset/default; generated an ephemeral \
                  random secret for this process. MediaMTX must be configured with \
                  the same value (set MEDIAMTX_AUTH_SHARED_HEADER for a stable secret). \
                  NON-PRODUCTION ONLY."
-            );
-            Some(generated)
-        }
-    };
+                );
+                Some(generated)
+            }
+        };
 
     // Stripe billing. Mirrors the JWT_RS256 / MEDIAMTX_AUTH_SHARED_HEADER
     // idiom: in production a missing secret key is a hard error; outside
     // production we fall back to the MockStripeClient so billing compiles and
     // runs without live Stripe keys. The webhook signing secret is likewise
     // required in production and left None (with a warn) otherwise.
-    let stripe: Arc<dyn backend::services::billing::StripeClient> =
-        match std::env::var("STRIPE_SECRET_KEY") {
-            Ok(key) if !key.trim().is_empty() => {
-                Arc::new(backend::services::billing::HttpStripeClient::new(key))
-            }
-            _ if is_production => {
-                anyhow::bail!(
+    let stripe: Arc<dyn backend::services::billing::StripeClient> = match std::env::var(
+        "STRIPE_SECRET_KEY",
+    ) {
+        Ok(key) if !key.trim().is_empty() => {
+            Arc::new(backend::services::billing::HttpStripeClient::new(key))
+        }
+        _ if is_production => {
+            anyhow::bail!(
                     "STRIPE_SECRET_KEY must be set in production; refusing to start without a live Stripe client"
                 );
-            }
-            _ => {
-                tracing::warn!(
-                    "STRIPE_SECRET_KEY unset; using MockStripeClient. Checkout/customer \
+        }
+        _ => {
+            tracing::warn!(
+                "STRIPE_SECRET_KEY unset; using MockStripeClient. Checkout/customer \
                      calls return deterministic fakes. NON-PRODUCTION ONLY."
-                );
-                Arc::new(backend::services::billing::MockStripeClient::new())
-            }
-        };
+            );
+            Arc::new(backend::services::billing::MockStripeClient::new())
+        }
+    };
 
     let stripe_webhook_secret: Option<String> = match std::env::var("STRIPE_WEBHOOK_SECRET")
         .ok()
@@ -432,10 +433,7 @@ async fn main() -> anyhow::Result<()> {
             .await
             {
                 Ok(orphans) if !orphans.is_empty() => {
-                    tracing::warn!(
-                        count = orphans.len(),
-                        "reclaiming stuck recordings"
-                    );
+                    tracing::warn!(count = orphans.len(), "reclaiming stuck recordings");
                     for row in orphans {
                         backend::services::recording::mark_orphan_failed(
                             &pool_for_recording,
@@ -559,15 +557,15 @@ async fn main() -> anyhow::Result<()> {
     // the operator opted in but Redis can't be reached, refuse to run
     // unprotected rather than silently disable it.
     let rate_limit = match backend::services::rate_limit::RateLimitConfig::from_env() {
-        Some(cfg) => match backend::services::rate_limit::RateLimitState::connect(&redis_url, cfg)
-            .await
-        {
-            Ok(rl) => {
-                tracing::info!("API rate limiting ENABLED (AULALITE_RATE_LIMIT=on)");
-                Some(rl)
+        Some(cfg) => {
+            match backend::services::rate_limit::RateLimitState::connect(&redis_url, cfg).await {
+                Ok(rl) => {
+                    tracing::info!("API rate limiting ENABLED (AULALITE_RATE_LIMIT=on)");
+                    Some(rl)
+                }
+                Err(e) => return Err(anyhow::anyhow!("rate limiter connect failed: {e}")),
             }
-            Err(e) => return Err(anyhow::anyhow!("rate limiter connect failed: {e}")),
-        },
+        }
         None => None,
     };
 

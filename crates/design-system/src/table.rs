@@ -18,9 +18,15 @@ pub struct TableProps {
 #[component]
 pub fn Table(props: TableProps) -> Element {
     let mut class = String::from("ds-table");
-    if props.compact       { class.push_str(" ds-table--compact"); }
-    if props.sticky_header { class.push_str(" ds-table--sticky-head"); }
-    if props.striped       { class.push_str(" ds-table--striped"); }
+    if props.compact {
+        class.push_str(" ds-table--compact");
+    }
+    if props.sticky_header {
+        class.push_str(" ds-table--sticky-head");
+    }
+    if props.striped {
+        class.push_str(" ds-table--striped");
+    }
     rsx! {
         div { class: "ds-table-shell",
             if let Some(toolbar) = props.toolbar {
@@ -35,7 +41,10 @@ pub fn Table(props: TableProps) -> Element {
 }
 
 #[derive(Clone, PartialEq)]
-pub enum SortDir { Asc, Desc }
+pub enum SortDir {
+    Asc,
+    Desc,
+}
 
 #[derive(Props, Clone, PartialEq)]
 pub struct TableHeaderCellProps {
@@ -52,13 +61,13 @@ pub struct TableHeaderCellProps {
 #[component]
 pub fn TableHeaderCell(props: TableHeaderCellProps) -> Element {
     let aria_sort = match props.sort_dir {
-        Some(SortDir::Asc)  => "ascending",
+        Some(SortDir::Asc) => "ascending",
         Some(SortDir::Desc) => "descending",
-        None                => "none",
+        None => "none",
     };
     let chevron_class = match props.sort_dir {
         Some(SortDir::Desc) => "ds-table-sort-chevron ds-table-sort-chevron--desc",
-        _                   => "ds-table-sort-chevron",
+        _ => "ds-table-sort-chevron",
     };
     if props.sortable {
         rsx! {
@@ -149,7 +158,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-table--striped"), "striped class missing: {html}");
+        assert!(
+            html.contains("ds-table--striped"),
+            "striped class missing: {html}"
+        );
     }
 
     #[test]
@@ -166,7 +178,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-table-toolbar"), "toolbar wrap missing: {html}");
+        assert!(
+            html.contains("ds-table-toolbar"),
+            "toolbar wrap missing: {html}"
+        );
         assert!(html.contains("filters here"));
     }
 
@@ -185,7 +200,13 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("aria-sort=\"ascending\""), "aria-sort missing: {html}");
-        assert!(html.contains("ds-table-sort-chevron"), "chevron marker missing: {html}");
+        assert!(
+            html.contains("aria-sort=\"ascending\""),
+            "aria-sort missing: {html}"
+        );
+        assert!(
+            html.contains("ds-table-sort-chevron"),
+            "chevron marker missing: {html}"
+        );
     }
 }

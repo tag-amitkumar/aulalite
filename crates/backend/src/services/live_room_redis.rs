@@ -133,16 +133,16 @@ impl RedisLiveRoomBroker {
 
     /// Read the session's active poll state, or `None` when there is no poll.
     async fn read_poll_state(&self, session_id: Uuid) -> Result<Option<PollState>, BrokerError> {
-        let raw: Option<fred::prelude::Value> = self
-            .client
-            .get(poll_state_key(session_id))
-            .await
-            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let raw: Option<fred::prelude::Value> =
+            self.client
+                .get(poll_state_key(session_id))
+                .await
+                .map_err(|e| BrokerError::Transport(e.to_string()))?;
         let Some(s) = raw.and_then(|v| v.into_string()) else {
             return Ok(None);
         };
-        let state: PollState =
-            serde_json::from_str(&s).map_err(|e| BrokerError::Payload(format!("poll decode: {e}")))?;
+        let state: PollState = serde_json::from_str(&s)
+            .map_err(|e| BrokerError::Payload(format!("poll decode: {e}")))?;
         Ok(Some(state))
     }
 }
@@ -659,10 +659,7 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         // Keep the voter set's lifetime bounded to the poll's.
-        let _: Result<bool, _> = self
-            .client
-            .expire(voters, POLL_TTL_SECS, None)
-            .await;
+        let _: Result<bool, _> = self.client.expire(voters, POLL_TTL_SECS, None).await;
         if added == 0 {
             // Already voted — return the unchanged tally.
             return Ok(Some(PollVoteOutcome {

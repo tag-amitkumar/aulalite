@@ -81,10 +81,7 @@ struct PatchThreadBody {
 // ---------------------------------------------------------------------------
 
 /// `GET /v1/courses/{cid}/discussions` — pinned-first, newest next.
-pub async fn list_threads(
-    ctx: &ApiContext,
-    course_id: &str,
-) -> Result<Vec<ThreadDto>, ApiError> {
+pub async fn list_threads(ctx: &ApiContext, course_id: &str) -> Result<Vec<ThreadDto>, ApiError> {
     api::fetch_json(
         ctx,
         "GET",
@@ -357,7 +354,11 @@ fn ThreadComposer(props: ThreadComposerProps) -> Element {
         spawn(async move {
             match create_thread(&api, &course_id, &title_value, &body_value).await {
                 Ok(_) => {
-                    toast.push(ToastLevel::Success, "Discussion posted", "Your thread is live.");
+                    toast.push(
+                        ToastLevel::Success,
+                        "Discussion posted",
+                        "Your thread is live.",
+                    );
                     title.set(String::new());
                     body_md.set(String::new());
                     on_posted.call(());
@@ -420,7 +421,11 @@ fn ThreadListRow(props: ThreadListRowProps) -> Element {
     let on_open = props.on_open;
     let author = thread_author_label(&t);
     let when = format_ts(&t.created_at);
-    let reply_word = if t.reply_count == 1 { "reply" } else { "replies" };
+    let reply_word = if t.reply_count == 1 {
+        "reply"
+    } else {
+        "replies"
+    };
 
     rsx! {
         li { key: "{t.id}", class: "discussion-row",
@@ -507,7 +512,9 @@ fn ThreadView(props: ThreadViewProps) -> Element {
                     spawn(async move {
                         match patch_thread(&api, &id, Some(!pinned), None).await {
                             Ok(_) => detail.restart(),
-                            Err(e) => toast.push(ToastLevel::Danger, "Update failed", format!("{e}")),
+                            Err(e) => {
+                                toast.push(ToastLevel::Danger, "Update failed", format!("{e}"))
+                            }
                         }
                     });
                 }
@@ -522,7 +529,9 @@ fn ThreadView(props: ThreadViewProps) -> Element {
                     spawn(async move {
                         match patch_thread(&api, &id, None, Some(!was_locked)).await {
                             Ok(_) => detail.restart(),
-                            Err(e) => toast.push(ToastLevel::Danger, "Update failed", format!("{e}")),
+                            Err(e) => {
+                                toast.push(ToastLevel::Danger, "Update failed", format!("{e}"))
+                            }
                         }
                     });
                 }
@@ -537,10 +546,16 @@ fn ThreadView(props: ThreadViewProps) -> Element {
                     spawn(async move {
                         match delete_thread(&api, &id).await {
                             Ok(_) => {
-                                toast.push(ToastLevel::Success, "Discussion deleted", "The thread was removed.");
+                                toast.push(
+                                    ToastLevel::Success,
+                                    "Discussion deleted",
+                                    "The thread was removed.",
+                                );
                                 on_back.call(());
                             }
-                            Err(e) => toast.push(ToastLevel::Danger, "Delete failed", format!("{e}")),
+                            Err(e) => {
+                                toast.push(ToastLevel::Danger, "Delete failed", format!("{e}"))
+                            }
                         }
                     });
                 }
@@ -675,7 +690,10 @@ fn PostNode(props: PostNodeProps) -> Element {
 
     let author = post_author_label(&post);
     let when = format_ts(&post.created_at);
-    let my_children = children.get(&Some(post.id.clone())).cloned().unwrap_or_default();
+    let my_children = children
+        .get(&Some(post.id.clone()))
+        .cloned()
+        .unwrap_or_default();
     // Cap visual nesting indent so deep chains don't run off the edge.
     let indent_depth = depth.min(6);
 
@@ -690,7 +708,11 @@ fn PostNode(props: PostNodeProps) -> Element {
             spawn(async move {
                 match delete_post(&api, &thread_id, &post_id).await {
                     Ok(_) => {
-                        toast.push(ToastLevel::Success, "Reply deleted", "The reply was removed.");
+                        toast.push(
+                            ToastLevel::Success,
+                            "Reply deleted",
+                            "The reply was removed.",
+                        );
                         on_changed.call(());
                     }
                     Err(e) => toast.push(ToastLevel::Danger, "Delete failed", format!("{e}")),
@@ -881,7 +903,10 @@ mod tests {
             updated_at: "2026-06-14T10:00:00Z".into(),
         };
         assert_eq!(thread_author_label(&t), "Ada Lovelace");
-        let email_only = ThreadDto { author_display_name: None, ..t.clone() };
+        let email_only = ThreadDto {
+            author_display_name: None,
+            ..t.clone()
+        };
         assert_eq!(thread_author_label(&email_only), "ada@example.com");
         let id_only = ThreadDto {
             author_display_name: None,

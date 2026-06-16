@@ -9,8 +9,8 @@
 use crate::api::{self, ApiContext, QuizDetailDto, QuizSubmitResultDto, StudentQuestionDto};
 use core_types::quiz::StudentQuizPrompt;
 use design_system::kinetics_ui::{
-    QuestionCard, QuizAnswer as KQuizAnswer, QuizChoice as KQuizChoice,
-    QuizPrompt as KQuizPrompt, QuizQuestion as KQuizQuestion, QuizResults, QuizTimer,
+    QuestionCard, QuizAnswer as KQuizAnswer, QuizChoice as KQuizChoice, QuizPrompt as KQuizPrompt,
+    QuizQuestion as KQuizQuestion, QuizResults, QuizTimer,
 };
 use design_system::{Button, ButtonVariant, SkeletonCard};
 use dioxus::prelude::*;
@@ -231,7 +231,9 @@ pub fn QuizTake(props: QuizTakeProps) -> Element {
             let attempts_left = quiz
                 .quiz
                 .max_attempts
-                .map(|cap| quiz.quiz.mode != "graded" || quiz.quiz.my_submitted_attempts < cap as i64)
+                .map(|cap| {
+                    quiz.quiz.mode != "graded" || quiz.quiz.my_submitted_attempts < cap as i64
+                })
                 .unwrap_or(true);
             rsx! {
                 div { class: "quiz-intro",
@@ -367,13 +369,16 @@ mod tests {
             id: "q1".into(),
             prompt_text: "Pick".into(),
             prompt: StudentQuizPrompt::SingleChoice {
-                choices: vec![core_types::quiz::QuizChoice {
-                    id: "a".into(),
-                    text: "Alpha".into(),
-                }, core_types::quiz::QuizChoice {
-                    id: "b".into(),
-                    text: "Beta".into(),
-                }],
+                choices: vec![
+                    core_types::quiz::QuizChoice {
+                        id: "a".into(),
+                        text: "Alpha".into(),
+                    },
+                    core_types::quiz::QuizChoice {
+                        id: "b".into(),
+                        text: "Beta".into(),
+                    },
+                ],
             },
             points: 1,
         };

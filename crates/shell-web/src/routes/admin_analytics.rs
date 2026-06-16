@@ -205,8 +205,7 @@ pub fn AdminAnalytics() -> Element {
         }
     };
 
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -247,9 +246,13 @@ pub fn AdminAnalytics() -> Element {
 
     let activity_snap = activity.read_unchecked();
     let charts: Element = match activity_snap.as_ref() {
-        Some(Ok(rows)) if rows.iter().any(|r| {
-            r.sessions + r.attendance_joins + r.submissions + r.lessons_completed > 0
-        }) => activity_section(rows),
+        Some(Ok(rows))
+            if rows.iter().any(|r| {
+                r.sessions + r.attendance_joins + r.submissions + r.lessons_completed > 0
+            }) =>
+        {
+            activity_section(rows)
+        }
         // No activity yet / error / loading: the KPI grid carries the page.
         Some(Ok(_)) => rsx! {
             p { class: "muted", "Activity charts appear once your workspace has sessions, lessons, or submissions." }
@@ -364,7 +367,10 @@ mod ssr_tests {
             "chart height clamp wrapper missing: {html}"
         );
         // Accessible fallback table behind the expander.
-        assert!(html.contains("chart-data-expander"), "expander missing: {html}");
+        assert!(
+            html.contains("chart-data-expander"),
+            "expander missing: {html}"
+        );
         assert!(html.contains("View data"), "summary missing: {html}");
         assert!(html.contains("ui-data-table"), "table missing: {html}");
         assert!(html.contains("2026-06-02"), "table data missing: {html}");
@@ -372,8 +378,9 @@ mod ssr_tests {
 
     #[test]
     fn sparse_day_labels_keep_first_last_and_weekly() {
-        let rows: Vec<DailyActivityDto> =
-            (1..=10).map(|i| day(&format!("2026-06-{i:02}"), 0, 0, 0)).collect();
+        let rows: Vec<DailyActivityDto> = (1..=10)
+            .map(|i| day(&format!("2026-06-{i:02}"), 0, 0, 0))
+            .collect();
         let labels = sparse_day_labels(&rows);
         assert_eq!(labels[0], "06-01");
         assert_eq!(labels[9], "06-10");

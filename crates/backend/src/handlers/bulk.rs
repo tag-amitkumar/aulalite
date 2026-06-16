@@ -356,10 +356,9 @@ async fn enroll_one(
     if let Some(user) = resolved.filter(|u| u.is_active_tenant_member) {
         // Existing seat-holder: enroll directly, mirroring the single-invite
         // accept path's role-aware course-membership upsert.
-        let existing =
-            db::bulk::course_membership_status(&mut tx, tenant, course_id, user.user_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let existing = db::bulk::course_membership_status(&mut tx, tenant, course_id, user.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         if existing.as_deref() == Some("active") {
             tx.rollback().await.ok();
             return Ok(RowResult {
@@ -508,7 +507,17 @@ async fn grades_inner(
             continue;
         }
 
-        match grade_one(s, ctx, tenant, course_id, &student, &assignment_ref, &grade_raw).await {
+        match grade_one(
+            s,
+            ctx,
+            tenant,
+            course_id,
+            &student,
+            &assignment_ref,
+            &grade_raw,
+        )
+        .await
+        {
             Ok(r) => results.push(RowResult { row, ..r }),
             Err(e) => results.push(RowResult {
                 row,
@@ -564,30 +573,32 @@ async fn grade_one(
     // this course); anything else is a published-title lookup.
     let assignment_id = match Uuid::parse_str(assignment_ref) {
         Ok(id) => id,
-        Err(_) => match db::bulk::find_assignment_by_title(&mut tx, tenant, course_id, assignment_ref)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-        {
-            db::bulk::TitleMatch::One(id) => id,
-            db::bulk::TitleMatch::None => {
-                tx.rollback().await.ok();
-                return Ok(RowResult {
-                    row: 0,
-                    outcome: "error".into(),
-                    subject: student.to_string(),
-                    detail: format!("no assignment titled \"{assignment_ref}\""),
-                });
+        Err(_) => {
+            match db::bulk::find_assignment_by_title(&mut tx, tenant, course_id, assignment_ref)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+            {
+                db::bulk::TitleMatch::One(id) => id,
+                db::bulk::TitleMatch::None => {
+                    tx.rollback().await.ok();
+                    return Ok(RowResult {
+                        row: 0,
+                        outcome: "error".into(),
+                        subject: student.to_string(),
+                        detail: format!("no assignment titled \"{assignment_ref}\""),
+                    });
+                }
+                db::bulk::TitleMatch::Ambiguous(n) => {
+                    tx.rollback().await.ok();
+                    return Ok(RowResult {
+                        row: 0,
+                        outcome: "error".into(),
+                        subject: student.to_string(),
+                        detail: format!("ambiguous title \"{assignment_ref}\" ({n} matches)"),
+                    });
+                }
             }
-            db::bulk::TitleMatch::Ambiguous(n) => {
-                tx.rollback().await.ok();
-                return Ok(RowResult {
-                    row: 0,
-                    outcome: "error".into(),
-                    subject: student.to_string(),
-                    detail: format!("ambiguous title \"{assignment_ref}\" ({n} matches)"),
-                });
-            }
-        },
+        }
     };
 
     // Set the tenant GUC for the remaining writes in THIS tx (the resolve_* /
@@ -674,9 +685,8 @@ async fn grade_one(
             detail = format!("graded {n}/{max}");
         }
         "pass_fail" => {
-            let p = parse_pass_fail(grade_raw).ok_or_else(|| {
-                ApiError::Validation(format!("grade not pass/fail: {grade_raw}"))
-            })?;
+            let p = parse_pass_fail(grade_raw)
+                .ok_or_else(|| ApiError::Validation(format!("grade not pass/fail: {grade_raw}")))?;
             letter_for_pass = Some(p);
             detail = format!("graded {}", if p { "pass" } else { "fail" });
         }
@@ -875,10 +885,30 @@ mod tests {
     #[test]
     fn summary_counts() {
         let results = vec![
-            RowResult { row: 1, outcome: "enrolled".into(), subject: "a".into(), detail: String::new() },
-            RowResult { row: 2, outcome: "invited".into(), subject: "b".into(), detail: String::new() },
-            RowResult { row: 3, outcome: "skipped".into(), subject: "c".into(), detail: String::new() },
-            RowResult { row: 4, outcome: "error".into(), subject: "d".into(), detail: String::new() },
+            RowResult {
+                row: 1,
+                outcome: "enrolled".into(),
+                subject: "a".into(),
+                detail: String::new(),
+            },
+            RowResult {
+                row: 2,
+                outcome: "invited".into(),
+                subject: "b".into(),
+                detail: String::new(),
+            },
+            RowResult {
+                row: 3,
+                outcome: "skipped".into(),
+                subject: "c".into(),
+                detail: String::new(),
+            },
+            RowResult {
+                row: 4,
+                outcome: "error".into(),
+                subject: "d".into(),
+                detail: String::new(),
+            },
         ];
         let s = BulkSummary::from_rows(results);
         assert_eq!(s.total, 4);

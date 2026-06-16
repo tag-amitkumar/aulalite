@@ -101,11 +101,7 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
 
 /// Resolve the session's course, tenant-scoped under RLS. NotFound when the
 /// session does not exist in the caller's tenant.
-async fn resolve_course(
-    s: &AppState,
-    tenant: Uuid,
-    session_id: Uuid,
-) -> Result<Uuid, ApiError> {
+async fn resolve_course(s: &AppState, tenant: Uuid, session_id: Uuid) -> Result<Uuid, ApiError> {
     let course = db::session_feedback::fetch_session_course(&s.pool, tenant, session_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -169,7 +165,11 @@ async fn submit_feedback(
     }
     // Normalize the comment: trim, treat empty as None, validate by char count
     // (not byte length) so multibyte comments aren't rejected early.
-    let comment = body.comment.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let comment = body
+        .comment
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
     if let Some(c) = comment {
         if c.chars().count() > MAX_COMMENT_LEN {
             return Err(ApiError::Validation("comment_too_long".into()));
@@ -202,10 +202,9 @@ async fn get_feedback(
     let course_id = resolve_course(&s, tenant, session_id).await?;
     require_course_staff(&s, &ctx, course_id).await?;
 
-    let summary =
-        db::session_feedback::summary(&s.pool, tenant, session_id, RECENT_COMMENT_LIMIT)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let summary = db::session_feedback::summary(&s.pool, tenant, session_id, RECENT_COMMENT_LIMIT)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(Json(FeedbackSummaryDto {
         count: summary.count,

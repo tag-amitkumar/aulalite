@@ -443,9 +443,17 @@ async fn mint_key(
     let secret = random_b64(32);
     let key_hash = db::api_keys::hash_secret(&secret);
 
-    let row = db::api_keys::insert(&s.pool, tenant, name, &prefix, &key_hash, &scopes, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::api_keys::insert(
+        &s.pool,
+        tenant,
+        name,
+        &prefix,
+        &key_hash,
+        &scopes,
+        ctx.user_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // The one-time plaintext the caller must capture now.
     let plaintext = format!("{prefix}_{secret}");

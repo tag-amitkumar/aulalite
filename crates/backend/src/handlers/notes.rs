@@ -86,7 +86,10 @@ pub struct BookmarkStateDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/lessons/:id/notes", routing::get(get_note).put(put_note))
+        .route(
+            "/v1/lessons/:id/notes",
+            routing::get(get_note).put(put_note),
+        )
         .route("/v1/me/bookmarks", routing::get(list_bookmarks))
         .route(
             "/v1/lessons/:id/bookmark",

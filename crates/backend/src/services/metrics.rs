@@ -153,7 +153,9 @@ impl MetricsRegistry {
         // writer that won the lock first is reused rather than overwritten).
         let series = {
             let mut map = self.series.write().expect("metrics series lock poisoned");
-            map.entry(key).or_insert_with(|| Arc::new(Series::new())).clone()
+            map.entry(key)
+                .or_insert_with(|| Arc::new(Series::new()))
+                .clone()
         };
         series.observe(secs);
     }
@@ -168,7 +170,9 @@ impl MetricsRegistry {
         let mut out = String::with_capacity(4096);
 
         // ── process / uptime gauges ────────────────────────────────────────
-        out.push_str("# HELP aulalite_process_uptime_seconds Seconds since the backend process started.\n");
+        out.push_str(
+            "# HELP aulalite_process_uptime_seconds Seconds since the backend process started.\n",
+        );
         out.push_str("# TYPE aulalite_process_uptime_seconds gauge\n");
         out.push_str(&format!(
             "aulalite_process_uptime_seconds {}\n",

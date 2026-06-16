@@ -133,10 +133,7 @@ fn gamify_chips(g: &ChildGamificationDto) -> Element {
 
 /// Compute the metric tiles for a child from the three loaded datasets. Pure so
 /// it's SSR-testable.
-fn metric_grid(
-    grades: &[ChildGradeDto],
-    attendance: &[ChildAttendanceDto],
-) -> Element {
+fn metric_grid(grades: &[ChildGradeDto], attendance: &[ChildAttendanceDto]) -> Element {
     let released = grades.iter().filter(|g| g.released_at.is_some()).count();
 
     let numerics: Vec<f64> = grades.iter().filter_map(|g| g.numeric_grade).collect();
@@ -200,7 +197,12 @@ fn grades_table(grades: &[ChildGradeDto]) -> Element {
                 .unwrap_or_else(|| "—".to_string());
             DataTableRow::new(
                 g.assignment_id.clone(),
-                vec![course, g.assignment_title.clone(), grade_display(g), released],
+                vec![
+                    course,
+                    g.assignment_title.clone(),
+                    grade_display(g),
+                    released,
+                ],
             )
         })
         .collect::<Vec<_>>();
@@ -355,8 +357,8 @@ pub fn ParentHome() -> Element {
     // child when still linked, else the first child.
     if selected.read().is_empty() {
         if let Some(Ok(list)) = children_snap.as_ref() {
-            let remembered = persisted_child()
-                .filter(|id| list.iter().any(|c| c.student_user_id == *id));
+            let remembered =
+                persisted_child().filter(|id| list.iter().any(|c| c.student_user_id == *id));
             if let Some(id) = remembered {
                 selected.set(id);
             } else if let Some(first) = list.first() {
@@ -689,8 +691,14 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Level"), "got: {html}");
         assert!(html.contains("250 XP total"), "got: {html}");
-        assert!(html.contains("ui-streak-badge"), "streak badge missing: {html}");
-        assert!(html.contains("day streak"), "streak caption missing: {html}");
+        assert!(
+            html.contains("ui-streak-badge"),
+            "streak badge missing: {html}"
+        );
+        assert!(
+            html.contains("day streak"),
+            "streak caption missing: {html}"
+        );
 
         let zero = ChildGamificationDto { total_xp: 0, ..g };
         let mut vdom = VirtualDom::new_with_props(app_inner, zero);

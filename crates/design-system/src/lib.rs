@@ -10,7 +10,6 @@ pub mod card;
 pub mod card_list;
 pub mod checkbox;
 pub mod course_cover_art;
-pub mod illustration;
 pub mod datetime_picker;
 pub mod dropdown_menu;
 pub mod empty_state;
@@ -19,11 +18,12 @@ pub mod file_card;
 pub mod form_error;
 pub mod i18n;
 pub mod icon;
+pub mod illustration;
 pub mod input;
+pub mod kinetics_styles;
 /// Curated `dioxus-kinetics` component re-exports (glass, metrics, command
 /// palette, motion, AI surfaces). Use `design_system::kinetics_ui::*`.
 pub mod kinetics_ui;
-pub mod kinetics_styles;
 pub mod loading;
 pub mod markdown_editor;
 pub mod modal;
@@ -46,15 +46,16 @@ pub use avatar::{Avatar, AvatarSize};
 pub use badge::{Badge, BadgeSize, BadgeTone};
 pub use brand::{AulaLogo, AulaLogoProps};
 pub use button::{Button, ButtonProps, ButtonSize, ButtonVariant};
-pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardProps, CardTitle, CardVariant};
+pub use card::{
+    Card, CardContent, CardDescription, CardFooter, CardHeader, CardProps, CardTitle, CardVariant,
+};
 pub use card_list::{CardList, CardListProps};
 pub use checkbox::{Checkbox, Radio};
 pub use course_cover_art::{build_cover_svg, CourseCoverArt, CourseCoverArtProps};
-pub use illustration::{Illustration, IllustrationKind};
 pub use datetime_picker::DateTimePicker;
 pub use dropdown_menu::{
-    DropdownAlign, DropdownItemTone, DropdownMenu, DropdownMenuItem,
-    DropdownMenuLabel, DropdownMenuSeparator,
+    DropdownAlign, DropdownItemTone, DropdownMenu, DropdownMenuItem, DropdownMenuLabel,
+    DropdownMenuSeparator,
 };
 pub use empty_state::{EmptyState, EmptyStateVariant};
 pub use field::{Field, FieldProps};
@@ -62,6 +63,7 @@ pub use file_card::FileCard;
 pub use form_error::{FormError, FormErrorProps};
 pub use i18n::*;
 pub use icon::{UiIcon, UiIconProps, UiIconView};
+pub use illustration::{Illustration, IllustrationKind};
 pub use input::{Input, InputProps};
 pub use kinetics_styles::{kinetics_css, KineticsStyles};
 pub use loading::{Loading, LoadingLayout};
@@ -80,9 +82,7 @@ pub use switch::{Switch, SwitchProps};
 pub use switch::Switch as Toggle;
 pub use table::{SortDir, Table, TableHeaderCell, TableHeaderCellProps, TableProps};
 pub use tabs::{Tab, Tabs, TabsVariant};
-pub use theme::{
-    apply_density_preference, apply_theme_preference, ThemePreference, ThemeToggle,
-};
+pub use theme::{apply_density_preference, apply_theme_preference, ThemePreference, ThemeToggle};
 pub use toast::{
     use_toast_sender, ToastEntry, ToastLevel, ToastPosition, ToastProvider, ToastQueue,
     ToastSender, ToastViewport,

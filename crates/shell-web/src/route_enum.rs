@@ -5,19 +5,19 @@ use dioxus_router::Routable;
 // Bring every routed component into scope under its variant name.
 // The `Routable` derive emits `rsx! { Login {} }` etc., so each variant ident
 // must resolve to a component in this module.
+#[cfg(debug_assertions)]
+use crate::routes::DevComponents;
 use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
     CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
-    CourseDetail, CourseDiscussionsPage, CourseEdit,
-    CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CourseList, CourseNew,
-    CoursePeople, CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage,
-    Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, MyCalendar, MyCertificatesPage,
-    MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
-    QuizTakePage, Redeem, Search, Signup, SsoFinish, LtiLanding,
+    CourseDetail, CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
+    CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
+    CourseScormPage, CourseSyllabusPage, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
+    Login, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotificationSettings,
+    Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search,
+    Signup, SsoFinish,
 };
-#[cfg(debug_assertions)]
-use crate::routes::DevComponents;
 
 #[rustfmt::skip]
 #[derive(Routable, Clone, PartialEq, Eq)]

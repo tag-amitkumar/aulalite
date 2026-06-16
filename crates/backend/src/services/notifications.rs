@@ -494,10 +494,11 @@ mod tests {
     #[tokio::test]
     async fn fcm_without_token_is_not_configured() {
         let s = FcmPushSender::new("proj-123", None);
-        let res = s
-            .send_push(&["tok".to_string()], "T", "B", None)
-            .await;
-        assert!(matches!(res, Err(NotifyError::NotConfigured)), "got {res:?}");
+        let res = s.send_push(&["tok".to_string()], "T", "B", None).await;
+        assert!(
+            matches!(res, Err(NotifyError::NotConfigured)),
+            "got {res:?}"
+        );
     }
 
     // --- HTML-injection hardening ------------------------------------------
@@ -533,9 +534,15 @@ mod tests {
             !html.contains("<b>x</b>"),
             "raw markup leaked into html: {html}"
         );
-        assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "title not escaped: {html}");
+        assert!(
+            html.contains("&lt;b&gt;x&lt;/b&gt;"),
+            "title not escaped: {html}"
+        );
         // Subject is escaped too.
-        assert!(!subject.contains("<b>x</b>"), "raw markup leaked into subject: {subject}");
+        assert!(
+            !subject.contains("<b>x</b>"),
+            "raw markup leaked into subject: {subject}"
+        );
         assert_eq!(subject, "&lt;b&gt;x&lt;/b&gt;");
     }
 
@@ -543,8 +550,14 @@ mod tests {
     fn email_html_escapes_double_quote_in_title() {
         let (subject, html) = build_email_subject_html("a \"quoted\" title", None, None);
         assert!(!html.contains('"') || html.contains("&quot;"));
-        assert!(html.contains("&quot;quoted&quot;"), "quote not escaped in html: {html}");
-        assert!(subject.contains("&quot;quoted&quot;"), "quote not escaped in subject: {subject}");
+        assert!(
+            html.contains("&quot;quoted&quot;"),
+            "quote not escaped in html: {html}"
+        );
+        assert!(
+            subject.contains("&quot;quoted&quot;"),
+            "quote not escaped in subject: {subject}"
+        );
     }
 
     #[test]
@@ -560,9 +573,18 @@ mod tests {
         assert!(html.contains("&lt;img"), "body not escaped: {html}");
         // Link cannot break out of the attribute: the closing quote is escaped
         // and the injected <script> is neutralized.
-        assert!(!html.contains("\"><script>"), "link broke out of href: {html}");
-        assert!(html.contains("&quot;&gt;&lt;script&gt;"), "link attr not escaped: {html}");
+        assert!(
+            !html.contains("\"><script>"),
+            "link broke out of href: {html}"
+        );
+        assert!(
+            html.contains("&quot;&gt;&lt;script&gt;"),
+            "link attr not escaped: {html}"
+        );
         // The href attribute is still well-formed and points at the URL.
-        assert!(html.contains("href=\"https://app/x"), "link no longer usable: {html}");
+        assert!(
+            html.contains("href=\"https://app/x"),
+            "link no longer usable: {html}"
+        );
     }
 }

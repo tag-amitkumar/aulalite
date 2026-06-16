@@ -6,7 +6,9 @@
 // changed per-member via `Select` controls that call `patch_tenant_membership`
 // and refresh the list.
 use core_types::TenantRole;
-use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone};
+use design_system::kinetics_ui::{
+    DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone,
+};
 use design_system::{
     use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Input, Select, SelectOption,
     ToastLevel,
@@ -234,8 +236,7 @@ impl SeatState {
         // A missing or non-positive cap is "no cap" (plan-less / unlimited).
         let included = b.usage.included_seats.filter(|cap| *cap > 0);
         let overage_behavior = b.overage_behavior.clone();
-        let blocked = overage_behavior == "block"
-            && matches!(included, Some(cap) if active >= cap);
+        let blocked = overage_behavior == "block" && matches!(included, Some(cap) if active >= cap);
         SeatState {
             active,
             included,
@@ -337,8 +338,7 @@ pub fn AdminTenant() -> Element {
         }
     };
 
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -1043,7 +1043,10 @@ mod ssr_tests {
         assert!(html.contains("Teacher"), "got: {html}");
         assert!(html.contains("Active"), "got: {html}");
         assert!(html.contains("badge-neutral"), "role chip missing: {html}");
-        assert!(html.contains("badge-success"), "status chip missing: {html}");
+        assert!(
+            html.contains("badge-success"),
+            "status chip missing: {html}"
+        );
         // Joined renders via the shared chrono pattern.
         assert!(html.contains("Jan 1, 2026 9:00 AM"), "got: {html}");
         assert!(html.contains("Member"));
@@ -1101,7 +1104,11 @@ mod ssr_tests {
         }];
         fn app_inner(invites: Vec<ParentInvitationDto>) -> Element {
             invitations_table(&invites, &|id: &str| {
-                if id == "s-1" { "Stu".to_string() } else { id.to_string() }
+                if id == "s-1" {
+                    "Stu".to_string()
+                } else {
+                    id.to_string()
+                }
             })
         }
         let mut vdom = VirtualDom::new_with_props(app_inner, invites);

@@ -94,10 +94,7 @@ pub async fn list_decks(
     .await
 }
 
-pub async fn fetch_deck(
-    conn: &mut PgConnection,
-    deck_id: Uuid,
-) -> sqlx::Result<Option<DeckRow>> {
+pub async fn fetch_deck(conn: &mut PgConnection, deck_id: Uuid) -> sqlx::Result<Option<DeckRow>> {
     sqlx::query_as(
         "SELECT d.id, d.course_id, d.title, d.description, d.status, d.created_at,
                 (SELECT count(*) FROM flashcards f WHERE f.deck_id = d.id) AS card_count
@@ -153,10 +150,7 @@ pub async fn patch_deck(
     Ok(n > 0)
 }
 
-pub async fn delete_deck(
-    tx: &mut Transaction<'_, Postgres>,
-    deck_id: Uuid,
-) -> sqlx::Result<bool> {
+pub async fn delete_deck(tx: &mut Transaction<'_, Postgres>, deck_id: Uuid) -> sqlx::Result<bool> {
     let n = sqlx::query("DELETE FROM flashcard_decks WHERE id = $1")
         .bind(deck_id)
         .execute(&mut **tx)
@@ -225,10 +219,7 @@ pub async fn patch_card(
     Ok(n > 0)
 }
 
-pub async fn delete_card(
-    tx: &mut Transaction<'_, Postgres>,
-    card_id: Uuid,
-) -> sqlx::Result<bool> {
+pub async fn delete_card(tx: &mut Transaction<'_, Postgres>, card_id: Uuid) -> sqlx::Result<bool> {
     let n = sqlx::query("DELETE FROM flashcards WHERE id = $1")
         .bind(card_id)
         .execute(&mut **tx)
@@ -373,7 +364,11 @@ mod tests {
         let g2 = next_review(g1, "good");
         assert_eq!(g2.interval_days, 6.0);
         let g3 = next_review(g2, "good");
-        assert!((g3.interval_days - 15.0).abs() < 0.01, "{}", g3.interval_days);
+        assert!(
+            (g3.interval_days - 15.0).abs() < 0.01,
+            "{}",
+            g3.interval_days
+        );
 
         // Again lapses and floors ease.
         let lapsed = next_review(

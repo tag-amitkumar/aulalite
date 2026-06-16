@@ -386,7 +386,10 @@ mod tests {
         let mut vdom = VirtualDom::new(closed_app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(!html.contains("breakout-banner"), "should be hidden: {html}");
+        assert!(
+            !html.contains("breakout-banner"),
+            "should be hidden: {html}"
+        );
 
         // Open + assigned → shows the room name.
         fn assigned_app() -> Element {
@@ -399,7 +402,10 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Group 1"), "room name missing: {html}");
-        assert!(html.contains("breakout-banner-row--assigned"), "assigned row missing: {html}");
+        assert!(
+            html.contains("breakout-banner-row--assigned"),
+            "assigned row missing: {html}"
+        );
     }
 
     #[test]
@@ -441,7 +447,10 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Group 1"), "room list missing: {html}");
-        assert!(html.contains("Close breakouts"), "close control missing (open): {html}");
+        assert!(
+            html.contains("Close breakouts"),
+            "close control missing (open): {html}"
+        );
         assert!(html.contains("Ada"), "participant name missing: {html}");
     }
 }

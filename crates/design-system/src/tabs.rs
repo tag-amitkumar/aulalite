@@ -30,7 +30,12 @@ pub fn Tabs(props: TabsProps) -> Element {
         TabsVariant::Underline => "ds-tabs ds-tabs--underline",
         TabsVariant::Pill => "ds-tabs ds-tabs--pill",
     };
-    let enabled_keys: Vec<String> = props.tabs.iter().filter(|t| !t.disabled).map(|t| t.key.clone()).collect();
+    let enabled_keys: Vec<String> = props
+        .tabs
+        .iter()
+        .filter(|t| !t.disabled)
+        .map(|t| t.key.clone())
+        .collect();
     rsx! {
         div { class: "{variant_class}", role: "tablist",
             for tab in &props.tabs {
@@ -137,8 +142,14 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("role=\"tablist\""), "tablist role missing: {html}");
-        assert!(html.contains("role=\"tab\""),    "tab role missing: {html}");
-        assert!(html.contains("aria-selected=\"true\""), "aria-selected missing: {html}");
+        assert!(
+            html.contains("role=\"tablist\""),
+            "tablist role missing: {html}"
+        );
+        assert!(html.contains("role=\"tab\""), "tab role missing: {html}");
+        assert!(
+            html.contains("aria-selected=\"true\""),
+            "aria-selected missing: {html}"
+        );
     }
 }

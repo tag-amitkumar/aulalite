@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 pub enum DropdownAlign {
     #[default]
     Start, // left edge of content aligns with left edge of trigger
-    End,   // right edge aligns
+    End, // right edge aligns
 }
 
 /// Composition-style dropdown menu.
@@ -99,11 +99,11 @@ fn move_menu_focus(_evt: &KeyboardEvent, key: &str) {
         Some(d) => d,
         None => return,
     };
-    let nodes = match doc.query_selector_all(".ds-dropdown-content [role='menuitem']:not([disabled])")
-    {
-        Ok(n) => n,
-        Err(_) => return,
-    };
+    let nodes =
+        match doc.query_selector_all(".ds-dropdown-content [role='menuitem']:not([disabled])") {
+            Ok(n) => n,
+            Err(_) => return,
+        };
     let len = nodes.length() as i32;
     if len == 0 {
         return;
@@ -119,7 +119,11 @@ fn move_menu_focus(_evt: &KeyboardEvent, key: &str) {
     let active = doc.active_element();
     let current = active
         .as_ref()
-        .and_then(|el| items.iter().position(|it| it.is_same_node(Some(el.as_ref()))))
+        .and_then(|el| {
+            items
+                .iter()
+                .position(|it| it.is_same_node(Some(el.as_ref())))
+        })
         .map(|p| p as i32)
         .unwrap_or(-1);
     let next = match key {
@@ -179,7 +183,9 @@ pub fn DropdownMenuItem(props: DropdownMenuItemProps) -> Element {
 }
 
 #[derive(Props, Clone, PartialEq)]
-pub struct DropdownMenuLabelProps { pub children: Element }
+pub struct DropdownMenuLabelProps {
+    pub children: Element,
+}
 #[component]
 pub fn DropdownMenuLabel(props: DropdownMenuLabelProps) -> Element {
     rsx! { div { class: "ds-dropdown-label", role: "presentation", {props.children} } }
@@ -209,7 +215,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(!html.contains("ds-dropdown-content"), "content should not render when closed: {html}");
+        assert!(
+            !html.contains("ds-dropdown-content"),
+            "content should not render when closed: {html}"
+        );
     }
 
     #[test]
@@ -227,7 +236,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-dropdown-content"), "content missing: {html}");
+        assert!(
+            html.contains("ds-dropdown-content"),
+            "content missing: {html}"
+        );
         assert!(html.contains("Sign out"));
         assert!(html.contains("data-state=\"open\""));
     }
@@ -248,7 +260,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-dropdown-content--end"), "end alignment missing: {html}");
+        assert!(
+            html.contains("ds-dropdown-content--end"),
+            "end alignment missing: {html}"
+        );
     }
 
     #[test]
@@ -266,6 +281,9 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-dropdown-item--danger"), "danger class missing: {html}");
+        assert!(
+            html.contains("ds-dropdown-item--danger"),
+            "danger class missing: {html}"
+        );
     }
 }

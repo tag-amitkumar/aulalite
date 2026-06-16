@@ -36,9 +36,8 @@ const DEFAULT_ACCENT: &str = "#b08842";
 /// raw value the admin typed. Pure so it's unit-testable.
 fn picker_value(raw: &str, fallback: &str) -> String {
     let t = raw.trim();
-    let is_hex6 = t.len() == 7
-        && t.starts_with('#')
-        && t[1..].chars().all(|c| c.is_ascii_hexdigit());
+    let is_hex6 =
+        t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit());
     if is_hex6 {
         t.to_string()
     } else {
@@ -107,8 +106,7 @@ pub fn AdminBranding() -> Element {
         }
     };
 
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -327,7 +325,10 @@ mod ssr_tests {
         // Blank / partial / named colors fall back so the native picker stays valid.
         assert_eq!(picker_value("", DEFAULT_PRIMARY), DEFAULT_PRIMARY);
         assert_eq!(picker_value("#abc", DEFAULT_PRIMARY), DEFAULT_PRIMARY);
-        assert_eq!(picker_value("rebeccapurple", DEFAULT_ACCENT), DEFAULT_ACCENT);
+        assert_eq!(
+            picker_value("rebeccapurple", DEFAULT_ACCENT),
+            DEFAULT_ACCENT
+        );
         assert_eq!(picker_value("#gggggg", DEFAULT_PRIMARY), DEFAULT_PRIMARY);
     }
 
@@ -413,7 +414,10 @@ mod ssr_tests {
         // The logo URL input carries the seeded value.
         assert!(html.contains("https://cdn.example.com/logo.svg"));
         // Native color pickers render with type=color.
-        assert!(html.contains("type=\"color\""), "color picker missing: {html}");
+        assert!(
+            html.contains("type=\"color\""),
+            "color picker missing: {html}"
+        );
         assert!(html.contains("admin-branding-color-picker"));
         // Save button present.
         assert!(html.contains("Save branding"));

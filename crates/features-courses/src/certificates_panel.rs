@@ -208,7 +208,10 @@ fn staff_table(
                     student,
                     c.status.clone(),
                     c.credential_id.clone().unwrap_or_else(|| "—".to_string()),
-                    c.issued_at.as_deref().map(format_date).unwrap_or_else(|| "—".to_string()),
+                    c.issued_at
+                        .as_deref()
+                        .map(format_date)
+                        .unwrap_or_else(|| "—".to_string()),
                 ],
             )
         })
@@ -309,10 +312,8 @@ fn StudentCourseCertificates(props: StudentCourseCertificatesProps) -> Element {
     let snap = certs.read_unchecked();
     let body: Element = match snap.as_ref() {
         Some(Ok(rows)) => {
-            let mine: Vec<&CertificateDto> = rows
-                .iter()
-                .filter(|c| c.course_id == course_id)
-                .collect();
+            let mine: Vec<&CertificateDto> =
+                rows.iter().filter(|c| c.course_id == course_id).collect();
             match mine.iter().find(|c| c.status == "issued") {
                 Some(cert) => rsx! {
                     div { class: "certificates-list",
@@ -434,7 +435,10 @@ mod ssr_tests {
         assert!(html.contains("Algebra"));
         assert!(html.contains("10 June 2026"), "date missing: {html}");
         assert!(html.contains("AULA-1A2B-3C4D"));
-        assert!(html.contains("/verify/AULA-1A2B-3C4D"), "verify link missing: {html}");
+        assert!(
+            html.contains("/verify/AULA-1A2B-3C4D"),
+            "verify link missing: {html}"
+        );
         assert!(html.contains("Print / save as PDF"));
     }
 

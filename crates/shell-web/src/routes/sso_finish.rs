@@ -85,7 +85,9 @@ pub fn SsoFinish() -> Element {
                 }
                 Err(_) => {
                     platform_bridge::web::clear_local_token();
-                    error.set(Some("We couldn't complete sign-in. Please try again.".into()));
+                    error.set(Some(
+                        "We couldn't complete sign-in. Please try again.".into(),
+                    ));
                 }
             }
         }
@@ -211,9 +213,18 @@ mod tests {
 
     #[test]
     fn parses_named_param_from_fragment_or_query() {
-        assert_eq!(parse_param("token=abc.def", "token").as_deref(), Some("abc.def"));
-        assert_eq!(parse_param("error=access_denied", "error").as_deref(), Some("access_denied"));
-        assert_eq!(parse_param("a=1&token=xyz&b=2", "token").as_deref(), Some("xyz"));
+        assert_eq!(
+            parse_param("token=abc.def", "token").as_deref(),
+            Some("abc.def")
+        );
+        assert_eq!(
+            parse_param("error=access_denied", "error").as_deref(),
+            Some("access_denied")
+        );
+        assert_eq!(
+            parse_param("a=1&token=xyz&b=2", "token").as_deref(),
+            Some("xyz")
+        );
         assert_eq!(parse_param("a=1", "token"), None);
     }
 

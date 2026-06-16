@@ -111,8 +111,8 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     // HLS. The render-time `active` resolution in `render_webrtc` already maps
     // Screen->Camera when no screen feed is present, so the shown surface and
     // `aria-selected` never disagree (props.screen_url is fixed per mount here).
-    let screen_present =
-        props.transport_mode == "webrtc" && !props.screen_url.clone().unwrap_or_default().is_empty();
+    let screen_present = props.transport_mode == "webrtc"
+        && !props.screen_url.clone().unwrap_or_default().is_empty();
 
     // Auto-expand the dock when a command error arrives so the toast is seen.
     {
@@ -292,7 +292,12 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         let socket = socket.clone();
         let mut state = state;
         move |option_index: usize| {
-            let poll_id = state.read().polls.active.as_ref().map(|p| p.poll_id.clone());
+            let poll_id = state
+                .read()
+                .polls
+                .active
+                .as_ref()
+                .map(|p| p.poll_id.clone());
             // Record local vote; bail if it was rejected (already voted/ended).
             let recorded = state.write().polls.record_local_vote(option_index);
             #[cfg(target_arch = "wasm32")]
@@ -732,8 +737,7 @@ fn use_persistent_socket(
         let socket_evt = socket_for_effect.clone();
         let closed_cb = closed_for_effect.clone();
         let on_event: Rc<dyn Fn(crate::live_room_socket::ServerEvent)> = Rc::new(move |evt| {
-            let is_session_end =
-                matches!(evt, crate::live_room_socket::ServerEvent::SessionEnded);
+            let is_session_end = matches!(evt, crate::live_room_socket::ServerEvent::SessionEnded);
             {
                 let mut state_w = state_cb;
                 let mut current = state_w.write();
@@ -1039,14 +1043,10 @@ fn apply_event_to_state(
             state.polls.on_ended(&poll_id, counts);
         }
         ServerEvent::BreakoutOpened { rooms } => {
-            state
-                .breakout
-                .on_opened(map_socket_breakout_rooms(rooms));
+            state.breakout.on_opened(map_socket_breakout_rooms(rooms));
         }
         ServerEvent::BreakoutUpdated { rooms } => {
-            state
-                .breakout
-                .on_updated(map_socket_breakout_rooms(rooms));
+            state.breakout.on_updated(map_socket_breakout_rooms(rooms));
         }
         ServerEvent::BreakoutClosed => {
             state.breakout.on_closed();
@@ -1114,16 +1114,12 @@ fn reattach_main_whep(
     let viewer_jwt = viewer_jwt.to_string();
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = session_sig.write().attach_main(&url, &viewer_jwt).await {
-            web_sys::console::error_1(
-                &format!("breakout re-attach_main failed: {e}").into(),
-            );
+            web_sys::console::error_1(&format!("breakout re-attach_main failed: {e}").into());
             return;
         }
         // Wire the freshly-attached remote stream onto the main video element.
         let stream = session_sig.read().main_remote_stream();
-        if let (Some(stream), Some(doc)) =
-            (stream, web_sys::window().and_then(|w| w.document()))
-        {
+        if let (Some(stream), Some(doc)) = (stream, web_sys::window().and_then(|w| w.document())) {
             if let Some(el) = doc.get_element_by_id("live-room-main-video") {
                 use wasm_bindgen::JsCast;
                 if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
@@ -1238,7 +1234,8 @@ fn render_webrtc(
                         .await
                     {
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
-                        video_error.set(Some(format!("Couldn't connect to the video stream ({e})")));
+                        video_error
+                            .set(Some(format!("Couldn't connect to the video stream ({e})")));
                         return;
                     }
                     if !screen_url.is_empty() {
@@ -1302,7 +1299,8 @@ fn render_webrtc(
                     }
                     Err(e) => {
                         web_sys::console::error_1(&format!("WHEP failed: {e}").into());
-                        video_error.set(Some(format!("Couldn't connect to the video stream ({e})")));
+                        video_error
+                            .set(Some(format!("Couldn't connect to the video stream ({e})")));
                     }
                 }
             });

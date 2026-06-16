@@ -208,9 +208,10 @@ async fn create(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::recordings::insert_chapter(&mut tx, tenant, recording_id, label, position_seconds)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row =
+        db::recordings::insert_chapter(&mut tx, tenant, recording_id, label, position_seconds)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;

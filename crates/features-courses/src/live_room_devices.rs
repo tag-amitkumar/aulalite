@@ -163,8 +163,16 @@ mod imp {
     /// not letter-boxed / rotated on a phone held upright.
     fn is_portrait() -> bool {
         if let Some(win) = web_sys::window() {
-            let w = win.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let h = win.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let w = win
+                .inner_width()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let h = win
+                .inner_height()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             return h > w;
         }
         false
@@ -196,10 +204,18 @@ mod imp {
             (1280, 720)
         };
         let w = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&w, &JsValue::from_str("ideal"), &JsValue::from_f64(ideal_w as f64));
+        let _ = js_sys::Reflect::set(
+            &w,
+            &JsValue::from_str("ideal"),
+            &JsValue::from_f64(ideal_w as f64),
+        );
         vc.set_width(&w);
         let h = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&h, &JsValue::from_str("ideal"), &JsValue::from_f64(ideal_h as f64));
+        let _ = js_sys::Reflect::set(
+            &h,
+            &JsValue::from_str("ideal"),
+            &JsValue::from_f64(ideal_h as f64),
+        );
         vc.set_height(&h);
 
         vc

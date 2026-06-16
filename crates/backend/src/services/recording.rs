@@ -272,7 +272,13 @@ pub async fn process_one_session(
     // would be stuck in 'pending'; fail-fast and let the sweep retry rather
     // than silently continue with stale state.
     if let Err(e) = transition_status(pool, &tenant_id_str, row.id, "remuxing").await {
-        mark_failed(pool, row.id, tenant_id, &format!("set status remuxing: {e}")).await;
+        mark_failed(
+            pool,
+            row.id,
+            tenant_id,
+            &format!("set status remuxing: {e}"),
+        )
+        .await;
         return Err(RecorderError::Io(e));
     }
 
@@ -308,7 +314,13 @@ pub async fn process_one_session(
 
     // Step 6: status → uploading. Same rationale as Step 2.
     if let Err(e) = transition_status(pool, &tenant_id_str, row.id, "uploading").await {
-        mark_failed(pool, row.id, tenant_id, &format!("set status uploading: {e}")).await;
+        mark_failed(
+            pool,
+            row.id,
+            tenant_id,
+            &format!("set status uploading: {e}"),
+        )
+        .await;
         return Err(RecorderError::Io(e));
     }
 

@@ -112,7 +112,12 @@ async fn accept_as_parent(pool: &sqlx::PgPool, parent_user_id: Uuid, email: &str
     n
 }
 
-fn parent_app(pool: &sqlx::PgPool, parent: Uuid, email: String, tenant: Option<Uuid>) -> axum::Router {
+fn parent_app(
+    pool: &sqlx::PgPool,
+    parent: Uuid,
+    email: String,
+    tenant: Option<Uuid>,
+) -> axum::Router {
     build_test_app(
         backend::handlers::parent::router_for_tests(
             pool.clone(),
@@ -178,7 +183,9 @@ async fn admin_invites_then_parent_sees_linked_child() {
     let calls = mock.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, parent_email);
-    assert!(calls[0].1.starts_with("http://localhost:3000/accept-invite"));
+    assert!(calls[0]
+        .1
+        .starts_with("http://localhost:3000/accept-invite"));
 
     // Parent signs in for the first time -> JIT acceptance.
     let (parent, _, _) = create_user(&pool).await;
@@ -280,7 +287,16 @@ async fn grades_endpoint_returns_only_released() {
     let released_aid = create_assignment(&pool, tenant, course_id, teacher).await;
     let unreleased_aid = create_assignment(&pool, tenant, course_id, teacher).await;
     create_graded_submission(&pool, tenant, released_aid, course_id, student, 91.0, true).await;
-    create_graded_submission(&pool, tenant, unreleased_aid, course_id, student, 42.0, false).await;
+    create_graded_submission(
+        &pool,
+        tenant,
+        unreleased_aid,
+        course_id,
+        student,
+        42.0,
+        false,
+    )
+    .await;
 
     // Link the parent to the child directly via the JIT acceptance helper.
     let mut tx = pool.begin().await.unwrap();
@@ -316,7 +332,10 @@ async fn grades_endpoint_returns_only_released() {
     let arr = body.as_array().unwrap();
     // Only the released grade appears.
     assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["assignment_id"].as_str().unwrap(), released_aid.to_string());
+    assert_eq!(
+        arr[0]["assignment_id"].as_str().unwrap(),
+        released_aid.to_string()
+    );
     assert_eq!(arr[0]["numeric_grade"].as_f64().unwrap(), 91.0);
     assert_eq!(arr[0]["student_visible_feedback"], "nice work");
     // teacher_only_notes is never serialized into the DTO.

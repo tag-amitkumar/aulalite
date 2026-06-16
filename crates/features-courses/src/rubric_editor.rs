@@ -8,9 +8,7 @@
 //! the assignment exists and is in numeric grading mode.
 
 use crate::api::{self, ApiContext, CriterionInput, RubricDto, UpsertRubricBody};
-use design_system::{
-    use_toast_sender, Button, ButtonVariant, Field, FormError, Input, ToastLevel,
-};
+use design_system::{use_toast_sender, Button, ButtonVariant, Field, FormError, Input, ToastLevel};
 use dioxus::prelude::*;
 
 /// A single editable criterion row in the builder. `id` is `None` for rows the
@@ -85,7 +83,9 @@ pub fn RubricEditor(props: RubricEditorProps) -> Element {
                 return;
             }
             if drafts.iter().any(|c| c.max_points <= 0) {
-                error.set(Some("Every criterion needs a max-points value above 0.".into()));
+                error.set(Some(
+                    "Every criterion needs a max-points value above 0.".into(),
+                ));
                 return;
             }
             saving.set(true);

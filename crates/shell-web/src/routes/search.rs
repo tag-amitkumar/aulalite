@@ -266,7 +266,10 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Assignments"), "section title missing: {html}");
+        assert!(
+            html.contains("Assignments"),
+            "section title missing: {html}"
+        );
         assert!(
             html.contains("href=\"/courses/algebra/assignments/a1\""),
             "assignment link missing: {html}"

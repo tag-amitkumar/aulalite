@@ -353,7 +353,10 @@ mod tests {
             created_at: "2026-06-14T10:00:00Z".into(),
         };
         assert_eq!(author_label(&base), "Ada");
-        let email_only = FeedbackCommentDto { author_display_name: None, ..base.clone() };
+        let email_only = FeedbackCommentDto {
+            author_display_name: None,
+            ..base.clone()
+        };
         assert_eq!(author_label(&email_only), "ada@example.com");
         let anon = FeedbackCommentDto {
             author_display_name: None,

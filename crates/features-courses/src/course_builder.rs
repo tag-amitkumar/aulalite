@@ -498,7 +498,10 @@ mod tests {
         assert!(html.contains("2 lessons"));
         // Only the multi-lesson module gets a lesson reorder list.
         assert!(html.contains("Lessons in Week 1"), "got: {html}");
-        assert!(!html.contains("Lessons in Week 2"), "single-lesson module should be skipped: {html}");
+        assert!(
+            !html.contains("Lessons in Week 2"),
+            "single-lesson module should be skipped: {html}"
+        );
     }
 
     #[test]

@@ -148,7 +148,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-input-slot--leading"), "leading slot missing: {html}");
+        assert!(
+            html.contains("ds-input-slot--leading"),
+            "leading slot missing: {html}"
+        );
     }
 
     #[test]
@@ -165,7 +168,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-input-addon--left"), "addon left missing: {html}");
+        assert!(
+            html.contains("ds-input-addon--left"),
+            "addon left missing: {html}"
+        );
         assert!(html.contains("$"));
     }
 

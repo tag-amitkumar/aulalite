@@ -160,7 +160,14 @@ async fn publish_requires_questions() {
 
     let app = build_test_app(
         backend::handlers::quizzes::router_for_tests(pool.clone()),
-        stub(&pool, tenant, teacher, fb, em, core_types::TenantRole::Teacher),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            fb,
+            em,
+            core_types::TenantRole::Teacher,
+        ),
     );
     let (s, b) = fire(
         &app,
@@ -191,7 +198,14 @@ async fn malformed_question_keys_are_rejected() {
     let course = published_course(&pool, tenant, teacher).await;
     let app = build_test_app(
         backend::handlers::quizzes::router_for_tests(pool.clone()),
-        stub(&pool, tenant, teacher, fb, em, core_types::TenantRole::Teacher),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            fb,
+            em,
+            core_types::TenantRole::Teacher,
+        ),
     );
     let (s, b) = fire(
         &app,
@@ -230,7 +244,14 @@ async fn student_take_flow_grades_server_side_and_strips_keys() {
     let course = published_course(&pool, tenant, teacher).await;
     let teacher_app = build_test_app(
         backend::handlers::quizzes::router_for_tests(pool.clone()),
-        stub(&pool, tenant, teacher, tfb, tem, core_types::TenantRole::Teacher),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            tfb,
+            tem,
+            core_types::TenantRole::Teacher,
+        ),
     );
     let quiz_id = author_published_quiz(&teacher_app, course, "graded", Some(2)).await;
 
@@ -239,7 +260,14 @@ async fn student_take_flow_grades_server_side_and_strips_keys() {
     enroll_student(&pool, tenant, course, student).await;
     let student_app = build_test_app(
         backend::handlers::quizzes::router_for_tests(pool.clone()),
-        stub(&pool, tenant, student, sfb, sem, core_types::TenantRole::Student),
+        stub(
+            &pool,
+            tenant,
+            student,
+            sfb,
+            sem,
+            core_types::TenantRole::Student,
+        ),
     );
 
     // Detail for the student: questions present, keys stripped.
@@ -253,7 +281,10 @@ async fn student_take_flow_grades_server_side_and_strips_keys() {
     assert_eq!(s, 200, "{b}");
     let body_text = b.to_string();
     assert!(!body_text.contains("correct"), "leaked key: {body_text}");
-    assert!(!body_text.contains("Mitochondria"), "leaked key: {body_text}");
+    assert!(
+        !body_text.contains("Mitochondria"),
+        "leaked key: {body_text}"
+    );
     let questions = b["student_questions"].as_array().unwrap();
     assert_eq!(questions.len(), 3);
     let q_ids: Vec<&str> = questions
@@ -362,7 +393,14 @@ async fn drafts_are_invisible_to_students_and_practice_is_unlimited() {
     let course = published_course(&pool, tenant, teacher).await;
     let teacher_app = build_test_app(
         backend::handlers::quizzes::router_for_tests(pool.clone()),
-        stub(&pool, tenant, teacher, tfb, tem, core_types::TenantRole::Teacher),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            tfb,
+            tem,
+            core_types::TenantRole::Teacher,
+        ),
     );
 
     // One draft + one published practice quiz.
@@ -381,7 +419,14 @@ async fn drafts_are_invisible_to_students_and_practice_is_unlimited() {
     enroll_student(&pool, tenant, course, student).await;
     let student_app = build_test_app(
         backend::handlers::quizzes::router_for_tests(pool.clone()),
-        stub(&pool, tenant, student, sfb, sem, core_types::TenantRole::Student),
+        stub(
+            &pool,
+            tenant,
+            student,
+            sfb,
+            sem,
+            core_types::TenantRole::Student,
+        ),
     );
 
     // Student list shows only the published quiz; teacher list shows both.

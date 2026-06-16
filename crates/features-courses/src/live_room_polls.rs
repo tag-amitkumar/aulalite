@@ -446,7 +446,10 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Favorite?"));
-        assert!(html.contains("live-poll-vote-btn"), "vote buttons missing: {html}");
+        assert!(
+            html.contains("live-poll-vote-btn"),
+            "vote buttons missing: {html}"
+        );
         assert!(html.contains("Rust") && html.contains("Go"));
     }
 
@@ -471,9 +474,15 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         // No vote buttons once voted; bars instead.
-        assert!(!html.contains("live-poll-vote-btn"), "should hide vote buttons: {html}");
+        assert!(
+            !html.contains("live-poll-vote-btn"),
+            "should hide vote buttons: {html}"
+        );
         assert!(html.contains("live-poll-bar-fill"), "bars missing: {html}");
-        assert!(html.contains("width: 75%"), "expected 75% bar for 3/4: {html}");
+        assert!(
+            html.contains("width: 75%"),
+            "expected 75% bar for 3/4: {html}"
+        );
     }
 
     #[test]
@@ -517,6 +526,9 @@ mod tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("End poll"), "end button missing: {html}");
         assert!(html.contains("Live?"));
-        assert!(!html.contains("Start poll"), "should not show editor while running: {html}");
+        assert!(
+            !html.contains("Start poll"),
+            "should not show editor while running: {html}"
+        );
     }
 }

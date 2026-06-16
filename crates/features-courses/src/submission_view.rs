@@ -20,11 +20,7 @@ pub fn FileAssetDownloadLink(asset_id: String) -> Element {
     let url_resource = use_resource(move || {
         let cx = cx.clone();
         let asset_id = resource_asset_id.clone();
-        async move {
-            api::file_asset_get_url(&cx, &asset_id)
-                .await
-                .map(|r| r.url)
-        }
+        async move { api::file_asset_get_url(&cx, &asset_id).await.map(|r| r.url) }
     });
 
     match &*url_resource.read_unchecked() {

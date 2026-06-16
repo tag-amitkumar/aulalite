@@ -99,16 +99,25 @@ mod tests {
 
     #[test]
     fn title_rejects_empty_and_too_long() {
-        assert_eq!(code(title("   ", MAX_TITLE_LEN).unwrap_err()), "title_required");
+        assert_eq!(
+            code(title("   ", MAX_TITLE_LEN).unwrap_err()),
+            "title_required"
+        );
         let long = "x".repeat(MAX_TITLE_LEN + 1);
-        assert_eq!(code(title(&long, MAX_TITLE_LEN).unwrap_err()), "title_too_long");
+        assert_eq!(
+            code(title(&long, MAX_TITLE_LEN).unwrap_err()),
+            "title_too_long"
+        );
     }
 
     #[test]
     fn body_codes() {
         assert_eq!(code(body("", MAX_BODY_LEN).unwrap_err()), "body_required");
         let long = "x".repeat(MAX_BODY_LEN + 1);
-        assert_eq!(code(body(&long, MAX_BODY_LEN).unwrap_err()), "body_too_long");
+        assert_eq!(
+            code(body(&long, MAX_BODY_LEN).unwrap_err()),
+            "body_too_long"
+        );
         assert_eq!(body(" ok ", MAX_BODY_LEN).unwrap(), "ok");
     }
 
@@ -116,7 +125,10 @@ mod tests {
     fn name_codes() {
         assert_eq!(code(name("", MAX_NAME_LEN).unwrap_err()), "name_required");
         let long = "x".repeat(MAX_NAME_LEN + 1);
-        assert_eq!(code(name(&long, MAX_NAME_LEN).unwrap_err()), "name_too_long");
+        assert_eq!(
+            code(name(&long, MAX_NAME_LEN).unwrap_err()),
+            "name_too_long"
+        );
     }
 
     #[test]

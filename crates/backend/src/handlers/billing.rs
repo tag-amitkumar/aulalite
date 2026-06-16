@@ -123,10 +123,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/admin/billing/checkout-session",
             routing::post(checkout_session),
         )
-        .route(
-            "/v1/admin/billing/overage",
-            routing::patch(patch_overage),
-        )
+        .route("/v1/admin/billing/overage", routing::patch(patch_overage))
 }
 
 /// PUBLIC Stripe webhook router. Merged WITHOUT the require_auth layer (the
@@ -499,10 +496,7 @@ fn customer_id_of(obj: &serde_json::Value) -> Option<String> {
 /// Resolve the tenant a Stripe object belongs to. Preference order:
 ///   1. `metadata.tenant_id` on the object (set when we create checkout).
 ///   2. `tenants.stripe_customer_id` matching the object's `customer`.
-async fn resolve_tenant(
-    pool: &PgPool,
-    obj: &serde_json::Value,
-) -> Result<Option<Uuid>, ApiError> {
+async fn resolve_tenant(pool: &PgPool, obj: &serde_json::Value) -> Result<Option<Uuid>, ApiError> {
     if let Some(tid) = obj
         .get("metadata")
         .and_then(|m| m.get("tenant_id"))
@@ -547,12 +541,9 @@ async fn apply_subscription(
         return Ok(());
     }
 
-    let status = forced_status
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            map_stripe_status(sub_obj.get("status").and_then(|v| v.as_str()).unwrap_or(""))
-                .to_string()
-        });
+    let status = forced_status.map(str::to_string).unwrap_or_else(|| {
+        map_stripe_status(sub_obj.get("status").and_then(|v| v.as_str()).unwrap_or("")).to_string()
+    });
     let period_start = ts_to_dt(sub_obj, "current_period_start");
     let period_end = ts_to_dt(sub_obj, "current_period_end");
     let trial_end = ts_to_dt(sub_obj, "trial_end");

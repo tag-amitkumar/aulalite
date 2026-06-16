@@ -14,13 +14,13 @@ use features_courses::active_session::{use_active_session_poll, PollState};
 use features_courses::api;
 use features_courses::api::{StartNowBody, StartNowOutcome};
 use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::bulk_import::BulkImport;
 use features_courses::code_modal::CodeModal;
 use features_courses::course_builder::{CourseBuilder, LessonNode, ModuleNode};
 use features_courses::course_detail::CourseDetail as CourseDetailView;
 use features_courses::course_people::{
     ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
 };
-use features_courses::bulk_import::BulkImport;
 use features_courses::invite_modal::InviteModal;
 use features_courses::live_now_banner::LiveNowBanner;
 use features_courses::schedule_view::{ScheduleEntry, ScheduleView};
@@ -36,10 +36,7 @@ const DEFAULT_LESSON_TYPE: &str = "rich_text";
 
 fn default_quick_session_title() -> String {
     let now = chrono::Utc::now();
-    format!(
-        "Quick session — {}",
-        now.format("%b %-d, %Y %-I:%M %p UTC")
-    )
+    format!("Quick session — {}", now.format("%b %-d, %Y %-I:%M %p UTC"))
 }
 
 fn can_admin_course(user: &UserContext, course: &api::CourseDto) -> bool {
@@ -92,12 +89,8 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
             let slug = slug.clone();
             spawn(async move {
                 submitting.set(true);
-                let outcome = api::start_session_now(
-                    &api,
-                    &course_id,
-                    &StartNowBody::default(),
-                )
-                .await;
+                let outcome =
+                    api::start_session_now(&api, &course_id, &StartNowBody::default()).await;
                 match outcome {
                     StartNowOutcome::Created(dto) => {
                         nav.push(Route::LiveSession {
@@ -197,7 +190,9 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
     let start_state = if *submitting.read() {
         StartNowState::Submitting
     } else if let Some(conflict) = optimistic {
-        StartNowState::Conflict { active_session_id: conflict.active_session_id }
+        StartNowState::Conflict {
+            active_session_id: conflict.active_session_id,
+        }
     } else {
         derive_start_now_state(&poll_snapshot, false)
     };
@@ -530,7 +525,10 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
             let mut crumbs = vec![BreadcrumbItem::link("My Courses", "/courses")];
             match tab_label {
                 Some(tab) => {
-                    crumbs.push(BreadcrumbItem::link(title.clone(), format!("/courses/{slug}")));
+                    crumbs.push(BreadcrumbItem::link(
+                        title.clone(),
+                        format!("/courses/{slug}"),
+                    ));
                     crumbs.push(BreadcrumbItem::current(tab));
                 }
                 None => crumbs.push(BreadcrumbItem::current(title.clone())),
@@ -2179,9 +2177,15 @@ mod tests {
         assert!(html.contains("ui-chart--bar"), "bar charts missing: {html}");
         assert!(html.contains("Progress funnel"));
         assert!(html.contains("Quiz score distribution"));
-        assert!(html.contains("ui-donut-gauge"), "completion gauge missing: {html}");
+        assert!(
+            html.contains("ui-donut-gauge"),
+            "completion gauge missing: {html}"
+        );
         assert!(html.contains("9 of 42 students finished all lessons"));
-        assert!(html.contains("chart-data-expander"), "expander missing: {html}");
+        assert!(
+            html.contains("chart-data-expander"),
+            "expander missing: {html}"
+        );
     }
 
     #[test]
@@ -2189,7 +2193,8 @@ mod tests {
         fn app_inner(q: api::QuizScoreDistributionDto) -> Element {
             analytics_quiz_distribution(&q)
         }
-        let mut vdom = VirtualDom::new_with_props(app_inner, api::QuizScoreDistributionDto::default());
+        let mut vdom =
+            VirtualDom::new_with_props(app_inner, api::QuizScoreDistributionDto::default());
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(

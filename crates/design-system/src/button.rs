@@ -66,7 +66,11 @@ pub fn Button(props: ButtonProps) -> Element {
         ButtonSize::Lg => "ds-button--lg",
         ButtonSize::Icon => "ds-button--icon",
     };
-    let loading_class = if props.loading { " ds-button--loading" } else { "" };
+    let loading_class = if props.loading {
+        " ds-button--loading"
+    } else {
+        ""
+    };
     let class = format!("ds-button {variant_class} {size_class}{loading_class}");
 
     rsx! {
@@ -178,7 +182,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-button--premium"), "premium class missing: {html}");
+        assert!(
+            html.contains("ds-button--premium"),
+            "premium class missing: {html}"
+        );
     }
 
     #[test]
@@ -200,8 +207,14 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-button--loading"), "loading class missing: {html}");
-        assert!(html.contains("ds-button-spinner"), "spinner marker missing: {html}");
+        assert!(
+            html.contains("ds-button--loading"),
+            "loading class missing: {html}"
+        );
+        assert!(
+            html.contains("ds-button-spinner"),
+            "spinner marker missing: {html}"
+        );
     }
 
     #[test]
@@ -218,7 +231,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-button-icon--trailing"), "trailing icon wrapper missing: {html}");
+        assert!(
+            html.contains("ds-button-icon--trailing"),
+            "trailing icon wrapper missing: {html}"
+        );
         assert!(html.contains("→"));
     }
 }

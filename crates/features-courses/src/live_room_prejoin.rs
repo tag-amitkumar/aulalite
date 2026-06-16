@@ -84,9 +84,7 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
 
     #[cfg(target_arch = "wasm32")]
     {
-        imp::use_prejoin_media(
-            cameras, mics, speakers, camera_id, mic_id, mic_level, error,
-        );
+        imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, mic_level, error);
     }
 
     let snapshot_cameras = cameras.read().clone();
@@ -411,10 +409,7 @@ mod imp {
         analyser.set_fft_size(512);
         // source.connect(analyser); `source` is a MediaStreamAudioSourceNode
         // which derefs to AudioNode.
-        if source
-            .connect_with_audio_node(&analyser)
-            .is_err()
-        {
+        if source.connect_with_audio_node(&analyser).is_err() {
             let _ = ctx.close();
             return;
         }
@@ -518,9 +513,18 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("live-room-prejoin"), "root class missing: {html}");
-        assert!(html.contains("prejoin-preview-video"), "preview video missing: {html}");
-        assert!(html.contains("prejoin-mic-meter"), "mic meter missing: {html}");
+        assert!(
+            html.contains("live-room-prejoin"),
+            "root class missing: {html}"
+        );
+        assert!(
+            html.contains("prejoin-preview-video"),
+            "preview video missing: {html}"
+        );
+        assert!(
+            html.contains("prejoin-mic-meter"),
+            "mic meter missing: {html}"
+        );
         assert!(html.contains("Join"), "CTA label missing: {html}");
     }
 

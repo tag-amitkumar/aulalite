@@ -56,7 +56,9 @@ pub fn Card(props: CardProps) -> Element {
 }
 
 #[derive(Props, Clone, PartialEq)]
-pub struct CardSlotProps { pub children: Element }
+pub struct CardSlotProps {
+    pub children: Element,
+}
 
 #[component]
 pub fn CardHeader(props: CardSlotProps) -> Element {
@@ -161,7 +163,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-card--premium"), "premium class missing: {html}");
+        assert!(
+            html.contains("ds-card--premium"),
+            "premium class missing: {html}"
+        );
     }
 
     #[test]
@@ -172,7 +177,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-card--interactive"), "interactive class missing: {html}");
+        assert!(
+            html.contains("ds-card--interactive"),
+            "interactive class missing: {html}"
+        );
     }
 
     #[test]

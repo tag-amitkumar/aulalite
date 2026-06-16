@@ -409,7 +409,10 @@ pub async fn reminder_sweep_once(
                 };
                 let title = format!("Assignment due soon: {}", a.title);
                 let body = format!("{} is due at {}.", a.title, a.due_at.to_rfc3339());
-                let link = format!("{origin}{}", assignment_link(&a.course_slug, a.assignment_id));
+                let link = format!(
+                    "{origin}{}",
+                    assignment_link(&a.course_slug, a.assignment_id)
+                );
                 for student_id in students {
                     crate::services::notifications::notify(
                         pool,
@@ -479,7 +482,9 @@ mod tests {
             course_id: Uuid::nil(),
             course_title: "Calc 1".into(),
             title: title.into(),
-            starts_at: DateTime::parse_from_rfc3339(ts).unwrap().with_timezone(&Utc),
+            starts_at: DateTime::parse_from_rfc3339(ts)
+                .unwrap()
+                .with_timezone(&Utc),
             duration_minutes: dur,
             status: None,
             link: "/courses/calc-1/x".into(),
@@ -500,11 +505,19 @@ mod tests {
     fn window_rejects_inverted_and_oversized_ranges() {
         let now = Utc::now();
         // to <= from
-        assert!(resolve_window(now, Some("2026-06-10T00:00:00Z"), Some("2026-06-09T00:00:00Z"))
-            .is_err());
+        assert!(resolve_window(
+            now,
+            Some("2026-06-10T00:00:00Z"),
+            Some("2026-06-09T00:00:00Z")
+        )
+        .is_err());
         // > MAX_WINDOW_DAYS
-        assert!(resolve_window(now, Some("2020-01-01T00:00:00Z"), Some("2026-01-01T00:00:00Z"))
-            .is_err());
+        assert!(resolve_window(
+            now,
+            Some("2020-01-01T00:00:00Z"),
+            Some("2026-01-01T00:00:00Z")
+        )
+        .is_err());
     }
 
     #[test]
@@ -546,7 +559,12 @@ mod tests {
     fn build_ics_emits_valid_envelope_and_events() {
         let events = vec![
             ev("session", "Limits", "2026-06-17T22:39:04Z", Some(45)),
-            ev("assignment_due", "Problem Set 1", "2026-06-20T23:59:00Z", None),
+            ev(
+                "assignment_due",
+                "Problem Set 1",
+                "2026-06-20T23:59:00Z",
+                None,
+            ),
         ];
         let now = DateTime::parse_from_rfc3339("2026-06-14T00:00:00Z")
             .unwrap()

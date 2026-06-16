@@ -101,7 +101,11 @@ pub fn build_authorize_url(
         ("code_challenge", code_challenge),
         ("code_challenge_method", "S256"),
     ]);
-    let sep = if ep.authorize_url.contains('?') { '&' } else { '?' };
+    let sep = if ep.authorize_url.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
     format!("{}{}{}", ep.authorize_url, sep, q)
 }
 
@@ -188,11 +192,21 @@ pub async fn validate_id_token(
 
     // Nonce binding: defends against id_token replay / injection.
     match claims.nonce.as_deref() {
-        Some(n) if crate::auth::local_login::constant_time_eq(n.as_bytes(), expected_nonce.as_bytes()) => {}
+        Some(n)
+            if crate::auth::local_login::constant_time_eq(
+                n.as_bytes(),
+                expected_nonce.as_bytes(),
+            ) => {}
         _ => return Err(OidcError::NonceMismatch),
     }
 
-    if claims.email.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    if claims
+        .email
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
         return Err(OidcError::MissingEmail);
     }
     Ok(claims)
@@ -414,9 +428,7 @@ mod tests {
     fn sso_uid_is_namespaced_and_sanitized() {
         let uid = sso_firebase_uid("acme", "auth0|abc.123");
         assert!(uid.starts_with("sso-acme-auth0-abc-123"));
-        assert!(uid
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        assert!(uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     }
 
     #[test]

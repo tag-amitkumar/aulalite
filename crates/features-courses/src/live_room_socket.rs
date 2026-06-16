@@ -471,7 +471,8 @@ mod tests {
 
     #[test]
     fn parses_whiteboard_cursor_event() {
-        let raw = r#"{"type":"whiteboard_cursor","user_id":"u1","display_name":"Ada","x":0.25,"y":0.5}"#;
+        let raw =
+            r#"{"type":"whiteboard_cursor","user_id":"u1","display_name":"Ada","x":0.25,"y":0.5}"#;
         match parse_event(raw).unwrap() {
             ServerEvent::WhiteboardCursor {
                 user_id,
@@ -514,7 +515,8 @@ mod tests {
 
     #[test]
     fn parses_poll_events() {
-        let started = r#"{"type":"poll_started","poll_id":"p1","question":"Q?","options":["A","B","C"]}"#;
+        let started =
+            r#"{"type":"poll_started","poll_id":"p1","question":"Q?","options":["A","B","C"]}"#;
         match parse_event(started).unwrap() {
             ServerEvent::PollStarted {
                 poll_id,
@@ -599,7 +601,9 @@ mod tests {
         // Assignment back to the main room (room_id null).
         let main = r#"{"type":"breakout_assignment","user_id":"u1","room_id":null,"whep_url":""}"#;
         match parse_event(main).unwrap() {
-            ServerEvent::BreakoutAssignment { room_id, whep_url, .. } => {
+            ServerEvent::BreakoutAssignment {
+                room_id, whep_url, ..
+            } => {
                 assert_eq!(room_id, None);
                 assert!(whep_url.is_empty());
             }

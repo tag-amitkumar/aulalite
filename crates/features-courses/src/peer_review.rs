@@ -138,7 +138,10 @@ pub async fn put_config(
 }
 
 /// `POST /v1/assignments/{aid}/peer-review/allocate` — staff round-robin.
-pub async fn allocate(ctx: &ApiContext, assignment_id: &str) -> Result<serde_json::Value, ApiError> {
+pub async fn allocate(
+    ctx: &ApiContext,
+    assignment_id: &str,
+) -> Result<serde_json::Value, ApiError> {
     api::fetch_json(
         ctx,
         "POST",
@@ -272,7 +275,9 @@ fn StaffPeerReview(assignment_id: String) -> Element {
                         "Peer review enabled",
                         "Configuration saved.",
                     ),
-                    Err(e) => toast.push(ToastLevel::Danger, "Couldn't save config", format!("{e}")),
+                    Err(e) => {
+                        toast.push(ToastLevel::Danger, "Couldn't save config", format!("{e}"))
+                    }
                 }
                 busy.set(false);
             });
@@ -300,9 +305,7 @@ fn StaffPeerReview(assignment_id: String) -> Element {
                         );
                         summary.restart();
                     }
-                    Err(e) => {
-                        toast.push(ToastLevel::Danger, "Allocation failed", format!("{e}"))
-                    }
+                    Err(e) => toast.push(ToastLevel::Danger, "Allocation failed", format!("{e}")),
                 }
                 busy.set(false);
             });
@@ -556,7 +559,11 @@ fn ReviewerQueueItem(props: ReviewerQueueItemProps) -> Element {
             spawn(async move {
                 match submit_review(&api, &allocation_id, score_value, &comment_value).await {
                     Ok(_) => {
-                        toast.push(ToastLevel::Success, "Review submitted", "Thanks for your feedback.");
+                        toast.push(
+                            ToastLevel::Success,
+                            "Review submitted",
+                            "Thanks for your feedback.",
+                        );
                         on_submitted.call(());
                     }
                     Err(e) => {

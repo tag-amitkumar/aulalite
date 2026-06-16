@@ -469,13 +469,12 @@ async fn grade_inner(
                         .find(|c| c.id == s.criterion_id)
                         .ok_or(ApiError::Validation("unknown_criterion".into()))?;
                     if s.points < 0.0 || s.points > crit.max_points as f64 {
-                        return Err(ApiError::Validation(
-                            "criterion_points_out_of_range".into(),
-                        ));
+                        return Err(ApiError::Validation("criterion_points_out_of_range".into()));
                     }
                     sum += s.points;
-                    let points = BigDecimal::from_str(&s.points.to_string())
-                        .map_err(|_| ApiError::Validation("criterion_points_out_of_range".into()))?;
+                    let points = BigDecimal::from_str(&s.points.to_string()).map_err(|_| {
+                        ApiError::Validation("criterion_points_out_of_range".into())
+                    })?;
                     rubric_scores.push(db::rubrics::ScoreInput {
                         criterion_id: s.criterion_id,
                         points,
@@ -762,7 +761,14 @@ async fn grade(
     // Instant-release mode makes the grade student-visible at grade time, so
     // notify on this path too. Best-effort: never fail the grade on notify err.
     if dto.0.released_at.is_some() {
-        notify_grade_released(&s, dto.0.student_user_id, dto.0.course_id, dto.0.assignment_id, dto.0.id).await;
+        notify_grade_released(
+            &s,
+            dto.0.student_user_id,
+            dto.0.course_id,
+            dto.0.assignment_id,
+            dto.0.id,
+        )
+        .await;
     }
     Ok(dto)
 }
@@ -774,7 +780,14 @@ async fn release(
     let dto = release_inner(&s.pool, &ctx, id).await?;
     // AFTER the release commit: notify the student their grade is released.
     // Best-effort — the release already succeeded; a notify failure is logged.
-    notify_grade_released(&s, dto.0.student_user_id, dto.0.course_id, dto.0.assignment_id, dto.0.id).await;
+    notify_grade_released(
+        &s,
+        dto.0.student_user_id,
+        dto.0.course_id,
+        dto.0.assignment_id,
+        dto.0.id,
+    )
+    .await;
     Ok(dto)
 }
 

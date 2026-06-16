@@ -109,11 +109,7 @@ pub async fn create_category(
 }
 
 /// `DELETE /v1/courses/{cid}/grade-categories/{id}` — staff-only.
-pub async fn delete_category(
-    ctx: &ApiContext,
-    course_id: &str,
-    id: &str,
-) -> Result<(), ApiError> {
+pub async fn delete_category(ctx: &ApiContext, course_id: &str, id: &str) -> Result<(), ApiError> {
     api::fetch_json::<()>(
         ctx,
         "DELETE",
@@ -462,7 +458,11 @@ fn CategoryManager(props: CategoryManagerProps) -> Element {
             let name_value = name.read().trim().to_string();
             let weight_value: i32 = weight.read().trim().parse().unwrap_or(-1);
             if name_value.is_empty() {
-                toast.push(ToastLevel::Danger, "Name required", "Give the category a name.");
+                toast.push(
+                    ToastLevel::Danger,
+                    "Name required",
+                    "Give the category a name.",
+                );
                 return;
             }
             if !(0..=100).contains(&weight_value) {
@@ -642,7 +642,11 @@ mod tests {
     #[test]
     fn student_label_prefers_name_then_email_then_short_id() {
         assert_eq!(
-            student_label(&student(Some("Ada Lovelace"), Some("ada@example.com"), None)),
+            student_label(&student(
+                Some("Ada Lovelace"),
+                Some("ada@example.com"),
+                None
+            )),
             "Ada Lovelace"
         );
         assert_eq!(
@@ -676,11 +680,17 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(GradeGrid, GradeGridProps { gradebook: gb });
         let _ = dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Essay 1"), "missing assignment column: {html}");
+        assert!(
+            html.contains("Essay 1"),
+            "missing assignment column: {html}"
+        );
         assert!(html.contains("Ada Lovelace"), "missing student row: {html}");
         assert!(html.contains("8.0"), "missing grade cell: {html}");
         assert!(html.contains("80.0%"), "missing weighted total: {html}");
-        assert!(html.contains("Weighted total"), "missing total header: {html}");
+        assert!(
+            html.contains("Weighted total"),
+            "missing total header: {html}"
+        );
     }
 
     #[test]

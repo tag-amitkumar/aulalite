@@ -37,7 +37,11 @@ fn tenant_table(tenants: &[TenantSummaryDto]) -> Element {
     let rows: Vec<DataTableRow> = tenants
         .iter()
         .map(|t| {
-            let plan = t.plan_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into());
+            let plan = t
+                .plan_id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "—".into());
             DataTableRow::new(
                 t.id.clone(),
                 vec![
@@ -466,7 +470,10 @@ mod ssr_tests {
         // Org admins are NOT platform admins → the gate fails and the page shows
         // the Forbidden panel rather than the console body.
         let user = org_admin();
-        assert!(!user.is_platform_admin, "org admin must not be platform admin");
+        assert!(
+            !user.is_platform_admin,
+            "org admin must not be platform admin"
+        );
 
         fn app() -> Element {
             forbidden_panel()

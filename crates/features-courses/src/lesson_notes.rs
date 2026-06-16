@@ -214,7 +214,9 @@ fn NoteEditor(props: NoteEditorProps) -> Element {
             return;
         }
         if current.chars().count() > 20_000 {
-            status.set(SaveStatus::Error("Notes must be 20,000 characters or fewer.".into()));
+            status.set(SaveStatus::Error(
+                "Notes must be 20,000 characters or fewer.".into(),
+            ));
             return;
         }
         status.set(SaveStatus::Saving);
@@ -302,7 +304,9 @@ fn BookmarkToggle(props: BookmarkToggleProps) -> Element {
         bookmarked.set(Some(!current));
         spawn(async move {
             let result = if current {
-                remove_bookmark(&api, &lesson_id).await.map(|s| s.bookmarked)
+                remove_bookmark(&api, &lesson_id)
+                    .await
+                    .map(|s| s.bookmarked)
             } else {
                 add_bookmark(&api, &lesson_id).await.map(|s| s.bookmarked)
             };

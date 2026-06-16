@@ -340,10 +340,9 @@ async fn create_inner(
     // Sanitize the lesson title + body before persistence (defense-in-depth).
     let lesson_title =
         crate::services::sanitize::clean_text(&b.title, crate::services::validate::MAX_TITLE_LEN);
-    let lesson_body = b
-        .body_md
-        .as_deref()
-        .map(|m| crate::services::sanitize::clean_markdown(m, crate::services::validate::MAX_BODY_LEN));
+    let lesson_body = b.body_md.as_deref().map(|m| {
+        crate::services::sanitize::clean_markdown(m, crate::services::validate::MAX_BODY_LEN)
+    });
     let row = db::lessons::insert_lesson(
         &mut tx,
         tenant_id,

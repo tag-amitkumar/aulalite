@@ -41,8 +41,7 @@ pub const STEP_DONE: &str = "done";
 /// Build the ordered `Stepper` steps. Pure so SSR tests can assert the labels.
 pub fn wizard_steps() -> Vec<StepperStep> {
     vec![
-        StepperStep::new(STEP_WORKSPACE, "Workspace")
-            .with_description("Name & brand color"),
+        StepperStep::new(STEP_WORKSPACE, "Workspace").with_description("Name & brand color"),
         StepperStep::new(STEP_INVITE, "Invite teachers").with_description("Add your staff"),
         StepperStep::new(STEP_COURSE, "First course").with_description("Create a course"),
         StepperStep::new(STEP_DONE, "Done").with_description("You're set up"),
@@ -83,8 +82,7 @@ pub struct OnboardingWizardProps {
     /// Persist the workspace name + primary color. Args: `(name, primary_color,
     /// cb)`. The callback reports the per-leg outcome so the wizard can toast
     /// and advance on success.
-    pub save_workspace:
-        EventHandler<(String, String, EventHandler<WorkspaceSaveOutcome>)>,
+    pub save_workspace: EventHandler<(String, String, EventHandler<WorkspaceSaveOutcome>)>,
     /// Invite a single teacher by email. Args: `(email, cb)`. The callback
     /// receives `Ok(())` or `Err(message)`.
     pub invite_teacher: EventHandler<(String, EventHandler<Result<(), String>>)>,
@@ -572,14 +570,23 @@ mod ssr_tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         // Page header.
-        assert!(html.contains("Set up your workspace"), "header missing: {html}");
+        assert!(
+            html.contains("Set up your workspace"),
+            "header missing: {html}"
+        );
         // Stepper rendered with all four labels.
         assert!(html.contains("ui-stepper"), "stepper missing: {html}");
         assert!(html.contains("Workspace"));
         assert!(html.contains("Invite teachers"));
         assert!(html.contains("First course"));
         // First step (workspace) is the one shown initially.
-        assert!(html.contains("Name your workspace"), "first step body missing: {html}");
-        assert!(html.contains("onboarding-color-picker"), "color picker missing: {html}");
+        assert!(
+            html.contains("Name your workspace"),
+            "first step body missing: {html}"
+        );
+        assert!(
+            html.contains("onboarding-color-picker"),
+            "color picker missing: {html}"
+        );
     }
 }

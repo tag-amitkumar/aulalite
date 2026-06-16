@@ -82,8 +82,7 @@ pub fn AdminFiles() -> Element {
         }
     };
 
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         return rsx! {
             div { class: "container",

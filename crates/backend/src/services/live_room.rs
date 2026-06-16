@@ -562,11 +562,8 @@ pub trait LiveRoomBroker: Send + Sync {
     /// Overwrite the session's breakout state wholesale. Used by every
     /// breakout mutation (open/assign/close) — the handler reads, mutates, and
     /// writes back the full layout so the broker stays a simple value store.
-    async fn breakout_set(
-        &self,
-        session_id: Uuid,
-        state: BreakoutState,
-    ) -> Result<(), BrokerError>;
+    async fn breakout_set(&self, session_id: Uuid, state: BreakoutState)
+        -> Result<(), BrokerError>;
 }
 
 /// Board history cap, matching the frontend `MAX_STROKES`.
@@ -802,9 +799,7 @@ impl LiveRoomBroker for MockLiveRoomBroker {
             return Ok(None);
         };
         // Most-recent-first: find the last stroke this author owns.
-        let idx = board
-            .iter()
-            .rposition(|s| s.author == Some(author));
+        let idx = board.iter().rposition(|s| s.author == Some(author));
         Ok(idx.map(|i| board.remove(i)))
     }
 
@@ -1020,7 +1015,10 @@ mod tests {
         let broker = MockLiveRoomBroker::new();
         let session = Uuid::new_v4();
         let user = Uuid::new_v4();
-        broker.whiteboard_append(session, stroke("a")).await.unwrap();
+        broker
+            .whiteboard_append(session, stroke("a"))
+            .await
+            .unwrap();
         broker
             .presence_join(
                 session,
@@ -1497,9 +1495,18 @@ mod tests {
     async fn mock_broker_whiteboard_remove_by_id() {
         let broker = MockLiveRoomBroker::new();
         let session = Uuid::new_v4();
-        broker.whiteboard_append(session, stroke("a")).await.unwrap();
-        broker.whiteboard_append(session, stroke("b")).await.unwrap();
-        broker.whiteboard_append(session, stroke("c")).await.unwrap();
+        broker
+            .whiteboard_append(session, stroke("a"))
+            .await
+            .unwrap();
+        broker
+            .whiteboard_append(session, stroke("b"))
+            .await
+            .unwrap();
+        broker
+            .whiteboard_append(session, stroke("c"))
+            .await
+            .unwrap();
 
         // Removing a middle element returns true and drops only that one.
         assert!(broker.whiteboard_remove_by_id(session, "b").await.unwrap());
@@ -1741,7 +1748,9 @@ mod tests {
         assert!(s.contains("\"type\":\"poll_started\""));
         let d: BrokerEvent = serde_json::from_str(&s).unwrap();
         match d {
-            BrokerEvent::PollStarted { question, options, .. } => {
+            BrokerEvent::PollStarted {
+                question, options, ..
+            } => {
                 assert_eq!(question, "Q?");
                 assert_eq!(options.len(), 2);
             }
@@ -1764,8 +1773,9 @@ mod tests {
             let s = serde_json::to_string(&evt).unwrap();
             let d: BrokerEvent = serde_json::from_str(&s).unwrap();
             match d {
-                BrokerEvent::PollResults { counts, .. }
-                | BrokerEvent::PollEnded { counts, .. } => assert_eq!(counts, vec![1, 2, 3]),
+                BrokerEvent::PollResults { counts, .. } | BrokerEvent::PollEnded { counts, .. } => {
+                    assert_eq!(counts, vec![1, 2, 3])
+                }
                 other => panic!("wrong event: {other:?}"),
             }
         }
@@ -1792,7 +1802,10 @@ mod tests {
         let d: BrokerEvent = serde_json::from_str(&s).unwrap();
         match d {
             BrokerEvent::StudentPublishing { whep_url, .. } => {
-                assert_eq!(whep_url, "http://webrtc.example/aula/t/c/s/student/abc/whep");
+                assert_eq!(
+                    whep_url,
+                    "http://webrtc.example/aula/t/c/s/student/abc/whep"
+                );
             }
             other => panic!("wrong variant: {other:?}"),
         }

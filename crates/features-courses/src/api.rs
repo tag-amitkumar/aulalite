@@ -1075,7 +1075,13 @@ pub async fn patch_assignment(
 // --- Destructive operations + assignment-unpublish ---
 
 pub async fn delete_course(ctx: &ApiContext, course_id: &str) -> Result<(), ApiError> {
-    fetch_json(ctx, "DELETE", &format!("/v1/courses/{course_id}"), None::<&()>).await
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/courses/{course_id}"),
+        None::<&()>,
+    )
+    .await
 }
 
 pub async fn delete_module(
@@ -1576,7 +1582,13 @@ pub async fn create_series(
 }
 
 pub async fn delete_series(ctx: &ApiContext, series_id: &str) -> Result<(), ApiError> {
-    fetch_json(ctx, "DELETE", &format!("/v1/series/{series_id}"), None::<&()>).await
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/series/{series_id}"),
+        None::<&()>,
+    )
+    .await
 }
 
 #[derive(Clone, Debug, serde::Serialize, Default, PartialEq)]
@@ -2079,9 +2091,7 @@ pub async fn create_member_invitation(
 }
 
 /// `GET /v1/admin/member-invitations` — list pending member invitations.
-pub async fn list_member_invitations(
-    ctx: &ApiContext,
-) -> Result<Vec<InvitationDto>, ApiError> {
+pub async fn list_member_invitations(ctx: &ApiContext) -> Result<Vec<InvitationDto>, ApiError> {
     fetch_json(ctx, "GET", "/v1/admin/member-invitations", None::<&()>).await
 }
 
@@ -3171,13 +3181,7 @@ pub async fn set_notification_preferences(
         push_enabled,
         in_app_enabled,
     };
-    fetch_json(
-        ctx,
-        "PATCH",
-        "/v1/me/notification-preferences",
-        Some(&body),
-    )
-    .await
+    fetch_json(ctx, "PATCH", "/v1/me/notification-preferences", Some(&body)).await
 }
 
 #[derive(serde::Serialize)]
@@ -3238,11 +3242,7 @@ pub struct SearchResponseDto {
 /// `GET /v1/search?q=..&limit=..` — global search across courses and
 /// assignments. `q` is URL-encoded; `limit` caps each result section. Any
 /// authed user; the backend scopes visibility.
-pub async fn search(
-    ctx: &ApiContext,
-    q: &str,
-    limit: u32,
-) -> Result<SearchResponseDto, ApiError> {
+pub async fn search(ctx: &ApiContext, q: &str, limit: u32) -> Result<SearchResponseDto, ApiError> {
     let path = format!("/v1/search?q={}&limit={limit}", urlencode(q));
     fetch_json(ctx, "GET", &path, None::<&()>).await
 }
@@ -3623,11 +3623,17 @@ mod tests {
     #[test]
     fn checkout_and_overage_bodies_use_contract_field_names() {
         assert_eq!(
-            serde_json::to_value(&CheckoutSessionBody { plan_id: "plan_pro" }).unwrap(),
+            serde_json::to_value(&CheckoutSessionBody {
+                plan_id: "plan_pro"
+            })
+            .unwrap(),
             serde_json::json!({ "plan_id": "plan_pro" })
         );
         assert_eq!(
-            serde_json::to_value(&OverageBody { behavior: "metered" }).unwrap(),
+            serde_json::to_value(&OverageBody {
+                behavior: "metered"
+            })
+            .unwrap(),
             serde_json::json!({ "behavior": "metered" })
         );
     }
@@ -3642,7 +3648,10 @@ mod tests {
             "accent_color": null
         });
         let dto: BrandingDto = serde_json::from_value(json).unwrap();
-        assert_eq!(dto.logo_url.as_deref(), Some("https://cdn.example.com/logo.svg"));
+        assert_eq!(
+            dto.logo_url.as_deref(),
+            Some("https://cdn.example.com/logo.svg")
+        );
         assert_eq!(dto.primary_color.as_deref(), Some("#244f43"));
         assert!(dto.accent_color.is_none());
     }
@@ -3697,7 +3706,10 @@ mod tests {
         let dto: NotificationDto = serde_json::from_value(json).unwrap();
         assert_eq!(dto.kind, "grade_released");
         assert_eq!(dto.title, "Grade released");
-        assert_eq!(dto.body.as_deref(), Some("Your grade for Essay 1 is ready."));
+        assert_eq!(
+            dto.body.as_deref(),
+            Some("Your grade for Essay 1 is ready.")
+        );
         assert!(dto.read_at.is_none());
     }
 
@@ -3762,7 +3774,9 @@ mod tests {
 
     #[test]
     fn set_tenant_status_body_serializes_status_only() {
-        let body = SetTenantStatusBody { status: "suspended" };
+        let body = SetTenantStatusBody {
+            status: "suspended",
+        };
         assert_eq!(
             serde_json::to_value(&body).unwrap(),
             serde_json::json!({ "status": "suspended" })

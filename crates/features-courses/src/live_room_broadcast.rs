@@ -288,18 +288,17 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             let fx_mode = *blur_mode_auto.peek();
             let publishing = publishing.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) =
-                    go_live_flow(
-                        &session_id,
-                        session,
-                        self_stream,
-                        camera_stream,
-                        fx_mode,
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                    )
-                    .await
+                if let Err(e) = go_live_flow(
+                    &session_id,
+                    session,
+                    self_stream,
+                    camera_stream,
+                    fx_mode,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                )
+                .await
                 {
                     web_sys::console::warn_1(
                         &format!("[live_room_broadcast] auto-publish on live failed: {e}").into(),
@@ -845,7 +844,10 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         use_effect(move || {
             let now = matches!(
                 *state_eff.read(),
-                PublishState::Live { screen_active: true, .. }
+                PublishState::Live {
+                    screen_active: true,
+                    ..
+                }
             );
             let prev = *was_sharing.peek();
             if now && !prev {
@@ -1457,9 +1459,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 /// Build the `(user_id, display_name)` participant list the breakout panel
 /// assigns from. Drawn from the presence list, filtered to students (the
 /// teacher manages breakouts but is never assigned to one). Pure + testable.
-fn breakout_participants(
-    presence: &Option<Vec<PresenceParticipant>>,
-) -> Vec<(String, String)> {
+fn breakout_participants(presence: &Option<Vec<PresenceParticipant>>) -> Vec<(String, String)> {
     presence
         .as_ref()
         .map(|list| {
@@ -1730,9 +1730,10 @@ fn apply_event_to_broadcast_state(
             state.breakout.on_closed();
         }
         ServerEvent::BreakoutSnapshot { open, rooms } => {
-            state
-                .breakout
-                .on_snapshot(open, crate::live_room_view::map_socket_breakout_rooms(rooms));
+            state.breakout.on_snapshot(
+                open,
+                crate::live_room_view::map_socket_breakout_rooms(rooms),
+            );
         }
         // The teacher manages breakouts but is never assigned to one, so a
         // targeted assignment is a no-op for the teacher's panel state.
@@ -2070,7 +2071,9 @@ async fn switch_camera_flow(
     let new_stream = match s.read().open_camera(&device_id).await {
         Ok(st) => st,
         Err(e) => {
-            web_sys::console::warn_1(&format!("[live_room_broadcast] open_camera failed: {e}").into());
+            web_sys::console::warn_1(
+                &format!("[live_room_broadcast] open_camera failed: {e}").into(),
+            );
             return;
         }
     };

@@ -90,11 +90,25 @@ async fn teacher_authors_deck_student_reviews_with_sm2() {
 
     let teacher_app = build_test_app(
         backend::handlers::flashcards::router_for_tests(pool.clone()),
-        stub(&pool, tenant, teacher, tfb, tem, core_types::TenantRole::Teacher),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            tfb,
+            tem,
+            core_types::TenantRole::Teacher,
+        ),
     );
     let student_app = build_test_app(
         backend::handlers::flashcards::router_for_tests(pool.clone()),
-        stub(&pool, tenant, student, sfb, sem, core_types::TenantRole::Student),
+        stub(
+            &pool,
+            tenant,
+            student,
+            sfb,
+            sem,
+            core_types::TenantRole::Student,
+        ),
     );
 
     // Teacher creates a deck + two cards.
@@ -129,9 +143,19 @@ async fn teacher_authors_deck_student_reviews_with_sm2() {
     )
     .await;
     assert_eq!(s, 403);
-    let (s, b) = fire(&student_app, "GET", &format!("/v1/courses/{course}/decks"), None).await;
+    let (s, b) = fire(
+        &student_app,
+        "GET",
+        &format!("/v1/courses/{course}/decks"),
+        None,
+    )
+    .await;
     assert_eq!(s, 200, "{b}");
-    assert_eq!(b.as_array().unwrap().len(), 0, "draft leaked to student: {b}");
+    assert_eq!(
+        b.as_array().unwrap().len(),
+        0,
+        "draft leaked to student: {b}"
+    );
     let (s, _b) = fire(
         &student_app,
         "GET",
@@ -150,7 +174,13 @@ async fn teacher_authors_deck_student_reviews_with_sm2() {
     )
     .await;
     assert_eq!(s, 200, "{b}");
-    let (s, b) = fire(&student_app, "GET", &format!("/v1/courses/{course}/decks"), None).await;
+    let (s, b) = fire(
+        &student_app,
+        "GET",
+        &format!("/v1/courses/{course}/decks"),
+        None,
+    )
+    .await;
     assert_eq!(s, 200);
     assert_eq!(b.as_array().unwrap().len(), 1);
     assert_eq!(b[0]["card_count"], 2);
@@ -221,7 +251,11 @@ async fn teacher_authors_deck_student_reviews_with_sm2() {
     )
     .await;
     assert_eq!(s, 200);
-    assert_eq!(b.as_array().unwrap().len(), 1, "'again' card should stay due: {b}");
+    assert_eq!(
+        b.as_array().unwrap().len(),
+        1,
+        "'again' card should stay due: {b}"
+    );
 
     // Invalid ratings are rejected.
     let (s, _b) = fire(

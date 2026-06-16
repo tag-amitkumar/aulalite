@@ -139,10 +139,7 @@ mod tests {
             assert_eq!(ThemePreference::parse(pref.as_str()), pref);
         }
         // Unknown values fall back to System (never crash on bad storage).
-        assert_eq!(
-            ThemePreference::parse("midnight"),
-            ThemePreference::System
-        );
+        assert_eq!(ThemePreference::parse("midnight"), ThemePreference::System);
     }
 
     #[test]

@@ -273,6 +273,10 @@ async fn empty_query_returns_empty_results() {
         let (status, body) = fire(&app, "GET", uri, None).await;
         assert_eq!(status, StatusCode::OK, "uri={uri}");
         assert_eq!(body["courses"].as_array().unwrap().len(), 0, "uri={uri}");
-        assert_eq!(body["assignments"].as_array().unwrap().len(), 0, "uri={uri}");
+        assert_eq!(
+            body["assignments"].as_array().unwrap().len(),
+            0,
+            "uri={uri}"
+        );
     }
 }

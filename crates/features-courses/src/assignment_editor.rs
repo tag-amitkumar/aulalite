@@ -93,8 +93,12 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
             .map(|a| a.release_mode.clone())
             .unwrap_or_else(|| "instant".into())
     });
-    let mut late_penalty_percent =
-        use_signal(|| initial.as_ref().map(|a| a.late_penalty_percent).unwrap_or(0));
+    let mut late_penalty_percent = use_signal(|| {
+        initial
+            .as_ref()
+            .map(|a| a.late_penalty_percent)
+            .unwrap_or(0)
+    });
     let mut max_resubmissions =
         use_signal(|| initial.as_ref().map(|a| a.max_resubmissions).unwrap_or(0));
     // Due date is held as a `datetime-local` value (no zone). Convert from the

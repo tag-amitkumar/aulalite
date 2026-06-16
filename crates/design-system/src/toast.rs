@@ -90,10 +90,10 @@ pub fn ToastViewport() -> Element {
     // Try to read a position from context; default to BottomRight if absent.
     let position = try_consume_context::<ToastPosition>().unwrap_or_default();
     let position_class = match position {
-        ToastPosition::BottomRight  => "ds-toast-viewport--bottom-right",
-        ToastPosition::TopRight     => "ds-toast-viewport--top-right",
+        ToastPosition::BottomRight => "ds-toast-viewport--bottom-right",
+        ToastPosition::TopRight => "ds-toast-viewport--top-right",
         ToastPosition::BottomCenter => "ds-toast-viewport--bottom-center",
-        ToastPosition::TopCenter    => "ds-toast-viewport--top-center",
+        ToastPosition::TopCenter => "ds-toast-viewport--top-center",
     };
     rsx! {
         div { class: "ds-toast-viewport {position_class}",
@@ -237,7 +237,10 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-toast--premium"), "premium class missing: {html}");
+        assert!(
+            html.contains("ds-toast--premium"),
+            "premium class missing: {html}"
+        );
     }
 
     #[test]
@@ -252,6 +255,9 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("ds-toast-viewport--top-right"), "top-right class missing: {html}");
+        assert!(
+            html.contains("ds-toast-viewport--top-right"),
+            "top-right class missing: {html}"
+        );
     }
 }

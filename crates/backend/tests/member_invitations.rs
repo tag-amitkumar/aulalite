@@ -152,7 +152,9 @@ async fn admin_invites_teacher_then_jit_provisions_membership() {
     let calls = mock.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, teacher_email);
-    assert!(calls[0].1.starts_with("http://localhost:3000/accept-invite"));
+    assert!(calls[0]
+        .1
+        .starts_with("http://localhost:3000/accept-invite"));
 
     // Teacher signs in for the first time -> JIT acceptance creates the seat.
     let (teacher, _, _) = create_user(&pool).await;
@@ -167,7 +169,10 @@ async fn admin_invites_teacher_then_jit_provisions_membership() {
 
     // The membership is active with role=teacher (what /v1/me would reflect).
     let membership = read_membership(&pool, tenant, teacher).await;
-    assert_eq!(membership, Some(("teacher".to_string(), "active".to_string())));
+    assert_eq!(
+        membership,
+        Some(("teacher".to_string(), "active".to_string()))
+    );
 }
 
 #[tokio::test]
@@ -194,7 +199,10 @@ async fn seat_cap_blocks_when_block_allows_when_metered() {
     .await;
     assert_eq!(status, 409, "{body}");
     assert!(
-        body["error"].as_str().unwrap().contains("seat_limit_reached"),
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("seat_limit_reached"),
         "expected seat_limit_reached, got {body}"
     );
     // No email sent on a blocked invite.

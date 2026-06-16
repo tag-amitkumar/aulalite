@@ -129,11 +129,7 @@ pub async fn insert_kick(
     Ok(())
 }
 
-pub async fn kick_exists<'e, E>(
-    executor: E,
-    session_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<bool>
+pub async fn kick_exists<'e, E>(executor: E, session_id: Uuid, user_id: Uuid) -> sqlx::Result<bool>
 where
     E: sqlx::PgExecutor<'e>,
 {

@@ -211,8 +211,7 @@ pub fn AdminBilling() -> Element {
         }
     };
 
-    let is_admin =
-        user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -558,8 +557,10 @@ mod ssr_tests {
         fn app_inner(args: (PlanDto, SubscriptionDto)) -> Element {
             plan_summary(Some(&args.0), Some(&args.1), "block")
         }
-        let mut vdom =
-            VirtualDom::new_with_props(app_inner, (sample_plan("plan_pro", "Pro", 9900), sample_sub()));
+        let mut vdom = VirtualDom::new_with_props(
+            app_inner,
+            (sample_plan("plan_pro", "Pro", 9900), sample_sub()),
+        );
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Pro"));

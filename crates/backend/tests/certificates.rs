@@ -113,15 +113,36 @@ async fn completion_grants_eligibility_then_teacher_issues_and_public_verifies()
 
     let student_progress = build_test_app(
         backend::handlers::progress::router_for_tests(pool.clone()),
-        stub(&pool, tenant, student, sfb.clone(), sem.clone(), core_types::TenantRole::Student),
+        stub(
+            &pool,
+            tenant,
+            student,
+            sfb.clone(),
+            sem.clone(),
+            core_types::TenantRole::Student,
+        ),
     );
     let student_certs = build_test_app(
         backend::handlers::certificates::router_for_tests(pool.clone()),
-        stub(&pool, tenant, student, sfb, sem, core_types::TenantRole::Student),
+        stub(
+            &pool,
+            tenant,
+            student,
+            sfb,
+            sem,
+            core_types::TenantRole::Student,
+        ),
     );
     let teacher_certs = build_test_app(
         backend::handlers::certificates::router_for_tests(pool.clone()),
-        stub(&pool, tenant, teacher, tfb, tem, core_types::TenantRole::Teacher),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            tfb,
+            tem,
+            core_types::TenantRole::Teacher,
+        ),
     );
 
     // Completing the only lesson completes the course → eligible row.
@@ -258,7 +279,14 @@ async fn graded_quiz_gates_eligibility_until_submitted() {
 
     let student_progress = build_test_app(
         backend::handlers::progress::router_for_tests(pool.clone()),
-        stub(&pool, tenant, student, sfb.clone(), sem.clone(), core_types::TenantRole::Student),
+        stub(
+            &pool,
+            tenant,
+            student,
+            sfb.clone(),
+            sem.clone(),
+            core_types::TenantRole::Student,
+        ),
     );
     let (s, _b) = fire(
         &student_progress,
@@ -316,13 +344,12 @@ async fn graded_quiz_gates_eligibility_until_submitted() {
     .await;
     assert_eq!(s, 200);
 
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM certificates WHERE course_id = $1 AND user_id = $2",
-    )
-    .bind(course)
-    .bind(student)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM certificates WHERE course_id = $1 AND user_id = $2")
+            .bind(course)
+            .bind(student)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(status, "eligible");
 }

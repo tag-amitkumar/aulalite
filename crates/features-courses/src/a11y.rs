@@ -198,8 +198,14 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("href=\"#app-content\""), "custom target missing: {html}");
-        assert!(html.contains("Jump to content"), "custom label missing: {html}");
+        assert!(
+            html.contains("href=\"#app-content\""),
+            "custom target missing: {html}"
+        );
+        assert!(
+            html.contains("Jump to content"),
+            "custom label missing: {html}"
+        );
     }
 
     #[test]
@@ -220,7 +226,10 @@ mod tests {
         // Both sentinels render, are focusable (tabindex=0) and hidden from AT.
         let guard_count = html.matches("a11y-focus-guard").count();
         assert_eq!(guard_count, 2, "expected two focus-guard sentinels: {html}");
-        assert!(html.contains("tabindex=\"0\""), "guards must be focusable: {html}");
+        assert!(
+            html.contains("tabindex=\"0\""),
+            "guards must be focusable: {html}"
+        );
         assert!(
             html.contains("aria-hidden=\"true\""),
             "guards must be hidden from assistive tech: {html}"

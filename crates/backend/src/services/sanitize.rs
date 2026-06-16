@@ -135,7 +135,15 @@ fn strip_dangerous_elements(input: &str) -> String {
                     // Confirm it's a tag boundary (next char is whitespace, '>',
                     // '/', or end) so we don't match `<scripted>`.
                     let nxt = after_lt[tag.len()..].chars().next();
-                    let boundary = matches!(nxt, None | Some('>') | Some('/') | Some(' ') | Some('\t') | Some('\n') | Some('\r'));
+                    let boundary = matches!(
+                        nxt,
+                        None | Some('>')
+                            | Some('/')
+                            | Some(' ')
+                            | Some('\t')
+                            | Some('\n')
+                            | Some('\r')
+                    );
                     if boundary {
                         // Drop everything up to and including the matching close
                         // tag `</tag>`; if none exists, drop to end of input.
@@ -386,7 +394,10 @@ mod tests {
     fn clean_markdown_defangs_scheme_with_interleaved_whitespace() {
         let md = "[x](java\tscript:alert(1))";
         let cleaned = clean_markdown(md, 10_000);
-        assert!(!cleaned.to_ascii_lowercase().replace([' ', '\t'], "").contains("javascript:"));
+        assert!(!cleaned
+            .to_ascii_lowercase()
+            .replace([' ', '\t'], "")
+            .contains("javascript:"));
         assert!(cleaned.contains("unsafe:"));
     }
 

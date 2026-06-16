@@ -127,11 +127,7 @@ pub fn NotificationSettings() -> Element {
                     Err(err) => {
                         // Revert to the pre-edit state so the UI stays truthful.
                         prefs.set(prev);
-                        toast.push(
-                            ToastLevel::Danger,
-                            "Could not save",
-                            format!("{err}"),
-                        );
+                        toast.push(ToastLevel::Danger, "Could not save", format!("{err}"));
                     }
                 }
                 saving.set(false);
@@ -390,7 +386,10 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Email notifications"), "title missing: {html}");
+        assert!(
+            html.contains("Email notifications"),
+            "title missing: {html}"
+        );
         assert!(
             html.contains("Send important updates"),
             "help text missing: {html}"

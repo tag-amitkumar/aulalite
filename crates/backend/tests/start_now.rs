@@ -154,7 +154,10 @@ fn make_app(pool: sqlx::PgPool, stub: StubAuth) -> axum::Router {
 async fn start_now_creates_one_off_occurrence() {
     let pool = pool().await;
     let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
-    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+    let app = make_app(
+        pool.clone(),
+        teacher_auth(pool.clone(), teacher, fb, em, tenant),
+    );
 
     let (status, body) = fire(
         &app,
@@ -170,13 +173,12 @@ async fn start_now_creates_one_off_occurrence() {
 
     let session_id_str = body["session_id"].as_str().expect("session_id present");
     let session_id = uuid::Uuid::parse_str(session_id_str).unwrap();
-    let row: (String, String) = sqlx::query_as(
-        "SELECT status, transport_mode FROM live_sessions WHERE id = $1",
-    )
-    .bind(session_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let row: (String, String) =
+        sqlx::query_as("SELECT status, transport_mode FROM live_sessions WHERE id = $1")
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(row.0, "live");
     assert_eq!(row.1, "webrtc");
 }
@@ -189,7 +191,10 @@ async fn start_now_creates_one_off_occurrence() {
 async fn start_now_returns_409_when_live_session_exists() {
     let pool = pool().await;
     let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
-    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+    let app = make_app(
+        pool.clone(),
+        teacher_auth(pool.clone(), teacher, fb, em, tenant),
+    );
 
     let path = format!("/v1/courses/{course}/sessions/start-now");
 
@@ -202,7 +207,9 @@ async fn start_now_returns_409_when_live_session_exists() {
     let (status2, body2) = fire(&app, "POST", &path, Some(json!({}))).await;
     assert_eq!(status2, StatusCode::CONFLICT, "second call body: {body2}");
     assert_eq!(
-        body2["active_session_id"].as_str().expect("active_session_id"),
+        body2["active_session_id"]
+            .as_str()
+            .expect("active_session_id"),
         first_session_id,
         "409 body should reference the first session"
     );
@@ -224,7 +231,10 @@ async fn start_now_returns_409_when_live_session_exists() {
 async fn start_now_conflict_check_is_atomic() {
     let pool = pool().await;
     let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
-    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+    let app = make_app(
+        pool.clone(),
+        teacher_auth(pool.clone(), teacher, fb, em, tenant),
+    );
 
     let app1 = app.clone();
     let app2 = app.clone();
@@ -292,14 +302,16 @@ async fn start_now_defaults_recording_to_tenant_setting() {
             .await
             .unwrap();
 
-    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+    let app = make_app(
+        pool.clone(),
+        teacher_auth(pool.clone(), teacher, fb, em, tenant),
+    );
 
     let path = format!("/v1/courses/{course}/sessions/start-now");
     let (status, body) = fire(&app, "POST", &path, Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(
-        body["recording_enabled"],
-        tenant_default,
+        body["recording_enabled"], tenant_default,
         "recording_enabled should match tenant default ({tenant_default})"
     );
 }
@@ -313,7 +325,10 @@ async fn start_now_defaults_recording_to_tenant_setting() {
 async fn active_session_returns_none_when_no_live() {
     let pool = pool().await;
     let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
-    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+    let app = make_app(
+        pool.clone(),
+        teacher_auth(pool.clone(), teacher, fb, em, tenant),
+    );
 
     let path = format!("/v1/courses/{course}/active-session");
     let (status, body) = fire(&app, "GET", &path, None).await;
@@ -328,7 +343,10 @@ async fn active_session_returns_none_when_no_live() {
 async fn active_session_returns_the_live_one() {
     let pool = pool().await;
     let (tenant, teacher, fb, em, course) = setup_teacher_course(&pool).await;
-    let app = make_app(pool.clone(), teacher_auth(pool.clone(), teacher, fb, em, tenant));
+    let app = make_app(
+        pool.clone(),
+        teacher_auth(pool.clone(), teacher, fb, em, tenant),
+    );
 
     // Start a session first.
     let start_path = format!("/v1/courses/{course}/sessions/start-now");
@@ -390,7 +408,11 @@ async fn active_session_allows_enrolled_student() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "student active-session body: {body}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "student active-session body: {body}"
+    );
     assert!(
         !body["active"].is_null(),
         "enrolled student should see the live session"

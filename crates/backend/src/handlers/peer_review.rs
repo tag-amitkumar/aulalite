@@ -219,11 +219,7 @@ fn build_allocations(
     if k < 2 {
         return Vec::new();
     }
-    let index_of: HashMap<Uuid, usize> = authors
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (*a, i))
-        .collect();
+    let index_of: HashMap<Uuid, usize> = authors.iter().enumerate().map(|(i, a)| (*a, i)).collect();
     // Cap reviewers-per-submission at the number of available peers.
     let n = (reviews_per_student.max(0) as usize).min(k - 1);
     if n == 0 {
@@ -267,7 +263,9 @@ async fn put_config(
     require_course_staff(&s, &ctx, course_id).await?;
 
     if body.reviews_per_student < 1 || body.reviews_per_student > MAX_REVIEWS_PER_STUDENT {
-        return Err(ApiError::Validation("reviews_per_student_out_of_range".into()));
+        return Err(ApiError::Validation(
+            "reviews_per_student_out_of_range".into(),
+        ));
     }
 
     // If a rubric is referenced, it must belong to THIS assignment (reuse of the
@@ -418,12 +416,11 @@ async fn submit_review(
 
     // Serialize the validated scores object to a compact JSON string; the data
     // layer binds it to the JSONB column (avoids the sqlx `json` decode feature).
-    let scores_str = serde_json::to_string(&body.scores)
+    let scores_str =
+        serde_json::to_string(&body.scores).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::peer_review::upsert_review(&s.pool, tenant, allocation_id, &scores_str, &comment)
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row =
-        db::peer_review::upsert_review(&s.pool, tenant, allocation_id, &scores_str, &comment)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(reviewer_view(row)))
 }
 
@@ -572,7 +569,10 @@ mod tests {
         // Group reviewers per submission; each set must be distinct + size 2.
         let mut by_sub: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
         for a in &plan {
-            by_sub.entry(a.submission_id).or_default().push(a.reviewer_user_id);
+            by_sub
+                .entry(a.submission_id)
+                .or_default()
+                .push(a.reviewer_user_id);
         }
         for (_, reviewers) in by_sub {
             assert_eq!(reviewers.len(), 2);
