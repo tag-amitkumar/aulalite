@@ -381,6 +381,18 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
 }
 
+fn sanitize_optional_markdown_patch(value: Option<&Option<String>>) -> Option<Option<String>> {
+    value.map(|maybe_raw| {
+        maybe_raw.as_ref().and_then(|raw| {
+            let cleaned = crate::services::sanitize::clean_markdown(
+                raw,
+                crate::services::validate::MAX_BODY_LEN,
+            );
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+    })
+}
+
 async fn require_can_read_course(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -650,6 +662,9 @@ async fn patch_inner(
         }
     }
 
+    let syllabus_md = sanitize_optional_markdown_patch(body.syllabus_md.as_ref());
+    let grading_policy_md = sanitize_optional_markdown_patch(body.grading_policy_md.as_ref());
+
     let mut tx = pool
         .begin()
         .await
@@ -666,8 +681,8 @@ async fn patch_inner(
             status: body.status.as_deref(),
             cover_asset_id: body.cover_asset_id,
             // Map Option<Option<String>> -> Option<Option<&str>> per element.
-            syllabus_md: body.syllabus_md.as_ref().map(|o| o.as_deref()),
-            grading_policy_md: body.grading_policy_md.as_ref().map(|o| o.as_deref()),
+            syllabus_md: syllabus_md.as_ref().map(|o| o.as_deref()),
+            grading_policy_md: grading_policy_md.as_ref().map(|o| o.as_deref()),
         },
     )
     .await

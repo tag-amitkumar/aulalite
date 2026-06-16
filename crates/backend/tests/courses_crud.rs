@@ -155,6 +155,65 @@ async fn owner_can_patch_title_and_status() {
 }
 
 #[tokio::test]
+async fn owner_patch_sanitizes_syllabus_and_grading_markdown() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, fbuid, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "teacher").await;
+
+    let app = build_test_app(
+        backend::handlers::courses::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: user,
+            firebase_uid: fbuid,
+            email,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (_, body) = fire(
+        &app,
+        "POST",
+        "/v1/courses",
+        Some(serde_json::json!({ "title": "Safety" })),
+    )
+    .await;
+    let id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/courses/{id}"),
+        Some(serde_json::json!({
+            "syllabus_md": "# Course plan\n<script>alert(1)</script>\n[bad](javascript:alert(1))",
+            "grading_policy_md": "Pass <img src=x onerror=alert(1)> **work** <b>only</b>"
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = fire(&app, "GET", &format!("/v1/courses/{id}/syllabus"), None).await;
+    assert_eq!(status, 200, "{body}");
+
+    let syllabus = body["syllabus_md"].as_str().unwrap();
+    let grading = body["grading_policy_md"].as_str().unwrap();
+
+    assert!(syllabus.contains("# Course plan"), "{syllabus}");
+    assert!(!syllabus.to_ascii_lowercase().contains("<script"), "{syllabus}");
+    assert!(
+        !syllabus.to_ascii_lowercase().contains("javascript:"),
+        "{syllabus}"
+    );
+    assert!(grading.contains("**work**"), "{grading}");
+    assert!(grading.contains("only"), "{grading}");
+    assert!(!grading.to_ascii_lowercase().contains("<img"), "{grading}");
+    assert!(!grading.to_ascii_lowercase().contains("onerror"), "{grading}");
+    assert!(!grading.to_ascii_lowercase().contains("<b>"), "{grading}");
+}
+
+#[tokio::test]
 async fn invalid_status_transition_rejected() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
