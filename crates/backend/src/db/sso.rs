@@ -52,16 +52,7 @@ async fn set_tenant(
     Ok(())
 }
 
-type ConfigTuple = (
-    Uuid,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    bool,
-);
+type ConfigTuple = (Uuid, String, String, String, String, String, String, bool);
 
 fn config_from_tuple(t: ConfigTuple) -> SsoConfig {
     SsoConfig {
@@ -94,7 +85,7 @@ pub async fn upsert_config(
 ) -> sqlx::Result<SsoConfig> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row: ConfigTuple = sqlx::query_as(&format!(
+    let row: ConfigTuple = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO tenant_sso_configs
              (tenant_id, issuer, client_id, client_secret, authorize_url, token_url, jwks_url, enabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -108,7 +99,7 @@ pub async fn upsert_config(
                  enabled = EXCLUDED.enabled,
                  updated_at = now()
          RETURNING {SELECT_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(issuer)
     .bind(client_id)
@@ -127,11 +118,12 @@ pub async fn upsert_config(
 pub async fn get_config(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Option<SsoConfig>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row: Option<ConfigTuple> =
-        sqlx::query_as(&format!("SELECT {SELECT_COLS} FROM tenant_sso_configs WHERE tenant_id = $1"))
-            .bind(tenant_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let row: Option<ConfigTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {SELECT_COLS} FROM tenant_sso_configs WHERE tenant_id = $1"
+    )))
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(row.map(config_from_tuple))
 }
@@ -147,12 +139,12 @@ pub async fn get_enabled_config_by_slug(
     slug: &str,
 ) -> sqlx::Result<Option<SsoConfig>> {
     let mut tx = begin_system_context(pool).await?;
-    let row: Option<ConfigTuple> = sqlx::query_as(&format!(
+    let row: Option<ConfigTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS}
            FROM tenant_sso_configs c
            JOIN tenants t ON t.id = c.tenant_id
           WHERE t.slug = $1 AND c.enabled = true"
-    ))
+    )))
     .bind(slug)
     .fetch_optional(&mut *tx)
     .await?;
@@ -167,9 +159,9 @@ pub async fn get_enabled_config_by_tenant(
     tenant_id: Uuid,
 ) -> sqlx::Result<Option<SsoConfig>> {
     let mut tx = begin_system_context(pool).await?;
-    let row: Option<ConfigTuple> = sqlx::query_as(&format!(
+    let row: Option<ConfigTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS} FROM tenant_sso_configs WHERE tenant_id = $1 AND enabled = true"
-    ))
+    )))
     .bind(tenant_id)
     .fetch_optional(&mut *tx)
     .await?;

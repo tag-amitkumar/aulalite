@@ -64,6 +64,7 @@ pub fn parse_path(path: &str) -> Result<ParsedPath, PathParseError> {
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rsa::{
     pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey},
+    rand_core::OsRng,
     traits::PublicKeyParts,
     RsaPrivateKey,
 };
@@ -100,7 +101,7 @@ struct JwtSignerInner {
 
 impl JwtSigner {
     pub fn new_ephemeral() -> Self {
-        let mut rng = rand::thread_rng();
+        let mut rng = OsRng;
         let priv_key = RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
         Self::from_private(priv_key)
     }

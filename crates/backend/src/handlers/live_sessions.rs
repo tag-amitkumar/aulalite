@@ -60,6 +60,10 @@ fn default_transport_mode() -> String {
     "webrtc".to_string()
 }
 
+fn ws_text(text: String) -> axum::extract::ws::Message {
+    axum::extract::ws::Message::Text(text.into())
+}
+
 #[derive(Serialize)]
 pub struct SeriesDto {
     pub id: Uuid,
@@ -328,13 +332,11 @@ async fn create_series_inner(
             let mut tenant_tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let v: bool = sqlx::query_scalar(
-                "SELECT recording_default FROM tenants WHERE id = $1",
-            )
-            .bind(tenant_id)
-            .fetch_one(&mut *tenant_tx)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            let v: bool = sqlx::query_scalar("SELECT recording_default FROM tenants WHERE id = $1")
+                .bind(tenant_id)
+                .fetch_one(&mut *tenant_tx)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
             tenant_tx
                 .commit()
                 .await
@@ -447,14 +449,10 @@ async fn start_now_inner(
     // internally — one extra DB round-trip in the happy path, acceptable
     // because start-now is not a hot path.
     // 1. Auth: must be able to admin this course.
-    let allowed = db::courses::caller_can_admin_course(
-        pool,
-        course_id,
-        ctx.user_id,
-        is_org_admin(ctx),
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -476,22 +474,19 @@ async fn start_now_inner(
     //        (different course in the same tenant). Cross-tenant hits
     //        are caught by the DB constraint below — the friendly
     //        409 here only covers the in-tenant case under RLS.
-    if let Some(active) = db::live_sessions::find_live_for_user_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
+    if let Some(active) =
+        db::live_sessions::find_live_for_user_with_context(pool, ctx.user_id, ctx.tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Ok(user_conflict_response(&active));
     }
 
     // 3. Resolve defaults.
     let now = chrono::Utc::now();
-    let title = body.title.unwrap_or_else(|| {
-        format!("Quick session — {}", now.format("%b %-d, %Y %-I:%M %p UTC"))
-    });
+    let title = body
+        .title
+        .unwrap_or_else(|| format!("Quick session — {}", now.format("%b %-d, %Y %-I:%M %p UTC")));
     let duration_minutes = body.duration_minutes.unwrap_or(60);
     if !(5..=480).contains(&duration_minutes) {
         return Err(ApiError::BadRequest(format!(
@@ -516,24 +511,19 @@ async fn start_now_inner(
         transport_mode: "webrtc".to_string(),
     };
     let created = create_series_inner(pool, ctx, course_id, series).await?;
-    let occurrence = created.0.occurrences.into_iter().next().ok_or_else(|| {
-        ApiError::Internal("create_series_inner returned no occurrences".into())
-    })?;
+    let occurrence =
+        created.0.occurrences.into_iter().next().ok_or_else(|| {
+            ApiError::Internal("create_series_inner returned no occurrences".into())
+        })?;
     let series_dto = created.0.series;
 
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    let main_path = crate::services::mediamtx::path_for_session(
-        tenant_id,
-        course_id,
-        occurrence.id,
-    );
-    let screen_path = crate::services::mediamtx::screen_path_for_session(
-        tenant_id,
-        course_id,
-        occurrence.id,
-    );
+    let main_path =
+        crate::services::mediamtx::path_for_session(tenant_id, course_id, occurrence.id);
+    let screen_path =
+        crate::services::mediamtx::screen_path_for_session(tenant_id, course_id, occurrence.id);
     // Mint a nonce now so the row is born with paths + hash. The plaintext
     // is intentionally discarded: the broadcast view re-POSTs /go-live on
     // mount, which re-mints a fresh nonce that's actually handed to the
@@ -542,8 +532,7 @@ async fn start_now_inner(
     // require schema changes.
     let nonce_plain = mint_publish_nonce();
     let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
-    let nonce_expires_at =
-        now + chrono::Duration::from_std(PUBLISH_NONCE_TTL).unwrap();
+    let nonce_expires_at = now + chrono::Duration::from_std(PUBLISH_NONCE_TTL).unwrap();
 
     // 5. Transition the new row to 'live'. Race safety: this is a SECOND
     //    transaction (create_series_inner already committed). Two
@@ -698,14 +687,10 @@ async fn active_session_inner(
 ) -> Result<Json<ActiveSessionResponse>, ApiError> {
     let pool = state.pool();
     // Any course member (teacher, co-teacher, or enrolled student) may read.
-    let allowed = db::courses::caller_can_read_course(
-        pool,
-        course_id,
-        ctx.user_id,
-        is_org_admin(ctx),
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed =
+        db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::NotFound);
     }
@@ -964,15 +949,11 @@ async fn go_live_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<GoLiveResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
 
     let tenant_id = ctx
         .tenant_id
@@ -1160,15 +1141,11 @@ async fn end_class_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<EndClassResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1312,15 +1289,11 @@ async fn join_inner(
 ) -> Result<Json<JoinResponse>, ApiError> {
     use crate::services::mediamtx::{MediaMtxPermission, ViewerClaims};
 
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1510,15 +1483,11 @@ async fn refresh_token_inner(
 ) -> Result<Json<RefreshTokenResponse>, ApiError> {
     use crate::services::mediamtx::{MediaMtxPermission, ViewerClaims};
 
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -1898,10 +1867,9 @@ async fn mediamtx_auth_publish_inner(
                         // but emitted nowhere. The full WHEP URL is built from
                         // the same public WebRTC base the teacher's feeds use,
                         // mirroring `Promoted.publish_url`.
-                        let display_name =
-                            db::live_room::lookup_display_name(pool, student_id)
-                                .await
-                                .unwrap_or_default();
+                        let display_name = db::live_room::lookup_display_name(pool, student_id)
+                            .await
+                            .unwrap_or_default();
                         let whep_url = format!(
                             "{}/{}/whep",
                             public_webrtc_url.trim_end_matches('/'),
@@ -2126,15 +2094,11 @@ async fn messages_inner(
     session_id: Uuid,
     q: MessagesQuery,
 ) -> Result<Json<MessagesResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -2225,15 +2189,11 @@ async fn socket_gate(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<(), ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -2460,7 +2420,7 @@ async fn run_socket(
     match broker.whiteboard_strokes(session_id).await {
         Ok(strokes) => {
             let _ = sender
-                .send(axum::extract::ws::Message::Text(
+                .send(ws_text(
                     serde_json::to_string(&BrokerEvent::WhiteboardSnapshot { strokes })
                         .expect("BrokerEvent::WhiteboardSnapshot must serialize"),
                 ))
@@ -2477,7 +2437,7 @@ async fn run_socket(
     match broker.draw_open(session_id).await {
         Ok(open) => {
             let _ = sender
-                .send(axum::extract::ws::Message::Text(
+                .send(ws_text(
                     serde_json::to_string(&BrokerEvent::DrawPermissionChanged { open })
                         .expect("BrokerEvent::DrawPermissionChanged must serialize"),
                 ))
@@ -2523,7 +2483,7 @@ async fn run_socket(
     match broker.breakout_get(session_id).await {
         Ok(bk) => {
             let _ = sender
-                .send(axum::extract::ws::Message::Text(
+                .send(ws_text(
                     serde_json::to_string(&BrokerEvent::BreakoutSnapshot {
                         open: bk.open,
                         rooms: bk.rooms.clone(),
@@ -2534,9 +2494,8 @@ async fn run_socket(
             // If this socket's user is assigned to a room, send the targeted
             // assignment too so they immediately re-subscribe their WHEP viewer.
             if bk.room_for(user_id).is_some() {
-                let main_path = crate::services::mediamtx::path_for_session(
-                    tenant_id, course_id, session_id,
-                );
+                let main_path =
+                    crate::services::mediamtx::path_for_session(tenant_id, course_id, session_id);
                 let evt = crate::handlers::breakout::assignment_event(
                     &bk,
                     user_id,
@@ -2544,7 +2503,7 @@ async fn run_socket(
                     &public_webrtc_url,
                 );
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&evt)
                             .expect("BrokerEvent::BreakoutAssignment must serialize"),
                     ))
@@ -2580,7 +2539,7 @@ async fn run_socket(
             evt = sub.recv() => {
                 match evt {
                     Some(BrokerEvent::SessionEnded) => {
-                        let _ = sender.send(axum::extract::ws::Message::Text(
+                        let _ = sender.send(ws_text(
                             serde_json::to_string(&BrokerEvent::SessionEnded)
                                 .expect("BrokerEvent::SessionEnded must serialize")
                         )).await;
@@ -2593,14 +2552,14 @@ async fn run_socket(
                     // layout already reached them via BreakoutOpened/Updated).
                     Some(BrokerEvent::BreakoutAssignment { user_id: target, .. }) if target != user_id => continue,
                     Some(BrokerEvent::Kicked { user_id: target }) if target == user_id => {
-                        let _ = sender.send(axum::extract::ws::Message::Text(
+                        let _ = sender.send(ws_text(
                             serde_json::to_string(&BrokerEvent::Kicked { user_id: target })
                                 .expect("BrokerEvent::Kicked must serialize")
                         )).await;
                         break;
                     }
                     Some(evt) => {
-                        let _ = sender.send(axum::extract::ws::Message::Text(
+                        let _ = sender.send(ws_text(
                             serde_json::to_string(&evt)
                                 .expect("BrokerEvent must serialize")
                         )).await;
@@ -2638,7 +2597,7 @@ async fn send_command_failed(
         reason: reason.to_string(),
     };
     if let Ok(json) = serde_json::to_string(&evt) {
-        let _ = sender.send(axum::extract::ws::Message::Text(json)).await;
+        let _ = sender.send(ws_text(json)).await;
     }
 }
 
@@ -2768,7 +2727,7 @@ async fn handle_client_envelope(
         ClientEnvelope::Chat { body } => {
             if chat_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 2000,
                         })
@@ -2780,9 +2739,10 @@ async fn handle_client_envelope(
             // Validate (trim + non-empty + length cap) then sanitize (strip
             // control chars) the plain-text chat line before persistence.
             let body = match crate::services::validate::chat(&body) {
-                Ok(c) => {
-                    crate::services::sanitize::clean_text(c, crate::services::validate::MAX_CHAT_LEN)
-                }
+                Ok(c) => crate::services::sanitize::clean_text(
+                    c,
+                    crate::services::validate::MAX_CHAT_LEN,
+                ),
                 Err(_) => {
                     send_command_failed(sender, "chat", "validation error").await;
                     return;
@@ -2803,8 +2763,12 @@ async fn handle_client_envelope(
             };
             if let Err(e) = db::set_request_guc(&mut tx, user_id, Some(tenant_id)).await {
                 tracing::warn!(error = %e, command = "chat", "set_request_guc failed");
-                send_command_failed(sender, "chat", &ApiError::Internal(e.to_string()).user_facing())
-                    .await;
+                send_command_failed(
+                    sender,
+                    "chat",
+                    &ApiError::Internal(e.to_string()).user_facing(),
+                )
+                .await;
                 return;
             }
             let row =
@@ -2918,7 +2882,7 @@ async fn handle_client_envelope(
         ClientEnvelope::HandRaise { raise } => {
             if hand_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 12000,
                         })
@@ -3128,7 +3092,7 @@ async fn handle_client_envelope(
             }
             if whiteboard_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 100,
                         })
@@ -3141,9 +3105,7 @@ async fn handle_client_envelope(
             // user's id (the per-author undo trusts this field). This also
             // backfills `author` for clients that don't set it.
             stroke.author = Some(user_id);
-            if let Err(reason) =
-                crate::services::live_room::validate_whiteboard_stroke(&stroke)
-            {
+            if let Err(reason) = crate::services::live_room::validate_whiteboard_stroke(&stroke) {
                 send_command_failed(sender, "whiteboard_stroke", reason).await;
                 return;
             }
@@ -3163,8 +3125,7 @@ async fn handle_client_envelope(
             // other than the sender's own id is rejected for non-teachers.
             let draw_open = broker.draw_open(session_id).await.unwrap_or(false);
             if !is_teacher {
-                let permitted =
-                    draw_open && author.is_some_and(|a| a == user_id);
+                let permitted = draw_open && author.is_some_and(|a| a == user_id);
                 if !permitted {
                     send_command_failed(
                         sender,
@@ -3319,15 +3280,24 @@ async fn handle_client_envelope(
         ClientEnvelope::Reaction { emoji } => {
             // Any participant may react. Only a fixed whitelist is allowed (so a
             // crafted client can't broadcast arbitrary text as a "reaction").
-            const ALLOWED: [&str; 6] = ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f389}", "\u{1f44f}", "\u{1f602}", "\u{1f64c}"];
+            const ALLOWED: [&str; 6] = [
+                "\u{1f44d}",
+                "\u{2764}\u{fe0f}",
+                "\u{1f389}",
+                "\u{1f44f}",
+                "\u{1f602}",
+                "\u{1f64c}",
+            ];
             if !ALLOWED.contains(&emoji.as_str()) {
                 return;
             }
             if reaction_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
-                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
-                            .expect("BrokerEvent::RateLimited must serialize"),
+                    .send(ws_text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 500,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -3353,7 +3323,7 @@ async fn handle_client_envelope(
             }
             if poll_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 2000,
                         })
@@ -3407,13 +3377,7 @@ async fn handle_client_envelope(
             // Optional history persistence (tenant-scoped). Best-effort: a DB
             // hiccup must not break the live poll, which is broker-authoritative.
             if let Err(e) = persist_poll_started(
-                pool,
-                tenant_id,
-                session_id,
-                user_id,
-                poll_id,
-                &question,
-                &options,
+                pool, tenant_id, session_id, user_id, poll_id, &question, &options,
             )
             .await
             {
@@ -3437,7 +3401,7 @@ async fn handle_client_envelope(
             // Any participant may vote. Rate-limit guards rapid double-taps.
             if poll_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 2000,
                         })
@@ -3456,7 +3420,12 @@ async fn handle_client_envelope(
                     // silent no-op — the voter already sees the latest results.
                     if outcome.counted {
                         if let Err(e) = persist_poll_counts(
-                            pool, tenant_id, user_id, session_id, poll_id, &outcome.counts,
+                            pool,
+                            tenant_id,
+                            user_id,
+                            session_id,
+                            poll_id,
+                            &outcome.counts,
                         )
                         .await
                         {
@@ -3488,7 +3457,7 @@ async fn handle_client_envelope(
             }
             if poll_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
+                    .send(ws_text(
                         serde_json::to_string(&BrokerEvent::RateLimited {
                             retry_after_ms: 2000,
                         })
@@ -3524,15 +3493,21 @@ async fn handle_client_envelope(
         }
         ClientEnvelope::CreateBreakouts { names } => {
             if !is_teacher {
-                send_command_failed(sender, "create_breakouts", &ApiError::Forbidden.user_facing())
-                    .await;
+                send_command_failed(
+                    sender,
+                    "create_breakouts",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
                 return;
             }
             if breakout_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
-                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
-                            .expect("BrokerEvent::RateLimited must serialize"),
+                    .send(ws_text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 500,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -3546,10 +3521,7 @@ async fn handle_client_envelope(
             };
             // Fresh layout with empty rooms — the teacher assigns participants
             // next (manually or via auto-split). Replaces any prior layout.
-            let new_state = crate::services::live_room::BreakoutState {
-                open: false,
-                rooms,
-            };
+            let new_state = crate::services::live_room::BreakoutState { open: false, rooms };
             // Not yet open: persist + broadcast the layout (BreakoutUpdated) but
             // don't fan assignments — students re-subscribe only on open.
             if let Err(e) = crate::handlers::breakout::commit_and_broadcast(
@@ -3579,9 +3551,11 @@ async fn handle_client_envelope(
             }
             if breakout_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
-                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
-                            .expect("BrokerEvent::RateLimited must serialize"),
+                    .send(ws_text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 500,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -3613,10 +3587,7 @@ async fn handle_client_envelope(
                         return;
                     }
                 };
-            let new_state = crate::services::live_room::BreakoutState {
-                open: false,
-                rooms,
-            };
+            let new_state = crate::services::live_room::BreakoutState { open: false, rooms };
             if let Err(e) = crate::handlers::breakout::commit_and_broadcast(
                 broker,
                 session_id,
@@ -3647,9 +3618,11 @@ async fn handle_client_envelope(
             }
             if breakout_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
-                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
-                            .expect("BrokerEvent::RateLimited must serialize"),
+                    .send(ws_text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 500,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -3676,9 +3649,7 @@ async fn handle_client_envelope(
                 .await;
                 return;
             }
-            if let Err(e) =
-                crate::handlers::breakout::assign(&mut state, target_user_id, room_id)
-            {
+            if let Err(e) = crate::handlers::breakout::assign(&mut state, target_user_id, room_id) {
                 send_command_failed(sender, "assign_breakout", &e.message()).await;
                 return;
             }
@@ -3709,9 +3680,11 @@ async fn handle_client_envelope(
             }
             if breakout_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
-                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
-                            .expect("BrokerEvent::RateLimited must serialize"),
+                    .send(ws_text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 500,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -3756,15 +3729,21 @@ async fn handle_client_envelope(
         }
         ClientEnvelope::CloseBreakouts => {
             if !is_teacher {
-                send_command_failed(sender, "close_breakouts", &ApiError::Forbidden.user_facing())
-                    .await;
+                send_command_failed(
+                    sender,
+                    "close_breakouts",
+                    &ApiError::Forbidden.user_facing(),
+                )
+                .await;
                 return;
             }
             if breakout_bucket.try_consume().is_err() {
                 let _ = sender
-                    .send(axum::extract::ws::Message::Text(
-                        serde_json::to_string(&BrokerEvent::RateLimited { retry_after_ms: 500 })
-                            .expect("BrokerEvent::RateLimited must serialize"),
+                    .send(ws_text(
+                        serde_json::to_string(&BrokerEvent::RateLimited {
+                            retry_after_ms: 500,
+                        })
+                        .expect("BrokerEvent::RateLimited must serialize"),
                     ))
                     .await;
                 return;
@@ -4010,15 +3989,11 @@ async fn recording_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -4127,15 +4102,11 @@ async fn attendance_inner(
     session_id: Uuid,
 ) -> Result<Json<Vec<AttendanceDto>>, ApiError> {
     // Resolve the session (and its course) under the caller's tenant context.
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -4224,15 +4195,11 @@ async fn recording_chat_inner(
     session_id: Uuid,
     q: RecordingChatQuery,
 ) -> Result<Json<RecordingChatWindowResponse>, ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
@@ -4381,15 +4348,11 @@ async fn recording_retry_inner(
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    let session = db::live_sessions::load_for_join_with_context(
-        pool,
-        ctx.user_id,
-        ctx.tenant_id,
-        session_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .ok_or(ApiError::NotFound)?;
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;

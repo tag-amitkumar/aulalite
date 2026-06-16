@@ -110,7 +110,7 @@ pub async fn search_courses(
           LIMIT $4"
     );
 
-    let rows = sqlx::query_as::<_, CourseHitRow>(&sql)
+    let rows = sqlx::query_as::<_, CourseHitRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(user_id)
         .bind(q)
@@ -183,7 +183,7 @@ pub async fn search_assignments(
           LIMIT $4"
     );
 
-    let rows = sqlx::query_as::<_, AssignmentHitRow>(&sql)
+    let rows = sqlx::query_as::<_, AssignmentHitRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(user_id)
         .bind(q)
@@ -245,7 +245,7 @@ pub async fn search_lessons(
           LIMIT $4"
     );
 
-    let rows = sqlx::query_as::<_, LessonHitRow>(&sql)
+    let rows = sqlx::query_as::<_, LessonHitRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(user_id)
         .bind(q)

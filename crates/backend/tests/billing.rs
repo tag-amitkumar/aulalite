@@ -19,7 +19,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fixtures::*;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use tower::ServiceExt;
@@ -53,11 +53,7 @@ fn billing_state(pool: &sqlx::PgPool) -> backend::handlers::billing::BillingTest
 
 /// Fire a POST at the (no-auth) webhook router with a raw body + signature
 /// header. Returns just the status (the webhook returns no JSON body).
-async fn fire_webhook(
-    app: &axum::Router,
-    raw_body: &str,
-    sig_header: Option<&str>,
-) -> StatusCode {
+async fn fire_webhook(app: &axum::Router, raw_body: &str, sig_header: Option<&str>) -> StatusCode {
     let mut builder = Request::builder()
         .method("POST")
         .uri("/v1/stripe/webhook")
@@ -82,10 +78,7 @@ async fn stripe_event_count(pool: &sqlx::PgPool, event_id: &str) -> i64 {
 
 /// Read a tenant's subscription row (status, plan_id) directly, bypassing the
 /// API. The webhook writes under the tenant GUC, so we set it here too.
-async fn read_subscription(
-    pool: &sqlx::PgPool,
-    tenant: uuid::Uuid,
-) -> Option<(String, String)> {
+async fn read_subscription(pool: &sqlx::PgPool, tenant: uuid::Uuid) -> Option<(String, String)> {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())

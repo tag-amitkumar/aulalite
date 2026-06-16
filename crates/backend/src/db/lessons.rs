@@ -46,13 +46,13 @@ pub async fn insert_lesson(
     live_session_id: Option<Uuid>,
     sort_order: i32,
 ) -> sqlx::Result<LessonRow> {
-    sqlx::query_as::<_, LessonRow>(&format!(
+    sqlx::query_as::<_, LessonRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO lessons
             (tenant_id, course_id, module_id, type, title, body_md,
              live_session_id, sort_order)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          RETURNING {LESSON_RETURNING}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(module_id)
@@ -134,7 +134,7 @@ pub async fn update_lesson(
         sets.join(", ")
     );
 
-    let mut q = sqlx::query_as::<_, LessonRow>(&sql)
+    let mut q = sqlx::query_as::<_, LessonRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(title)
         .bind(body_md);
@@ -244,11 +244,12 @@ pub async fn lesson_exists_in_course(
     course_id: Uuid,
     lesson_id: Uuid,
 ) -> sqlx::Result<bool> {
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM lessons WHERE id = $1 AND course_id = $2")
-        .bind(lesson_id)
-        .bind(course_id)
-        .fetch_one(conn)
-        .await?;
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM lessons WHERE id = $1 AND course_id = $2")
+            .bind(lesson_id)
+            .bind(course_id)
+            .fetch_one(conn)
+            .await?;
     Ok(n > 0)
 }
 

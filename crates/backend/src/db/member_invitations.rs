@@ -58,29 +58,30 @@ pub async fn create_invitation(
 
     // Try to insert. The pending partial-unique can collide; DO NOTHING then
     // re-select so a repeated invite is a no-op that still returns the row.
-    let inserted: Option<InvitationRow> = sqlx::query_as::<_, InvitationRow>(&format!(
-        "INSERT INTO tenant_invitations (tenant_id, email, role, created_by)
+    let inserted: Option<InvitationRow> =
+        sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO tenant_invitations (tenant_id, email, role, created_by)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT DO NOTHING
          RETURNING {INVITATION_RETURNING}"
-    ))
-    .bind(tenant_id)
-    .bind(email)
-    .bind(role)
-    .bind(created_by)
-    .fetch_optional(&mut *tx)
-    .await?;
+        )))
+        .bind(tenant_id)
+        .bind(email)
+        .bind(role)
+        .bind(created_by)
+        .fetch_optional(&mut *tx)
+        .await?;
 
     let row = match inserted {
         Some(row) => row,
         None => {
             // Collided with the existing pending row — re-select it.
-            sqlx::query_as::<_, InvitationRow>(&format!(
+            sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
                 "{INVITATION_SELECT}
                   WHERE tenant_id = $1
                     AND lower(email::text) = lower($2)
                     AND status = 'pending'"
-            ))
+            )))
             .bind(tenant_id)
             .bind(email)
             .fetch_one(&mut *tx)
@@ -101,9 +102,9 @@ pub async fn list_invitations(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Ve
         .execute(&mut *tx)
         .await?;
 
-    let rows = sqlx::query_as::<_, InvitationRow>(&format!(
+    let rows = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
         "{INVITATION_SELECT} WHERE tenant_id = $1 ORDER BY created_at DESC"
-    ))
+    )))
     .bind(tenant_id)
     .fetch_all(&mut *tx)
     .await?;

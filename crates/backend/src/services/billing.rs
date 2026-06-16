@@ -115,7 +115,10 @@ impl StripeClient for HttpStripeClient {
             ("line_items[0][price]".into(), price_id.into()),
             ("line_items[0][quantity]".into(), "1".into()),
             ("client_reference_id".into(), tenant_str.clone()),
-            ("subscription_data[metadata][tenant_id]".into(), tenant_str.clone()),
+            (
+                "subscription_data[metadata][tenant_id]".into(),
+                tenant_str.clone(),
+            ),
             ("metadata[tenant_id]".into(), tenant_str),
         ];
         if let Some(cid) = customer_id {
@@ -169,7 +172,9 @@ impl StripeClient for HttpStripeClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            return Err(BillingError::Api(format!("customer create {status}: {body}")));
+            return Err(BillingError::Api(format!(
+                "customer create {status}: {body}"
+            )));
         }
         let body: serde_json::Value = resp
             .json()
@@ -226,7 +231,7 @@ impl StripeClient for MockStripeClient {
     }
 }
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -393,7 +398,10 @@ mod tests {
         // Tamper: verify against a different payload than was signed.
         let tampered = br#"{"id":"evt_1","type":"customer.subscription.deleted"}"#;
         let res = verify_webhook_signature(tampered, &header, secret, 300, t + 5);
-        assert!(matches!(res, Err(BillingError::SignatureMismatch)), "got {res:?}");
+        assert!(
+            matches!(res, Err(BillingError::SignatureMismatch)),
+            "got {res:?}"
+        );
     }
 
     #[test]
@@ -408,7 +416,10 @@ mod tests {
         sig.push(flipped);
         let header = format!("t={t},v1={sig}");
         let res = verify_webhook_signature(payload, &header, secret, 300, t + 5);
-        assert!(matches!(res, Err(BillingError::SignatureMismatch)), "got {res:?}");
+        assert!(
+            matches!(res, Err(BillingError::SignatureMismatch)),
+            "got {res:?}"
+        );
     }
 
     #[test]
@@ -420,15 +431,24 @@ mod tests {
         let header = format!("t={t},v1={sig}");
         // now is 10 minutes past t, tolerance only 300s.
         let res = verify_webhook_signature(payload, &header, secret, 300, t + 600);
-        assert!(matches!(res, Err(BillingError::TimestampOutOfTolerance)), "got {res:?}");
+        assert!(
+            matches!(res, Err(BillingError::TimestampOutOfTolerance)),
+            "got {res:?}"
+        );
     }
 
     #[test]
     fn verify_rejects_malformed_header() {
         let res = verify_webhook_signature(b"{}", "garbage-no-equals", "s", 300, 0);
-        assert!(matches!(res, Err(BillingError::MalformedSignature)), "got {res:?}");
+        assert!(
+            matches!(res, Err(BillingError::MalformedSignature)),
+            "got {res:?}"
+        );
         let res = verify_webhook_signature(b"{}", "t=123", "s", 300, 123);
-        assert!(matches!(res, Err(BillingError::MalformedSignature)), "got {res:?}");
+        assert!(
+            matches!(res, Err(BillingError::MalformedSignature)),
+            "got {res:?}"
+        );
     }
 
     #[tokio::test]
@@ -447,7 +467,10 @@ mod tests {
     #[tokio::test]
     async fn mock_returns_deterministic_customer_id() {
         let client = MockStripeClient::new();
-        let id = client.ensure_customer(tenant(), "owner@example.test").await.unwrap();
+        let id = client
+            .ensure_customer(tenant(), "owner@example.test")
+            .await
+            .unwrap();
         assert_eq!(id, "cus_mock_9c2f4a8e7b134f7c91d2b6a8e5c0d3e1");
     }
 }

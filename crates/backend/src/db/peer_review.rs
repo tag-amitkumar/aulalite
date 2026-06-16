@@ -106,7 +106,7 @@ pub async fn upsert_config(
 ) -> sqlx::Result<PeerReviewConfigRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, PeerReviewConfigRow>(&format!(
+    let row = sqlx::query_as::<_, PeerReviewConfigRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO peer_review_configs
              (tenant_id, course_id, assignment_id, reviews_per_student, rubric_id, anonymous, due_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -117,7 +117,7 @@ pub async fn upsert_config(
              due_at = EXCLUDED.due_at,
              updated_at = now()
          RETURNING {CONFIG_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(assignment_id)
@@ -139,9 +139,9 @@ pub async fn fetch_config(
 ) -> sqlx::Result<Option<PeerReviewConfigRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, PeerReviewConfigRow>(&format!(
+    let row = sqlx::query_as::<_, PeerReviewConfigRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {CONFIG_COLS} FROM peer_review_configs WHERE assignment_id = $1"
-    ))
+    )))
     .bind(assignment_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -246,12 +246,12 @@ pub async fn list_for_reviewer(
 ) -> sqlx::Result<Vec<AllocationRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, AllocationRow>(&format!(
+    let rows = sqlx::query_as::<_, AllocationRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {ALLOCATION_COLS}
            FROM {ALLOCATION_JOINS}
           WHERE a.assignment_id = $1 AND a.reviewer_user_id = $2
           ORDER BY a.created_at, a.id"
-    ))
+    )))
     .bind(assignment_id)
     .bind(reviewer_user_id)
     .fetch_all(&mut *tx)
@@ -270,11 +270,11 @@ pub async fn fetch_allocation(
 ) -> sqlx::Result<Option<AllocationRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, AllocationRow>(&format!(
+    let row = sqlx::query_as::<_, AllocationRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {ALLOCATION_COLS}
            FROM {ALLOCATION_JOINS}
           WHERE a.id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -341,11 +341,11 @@ pub async fn upsert_review(
         .execute(&mut *tx)
         .await?;
 
-    let row = sqlx::query_as::<_, AllocationRow>(&format!(
+    let row = sqlx::query_as::<_, AllocationRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {ALLOCATION_COLS}
            FROM {ALLOCATION_JOINS}
           WHERE a.id = $1"
-    ))
+    )))
     .bind(allocation_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -364,14 +364,14 @@ pub async fn list_received_for_author(
 ) -> sqlx::Result<Vec<AllocationRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, AllocationRow>(&format!(
+    let rows = sqlx::query_as::<_, AllocationRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {ALLOCATION_COLS}
            FROM {ALLOCATION_JOINS}
           WHERE a.assignment_id = $1
             AND s.student_user_id = $2
             AND a.status = 'submitted'
           ORDER BY r.submitted_at, a.id"
-    ))
+    )))
     .bind(assignment_id)
     .bind(author_user_id)
     .fetch_all(&mut *tx)
@@ -389,12 +389,12 @@ pub async fn list_all_for_assignment(
 ) -> sqlx::Result<Vec<AllocationRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, AllocationRow>(&format!(
+    let rows = sqlx::query_as::<_, AllocationRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {ALLOCATION_COLS}
            FROM {ALLOCATION_JOINS}
           WHERE a.assignment_id = $1
           ORDER BY s.student_user_id, a.reviewer_user_id, a.id"
-    ))
+    )))
     .bind(assignment_id)
     .fetch_all(&mut *tx)
     .await?;

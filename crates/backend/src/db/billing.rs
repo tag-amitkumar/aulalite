@@ -52,14 +52,16 @@ const SUBSCRIPTION_COLS: &str = "tenant_id, plan_id, status, current_period_star
 /// List the global plan catalog, ordered by monthly price ascending. `plans`
 /// has no RLS, so this reads directly off the pool with no tenant GUC.
 pub async fn list_plans(pool: &PgPool) -> sqlx::Result<Vec<PlanRow>> {
-    sqlx::query_as::<_, PlanRow>(&format!("{PLAN_SELECT} ORDER BY monthly_price_cents ASC"))
-        .fetch_all(pool)
-        .await
+    sqlx::query_as::<_, PlanRow>(sqlx::AssertSqlSafe(format!(
+        "{PLAN_SELECT} ORDER BY monthly_price_cents ASC"
+    )))
+    .fetch_all(pool)
+    .await
 }
 
 /// Fetch a single plan by id, or `None` if no such plan exists.
 pub async fn get_plan(pool: &PgPool, id: &str) -> sqlx::Result<Option<PlanRow>> {
-    sqlx::query_as::<_, PlanRow>(&format!("{PLAN_SELECT} WHERE id = $1"))
+    sqlx::query_as::<_, PlanRow>(sqlx::AssertSqlSafe(format!("{PLAN_SELECT} WHERE id = $1")))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -77,9 +79,9 @@ pub async fn get_subscription(
         .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let row = sqlx::query_as::<_, SubscriptionRow>(&format!(
+    let row = sqlx::query_as::<_, SubscriptionRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SUBSCRIPTION_COLS} FROM subscriptions WHERE tenant_id = $1"
-    ))
+    )))
     .bind(tenant_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -107,7 +109,7 @@ pub async fn upsert_subscription(
         .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let row = sqlx::query_as::<_, SubscriptionRow>(&format!(
+    let row = sqlx::query_as::<_, SubscriptionRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO subscriptions
             (tenant_id, plan_id, status, current_period_start, current_period_end,
              trial_ends_at, stripe_subscription_id)
@@ -121,7 +123,7 @@ pub async fn upsert_subscription(
             stripe_subscription_id = EXCLUDED.stripe_subscription_id,
             updated_at = now()
          RETURNING {SUBSCRIPTION_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(plan_id)
     .bind(status)
@@ -270,13 +272,11 @@ pub async fn set_tenant_stripe_customer(
         .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "UPDATE tenants SET stripe_customer_id = $2, updated_at = now() WHERE id = $1",
-    )
-    .bind(tenant_id)
-    .bind(customer_id)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("UPDATE tenants SET stripe_customer_id = $2, updated_at = now() WHERE id = $1")
+        .bind(tenant_id)
+        .bind(customer_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

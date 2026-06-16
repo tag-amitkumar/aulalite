@@ -80,8 +80,7 @@ async fn set_tenant(
 // Categories
 // ---------------------------------------------------------------------------
 
-const CATEGORY_COLS: &str =
-    "id, course_id, name, weight_percent, created_at, updated_at";
+const CATEGORY_COLS: &str = "id, course_id, name, weight_percent, created_at, updated_at";
 
 /// List a course's grade categories, alphabetical by name then id (stable).
 pub async fn list_categories(
@@ -91,11 +90,11 @@ pub async fn list_categories(
 ) -> sqlx::Result<Vec<CategoryRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, CategoryRow>(&format!(
+    let rows = sqlx::query_as::<_, CategoryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {CATEGORY_COLS} FROM assignment_categories
           WHERE course_id = $1
           ORDER BY lower(name) ASC, id ASC"
-    ))
+    )))
     .bind(course_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -113,14 +112,14 @@ pub async fn insert_category(
 ) -> sqlx::Result<CategoryRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, CategoryRow>(&format!(
+    let row = sqlx::query_as::<_, CategoryRow>(sqlx::AssertSqlSafe(format!(
         "WITH ins AS (
              INSERT INTO assignment_categories (tenant_id, course_id, name, weight_percent)
              VALUES ($1, $2, $3, $4)
              RETURNING {CATEGORY_COLS}
          )
          SELECT {CATEGORY_COLS} FROM ins"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(name)
@@ -188,13 +187,12 @@ pub async fn assignment_in_course(
 ) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM assignments WHERE id = $1 AND course_id = $2",
-    )
-    .bind(assignment_id)
-    .bind(course_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM assignments WHERE id = $1 AND course_id = $2")
+            .bind(assignment_id)
+            .bind(course_id)
+            .fetch_one(&mut *tx)
+            .await?;
     tx.commit().await?;
     Ok(count > 0)
 }
@@ -317,11 +315,11 @@ pub async fn load_gradebook(
     .fetch_all(&mut *tx)
     .await?;
 
-    let categories = sqlx::query_as::<_, CategoryRow>(&format!(
+    let categories = sqlx::query_as::<_, CategoryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {CATEGORY_COLS} FROM assignment_categories
           WHERE course_id = $1
           ORDER BY lower(name) ASC, id ASC"
-    ))
+    )))
     .bind(course_id)
     .fetch_all(&mut *tx)
     .await?;

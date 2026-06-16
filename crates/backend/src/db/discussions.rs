@@ -100,7 +100,7 @@ pub async fn insert_thread(
 ) -> sqlx::Result<DiscussionRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, DiscussionRow>(&format!(
+    let row = sqlx::query_as::<_, DiscussionRow>(sqlx::AssertSqlSafe(format!(
         "WITH ins AS (
              INSERT INTO discussions
                  (tenant_id, course_id, author_user_id, title, body_md)
@@ -111,7 +111,7 @@ pub async fn insert_thread(
          SELECT {THREAD_COLS}
            FROM ins d
            LEFT JOIN users u ON u.id = d.author_user_id"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(author_user_id)
@@ -132,13 +132,13 @@ pub async fn list_threads_for_course(
 ) -> sqlx::Result<Vec<DiscussionRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, DiscussionRow>(&format!(
+    let rows = sqlx::query_as::<_, DiscussionRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {THREAD_COLS}
            FROM discussions d
            LEFT JOIN users u ON u.id = d.author_user_id
           WHERE d.course_id = $1
           ORDER BY d.pinned DESC, d.created_at DESC, d.id DESC"
-    ))
+    )))
     .bind(course_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -155,12 +155,12 @@ pub async fn fetch_thread(
 ) -> sqlx::Result<Option<DiscussionRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, DiscussionRow>(&format!(
+    let row = sqlx::query_as::<_, DiscussionRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {THREAD_COLS}
            FROM discussions d
            LEFT JOIN users u ON u.id = d.author_user_id
           WHERE d.id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -197,7 +197,7 @@ pub async fn set_thread_flags(
     set_tenant(&mut tx, tenant_id).await?;
     // COALESCE keeps the existing value when a flag is left None. Casting the
     // bind to bool keeps the runtime-sqlx type inference happy for NULLs.
-    let row = sqlx::query_as::<_, DiscussionRow>(&format!(
+    let row = sqlx::query_as::<_, DiscussionRow>(sqlx::AssertSqlSafe(format!(
         "WITH upd AS (
              UPDATE discussions
                 SET pinned = COALESCE($2::bool, pinned),
@@ -210,7 +210,7 @@ pub async fn set_thread_flags(
          SELECT {THREAD_COLS}
            FROM upd d
            LEFT JOIN users u ON u.id = d.author_user_id"
-    ))
+    )))
     .bind(id)
     .bind(pinned)
     .bind(locked)
@@ -237,7 +237,7 @@ pub async fn insert_post(
 ) -> sqlx::Result<DiscussionPostRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, DiscussionPostRow>(&format!(
+    let row = sqlx::query_as::<_, DiscussionPostRow>(sqlx::AssertSqlSafe(format!(
         "WITH ins AS (
              INSERT INTO discussion_posts
                  (tenant_id, discussion_id, parent_post_id, author_user_id, body_md)
@@ -247,7 +247,7 @@ pub async fn insert_post(
          SELECT {POST_COLS}
            FROM ins p
            LEFT JOIN users u ON u.id = p.author_user_id"
-    ))
+    )))
     .bind(tenant_id)
     .bind(discussion_id)
     .bind(parent_post_id)
@@ -274,13 +274,13 @@ pub async fn list_posts_for_thread(
 ) -> sqlx::Result<Vec<DiscussionPostRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, DiscussionPostRow>(&format!(
+    let rows = sqlx::query_as::<_, DiscussionPostRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {POST_COLS}
            FROM discussion_posts p
            LEFT JOIN users u ON u.id = p.author_user_id
           WHERE p.discussion_id = $1
           ORDER BY p.created_at ASC, p.id ASC"
-    ))
+    )))
     .bind(discussion_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -297,12 +297,12 @@ pub async fn fetch_post(
 ) -> sqlx::Result<Option<DiscussionPostRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, DiscussionPostRow>(&format!(
+    let row = sqlx::query_as::<_, DiscussionPostRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {POST_COLS}
            FROM discussion_posts p
            LEFT JOIN users u ON u.id = p.author_user_id
           WHERE p.id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;

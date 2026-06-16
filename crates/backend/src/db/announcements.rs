@@ -62,7 +62,7 @@ pub async fn insert(
 ) -> sqlx::Result<AnnouncementRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, AnnouncementRow>(&format!(
+    let row = sqlx::query_as::<_, AnnouncementRow>(sqlx::AssertSqlSafe(format!(
         "WITH ins AS (
              INSERT INTO announcements
                  (tenant_id, course_id, author_user_id, title, body_md)
@@ -72,7 +72,7 @@ pub async fn insert(
          SELECT {SELECT_COLS}
            FROM ins a
            LEFT JOIN users u ON u.id = a.author_user_id"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(author_user_id)
@@ -93,13 +93,13 @@ pub async fn list_for_course(
 ) -> sqlx::Result<Vec<AnnouncementRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, AnnouncementRow>(&format!(
+    let rows = sqlx::query_as::<_, AnnouncementRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS}
            FROM announcements a
            LEFT JOIN users u ON u.id = a.author_user_id
           WHERE a.course_id = $1
           ORDER BY a.created_at DESC, a.id DESC"
-    ))
+    )))
     .bind(course_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -117,12 +117,12 @@ pub async fn fetch_in_course(
 ) -> sqlx::Result<Option<AnnouncementRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, AnnouncementRow>(&format!(
+    let row = sqlx::query_as::<_, AnnouncementRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS}
            FROM announcements a
            LEFT JOIN users u ON u.id = a.author_user_id
           WHERE a.id = $1 AND a.course_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(course_id)
     .fetch_optional(&mut *tx)

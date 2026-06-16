@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -145,7 +145,8 @@ async fn attempt_delivery(pool: &PgPool, http: &reqwest::Client, d: db::webhooks
 
 /// Record an attempt result; log (never propagate) a DB error.
 async fn record(pool: &PgPool, delivery_id: Uuid, success: bool, code: Option<i32>) {
-    if let Err(e) = db::webhooks::mark_result(pool, delivery_id, success, code, MAX_ATTEMPTS).await {
+    if let Err(e) = db::webhooks::mark_result(pool, delivery_id, success, code, MAX_ATTEMPTS).await
+    {
         tracing::warn!(?e, %delivery_id, "webhook mark_result failed");
     }
 }

@@ -64,12 +64,12 @@ pub async fn insert(
 ) -> sqlx::Result<ScormPackageRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, ScormPackageRow>(&format!(
+    let row = sqlx::query_as::<_, ScormPackageRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO scorm_packages
              (tenant_id, course_id, title, asset_id, scorm_version, launch_href, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING {SELECT_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(title)
@@ -91,11 +91,11 @@ pub async fn list_for_course(
 ) -> sqlx::Result<Vec<ScormPackageRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, ScormPackageRow>(&format!(
+    let rows = sqlx::query_as::<_, ScormPackageRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS} FROM scorm_packages
           WHERE course_id = $1
           ORDER BY created_at DESC, id DESC"
-    ))
+    )))
     .bind(course_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -112,9 +112,9 @@ pub async fn fetch(
 ) -> sqlx::Result<Option<ScormPackageRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, ScormPackageRow>(&format!(
+    let row = sqlx::query_as::<_, ScormPackageRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS} FROM scorm_packages WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -145,13 +145,12 @@ pub async fn load_cmi(
 ) -> sqlx::Result<Option<serde_json::Value>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let blob: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT cmi FROM scorm_cmi WHERE package_id = $1 AND user_id = $2",
-    )
-    .bind(package_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let blob: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT cmi FROM scorm_cmi WHERE package_id = $1 AND user_id = $2")
+            .bind(package_id)
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
     tx.commit().await?;
     Ok(blob)
 }

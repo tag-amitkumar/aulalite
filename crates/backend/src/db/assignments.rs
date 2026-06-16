@@ -78,7 +78,7 @@ pub async fn insert(
          )
          SELECT {ASSIGNMENT_COLS} FROM ins"
     );
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(a.tenant_id)
         .bind(a.course_id)
         .bind(a.lesson_id)
@@ -104,7 +104,7 @@ pub async fn fetch_by_id(
     id: Uuid,
 ) -> sqlx::Result<Option<AssignmentRow>> {
     let sql = format!("SELECT {ASSIGNMENT_COLS} FROM assignments WHERE id = $1");
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_optional(&mut **tx)
         .await
@@ -126,7 +126,7 @@ pub async fn list_by_course(
              ORDER BY COALESCE(due_at, 'infinity'), created_at"
         )
     };
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(course_id)
         .fetch_all(&mut **tx)
         .await
@@ -148,7 +148,7 @@ pub async fn list_by_lesson(
              ORDER BY COALESCE(due_at, 'infinity'), created_at"
         )
     };
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(lesson_id)
         .fetch_all(&mut **tx)
         .await
@@ -199,7 +199,7 @@ pub async fn patch(
          )
          SELECT {ASSIGNMENT_COLS} FROM upd"
     );
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(p.title)
         .bind(p.instructions_md)
@@ -230,7 +230,7 @@ pub async fn publish(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Resu
          )
          SELECT {ASSIGNMENT_COLS} FROM upd"
     );
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -247,7 +247,7 @@ pub async fn unpublish(
          )
          SELECT {ASSIGNMENT_COLS} FROM upd"
     );
-    sqlx::query_as::<_, AssignmentRow>(&sql)
+    sqlx::query_as::<_, AssignmentRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&mut **tx)
         .await

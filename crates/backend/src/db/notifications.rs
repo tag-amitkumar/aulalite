@@ -62,14 +62,14 @@ pub async fn create_notification(
 ) -> sqlx::Result<NotificationRow> {
     let mut tx = pool.begin().await?;
     set_guc(&mut tx, tenant_id, user_id).await?;
-    let row = sqlx::query_as::<_, NotificationRow>(&format!(
+    let row = sqlx::query_as::<_, NotificationRow>(sqlx::AssertSqlSafe(format!(
         "WITH ins AS (
              INSERT INTO notifications (tenant_id, user_id, kind, title, body, link)
              VALUES ($1, $2, $3, $4, $5, $6)
              RETURNING *
          )
          SELECT {NOTIFICATION_COLS} FROM ins"
-    ))
+    )))
     .bind(tenant_id)
     .bind(user_id)
     .bind(kind)
@@ -93,13 +93,13 @@ pub async fn list_for_user(
 ) -> sqlx::Result<Vec<NotificationRow>> {
     let mut tx = pool.begin().await?;
     set_guc(&mut tx, tenant_id, user_id).await?;
-    let rows = sqlx::query_as::<_, NotificationRow>(&format!(
+    let rows = sqlx::query_as::<_, NotificationRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {NOTIFICATION_COLS} FROM notifications
           WHERE user_id = $1
             AND ($2::timestamptz IS NULL OR created_at < $2)
           ORDER BY created_at DESC
           LIMIT $3"
-    ))
+    )))
     .bind(user_id)
     .bind(before)
     .bind(limit)
@@ -307,10 +307,9 @@ pub async fn set_preferences(
 /// Look up a user's email (global `users` table; no RLS). Returns None if the
 /// user does not exist.
 pub async fn lookup_user_email(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<String>> {
-    let email: Option<String> =
-        sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await?;
+    let email: Option<String> = sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
     Ok(email)
 }

@@ -36,13 +36,13 @@ pub async fn create_quiz(
     max_attempts: Option<i32>,
     created_by: Uuid,
 ) -> sqlx::Result<QuizRow> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO quizzes (tenant_id, course_id, module_id, title, description, mode, \
          time_limit_seconds, max_attempts, created_by, sort_order) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
                  COALESCE((SELECT max(sort_order) + 10 FROM quizzes WHERE course_id = $2), 10)) \
          RETURNING {QUIZ_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(course_id)
     .bind(module_id)
@@ -68,7 +68,7 @@ pub async fn patch_quiz(
     module_id: Option<Option<Uuid>>,
     status: Option<&str>,
 ) -> sqlx::Result<Option<QuizRow>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE quizzes SET \
             title = COALESCE($2, title), \
             description = COALESCE($3, description), \
@@ -79,7 +79,7 @@ pub async fn patch_quiz(
             status = COALESCE($11, status), \
             updated_at = now() \
          WHERE id = $1 RETURNING {QUIZ_COLS}"
-    ))
+    )))
     .bind(quiz_id)
     .bind(title)
     .bind(description)
@@ -104,10 +104,12 @@ pub async fn delete_quiz(tx: &mut Transaction<'_, Postgres>, quiz_id: Uuid) -> s
 }
 
 pub async fn get_quiz(conn: &mut PgConnection, quiz_id: Uuid) -> sqlx::Result<Option<QuizRow>> {
-    sqlx::query_as(&format!("SELECT {QUIZ_COLS} FROM quizzes WHERE id = $1"))
-        .bind(quiz_id)
-        .fetch_optional(conn)
-        .await
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {QUIZ_COLS} FROM quizzes WHERE id = $1"
+    )))
+    .bind(quiz_id)
+    .fetch_optional(conn)
+    .await
 }
 
 /// All quizzes in a course (staff) or only published ones (students).
@@ -116,11 +118,11 @@ pub async fn list_quizzes(
     course_id: Uuid,
     published_only: bool,
 ) -> sqlx::Result<Vec<QuizRow>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {QUIZ_COLS} FROM quizzes WHERE course_id = $1 \
          AND ($2 = false OR status = 'published') \
          ORDER BY module_id NULLS LAST, sort_order, created_at"
-    ))
+    )))
     .bind(course_id)
     .bind(published_only)
     .fetch_all(conn)
@@ -206,11 +208,11 @@ pub async fn open_attempt(
     quiz_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<AttemptRow>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ATTEMPT_COLS} FROM quiz_attempts \
          WHERE quiz_id = $1 AND user_id = $2 AND submitted_at IS NULL \
          ORDER BY started_at DESC LIMIT 1"
-    ))
+    )))
     .bind(quiz_id)
     .bind(user_id)
     .fetch_optional(conn)
@@ -238,10 +240,10 @@ pub async fn start_attempt(
     quiz_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<AttemptRow> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO quiz_attempts (tenant_id, quiz_id, user_id) \
          VALUES ($1, $2, $3) RETURNING {ATTEMPT_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(quiz_id)
     .bind(user_id)
@@ -253,9 +255,9 @@ pub async fn get_attempt(
     conn: &mut PgConnection,
     attempt_id: Uuid,
 ) -> sqlx::Result<Option<AttemptRow>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ATTEMPT_COLS} FROM quiz_attempts WHERE id = $1"
-    ))
+    )))
     .bind(attempt_id)
     .fetch_optional(conn)
     .await
@@ -300,11 +302,11 @@ pub async fn list_my_attempts(
     quiz_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Vec<AttemptRow>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ATTEMPT_COLS} FROM quiz_attempts \
          WHERE quiz_id = $1 AND user_id = $2 AND submitted_at IS NOT NULL \
          ORDER BY submitted_at DESC"
-    ))
+    )))
     .bind(quiz_id)
     .bind(user_id)
     .fetch_all(conn)

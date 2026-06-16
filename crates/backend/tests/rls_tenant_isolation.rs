@@ -21,15 +21,17 @@ async fn create_rls_test_role(conn: &mut sqlx::PgConnection) -> anyhow::Result<S
     let role_name = format!("rls_test_{}", Uuid::new_v4().simple());
     let role = role_ident(&role_name);
 
-    sqlx::query(&format!("CREATE ROLE {role}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role}")))
         .execute(&mut *conn)
         .await?;
-    sqlx::query(&format!("GRANT USAGE ON SCHEMA public TO {role}"))
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA public TO {role}"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "GRANT SELECT ON tenants, tenant_memberships TO {role}"
-    ))
+    )))
     .execute(&mut *conn)
     .await?;
 
@@ -121,7 +123,7 @@ async fn rls_blocks_cross_tenant_reads_on_tenant_memberships() -> anyhow::Result
         .await?;
 
         let role_name = create_rls_test_role(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {}", role_ident(&role_name))))
             .execute(&mut *conn)
             .await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
@@ -169,7 +171,7 @@ async fn rls_allows_same_tenant_reads_on_tenant_memberships() -> anyhow::Result<
         .await?;
 
         let role_name = create_rls_test_role(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {}", role_ident(&role_name))))
             .execute(&mut *conn)
             .await?;
         set_local_tenant(&mut *conn, tenant).await?;
@@ -218,20 +220,26 @@ async fn create_rls_test_role_phase_1a(conn: &mut sqlx::PgConnection) -> anyhow:
     let role_name = format!("rls_test_p1a_{}", Uuid::new_v4().simple());
     let role = role_ident(&role_name);
 
-    sqlx::query(&format!("CREATE ROLE {role}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role}")))
         .execute(&mut *conn)
         .await?;
-    sqlx::query(&format!("GRANT USAGE ON SCHEMA public TO {role}"))
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT USAGE ON SCHEMA public TO {role}"
+    )))
+    .execute(&mut *conn)
+    .await?;
     let p1a_grants = PHASE_1A_TENANT_TABLES.join(", ");
-    sqlx::query(&format!("GRANT SELECT ON {p1a_grants} TO {role}"))
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT ON {p1a_grants} TO {role}"
+    )))
+    .execute(&mut *conn)
+    .await?;
     let p1b_grants = PHASE_1B_GAMMA_TABLES.join(", ");
-    sqlx::query(&format!("GRANT SELECT ON {p1b_grants} TO {role}"))
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT ON {p1b_grants} TO {role}"
+    )))
+    .execute(&mut *conn)
+    .await?;
 
     Ok(role_name)
 }
@@ -290,9 +298,12 @@ async fn system_context_unblocks_cross_tenant_sweep_reads() -> anyhow::Result<()
         seed_membership(&mut *conn, tenant_b, "sysb").await?;
 
         let role_name = create_rls_test_role(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL ROLE {}",
+            role_ident(&role_name)
+        )))
+        .execute(&mut *conn)
+        .await?;
 
         // No app.tenant_id and no app.system → tenant_isolation filters all rows.
         let without: (i64,) =
@@ -469,7 +480,7 @@ async fn rls_blocks_cross_tenant_reads_on_phase_1a_tables() -> anyhow::Result<()
 
         // Now step down to a non-superuser role and switch tenant context.
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {}", role_ident(&role_name))))
             .execute(&mut *conn)
             .await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
@@ -478,7 +489,7 @@ async fn rls_blocks_cross_tenant_reads_on_phase_1a_tables() -> anyhow::Result<()
         let mut visible_counts: Vec<(String, i64)> = Vec::new();
         for table in PHASE_1A_TENANT_TABLES {
             let q = format!("SELECT COUNT(*) FROM {table}");
-            let (count,): (i64,) = sqlx::query_as(&q).fetch_one(&mut *conn).await?;
+            let (count,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(q.as_str())).fetch_one(&mut *conn).await?;
             visible_counts.push(((*table).to_string(), count));
         }
 
@@ -531,9 +542,12 @@ async fn cross_tenant_get_url_route_returns_404() -> anyhow::Result<()> {
         .await?;
 
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL ROLE {}",
+            role_ident(&role_name)
+        )))
+        .execute(&mut *conn)
+        .await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
 
         let visible: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM file_assets WHERE id = $1")
@@ -621,9 +635,12 @@ async fn cross_tenant_live_session_with_publish_nonce_masked() -> anyhow::Result
         .await?;
 
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL ROLE {}",
+            role_ident(&role_name)
+        )))
+        .execute(&mut *conn)
+        .await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
 
         let visible: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM live_sessions WHERE id = $1")
@@ -682,7 +699,7 @@ async fn cross_tenant_live_room_messages_masked() -> anyhow::Result<()> {
         ).bind(msg_a).bind(tenant_a).bind(session_a).bind(user_a).execute(&mut *conn).await?;
 
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {}", role_ident(&role_name))))
             .execute(&mut *conn).await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
 
@@ -737,7 +754,7 @@ async fn cross_tenant_live_room_kicks_masked() -> anyhow::Result<()> {
             .execute(&mut *conn).await?;
 
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {}", role_ident(&role_name))))
             .execute(&mut *conn).await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
 
@@ -792,7 +809,7 @@ async fn cross_tenant_recordings_masked() -> anyhow::Result<()> {
         ).bind(recording_a).bind(tenant_a).bind(session_a).execute(&mut *conn).await?;
 
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {}", role_ident(&role_name))))
             .execute(&mut *conn).await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
 
@@ -846,9 +863,12 @@ async fn cross_tenant_assignments_masked() -> anyhow::Result<()> {
         .await?;
 
         let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-        sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL ROLE {}",
+            role_ident(&role_name)
+        )))
+        .execute(&mut *conn)
+        .await?;
         set_local_tenant(&mut *conn, tenant_b).await?;
         let visible: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM assignments WHERE id = $1")
             .bind(assn_a)
@@ -910,9 +930,12 @@ async fn cross_tenant_submissions_masked() -> anyhow::Result<()> {
          .fetch_one(&mut *conn).await?;
 
             let role_name = create_rls_test_role_phase_1a(&mut *conn).await?;
-            sqlx::query(&format!("SET LOCAL ROLE {}", role_ident(&role_name)))
-                .execute(&mut *conn)
-                .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SET LOCAL ROLE {}",
+                role_ident(&role_name)
+            )))
+            .execute(&mut *conn)
+            .await?;
             set_local_tenant(&mut *conn, tenant_b).await?;
             let visible: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM submissions WHERE id = $1")
                 .bind(sub_a)

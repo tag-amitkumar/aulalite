@@ -67,13 +67,13 @@ pub async fn insert(
 ) -> sqlx::Result<LtiPlatformRow> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row = sqlx::query_as::<_, LtiPlatformRow>(&format!(
+    let row = sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO lti_platforms
              (tenant_id, name, issuer, client_id, auth_login_url, jwks_url,
               deployment_id, default_course_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING {SELECT_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(name)
     .bind(issuer)
@@ -92,9 +92,9 @@ pub async fn insert(
 pub async fn list(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Vec<LtiPlatformRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, LtiPlatformRow>(&format!(
+    let rows = sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS} FROM lti_platforms ORDER BY created_at DESC, id DESC"
-    ))
+    )))
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -136,22 +136,22 @@ pub async fn find_by_issuer(
 
     let row = match client_id {
         Some(cid) => {
-            sqlx::query_as::<_, LtiPlatformRow>(&format!(
+            sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
                 "SELECT {SELECT_COLS} FROM lti_platforms
                   WHERE issuer = $1 AND client_id = $2
                   ORDER BY created_at DESC LIMIT 1"
-            ))
+            )))
             .bind(issuer)
             .bind(cid)
             .fetch_optional(&mut *tx)
             .await?
         }
         None => {
-            sqlx::query_as::<_, LtiPlatformRow>(&format!(
+            sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
                 "SELECT {SELECT_COLS} FROM lti_platforms
                   WHERE issuer = $1
                   ORDER BY created_at DESC LIMIT 1"
-            ))
+            )))
             .bind(issuer)
             .fetch_optional(&mut *tx)
             .await?

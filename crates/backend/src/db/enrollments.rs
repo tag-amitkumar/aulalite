@@ -5,8 +5,8 @@ use uuid::Uuid;
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 pub fn generate_code() -> String {
-    use rand::seq::SliceRandom;
-    let mut rng = rand::thread_rng();
+    use rand::prelude::IndexedRandom;
+    let mut rng = rand::rng();
     (0..8)
         .map(|_| *CODE_ALPHABET.choose(&mut rng).unwrap() as char)
         .collect()

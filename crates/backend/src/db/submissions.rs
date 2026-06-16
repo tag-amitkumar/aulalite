@@ -63,7 +63,7 @@ pub async fn upsert_for_student(
          )
          SELECT {SUBMISSION_COLS} FROM ins"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(assignment_id)
         .bind(course_id)
@@ -77,7 +77,7 @@ pub async fn fetch_by_id(
     id: Uuid,
 ) -> sqlx::Result<Option<SubmissionRow>> {
     let sql = format!("SELECT {SUBMISSION_COLS} FROM submissions WHERE id=$1");
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_optional(&mut **tx)
         .await
@@ -91,7 +91,7 @@ pub async fn list_for_assignment(
         "SELECT {SUBMISSION_COLS} FROM submissions WHERE assignment_id=$1
          ORDER BY submitted_at NULLS LAST, created_at"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(assignment_id)
         .fetch_all(&mut **tx)
         .await
@@ -114,7 +114,7 @@ pub async fn patch_draft_fields(
          )
          SELECT {SUBMISSION_COLS} FROM upd"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(text_answer.is_some())
         .bind(text_answer.flatten())
@@ -137,7 +137,7 @@ pub async fn mark_submitted(
          )
          SELECT {SUBMISSION_COLS} FROM upd"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(is_late)
         .fetch_one(&mut **tx)
@@ -183,7 +183,7 @@ pub async fn save_grade(
          )
          SELECT {SUBMISSION_COLS} FROM upd"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(g.numeric_grade)
         .bind(g.letter_grade)
@@ -209,7 +209,7 @@ pub async fn mark_released(
          )
          SELECT {SUBMISSION_COLS} FROM upd"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -235,7 +235,7 @@ pub async fn return_for_resubmit(
          )
          SELECT {SUBMISSION_COLS} FROM upd"
     );
-    sqlx::query_as::<_, SubmissionRow>(&sql)
+    sqlx::query_as::<_, SubmissionRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_one(&mut **tx)
         .await

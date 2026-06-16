@@ -197,9 +197,7 @@ impl Signer {
 
 /// Locate a header by case-insensitive name.
 fn find_header<'a>(headers: &'a [Header], name: &str) -> Option<&'a Header> {
-    headers
-        .iter()
-        .find(|h| h.name.eq_ignore_ascii_case(name))
+    headers.iter().find(|h| h.name.eq_ignore_ascii_case(name))
 }
 
 /// Relaxed HEADER canonicalization for a single header (RFC 6376 §3.4.2):
@@ -379,7 +377,7 @@ mod tests {
     #[test]
     fn sign_produces_well_formed_header_value() {
         // Generate an ephemeral RSA key, build a signer directly from it.
-        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("keygen");
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("keygen");
         let signer = Signer {
             selector: "sel".into(),
             domain: "example.com".into(),
@@ -400,11 +398,19 @@ mod tests {
             },
         ];
         let value = signer
-            .sign(&headers, &["From", "To", "Subject"], "Body line\n", 1_700_000_000)
+            .sign(
+                &headers,
+                &["From", "To", "Subject"],
+                "Body line\n",
+                1_700_000_000,
+            )
             .expect("sign");
 
         // Tag set present and well-formed.
-        assert!(value.starts_with("v=1; a=rsa-sha256; c=relaxed/relaxed;"), "{value}");
+        assert!(
+            value.starts_with("v=1; a=rsa-sha256; c=relaxed/relaxed;"),
+            "{value}"
+        );
         assert!(value.contains("d=example.com;"), "{value}");
         assert!(value.contains("s=sel;"), "{value}");
         assert!(value.contains("h=From:To:Subject;"), "{value}");
@@ -420,7 +426,7 @@ mod tests {
 
     #[test]
     fn sign_errors_on_missing_signed_header() {
-        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("keygen");
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("keygen");
         let signer = Signer {
             selector: "sel".into(),
             domain: "example.com".into(),

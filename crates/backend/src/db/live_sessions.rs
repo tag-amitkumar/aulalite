@@ -215,7 +215,11 @@ use sha2::{Digest, Sha256};
 pub fn hash_nonce(plaintext: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(plaintext.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Atomically transitions a session from `scheduled` → `live`, populates

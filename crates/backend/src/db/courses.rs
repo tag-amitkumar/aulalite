@@ -35,12 +35,12 @@ pub async fn insert_course(
     description: Option<&str>,
     owner_user_id: Uuid,
 ) -> sqlx::Result<CourseRow> {
-    sqlx::query_as::<_, CourseRow>(&format!(
+    sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
             (tenant_id, slug, title, description, owner_user_id)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING {COURSE_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(slug)
     .bind(title)
@@ -72,10 +72,12 @@ pub async fn fetch_course<'e, E>(executor: E, id: Uuid) -> sqlx::Result<Option<C
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query_as::<_, CourseRow>(&format!("SELECT {COURSE_COLS} FROM courses WHERE id = $1"))
-        .bind(id)
-        .fetch_optional(executor)
-        .await
+    sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COURSE_COLS} FROM courses WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(executor)
+    .await
 }
 
 pub async fn list_for_caller(
@@ -100,12 +102,12 @@ pub async fn list_for_caller(
         .await?;
 
     let rows = if is_org_admin {
-        sqlx::query_as::<_, CourseRow>(&format!(
+        sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {COURSE_COLS}
                FROM courses
               WHERE tenant_id = $1
               ORDER BY created_at DESC"
-        ))
+        )))
         .bind(tenant_id)
         .fetch_all(&mut *tx)
         .await?
@@ -116,7 +118,7 @@ pub async fn list_for_caller(
             .map(|c| format!("c.{c}"))
             .collect::<Vec<_>>()
             .join(", ");
-        sqlx::query_as::<_, CourseRow>(&format!(
+        sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {cols}
                FROM courses c
                LEFT JOIN course_memberships cm
@@ -126,7 +128,7 @@ pub async fn list_for_caller(
               WHERE c.tenant_id = $2
                 AND (c.owner_user_id = $1 OR cm.user_id IS NOT NULL)
               ORDER BY c.created_at DESC"
-        ))
+        )))
         .bind(user_id)
         .bind(tenant_id)
         .fetch_all(&mut *tx)
@@ -156,7 +158,7 @@ pub async fn update_course(
     id: Uuid,
     u: UpdateCourse<'_>,
 ) -> sqlx::Result<Option<CourseRow>> {
-    sqlx::query_as::<_, CourseRow>(&format!(
+    sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "UPDATE courses
             SET title             = COALESCE($2, title),
                 description       = COALESCE($3, description),
@@ -167,7 +169,7 @@ pub async fn update_course(
                 updated_at        = now()
           WHERE id = $1
         RETURNING {COURSE_COLS}"
-    ))
+    )))
     .bind(id)
     .bind(u.title)
     .bind(u.description)
@@ -359,7 +361,7 @@ pub async fn duplicate_course(
 ) -> sqlx::Result<CourseRow> {
     // 1) The new course row (draft, fresh slug/title, owned by the duplicator).
     //    description + syllabus + grading policy + cover carry over.
-    let new_course = sqlx::query_as::<_, CourseRow>(&format!(
+    let new_course = sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
             (tenant_id, slug, title, description, status, visibility,
              cover_asset_id, owner_user_id, syllabus_md, grading_policy_md)
@@ -368,7 +370,7 @@ pub async fn duplicate_course(
            FROM courses
           WHERE id = $5
          RETURNING {COURSE_COLS}"
-    ))
+    )))
     .bind(tenant_id)
     .bind(new_slug)
     .bind(new_title)

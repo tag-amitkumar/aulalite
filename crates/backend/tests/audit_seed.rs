@@ -71,7 +71,7 @@ async fn set_tenant(pool: &PgPool, tenant_id: Uuid) {
 }
 
 async fn scalar_i64(pool: &PgPool, sql: &str, course_id: Uuid) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(course_id)
         .fetch_one(pool)
         .await

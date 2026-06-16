@@ -85,13 +85,13 @@ pub async fn create_invitation(
         Some(row) => row,
         None => {
             // Collided with the existing pending row — re-select it.
-            sqlx::query_as::<_, InvitationRow>(&format!(
+            sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
                 "{INVITATION_SELECT}
                   WHERE tenant_id = $1
                     AND lower(parent_email::text) = lower($2)
                     AND student_user_id = $3
                     AND status = 'pending'"
-            ))
+            )))
             .bind(tenant_id)
             .bind(parent_email)
             .bind(student_user_id)
@@ -117,12 +117,12 @@ pub async fn list_invitations(
         .execute(&mut *tx)
         .await?;
 
-    let rows = sqlx::query_as::<_, InvitationRow>(&format!(
+    let rows = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
         "{INVITATION_SELECT}
           WHERE tenant_id = $1
             AND ($2::uuid IS NULL OR student_user_id = $2)
           ORDER BY created_at DESC"
-    ))
+    )))
     .bind(tenant_id)
     .bind(student_id)
     .fetch_all(&mut *tx)
@@ -190,10 +190,7 @@ fn clamp_accept_count(count: i32) -> usize {
 /// tenants via the `tenant_memberships` self-access policy (`app.user_id`),
 /// then read each tenant's links with that tenant's GUC set, and union the
 /// results. Parents typically belong to very few tenants, so this is cheap.
-pub async fn list_children(
-    pool: &PgPool,
-    parent_user_id: Uuid,
-) -> sqlx::Result<Vec<ChildRow>> {
+pub async fn list_children(pool: &PgPool, parent_user_id: Uuid) -> sqlx::Result<Vec<ChildRow>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.user_id', $1, true)")
         .bind(parent_user_id.to_string())
