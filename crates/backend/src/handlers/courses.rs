@@ -464,8 +464,10 @@ async fn create_inner(
         .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
 
     // Sanitize the title before it is slugged + stored (defense-in-depth).
-    let clean_title =
-        crate::services::sanitize::clean_text(&body.title, crate::services::validate::MAX_TITLE_LEN);
+    let clean_title = crate::services::sanitize::clean_text(
+        &body.title,
+        crate::services::validate::MAX_TITLE_LEN,
+    );
     let base = slugger::slugify(&clean_title);
     if base.is_empty() {
         return Err(ApiError::BadRequest("title produces empty slug".into()));
@@ -803,16 +805,10 @@ async fn duplicate_inner(
             .map_err(|e| ApiError::Internal(e.to_string()))?;
     let new_slug = slugger::dedup(&base, &existing);
 
-    let new_course = db::courses::duplicate_course(
-        &mut tx,
-        tenant_id,
-        id,
-        &new_slug,
-        &new_title,
-        ctx.user_id,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let new_course =
+        db::courses::duplicate_course(&mut tx, tenant_id, id, &new_slug, &new_title, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // The caller becomes the teacher on the copy so it shows up in their list.
     db::courses::insert_owner_membership(&mut tx, new_course.id, ctx.user_id, tenant_id)
