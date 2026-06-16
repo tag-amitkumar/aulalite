@@ -50,7 +50,7 @@ rand = "0.8"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10"
 sha1 = "0.10"
-hmac = "0.12"
+hmac = "0.13"
 dioxus-free-icons = { version = "0.10", default-features = false, features = ["lucide"] }
 # dioxus-kinetics — semantic Dioxus UI library + glass materials + motion + AI surfaces.
 # Pinned by rev for reproducible builds. PUBLIC repo: the in-container build fetches
