@@ -597,6 +597,88 @@ pub async fn get_me(ctx: &ApiContext) -> Result<UserDto, ApiError> {
     fetch_json(ctx, "GET", "/v1/me", None::<&()>).await
 }
 
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Default)]
+pub struct MfaChallengeBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted_device_token: Option<String>,
+    #[serde(default)]
+    pub remember_device: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_label: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct MfaChallengeResponseDto {
+    pub stepped_up: bool,
+    pub stepup_token: String,
+    pub used_recovery_code: bool,
+    pub trusted_device_token: Option<String>,
+    pub trusted_device_expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct TrustedDeviceDto {
+    pub id: String,
+    pub label: String,
+    pub user_agent: Option<String>,
+    pub last_used_at: Option<String>,
+    pub expires_at: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct TrustedDeviceListResponseDto {
+    pub devices: Vec<TrustedDeviceDto>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct ResetMfaRecoveryCodesResponseDto {
+    pub recovery_codes: Vec<String>,
+}
+
+pub async fn challenge_mfa(
+    ctx: &ApiContext,
+    body: &MfaChallengeBody,
+) -> Result<MfaChallengeResponseDto, ApiError> {
+    fetch_json(ctx, "POST", "/v1/auth/mfa/challenge", Some(body)).await
+}
+
+pub async fn list_mfa_trusted_devices(
+    ctx: &ApiContext,
+) -> Result<TrustedDeviceListResponseDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/mfa/trusted-devices", None::<&()>).await
+}
+
+pub async fn revoke_mfa_trusted_device(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    let _: serde_json::Value = fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/me/mfa/trusted-devices/{id}"),
+        None::<&()>,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn admin_reset_mfa_recovery_codes(
+    ctx: &ApiContext,
+    user_id: &str,
+) -> Result<ResetMfaRecoveryCodesResponseDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/admin/tenant/memberships/{user_id}/mfa/recovery-codes"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub fn api_error_body_contains(err: &ApiError, needle: &str) -> bool {
+    matches!(err, ApiError::Status(_, body) if body.contains(needle))
+}
+
 // --- Local-only login bypass for browser checklist testing ---
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
@@ -3799,6 +3881,69 @@ mod tests {
         assert_eq!(dto.slug, "acme");
         assert_eq!(dto.member_count, 42);
         assert!(dto.plan_id.is_none());
+    }
+
+    #[test]
+    fn mfa_challenge_body_omits_absent_optional_fields() {
+        let body = MfaChallengeBody {
+            code: Some("123456".into()),
+            trusted_device_token: None,
+            remember_device: true,
+            device_label: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({
+                "code": "123456",
+                "remember_device": true
+            })
+        );
+    }
+
+    #[test]
+    fn mfa_dtos_decode_contract_shapes() {
+        let challenge: MfaChallengeResponseDto = serde_json::from_value(serde_json::json!({
+            "stepped_up": true,
+            "stepup_token": "session.jwt",
+            "used_recovery_code": false,
+            "trusted_device_token": "device-token",
+            "trusted_device_expires_at": "2026-07-17T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(challenge.stepped_up);
+        assert_eq!(
+            challenge.trusted_device_token.as_deref(),
+            Some("device-token")
+        );
+
+        let devices: TrustedDeviceListResponseDto = serde_json::from_value(serde_json::json!({
+            "devices": [{
+                "id": "11111111-1111-1111-1111-111111111111",
+                "label": "This device",
+                "user_agent": null,
+                "last_used_at": null,
+                "expires_at": "2026-07-17T00:00:00Z",
+                "created_at": "2026-06-17T00:00:00Z"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(devices.devices[0].label, "This device");
+
+        let reset: ResetMfaRecoveryCodesResponseDto = serde_json::from_value(serde_json::json!({
+            "recovery_codes": ["abcde-23456", "fghjk-789pq"]
+        }))
+        .unwrap();
+        assert_eq!(reset.recovery_codes.len(), 2);
+    }
+
+    #[test]
+    fn api_error_body_contains_matches_status_bodies() {
+        let err = ApiError::Status(400, "{\"error\":\"mfa_required\"}".into());
+        assert!(api_error_body_contains(&err, "mfa_required"));
+        assert!(!api_error_body_contains(
+            &ApiError::Network("offline".into()),
+            "offline"
+        ));
     }
 }
 

@@ -44,6 +44,11 @@ pub struct TokenFile {
     pub expires_at_unix: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrustedDeviceFile {
+    pub tokens_by_email: std::collections::BTreeMap<String, String>,
+}
+
 impl TokenFile {
     /// True when the id token is expired or within [`EXPIRY_SKEW_SECS`] of it,
     /// relative to `now_unix`.
@@ -112,6 +117,63 @@ impl NativeBridge {
 
     fn clear_tokens() -> Result<(), BridgeError> {
         let path = Self::token_path()?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(BridgeError::Io(e.to_string())),
+        }
+    }
+
+    fn trusted_devices_path() -> Result<PathBuf, BridgeError> {
+        let dirs = directories::ProjectDirs::from("com", "aulalite", "aulalite")
+            .ok_or_else(|| BridgeError::Io("could not resolve OS config dir".into()))?;
+        Ok(dirs.config_dir().join("mfa_trusted_devices.json"))
+    }
+
+    fn load_trusted_devices() -> Result<TrustedDeviceFile, BridgeError> {
+        let path = Self::trusted_devices_path()?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| BridgeError::Io(format!("corrupt mfa_trusted_devices.json: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TrustedDeviceFile::default()),
+            Err(e) => Err(BridgeError::Io(e.to_string())),
+        }
+    }
+
+    fn save_trusted_devices(file: &TrustedDeviceFile) -> Result<(), BridgeError> {
+        let path = Self::trusted_devices_path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| BridgeError::Io(e.to_string()))?;
+        }
+        let json = serde_json::to_vec_pretty(file).map_err(|e| BridgeError::Io(e.to_string()))?;
+        std::fs::write(&path, json).map_err(|e| BridgeError::Io(e.to_string()))
+    }
+
+    pub fn persist_trusted_device_token(email: &str, token: &str) -> Result<(), BridgeError> {
+        let mut file = Self::load_trusted_devices()?;
+        file.tokens_by_email
+            .insert(email.trim().to_ascii_lowercase(), token.to_string());
+        Self::save_trusted_devices(&file)
+    }
+
+    pub fn trusted_device_token(email: &str) -> Result<Option<String>, BridgeError> {
+        let file = Self::load_trusted_devices()?;
+        Ok(file
+            .tokens_by_email
+            .get(&email.trim().to_ascii_lowercase())
+            .filter(|v| !v.trim().is_empty())
+            .cloned())
+    }
+
+    pub fn clear_trusted_device_token(email: &str) -> Result<(), BridgeError> {
+        let mut file = Self::load_trusted_devices()?;
+        file.tokens_by_email
+            .remove(&email.trim().to_ascii_lowercase());
+        Self::save_trusted_devices(&file)
+    }
+
+    fn clear_all_trusted_device_tokens() -> Result<(), BridgeError> {
+        let path = Self::trusted_devices_path()?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -235,7 +297,8 @@ impl PlatformBridge for NativeBridge {
     }
 
     async fn sign_out(&self) -> Result<(), BridgeError> {
-        Self::clear_tokens()
+        Self::clear_tokens()?;
+        Self::clear_all_trusted_device_tokens()
     }
 
     async fn send_password_reset(&self, email: &str) -> Result<(), BridgeError> {
@@ -304,5 +367,18 @@ mod tests {
         assert!(json.contains("\"id_token\""));
         assert!(json.contains("\"refresh_token\""));
         assert!(json.contains("\"expires_at_unix\""));
+    }
+
+    #[test]
+    fn trusted_device_file_roundtrips_json() {
+        let mut file = TrustedDeviceFile::default();
+        file.tokens_by_email
+            .insert("ada@example.test".into(), "device-token".into());
+
+        let json = serde_json::to_string(&file).unwrap();
+        let back: TrustedDeviceFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(file, back);
+        assert!(json.contains("\"tokens_by_email\""));
+        assert!(json.contains("\"ada@example.test\""));
     }
 }

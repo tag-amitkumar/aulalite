@@ -49,6 +49,7 @@ pub async fn fcm_request_token() -> Result<Option<String>, BridgeError> {
 /// no such persistence — so we stash its token here to survive a full page
 /// reload (otherwise every refresh silently logs the dev user out).
 const LOCAL_TOKEN_KEY: &str = "aulalite.local_token";
+const TRUSTED_DEVICE_PREFIX: &str = "aulalite.mfa_trusted_device.";
 
 fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window().and_then(|w| w.local_storage().ok().flatten())
@@ -74,6 +75,48 @@ pub fn local_token() -> Option<String> {
 pub fn clear_local_token() {
     if let Some(storage) = local_storage() {
         let _ = storage.remove_item(LOCAL_TOKEN_KEY);
+    }
+}
+
+fn trusted_device_key(email: &str) -> String {
+    format!(
+        "{TRUSTED_DEVICE_PREFIX}{}",
+        email.trim().to_ascii_lowercase()
+    )
+}
+
+pub fn persist_trusted_device_token(email: &str, token: &str) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.set_item(&trusted_device_key(email), token);
+    }
+}
+
+pub fn trusted_device_token(email: &str) -> Option<String> {
+    local_storage()
+        .and_then(|s| s.get_item(&trusted_device_key(email)).ok().flatten())
+        .filter(|t| !t.trim().is_empty())
+}
+
+pub fn clear_trusted_device_token(email: &str) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.remove_item(&trusted_device_key(email));
+    }
+}
+
+pub fn clear_all_trusted_device_tokens() {
+    let Some(storage) = local_storage() else {
+        return;
+    };
+    let mut keys = Vec::new();
+    for i in 0..storage.length().unwrap_or(0) {
+        if let Ok(Some(key)) = storage.key(i) {
+            if key.starts_with(TRUSTED_DEVICE_PREFIX) {
+                keys.push(key);
+            }
+        }
+    }
+    for key in keys {
+        let _ = storage.remove_item(&key);
     }
 }
 
@@ -105,6 +148,7 @@ impl PlatformBridge for WebBridge {
         // Drop any persisted local-login bypass token so a dev sign-out is not
         // silently undone by the bootstrap fallback on the next page load.
         clear_local_token();
+        clear_all_trusted_device_tokens();
         js_sign_out().await?;
         Ok(())
     }
