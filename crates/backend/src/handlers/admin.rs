@@ -56,6 +56,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/admin/tenant/memberships/:user_id",
             routing::patch(patch_membership),
         )
+        .route(
+            "/v1/admin/tenant/memberships/{user_id}/mfa/recovery-codes",
+            routing::post(reset_member_mfa_recovery_codes),
+        )
         .route("/v1/admin/file-assets", routing::get(list_file_assets))
         .route(
             "/v1/admin/branding",
@@ -79,6 +83,21 @@ pub fn branding_router_for_tests(pool: PgPool) -> Router {
 
 #[derive(Clone)]
 struct BrandingTestState {
+    pool: PgPool,
+}
+
+#[doc(hidden)]
+pub fn mfa_admin_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route(
+            "/v1/admin/tenant/memberships/{user_id}/mfa/recovery-codes",
+            routing::post(reset_member_mfa_recovery_codes_t),
+        )
+        .with_state(AdminMfaTestState { pool })
+}
+
+#[derive(Clone)]
+struct AdminMfaTestState {
     pool: PgPool,
 }
 
@@ -429,6 +448,92 @@ async fn patch_tenant(
 pub struct PatchMembershipBody {
     pub role: Option<String>,
     pub status: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ResetMfaRecoveryCodesResponse {
+    pub recovery_codes: Vec<String>,
+}
+
+async fn reset_member_mfa_recovery_codes_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    target_user_id: Uuid,
+) -> Result<Json<ResetMfaRecoveryCodesResponse>, ApiError> {
+    let is_admin =
+        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
+    if !is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let target_in_tenant: Option<i32> = sqlx::query_scalar(
+        "SELECT 1
+           FROM tenant_memberships
+          WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if target_in_tenant.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let (plaintext, hashes) = crate::handlers::mfa::mint_recovery_codes();
+    let replaced = db::mfa::replace_recovery_codes(pool, target_user_id, &hashes)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !replaced {
+        return Err(ApiError::BadRequest("mfa_not_enabled".into()));
+    }
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "user_mfa.recovery_codes.reset",
+        "user",
+        target_user_id,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(ResetMfaRecoveryCodesResponse {
+        recovery_codes: plaintext,
+    }))
+}
+
+async fn reset_member_mfa_recovery_codes(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Path(user_id): axum::extract::Path<Uuid>,
+) -> Result<Json<ResetMfaRecoveryCodesResponse>, ApiError> {
+    reset_member_mfa_recovery_codes_inner(&state.pool, &ctx, user_id).await
+}
+
+async fn reset_member_mfa_recovery_codes_t(
+    State(state): State<AdminMfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Path(user_id): axum::extract::Path<Uuid>,
+) -> Result<Json<ResetMfaRecoveryCodesResponse>, ApiError> {
+    reset_member_mfa_recovery_codes_inner(&state.pool, &ctx, user_id).await
 }
 
 async fn patch_membership(
