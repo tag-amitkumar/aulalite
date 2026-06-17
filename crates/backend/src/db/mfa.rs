@@ -23,8 +23,15 @@
 //!
 //! Uses ONLY runtime sqlx (no compile-time macros — there is no DATABASE_URL at
 //! build time).
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use rand::RngCore;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+const TRUSTED_DEVICE_TOKEN_BYTES: usize = 32;
+const TRUSTED_DEVICE_LIFETIME_DAYS: i64 = 30;
+const TRUSTED_DEVICE_LABEL_MAX: usize = 80;
 
 /// MFA enrollment state for a user, as surfaced to the owner / middleware.
 #[derive(Debug, Clone)]
@@ -35,6 +42,56 @@ pub struct UserMfa {
     pub verified_at: Option<chrono::DateTime<chrono::Utc>>,
     /// SHA-256 hashes of the unused recovery codes.
     pub recovery_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrustedDevice {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub label: String,
+    pub user_agent: Option<String>,
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TrustedDeviceCheck {
+    Valid(TrustedDevice),
+    Invalid,
+    Expired,
+    Revoked,
+}
+
+impl TrustedDeviceCheck {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            TrustedDeviceCheck::Valid(_) => "trusted_device_valid",
+            TrustedDeviceCheck::Invalid => "trusted_device_invalid",
+            TrustedDeviceCheck::Expired => "trusted_device_expired",
+            TrustedDeviceCheck::Revoked => "trusted_device_revoked",
+        }
+    }
+}
+
+pub fn trusted_device_token() -> String {
+    let mut bytes = [0u8; TRUSTED_DEVICE_TOKEN_BYTES];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn trusted_device_hash(token: &str) -> String {
+    crate::db::api_keys::hash_secret(token)
+}
+
+pub fn normalize_trusted_device_label(label: Option<String>) -> String {
+    let trimmed = label.unwrap_or_default().trim().to_string();
+    let base = if trimmed.is_empty() {
+        "This device".to_string()
+    } else {
+        trimmed
+    };
+    base.chars().take(TRUSTED_DEVICE_LABEL_MAX).collect()
 }
 
 /// Set the owner GUC the RLS policy depends on, inside `tx`.
@@ -195,4 +252,256 @@ pub async fn consume_recovery_code(
     .await?;
     tx.commit().await?;
     Ok(res.rows_affected() > 0)
+}
+
+pub async fn create_trusted_device(
+    pool: &PgPool,
+    user_id: Uuid,
+    label: Option<String>,
+    user_agent: Option<String>,
+) -> sqlx::Result<(TrustedDevice, String)> {
+    let plaintext = trusted_device_token();
+    let hash = trusted_device_hash(&plaintext);
+    let label = normalize_trusted_device_label(label);
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(TRUSTED_DEVICE_LIFETIME_DAYS);
+
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let row: (
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "INSERT INTO user_mfa_trusted_devices
+             (user_id, token_hash, label, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, user_id, label, user_agent, last_used_at, expires_at, created_at",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .bind(label)
+    .bind(user_agent)
+    .bind(expires_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok((
+        TrustedDevice {
+            id: row.0,
+            user_id: row.1,
+            label: row.2,
+            user_agent: row.3,
+            last_used_at: row.4,
+            expires_at: row.5,
+            created_at: row.6,
+        },
+        plaintext,
+    ))
+}
+
+pub async fn validate_trusted_device(
+    pool: &PgPool,
+    user_id: Uuid,
+    plaintext_token: &str,
+) -> sqlx::Result<TrustedDeviceCheck> {
+    let hash = trusted_device_hash(plaintext_token);
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let row: Option<(
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, user_id, label, user_agent, last_used_at, expires_at, revoked_at, created_at
+           FROM user_mfa_trusted_devices
+          WHERE user_id = $1 AND token_hash = $2",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(row) = row else {
+        tx.commit().await?;
+        return Ok(TrustedDeviceCheck::Invalid);
+    };
+    if row.6.is_some() {
+        tx.commit().await?;
+        return Ok(TrustedDeviceCheck::Revoked);
+    }
+    if row.5 <= chrono::Utc::now() {
+        tx.commit().await?;
+        return Ok(TrustedDeviceCheck::Expired);
+    }
+
+    sqlx::query(
+        "UPDATE user_mfa_trusted_devices
+            SET last_used_at = now(), updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(row.0)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(TrustedDeviceCheck::Valid(TrustedDevice {
+        id: row.0,
+        user_id: row.1,
+        label: row.2,
+        user_agent: row.3,
+        last_used_at: Some(chrono::Utc::now()),
+        expires_at: row.5,
+        created_at: row.7,
+    }))
+}
+
+pub async fn list_trusted_devices(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<TrustedDevice>> {
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, user_id, label, user_agent, last_used_at, expires_at, created_at
+           FROM user_mfa_trusted_devices
+          WHERE user_id = $1
+            AND revoked_at IS NULL
+          ORDER BY created_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| TrustedDevice {
+            id: row.0,
+            user_id: row.1,
+            label: row.2,
+            user_agent: row.3,
+            last_used_at: row.4,
+            expires_at: row.5,
+            created_at: row.6,
+        })
+        .collect())
+}
+
+pub async fn revoke_trusted_device(
+    pool: &PgPool,
+    user_id: Uuid,
+    device_id: Uuid,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let res = sqlx::query(
+        "UPDATE user_mfa_trusted_devices
+            SET revoked_at = now(), updated_at = now()
+          WHERE user_id = $1
+            AND id = $2
+            AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(device_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn replace_recovery_codes(
+    pool: &PgPool,
+    user_id: Uuid,
+    recovery_code_hashes: &[String],
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let res = sqlx::query(
+        "UPDATE user_mfa
+            SET recovery_codes = $2,
+                updated_at = now()
+          WHERE user_id = $1 AND enabled = true",
+    )
+    .bind(user_id)
+    .bind(recovery_code_hashes)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(res.rows_affected() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        normalize_trusted_device_label, trusted_device_hash, trusted_device_token,
+        TrustedDeviceCheck,
+    };
+
+    #[test]
+    fn trusted_device_token_is_random_and_url_safe() {
+        let a = trusted_device_token();
+        let b = trusted_device_token();
+
+        assert_ne!(a, b);
+        assert!(a.len() >= 43, "{a}");
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    }
+
+    #[test]
+    fn trusted_device_hash_is_stable_and_not_plaintext() {
+        let token = "sample-device-token";
+        let a = trusted_device_hash(token);
+        let b = trusted_device_hash(token);
+
+        assert_eq!(a, b);
+        assert_ne!(a, token);
+        assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn trusted_device_label_is_bounded_and_defaulted() {
+        assert_eq!(normalize_trusted_device_label(None), "This device");
+        assert_eq!(
+            normalize_trusted_device_label(Some("  Chiranjib laptop  ".to_string())),
+            "Chiranjib laptop"
+        );
+        let long = "a".repeat(200);
+        assert_eq!(normalize_trusted_device_label(Some(long)).len(), 80);
+    }
+
+    #[test]
+    fn trusted_device_check_variants_are_stable() {
+        assert_eq!(
+            TrustedDeviceCheck::Invalid.error_code(),
+            "trusted_device_invalid"
+        );
+        assert_eq!(
+            TrustedDeviceCheck::Expired.error_code(),
+            "trusted_device_expired"
+        );
+        assert_eq!(
+            TrustedDeviceCheck::Revoked.error_code(),
+            "trusted_device_revoked"
+        );
+    }
 }
