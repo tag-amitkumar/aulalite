@@ -1,10 +1,18 @@
 use dioxus::prelude::*;
-use features_auth::login_internals::{decide_outcome, LocalAttempt, LoginOutcome};
+use features_auth::login_internals::{
+    classify_me_error, decide_outcome, LocalAttempt, LoginOutcome, MeCheckOutcome,
+};
 
 #[test]
 fn local_login_success_yields_local_token() {
     let outcome = decide_outcome(LocalAttempt::Ok("local-token".into()), None);
-    assert!(matches!(outcome, LoginOutcome::Token(ref t) if t == "local-token"));
+    assert!(matches!(
+        outcome,
+        LoginOutcome::Token {
+            ref token,
+            persist_local_token: true
+        } if token == "local-token"
+    ));
 }
 
 #[test]
@@ -13,7 +21,13 @@ fn local_login_failure_falls_back_to_firebase_success() {
         LocalAttempt::Err("401".into()),
         Some(Ok("firebase-token".into())),
     );
-    assert!(matches!(outcome, LoginOutcome::Token(ref t) if t == "firebase-token"));
+    assert!(matches!(
+        outcome,
+        LoginOutcome::Token {
+            ref token,
+            persist_local_token: false
+        } if token == "firebase-token"
+    ));
 }
 
 #[test]
@@ -23,6 +37,22 @@ fn both_failing_yields_error_with_firebase_message() {
         Some(Err("invalid password".into())),
     );
     assert!(matches!(outcome, LoginOutcome::Err(ref m) if m.contains("invalid password")));
+}
+
+#[test]
+fn me_error_classifier_detects_mfa_required() {
+    let err =
+        features_courses::api::ApiError::Status(401, r#"{"error":"mfa_required"}"#.to_string());
+    assert_eq!(classify_me_error(&err), MeCheckOutcome::MfaRequired);
+}
+
+#[test]
+fn me_error_classifier_keeps_other_unauthorized_as_failure() {
+    let err = features_courses::api::ApiError::Status(401, "unauthorized".to_string());
+    assert_eq!(
+        classify_me_error(&err),
+        MeCheckOutcome::Failed("status 401: unauthorized".to_string())
+    );
 }
 
 #[test]
