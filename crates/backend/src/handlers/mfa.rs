@@ -40,7 +40,7 @@ pub fn routes() -> Router<AppState> {
             routing::get(list_trusted_devices),
         )
         .route(
-            "/v1/me/mfa/trusted-devices/:id",
+            "/v1/me/mfa/trusted-devices/{id}",
             routing::delete(revoke_trusted_device),
         )
 }
@@ -58,7 +58,7 @@ pub fn router_for_tests(pool: sqlx::PgPool) -> Router {
             routing::get(list_trusted_devices_t),
         )
         .route(
-            "/v1/me/mfa/trusted-devices/:id",
+            "/v1/me/mfa/trusted-devices/{id}",
             routing::delete(revoke_trusted_device_t),
         )
         .with_state(MfaTestState { pool })
@@ -551,5 +551,14 @@ mod tests {
             device_label: None,
         };
         assert!(!exactly_one_challenge_method(&neither_method));
+    }
+
+    #[tokio::test]
+    async fn routers_construct_with_trusted_device_routes() {
+        let _ = routes();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@localhost/aulalite_test")
+            .expect("valid lazy postgres URL");
+        let _ = router_for_tests(pool);
     }
 }
