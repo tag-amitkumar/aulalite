@@ -323,6 +323,24 @@ fn invite_error_message(err: &api::ApiError) -> String {
     format!("{err}")
 }
 
+fn recovery_reset_panel(member_name: &str, codes: &[String], acknowledged: bool) -> Element {
+    rsx! {
+        div { class: "admin-mfa-reset-panel",
+            h3 { "Replacement recovery codes" }
+            p { class: "muted", "Give these codes to {member_name}. They are shown only now." }
+            ul { class: "security-recovery-list",
+                for code in codes.iter() {
+                    li { class: "security-recovery-code", "{code}" }
+                }
+            }
+            label { class: "security-recovery-ack",
+                input { r#type: "checkbox", checked: acknowledged, readonly: true }
+                span { "Codes have been saved" }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn AdminTenant() -> Element {
     let nav = use_navigator();
@@ -402,6 +420,10 @@ pub fn AdminTenant() -> Element {
     let mut member_invite_role = use_signal(|| "teacher".to_string());
     let mut member_inviting = use_signal(|| false);
 
+    let mut reset_codes_for = use_signal(|| None::<String>);
+    let mut reset_codes = use_signal(Vec::<String>::new);
+    let mut reset_ack = use_signal(|| false);
+
     let mut editing_name = use_signal(String::new);
     let mut editing_rec_default = use_signal(|| true);
     let mut editing_retention = use_signal(|| 90i32);
@@ -452,8 +474,11 @@ pub fn AdminTenant() -> Element {
                                     .unwrap_or_else(|| "(no name)".into());
                                 let api_role = api_for_member.clone();
                                 let api_status = api_for_member.clone();
+                                let api_reset = api_for_member.clone();
                                 let uid_role = user_id.clone();
                                 let uid_status = user_id.clone();
+                                let uid_reset = user_id.clone();
+                                let reset_name = name.clone();
                                 rsx! {
                                     div { class: "membership-editor-row", key: "{user_id}",
                                         span { class: "membership-editor-name", "{name}" }
@@ -527,6 +552,42 @@ pub fn AdminTenant() -> Element {
                                                 },
                                             }
                                         }
+                                        Button {
+                                            label: "Reset recovery codes".to_string(),
+                                            variant: ButtonVariant::Secondary,
+                                            on_click: {
+                                                let api = api_reset.clone();
+                                                let uid = uid_reset.clone();
+                                                let member_name = reset_name.clone();
+                                                move |_| {
+                                                    let api = api.clone();
+                                                    let uid = uid.clone();
+                                                    let member_name = member_name.clone();
+                                                    let mut toast = toast;
+                                                    spawn(async move {
+                                                        match api::admin_reset_mfa_recovery_codes(&api, &uid).await {
+                                                            Ok(resp) => {
+                                                                reset_codes_for.set(Some(member_name));
+                                                                reset_codes.set(resp.recovery_codes);
+                                                                reset_ack.set(false);
+                                                                toast.push(
+                                                                    ToastLevel::Success,
+                                                                    "Recovery codes reset",
+                                                                    "Share the replacement codes securely.",
+                                                                );
+                                                            }
+                                                            Err(err) => {
+                                                                toast.push(
+                                                                    ToastLevel::Danger,
+                                                                    "Reset failed",
+                                                                    format!("{err}"),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                        }
                                     }
                                 }
                             }
@@ -543,6 +604,40 @@ pub fn AdminTenant() -> Element {
             h2 { "Members" }
             p { "Loading members…" }
         },
+    };
+
+    let reset_panel: Element = if reset_codes.read().is_empty() {
+        rsx! {}
+    } else {
+        let member_name = reset_codes_for
+            .read()
+            .clone()
+            .unwrap_or_else(|| "this member".to_string());
+        let codes = reset_codes.read().clone();
+        let acknowledged = *reset_ack.read();
+        rsx! {
+            div { class: "admin-mfa-reset-panel-wrap",
+                { recovery_reset_panel(&member_name, &codes, acknowledged) }
+                label { class: "security-recovery-ack",
+                    input {
+                        r#type: "checkbox",
+                        checked: acknowledged,
+                        onchange: move |event| reset_ack.set(event.checked()),
+                    }
+                    span { "I saved these replacement codes" }
+                }
+                Button {
+                    label: "Close".to_string(),
+                    variant: ButtonVariant::Primary,
+                    disabled: !acknowledged,
+                    on_click: move |_| {
+                        reset_codes.set(Vec::new());
+                        reset_codes_for.set(None);
+                        reset_ack.set(false);
+                    },
+                }
+            }
+        }
     };
 
     // --- Parent invitations section ---
@@ -978,6 +1073,8 @@ pub fn AdminTenant() -> Element {
 
                     {members_section}
 
+                    {reset_panel}
+
                     {member_invites_section}
 
                     {parent_invites_section}
@@ -1241,6 +1338,24 @@ mod ssr_tests {
         assert!(html.contains("Teacher"));
         assert!(html.contains("Pending"));
         assert!(html.contains("Email"));
+    }
+
+    #[test]
+    fn recovery_reset_panel_requires_acknowledgement_copy() {
+        fn app_inner() -> Element {
+            recovery_reset_panel(
+                "Ada",
+                &vec!["abcde-23456".to_string(), "fghjk-789pq".to_string()],
+                false,
+            )
+        }
+        let mut vdom = VirtualDom::new(app_inner);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Replacement recovery codes"), "{html}");
+        assert!(html.contains("Ada"), "{html}");
+        assert!(html.contains("abcde-23456"), "{html}");
+        assert!(html.contains("Codes have been saved"), "{html}");
     }
 
     #[test]
