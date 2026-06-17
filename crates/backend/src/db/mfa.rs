@@ -32,6 +32,20 @@ use uuid::Uuid;
 const TRUSTED_DEVICE_TOKEN_BYTES: usize = 32;
 const TRUSTED_DEVICE_LIFETIME_DAYS: i64 = 30;
 const TRUSTED_DEVICE_LABEL_MAX: usize = 80;
+const REVOKE_ACTIVE_TRUSTED_DEVICES_SQL: &str = "UPDATE user_mfa_trusted_devices
+            SET revoked_at = now(), updated_at = now()
+          WHERE user_id = $1
+            AND revoked_at IS NULL";
+const VALIDATE_TRUSTED_DEVICE_SQL: &str = "UPDATE user_mfa_trusted_devices
+            SET last_used_at = now(), updated_at = now()
+          WHERE user_id = $1
+            AND token_hash = $2
+            AND revoked_at IS NULL
+            AND expires_at > now()
+      RETURNING id, user_id, label, user_agent, last_used_at, expires_at, created_at";
+const LOOKUP_TRUSTED_DEVICE_STATUS_SQL: &str = "SELECT revoked_at, expires_at <= now() AS expired
+           FROM user_mfa_trusted_devices
+          WHERE user_id = $1 AND token_hash = $2";
 
 /// MFA enrollment state for a user, as surfaced to the owner / middleware.
 #[derive(Debug, Clone)]
@@ -106,6 +120,17 @@ async fn set_user(
     Ok(())
 }
 
+async fn revoke_active_trusted_devices(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(REVOKE_ACTIVE_TRUSTED_DEVICES_SQL)
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Fetch a user's MFA row (owner-scoped). `None` when not enrolled.
 pub async fn get(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<UserMfa>> {
     let mut tx = pool.begin().await?;
@@ -171,6 +196,7 @@ pub async fn is_enabled(pool: &PgPool, user_id: Uuid) -> bool {
 pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
+    revoke_active_trusted_devices(&mut tx, user_id).await?;
     sqlx::query(
         "INSERT INTO user_mfa (user_id, secret, enabled, verified_at, recovery_codes)
          VALUES ($1, $2, false, NULL, '{}')
@@ -221,6 +247,7 @@ pub async fn confirm_enrollment(
 pub async fn disable(pool: &PgPool, user_id: Uuid) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
+    revoke_active_trusted_devices(&mut tx, user_id).await?;
     let res = sqlx::query("DELETE FROM user_mfa WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
@@ -319,50 +346,41 @@ pub async fn validate_trusted_device(
         Option<String>,
         Option<chrono::DateTime<chrono::Utc>>,
         chrono::DateTime<chrono::Utc>,
-        Option<chrono::DateTime<chrono::Utc>>,
         chrono::DateTime<chrono::Utc>,
-    )> = sqlx::query_as(
-        "SELECT id, user_id, label, user_agent, last_used_at, expires_at, revoked_at, created_at
-           FROM user_mfa_trusted_devices
-          WHERE user_id = $1 AND token_hash = $2",
-    )
-    .bind(user_id)
-    .bind(hash)
-    .fetch_optional(&mut *tx)
-    .await?;
+    )> = sqlx::query_as(VALIDATE_TRUSTED_DEVICE_SQL)
+        .bind(user_id)
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?;
 
-    let Some(row) = row else {
+    if let Some(row) = row {
         tx.commit().await?;
-        return Ok(TrustedDeviceCheck::Invalid);
+        return Ok(TrustedDeviceCheck::Valid(TrustedDevice {
+            id: row.0,
+            user_id: row.1,
+            label: row.2,
+            user_agent: row.3,
+            last_used_at: row.4,
+            expires_at: row.5,
+            created_at: row.6,
+        }));
+    }
+
+    let status: Option<(Option<chrono::DateTime<chrono::Utc>>, bool)> =
+        sqlx::query_as(LOOKUP_TRUSTED_DEVICE_STATUS_SQL)
+            .bind(user_id)
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let check = match status {
+        None => TrustedDeviceCheck::Invalid,
+        Some((Some(_), _)) => TrustedDeviceCheck::Revoked,
+        Some((None, true)) => TrustedDeviceCheck::Expired,
+        Some((None, false)) => TrustedDeviceCheck::Invalid,
     };
-    if row.6.is_some() {
-        tx.commit().await?;
-        return Ok(TrustedDeviceCheck::Revoked);
-    }
-    if row.5 <= chrono::Utc::now() {
-        tx.commit().await?;
-        return Ok(TrustedDeviceCheck::Expired);
-    }
-
-    sqlx::query(
-        "UPDATE user_mfa_trusted_devices
-            SET last_used_at = now(), updated_at = now()
-          WHERE id = $1",
-    )
-    .bind(row.0)
-    .execute(&mut *tx)
-    .await?;
     tx.commit().await?;
-
-    Ok(TrustedDeviceCheck::Valid(TrustedDevice {
-        id: row.0,
-        user_id: row.1,
-        label: row.2,
-        user_agent: row.3,
-        last_used_at: Some(chrono::Utc::now()),
-        expires_at: row.5,
-        created_at: row.7,
-    }))
+    Ok(check)
 }
 
 pub async fn list_trusted_devices(
@@ -451,9 +469,13 @@ pub async fn replace_recovery_codes(
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_trusted_device_label, trusted_device_hash, trusted_device_token,
-        TrustedDeviceCheck,
+        normalize_trusted_device_label, trusted_device_hash, trusted_device_token, TrustedDevice,
+        TrustedDeviceCheck, REVOKE_ACTIVE_TRUSTED_DEVICES_SQL, VALIDATE_TRUSTED_DEVICE_SQL,
     };
+
+    fn normalized_sql(sql: &str) -> String {
+        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 
     #[test]
     fn trusted_device_token_is_random_and_url_safe() {
@@ -491,6 +513,21 @@ mod tests {
 
     #[test]
     fn trusted_device_check_variants_are_stable() {
+        let now = chrono::Utc::now();
+        let trusted_device = TrustedDevice {
+            id: uuid::Uuid::new_v4(),
+            user_id: uuid::Uuid::new_v4(),
+            label: "This device".to_string(),
+            user_agent: None,
+            last_used_at: Some(now),
+            expires_at: now,
+            created_at: now,
+        };
+
+        assert_eq!(
+            TrustedDeviceCheck::Valid(trusted_device).error_code(),
+            "trusted_device_valid"
+        );
         assert_eq!(
             TrustedDeviceCheck::Invalid.error_code(),
             "trusted_device_invalid"
@@ -502,6 +539,29 @@ mod tests {
         assert_eq!(
             TrustedDeviceCheck::Revoked.error_code(),
             "trusted_device_revoked"
+        );
+    }
+
+    #[test]
+    fn trusted_device_sql_guards_lifecycle_and_validation() {
+        let revoke = normalized_sql(REVOKE_ACTIVE_TRUSTED_DEVICES_SQL);
+        assert!(
+            revoke.contains(
+                "UPDATE user_mfa_trusted_devices SET revoked_at = now(), updated_at = now() \
+                 WHERE user_id = $1 AND revoked_at IS NULL"
+            ),
+            "{revoke}"
+        );
+
+        let validate = normalized_sql(VALIDATE_TRUSTED_DEVICE_SQL);
+        assert!(
+            validate.contains(
+                "UPDATE user_mfa_trusted_devices SET last_used_at = now(), updated_at = now() \
+                 WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL \
+                 AND expires_at > now() RETURNING id, user_id, label, user_agent, \
+                 last_used_at, expires_at, created_at"
+            ),
+            "{validate}"
         );
     }
 }
