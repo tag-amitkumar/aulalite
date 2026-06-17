@@ -2,7 +2,7 @@
 -- The token itself is shown to the client once; the server stores only a hash.
 
 CREATE TABLE user_mfa_trusted_devices (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE,
     label TEXT NOT NULL,
