@@ -485,21 +485,25 @@ async fn reset_member_mfa_recovery_codes_inner(
     if target_in_tenant.is_none() {
         return Err(ApiError::NotFound);
     }
-    tx.commit()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-
     let (plaintext, hashes) = crate::handlers::mfa::mint_recovery_codes();
-    let replaced = db::mfa::replace_recovery_codes(pool, target_user_id, &hashes)
+    db::set_request_guc(&mut tx, target_user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !replaced {
+    let res = sqlx::query(
+        "UPDATE user_mfa
+            SET recovery_codes = $2,
+                updated_at = now()
+          WHERE user_id = $1 AND enabled = true",
+    )
+    .bind(target_user_id)
+    .bind(&hashes)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if res.rows_affected() == 0 {
         return Err(ApiError::BadRequest("mfa_not_enabled".into()));
     }
 
-    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,

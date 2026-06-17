@@ -88,6 +88,39 @@ async fn trusted_device_rows_for_token(
     rows
 }
 
+async fn audit_reset_events_for(
+    pool: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+    actor_user_id: uuid::Uuid,
+    target_user_id: uuid::Uuid,
+) -> i64 {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    let rows = sqlx::query_scalar(
+        "SELECT COUNT(*)
+           FROM audit_events
+          WHERE tenant_id = $1
+            AND actor_user_id = $2
+            AND action = 'user_mfa.recovery_codes.reset'
+            AND resource_type = 'user'
+            AND resource_id = $3",
+    )
+    .bind(tenant_id)
+    .bind(actor_user_id)
+    .bind(target_user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+
+    tx.commit().await.unwrap();
+    rows
+}
+
 fn assert_stepup_token(body: &serde_json::Value, firebase_uid: &str, email: &str) {
     let token = body["stepup_token"].as_str().expect("stepup token");
     let claims = backend::services::oidc::verify_session_token(TEST_SESSION_SECRET, token)
@@ -215,8 +248,80 @@ async fn org_admin_can_reset_recovery_codes_without_disabling_mfa() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (admin, admin_fb, admin_email) = create_user(&pool).await;
-    let (target, _target_fb, _target_email) = create_user(&pool).await;
+    let (target, target_fb, target_email) = create_user(&pool).await;
     attach_membership(&pool, tenant, admin, "org_admin").await;
+    attach_membership(&pool, tenant, target, "student").await;
+
+    let secret = totp::generate_secret();
+    backend::db::mfa::start_enrollment(&pool, target, &secret)
+        .await
+        .unwrap();
+    assert!(backend::db::mfa::confirm_enrollment(
+        &pool,
+        target,
+        &[backend::db::api_keys::hash_secret("old-code")]
+    )
+    .await
+    .unwrap());
+
+    let admin_app = build_test_app(
+        backend::handlers::admin::mfa_admin_router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: admin_fb,
+            email: admin_email,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+
+    let (status, body) = fire(
+        &admin_app,
+        "POST",
+        &format!("/v1/admin/tenant/memberships/{target}/mfa/recovery-codes"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let recovery_codes = body["recovery_codes"].as_array().unwrap();
+    assert_eq!(recovery_codes.len(), 10);
+    let replacement_code = recovery_codes[0].as_str().unwrap().to_string();
+    assert!(backend::db::mfa::is_enabled(&pool, target).await);
+
+    let target_app = app(pool.clone(), target, &target_fb, &target_email, tenant);
+    let (status, body) = fire(
+        &target_app,
+        "POST",
+        "/v1/auth/mfa/challenge",
+        Some(json!({ "code": "old-code" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_code");
+
+    let (status, body) = fire(
+        &target_app,
+        "POST",
+        "/v1/auth/mfa/challenge",
+        Some(json!({ "code": replacement_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["used_recovery_code"], true);
+    assert_stepup_token(&body, &target_fb, &target_email);
+
+    let audit_count = audit_reset_events_for(&pool, tenant, admin, target).await;
+    assert_eq!(audit_count, 1);
+}
+
+#[tokio::test]
+async fn student_cannot_reset_another_users_recovery_codes() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (student, student_fb, student_email) = create_user(&pool).await;
+    let (target, _target_fb, _target_email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
     attach_membership(&pool, tenant, target, "student").await;
 
     let secret = totp::generate_secret();
@@ -235,39 +340,6 @@ async fn org_admin_can_reset_recovery_codes_without_disabling_mfa() {
         backend::handlers::admin::mfa_admin_router_for_tests(pool.clone()),
         StubAuth {
             pool: pool.clone(),
-            user_id: admin,
-            firebase_uid: admin_fb,
-            email: admin_email,
-            tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::OrgAdmin),
-        },
-    );
-
-    let (status, body) = fire(
-        &app,
-        "POST",
-        &format!("/v1/admin/tenant/memberships/{target}/mfa/recovery-codes"),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["recovery_codes"].as_array().unwrap().len(), 10);
-    assert!(backend::db::mfa::is_enabled(&pool, target).await);
-}
-
-#[tokio::test]
-async fn student_cannot_reset_another_users_recovery_codes() {
-    let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (student, student_fb, student_email) = create_user(&pool).await;
-    let (target, _target_fb, _target_email) = create_user(&pool).await;
-    attach_membership(&pool, tenant, student, "student").await;
-    attach_membership(&pool, tenant, target, "student").await;
-
-    let app = build_test_app(
-        backend::handlers::admin::mfa_admin_router_for_tests(pool.clone()),
-        StubAuth {
-            pool,
             user_id: student,
             firebase_uid: student_fb,
             email: student_email,
@@ -284,4 +356,11 @@ async fn student_cannot_reset_another_users_recovery_codes() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(backend::db::mfa::consume_recovery_code(
+        &pool,
+        target,
+        &backend::db::api_keys::hash_secret("old-code")
+    )
+    .await
+    .unwrap());
 }
