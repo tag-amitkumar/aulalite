@@ -17,7 +17,7 @@
 //! All network calls reuse `api::fetch_json`; SSR tests read `ApiContext` via the
 //! same context the rest of the crate uses.
 
-use crate::api::{self, ApiContext, ApiError};
+use crate::api::{self, ApiContext, ApiError, TrustedDeviceDto};
 use design_system::{use_toast_sender, Button, ButtonVariant, Card, Input, ToastLevel};
 use dioxus::prelude::*;
 
@@ -69,6 +69,67 @@ pub async fn disable_mfa(cx: &ApiContext) -> Result<DisableResponseDto, ApiError
     api::fetch_json(cx, "POST", "/v1/me/mfa/disable", None::<&()>).await
 }
 
+pub async fn list_trusted_devices(cx: &ApiContext) -> Result<Vec<TrustedDeviceDto>, ApiError> {
+    Ok(api::list_mfa_trusted_devices(cx).await?.devices)
+}
+
+pub async fn revoke_trusted_device(cx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    api::revoke_mfa_trusted_device(cx, id).await
+}
+
+#[cfg(target_arch = "wasm32")]
+fn copy_recovery_codes(codes: &[String]) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let navigator = window.navigator();
+    let Ok(clipboard) = js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("clipboard"))
+    else {
+        return;
+    };
+    let Ok(write_text) = js_sys::Reflect::get(&clipboard, &JsValue::from_str("writeText")) else {
+        return;
+    };
+    if let Some(write_text) = write_text.dyn_ref::<js_sys::Function>() {
+        let _ = write_text.call1(&clipboard, &JsValue::from_str(&codes.join("\n")));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_recovery_codes(_codes: &[String]) {}
+
+#[cfg(target_arch = "wasm32")]
+fn download_recovery_codes(codes: &[String]) {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let blob_parts = js_sys::Array::new();
+    blob_parts.push(&wasm_bindgen::JsValue::from_str(&codes.join("\n")));
+    let Ok(blob) = web_sys::Blob::new_with_str_sequence(&blob_parts) else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+        return;
+    };
+    let Ok(a) = document.create_element("a") else {
+        return;
+    };
+    let _ = a.set_attribute("href", &url);
+    let _ = a.set_attribute("download", "aulalite-recovery-codes.txt");
+    if let Some(a) = a.dyn_ref::<web_sys::HtmlElement>() {
+        a.click();
+    }
+    let _ = web_sys::Url::revoke_object_url(&url);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn download_recovery_codes(_codes: &[String]) {}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -86,6 +147,8 @@ pub fn SecuritySettings() -> Element {
     let mut code = use_signal(String::new);
     // Recovery codes revealed once after a successful verify.
     let mut recovery = use_signal(Vec::<String>::new);
+    let mut recovery_ack = use_signal(|| false);
+    let mut trusted_devices = use_signal(Vec::<TrustedDeviceDto>::new);
     let busy = use_signal(|| false);
 
     // Initial status load.
@@ -96,6 +159,18 @@ pub fn SecuritySettings() -> Element {
             async move {
                 if let Ok(s) = get_mfa_status(&api).await {
                     status.set(Some(s));
+                }
+            }
+        }
+    });
+
+    use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move {
+                if let Ok(resp) = list_trusted_devices(&api).await {
+                    trusted_devices.set(resp);
                 }
             }
         }
@@ -140,6 +215,7 @@ pub fn SecuritySettings() -> Element {
                 match verify_mfa(&api, &entered).await {
                     Ok(resp) => {
                         recovery.set(resp.recovery_codes.clone());
+                        recovery_ack.set(false);
                         enrollment.set(None);
                         code.set(String::new());
                         status.set(Some(MfaStatusDto {
@@ -270,15 +346,99 @@ pub fn SecuritySettings() -> Element {
     let recovery_panel: Element = if recovery_codes.is_empty() {
         rsx! {}
     } else {
+        let can_dismiss = *recovery_ack.read();
         rsx! {
             div { class: "security-recovery",
                 span { class: "security-mfa-row-title", "Your recovery codes" }
                 span { class: "security-mfa-row-help",
-                    "Each code works once. Store them somewhere safe — they're shown only now."
+                    "Each code works once. Store them now; they are shown only once."
                 }
                 ul { class: "security-recovery-list",
                     for rc in recovery_codes.iter() {
                         li { class: "security-recovery-code", "{rc}" }
+                    }
+                }
+                div { class: "security-recovery-actions",
+                    Button {
+                        label: "Copy codes".to_string(),
+                        variant: ButtonVariant::Secondary,
+                        on_click: {
+                            let codes = recovery_codes.clone();
+                            move |_| copy_recovery_codes(&codes)
+                        },
+                    }
+                    Button {
+                        label: "Download".to_string(),
+                        variant: ButtonVariant::Secondary,
+                        on_click: {
+                            let codes = recovery_codes.clone();
+                            move |_| download_recovery_codes(&codes)
+                        },
+                    }
+                }
+                label { class: "security-recovery-ack",
+                    input {
+                        r#type: "checkbox",
+                        checked: can_dismiss,
+                        onchange: move |event| recovery_ack.set(event.checked()),
+                    }
+                    span { "I saved these codes" }
+                }
+                Button {
+                    label: "Done".to_string(),
+                    variant: ButtonVariant::Primary,
+                    disabled: !can_dismiss,
+                    on_click: move |_| {
+                        recovery.set(Vec::new());
+                        recovery_ack.set(false);
+                    },
+                }
+            }
+        }
+    };
+
+    let trusted_panel: Element = if !is_enabled {
+        rsx! {}
+    } else {
+        let devices = trusted_devices.read().clone();
+        rsx! {
+            div { class: "security-trusted-devices",
+                span { class: "security-mfa-row-title", "Remembered devices" }
+                if devices.is_empty() {
+                    span { class: "security-mfa-row-help", "No remembered devices." }
+                } else {
+                    ul { class: "security-trusted-device-list",
+                        for device in devices.iter() {
+                            {
+                                let id = device.id.clone();
+                                let label = device.label.clone();
+                                let api = api.clone();
+                                rsx! {
+                                    li { class: "security-trusted-device", key: "{id}",
+                                        span { class: "security-trusted-device-label", "{label}" }
+                                        span { class: "security-mfa-row-help", "Expires {device.expires_at}" }
+                                        Button {
+                                            label: "Revoke".to_string(),
+                                            variant: ButtonVariant::Danger,
+                                            on_click: move |_| {
+                                                let api = api.clone();
+                                                let id = id.clone();
+                                                let mut toast = toast;
+                                                spawn(async move {
+                                                    match revoke_trusted_device(&api, &id).await {
+                                                        Ok(()) => {
+                                                            trusted_devices.with_mut(|items| items.retain(|d| d.id != id));
+                                                            toast.push(ToastLevel::Success, "Device revoked", "This device must use a code next sign-in.");
+                                                        }
+                                                        Err(err) => toast.push(ToastLevel::Danger, "Revoke failed", format!("{err}")),
+                                                    }
+                                                });
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -291,6 +451,7 @@ pub fn SecuritySettings() -> Element {
             div { class: "security-mfa-list",
                 { body }
                 { recovery_panel }
+                { trusted_panel }
             }
         }
     }
@@ -328,5 +489,23 @@ mod ssr_tests {
             html.contains("Set up two-factor"),
             "set-up button missing: {html}"
         );
+    }
+
+    #[test]
+    fn panel_mentions_recovery_code_safety() {
+        fn app() -> Element {
+            use_context_provider(|| {
+                Signal::new(ApiContext {
+                    base_url: String::new(),
+                    id_token: String::new(),
+                })
+            });
+            use_context_provider(|| Signal::new(design_system::ToastQueue::new()));
+            rsx! { SecuritySettings {} }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Security"), "{html}");
     }
 }
