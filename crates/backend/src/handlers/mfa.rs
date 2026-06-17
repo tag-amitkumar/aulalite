@@ -35,6 +35,38 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/me/mfa/verify", routing::post(verify))
         .route("/v1/me/mfa/disable", routing::post(disable))
         .route("/v1/auth/mfa/challenge", routing::post(challenge))
+        .route(
+            "/v1/me/mfa/trusted-devices",
+            routing::get(list_trusted_devices),
+        )
+        .route(
+            "/v1/me/mfa/trusted-devices/:id",
+            routing::delete(revoke_trusted_device),
+        )
+}
+
+#[doc(hidden)]
+pub fn router_for_tests(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/v1/me/mfa", routing::get(status_t))
+        .route("/v1/me/mfa/enroll", routing::post(enroll_t))
+        .route("/v1/me/mfa/verify", routing::post(verify_t))
+        .route("/v1/me/mfa/disable", routing::post(disable_t))
+        .route("/v1/auth/mfa/challenge", routing::post(challenge_t))
+        .route(
+            "/v1/me/mfa/trusted-devices",
+            routing::get(list_trusted_devices_t),
+        )
+        .route(
+            "/v1/me/mfa/trusted-devices/:id",
+            routing::delete(revoke_trusted_device_t),
+        )
+        .with_state(MfaTestState { pool })
+}
+
+#[derive(Clone)]
+struct MfaTestState {
+    pool: sqlx::PgPool,
 }
 
 #[derive(Serialize)]
@@ -69,11 +101,11 @@ pub struct DisableResponse {
     pub disabled: bool,
 }
 
-async fn status(
-    State(s): State<AppState>,
-    Extension(ctx): Extension<RequestContext>,
+async fn status_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
 ) -> Result<Json<MfaStatus>, ApiError> {
-    let row = db::mfa::get(&s.pool, ctx.user_id)
+    let row = db::mfa::get(pool, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let (enabled, pending) = match row {
@@ -83,13 +115,27 @@ async fn status(
     Ok(Json(MfaStatus { enabled, pending }))
 }
 
-async fn enroll(
+async fn status(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MfaStatus>, ApiError> {
+    status_inner(&s.pool, &ctx).await
+}
+
+async fn status_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MfaStatus>, ApiError> {
+    status_inner(&s.pool, &ctx).await
+}
+
+async fn enroll_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
 ) -> Result<Json<EnrollResponse>, ApiError> {
     // Re-enrolling while already enabled would silently rotate the secret and
     // lock the user's existing app out. Require an explicit disable first.
-    if let Some(existing) = db::mfa::get(&s.pool, ctx.user_id)
+    if let Some(existing) = db::mfa::get(pool, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
     {
@@ -99,7 +145,7 @@ async fn enroll(
     }
 
     let secret = totp::generate_secret();
-    db::mfa::start_enrollment(&s.pool, ctx.user_id, &secret)
+    db::mfa::start_enrollment(pool, ctx.user_id, &secret)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -112,12 +158,35 @@ async fn enroll(
     }))
 }
 
-async fn verify(
+async fn enroll(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
-    Json(body): Json<VerifyRequest>,
+) -> Result<Json<EnrollResponse>, ApiError> {
+    enroll_inner(&s.pool, &ctx).await
+}
+
+async fn enroll_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<EnrollResponse>, ApiError> {
+    enroll_inner(&s.pool, &ctx).await
+}
+
+pub(crate) fn mint_recovery_codes() -> (Vec<String>, Vec<String>) {
+    let plaintext: Vec<String> = (0..RECOVERY_CODE_COUNT).map(|_| recovery_code()).collect();
+    let hashes = plaintext
+        .iter()
+        .map(|c| db::api_keys::hash_secret(c))
+        .collect();
+    (plaintext, hashes)
+}
+
+async fn verify_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
+    body: VerifyRequest,
 ) -> Result<Json<VerifyResponse>, ApiError> {
-    let row = db::mfa::get(&s.pool, ctx.user_id)
+    let row = db::mfa::get(pool, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::BadRequest("not_enrolled".into()))?;
@@ -131,13 +200,9 @@ async fn verify(
     }
 
     // Mint plaintext recovery codes; persist only their hashes.
-    let plaintext: Vec<String> = (0..RECOVERY_CODE_COUNT).map(|_| recovery_code()).collect();
-    let hashes: Vec<String> = plaintext
-        .iter()
-        .map(|c| db::api_keys::hash_secret(c))
-        .collect();
+    let (plaintext, hashes) = mint_recovery_codes();
 
-    let activated = db::mfa::confirm_enrollment(&s.pool, ctx.user_id, &hashes)
+    let activated = db::mfa::confirm_enrollment(pool, ctx.user_id, &hashes)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !activated {
@@ -151,14 +216,44 @@ async fn verify(
     }))
 }
 
+async fn verify(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<VerifyRequest>,
+) -> Result<Json<VerifyResponse>, ApiError> {
+    verify_inner(&s.pool, &ctx, body).await
+}
+
+async fn verify_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<VerifyRequest>,
+) -> Result<Json<VerifyResponse>, ApiError> {
+    verify_inner(&s.pool, &ctx, body).await
+}
+
+async fn disable_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<DisableResponse>, ApiError> {
+    let disabled = db::mfa::disable(pool, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(DisableResponse { disabled }))
+}
+
 async fn disable(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<DisableResponse>, ApiError> {
-    let disabled = db::mfa::disable(&s.pool, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(DisableResponse { disabled }))
+    disable_inner(&s.pool, &ctx).await
+}
+
+async fn disable_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<DisableResponse>, ApiError> {
+    disable_inner(&s.pool, &ctx).await
 }
 
 // ---------------------------------------------------------------------------
@@ -167,62 +262,189 @@ async fn disable(
 
 #[derive(Deserialize)]
 pub struct ChallengeRequest {
-    /// A current 6-digit TOTP code OR a one-time recovery code (the handler
-    /// tries TOTP first, then a recovery code). Exactly one is needed.
-    pub code: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub trusted_device_token: Option<String>,
+    #[serde(default)]
+    pub remember_device: bool,
+    #[serde(default)]
+    pub device_label: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct ChallengeResponse {
-    /// True once the second factor verified.
     pub stepped_up: bool,
-    /// A short-lived bearer the client SWAPS IN for its primary token. It is a
-    /// self-signed SSO-session-style JWT (`iss == SSO_SESSION_ISS`) which the
-    /// auth middleware accepts AND already exempts from the `mfa_required` gate,
-    /// so presenting it satisfies the step-up requirement without any new
-    /// middleware branch. Bound to the SAME account (its `sub` is the caller's
-    /// existing `firebase_uid`, which `ensure_user` resolves idempotently).
     pub stepup_token: String,
-    /// True when the presented code was a one-time recovery code (now consumed).
     pub used_recovery_code: bool,
+    pub trusted_device_token: Option<String>,
+    pub trusted_device_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn exactly_one_challenge_method(body: &ChallengeRequest) -> bool {
+    let has_code = body.code.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let has_device = body
+        .trusted_device_token
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    has_code ^ has_device
+}
+
+#[derive(Serialize)]
+pub struct TrustedDeviceDto {
+    pub id: uuid::Uuid,
+    pub label: String,
+    pub user_agent: Option<String>,
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+pub struct TrustedDeviceListResponse {
+    pub devices: Vec<TrustedDeviceDto>,
+}
+
+impl From<db::mfa::TrustedDevice> for TrustedDeviceDto {
+    fn from(value: db::mfa::TrustedDevice) -> Self {
+        Self {
+            id: value.id,
+            label: value.label,
+            user_agent: value.user_agent,
+            last_used_at: value.last_used_at,
+            expires_at: value.expires_at,
+            created_at: value.created_at,
+        }
+    }
+}
+
+async fn list_trusted_devices_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<TrustedDeviceListResponse>, ApiError> {
+    let devices = db::mfa::list_trusted_devices(pool, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .into_iter()
+        .map(TrustedDeviceDto::from)
+        .collect();
+    Ok(Json(TrustedDeviceListResponse { devices }))
+}
+
+async fn revoke_trusted_device_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
+    device_id: uuid::Uuid,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let revoked = db::mfa::revoke_trusted_device(pool, ctx.user_id, device_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !revoked {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(serde_json::json!({ "revoked": true })))
+}
+
+async fn list_trusted_devices(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TrustedDeviceListResponse>, ApiError> {
+    list_trusted_devices_inner(&s.pool, &ctx).await
+}
+
+async fn revoke_trusted_device(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Path(id): axum::extract::Path<uuid::Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    revoke_trusted_device_inner(&s.pool, &ctx, id).await
+}
+
+async fn list_trusted_devices_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TrustedDeviceListResponse>, ApiError> {
+    list_trusted_devices_inner(&s.pool, &ctx).await
+}
+
+async fn revoke_trusted_device_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Path(id): axum::extract::Path<uuid::Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    revoke_trusted_device_inner(&s.pool, &ctx, id).await
 }
 
 /// Step-up MFA: the caller is ALREADY primary-authenticated (this route is inside
-/// `require_auth`). If their account has MFA enabled, consume a TOTP code OR a
-/// recovery code and hand back a stepped-up bearer the middleware accepts past
-/// the enforce gate. Additive: it never weakens the existing fail-open
-/// `AULALITE_MFA_ENFORCE` behavior.
-async fn challenge(
-    State(s): State<AppState>,
-    Extension(ctx): Extension<RequestContext>,
-    Json(body): Json<ChallengeRequest>,
+/// `require_auth`). A valid TOTP/recovery code can optionally mint a trusted
+/// device token, while an existing trusted-device token can satisfy step-up.
+async fn challenge_inner(
+    pool: &sqlx::PgPool,
+    ctx: &RequestContext,
+    body: ChallengeRequest,
 ) -> Result<Json<ChallengeResponse>, ApiError> {
-    let presented = body.code.trim();
-    if presented.is_empty() {
-        return Err(ApiError::BadRequest("code_required".into()));
+    if !exactly_one_challenge_method(&body) {
+        return Err(ApiError::BadRequest("one_challenge_method_required".into()));
     }
 
-    let row = db::mfa::get(&s.pool, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or_else(|| ApiError::BadRequest("mfa_not_enabled".into()))?;
-    if !row.enabled {
-        return Err(ApiError::BadRequest("mfa_not_enabled".into()));
-    }
+    let mut used_recovery_code = false;
+    let mut trusted_device_token = None;
+    let mut trusted_device_expires_at = None;
 
-    // Try TOTP first; fall back to consuming a one-time recovery code.
-    let used_recovery_code = if totp::verify(&row.secret, presented) {
-        false
-    } else {
-        let hash = db::api_keys::hash_secret(presented);
-        let consumed = db::mfa::consume_recovery_code(&s.pool, ctx.user_id, &hash)
+    if let Some(device_token) = body
+        .trusted_device_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        match db::mfa::validate_trusted_device(pool, ctx.user_id, device_token)
             .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        if !consumed {
-            return Err(ApiError::BadRequest("invalid_code".into()));
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+        {
+            db::mfa::TrustedDeviceCheck::Valid(_) => {}
+            other => return Err(ApiError::BadRequest(other.error_code().into())),
         }
-        true
-    };
+    } else {
+        let presented = body
+            .code
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| ApiError::BadRequest("code_required".into()))?;
+
+        let row = db::mfa::get(pool, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or_else(|| ApiError::BadRequest("mfa_not_enabled".into()))?;
+        if !row.enabled {
+            return Err(ApiError::BadRequest("mfa_not_enabled".into()));
+        }
+
+        used_recovery_code = if totp::verify(&row.secret, presented) {
+            false
+        } else {
+            let hash = db::api_keys::hash_secret(presented);
+            let consumed = db::mfa::consume_recovery_code(pool, ctx.user_id, &hash)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            if !consumed {
+                return Err(ApiError::BadRequest("invalid_code".into()));
+            }
+            true
+        };
+
+        if body.remember_device {
+            let (device, token) =
+                db::mfa::create_trusted_device(pool, ctx.user_id, body.device_label.clone(), None)
+                    .await
+                    .map_err(|e| match e {
+                        sqlx::Error::RowNotFound => ApiError::BadRequest("mfa_not_enabled".into()),
+                        other => ApiError::Internal(other.to_string()),
+                    })?;
+            trusted_device_token = Some(token);
+            trusted_device_expires_at = Some(device.expires_at);
+        }
+    }
 
     // Mint the stepped-up bearer (reuses the SSO session minter so the auth
     // middleware accepts it AND skips the MFA gate, since iss == SSO_SESSION_ISS).
@@ -240,7 +462,25 @@ async fn challenge(
         stepped_up: true,
         stepup_token,
         used_recovery_code,
+        trusted_device_token,
+        trusted_device_expires_at,
     }))
+}
+
+async fn challenge(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<ChallengeRequest>,
+) -> Result<Json<ChallengeResponse>, ApiError> {
+    challenge_inner(&s.pool, &ctx, body).await
+}
+
+async fn challenge_t(
+    State(s): State<MfaTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<ChallengeRequest>,
+) -> Result<Json<ChallengeResponse>, ApiError> {
+    challenge_inner(&s.pool, &ctx, body).await
 }
 
 /// A human-readable one-time recovery code: two 5-char crockford-ish groups,
@@ -276,5 +516,40 @@ mod tests {
         let a = recovery_code();
         let b = recovery_code();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn challenge_requires_exactly_one_non_empty_method() {
+        let code_only = ChallengeRequest {
+            code: Some("123456".to_string()),
+            trusted_device_token: None,
+            remember_device: false,
+            device_label: None,
+        };
+        assert!(exactly_one_challenge_method(&code_only));
+
+        let trusted_device_only = ChallengeRequest {
+            code: None,
+            trusted_device_token: Some("device-token".to_string()),
+            remember_device: false,
+            device_label: None,
+        };
+        assert!(exactly_one_challenge_method(&trusted_device_only));
+
+        let both_methods = ChallengeRequest {
+            code: Some("123456".to_string()),
+            trusted_device_token: Some("device-token".to_string()),
+            remember_device: false,
+            device_label: None,
+        };
+        assert!(!exactly_one_challenge_method(&both_methods));
+
+        let neither_method = ChallengeRequest {
+            code: Some("   ".to_string()),
+            trusted_device_token: None,
+            remember_device: false,
+            device_label: None,
+        };
+        assert!(!exactly_one_challenge_method(&neither_method));
     }
 }
