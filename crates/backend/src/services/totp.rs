@@ -85,6 +85,8 @@ pub fn current_code(secret: &[u8]) -> String {
     totp_at(secret, now_unix(), DEFAULT_PERIOD, DEFAULT_DIGITS)
 }
 
+/// TOTP code at a signed Unix timestamp, using standard parameters.
+/// Negative timestamps are treated as the Unix epoch.
 pub fn code_at(secret: &[u8], unix_seconds: i64) -> String {
     let unix_seconds = u64::try_from(unix_seconds).unwrap_or(0);
     totp_at(secret, unix_seconds, DEFAULT_PERIOD, DEFAULT_DIGITS)

@@ -9,22 +9,20 @@ use fixtures::{
 };
 use serde_json::json;
 
+const TEST_SESSION_SECRET: &str = "test-session-secret-with-enough-length";
 static SSO_SESSION_SECRET: Once = Once::new();
 
 fn ensure_session_secret() {
     SSO_SESSION_SECRET.call_once(|| {
-        std::env::set_var(
-            "SSO_SESSION_SECRET",
-            "test-session-secret-with-enough-length",
-        );
+        std::env::set_var("SSO_SESSION_SECRET", TEST_SESSION_SECRET);
     });
 }
 
 fn app(
     pool: sqlx::PgPool,
     user_id: uuid::Uuid,
-    firebase_uid: String,
-    email: String,
+    firebase_uid: &str,
+    email: &str,
     tenant_id: uuid::Uuid,
 ) -> axum::Router {
     ensure_session_secret();
@@ -33,8 +31,8 @@ fn app(
         StubAuth {
             pool,
             user_id,
-            firebase_uid,
-            email,
+            firebase_uid: firebase_uid.to_string(),
+            email: email.to_string(),
             tenant_id: Some(tenant_id),
             tenant_role: Some(core_types::TenantRole::Student),
         },
@@ -90,10 +88,21 @@ async fn trusted_device_rows_for_token(
     rows
 }
 
+fn assert_stepup_token(body: &serde_json::Value, firebase_uid: &str, email: &str) {
+    let token = body["stepup_token"].as_str().expect("stepup token");
+    let claims = backend::services::oidc::verify_session_token(TEST_SESSION_SECRET, token)
+        .expect("valid step-up token");
+    assert_eq!(claims.sub, firebase_uid);
+    assert_eq!(claims.email.as_deref(), Some(email));
+    assert_eq!(claims.email_verified, Some(true));
+    assert_eq!(claims.iss, backend::services::oidc::SSO_SESSION_ISS);
+    assert_eq!(claims.aud, backend::services::oidc::SSO_SESSION_AUD);
+}
+
 #[tokio::test]
 async fn totp_challenge_can_create_trusted_device() {
     let (pool, tenant, user, fb, email, secret) = enrolled_user().await;
-    let app = app(pool.clone(), user, fb, email, tenant);
+    let app = app(pool.clone(), user, &fb, &email, tenant);
     let code = totp::code_at(&secret, chrono::Utc::now().timestamp());
 
     let (status, body) = fire(
@@ -111,7 +120,7 @@ async fn totp_challenge_can_create_trusted_device() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["stepped_up"], true);
     assert_eq!(body["used_recovery_code"], false);
-    assert!(body["stepup_token"].as_str().unwrap().len() > 20);
+    assert_stepup_token(&body, &fb, &email);
     let token = body["trusted_device_token"].as_str().unwrap();
     assert!(token.len() >= 43);
     assert!(body["trusted_device_expires_at"].as_str().is_some());
@@ -123,7 +132,7 @@ async fn totp_challenge_can_create_trusted_device() {
 #[tokio::test]
 async fn recovery_code_challenge_consumes_code_once() {
     let (pool, tenant, user, fb, email, _secret) = enrolled_user().await;
-    let app = app(pool, user, fb, email, tenant);
+    let app = app(pool, user, &fb, &email, tenant);
 
     let (status, body) = fire(
         &app,
@@ -134,6 +143,7 @@ async fn recovery_code_challenge_consumes_code_once() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["used_recovery_code"], true);
+    assert_stepup_token(&body, &fb, &email);
 
     let (status, body) = fire(
         &app,
@@ -149,7 +159,7 @@ async fn recovery_code_challenge_consumes_code_once() {
 #[tokio::test]
 async fn trusted_device_challenge_succeeds_then_revoke_blocks_it() {
     let (pool, tenant, user, fb, email, secret) = enrolled_user().await;
-    let app = app(pool.clone(), user, fb, email, tenant);
+    let app = app(pool.clone(), user, &fb, &email, tenant);
     let code = totp::code_at(&secret, chrono::Utc::now().timestamp());
     let (status, body) = fire(
         &app,
@@ -159,6 +169,7 @@ async fn trusted_device_challenge_succeeds_then_revoke_blocks_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_stepup_token(&body, &fb, &email);
     let token = body["trusted_device_token"].as_str().unwrap().to_string();
 
     let (status, body) = fire(
@@ -169,10 +180,15 @@ async fn trusted_device_challenge_succeeds_then_revoke_blocks_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_stepup_token(&body, &fb, &email);
 
     let (status, body) = fire(&app, "GET", "/v1/me/mfa/trusted-devices", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let id = body["devices"][0]["id"].as_str().unwrap().to_string();
+    let devices = body["devices"].as_array().expect("devices");
+    assert_eq!(devices.len(), 1, "{body}");
+    assert_eq!(devices[0]["label"], "This device");
+    assert!(devices[0]["last_used_at"].as_str().is_some(), "{body}");
+    let id = devices[0]["id"].as_str().unwrap().to_string();
 
     let (status, body) = fire(
         &app,
