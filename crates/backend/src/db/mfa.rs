@@ -32,10 +32,15 @@ use uuid::Uuid;
 const TRUSTED_DEVICE_TOKEN_BYTES: usize = 32;
 const TRUSTED_DEVICE_LIFETIME_DAYS: i64 = 30;
 const TRUSTED_DEVICE_LABEL_MAX: usize = 80;
+const LOCK_ENABLED_MFA_SQL: &str = "SELECT enabled FROM user_mfa WHERE user_id = $1 FOR UPDATE";
 const REVOKE_ACTIVE_TRUSTED_DEVICES_SQL: &str = "UPDATE user_mfa_trusted_devices
             SET revoked_at = now(), updated_at = now()
           WHERE user_id = $1
             AND revoked_at IS NULL";
+const CREATE_TRUSTED_DEVICE_SQL: &str = "INSERT INTO user_mfa_trusted_devices
+             (user_id, token_hash, label, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, now() + ($5 * interval '1 day'))
+         RETURNING id, user_id, label, user_agent, last_used_at, expires_at, created_at";
 const VALIDATE_TRUSTED_DEVICE_SQL: &str = "UPDATE user_mfa_trusted_devices
             SET last_used_at = now(), updated_at = now()
           WHERE user_id = $1
@@ -131,6 +136,17 @@ async fn revoke_active_trusted_devices(
     Ok(())
 }
 
+async fn lock_enabled_mfa(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+) -> sqlx::Result<bool> {
+    let enabled: Option<bool> = sqlx::query_scalar(LOCK_ENABLED_MFA_SQL)
+        .bind(user_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(enabled.unwrap_or(false))
+}
+
 /// Fetch a user's MFA row (owner-scoped). `None` when not enrolled.
 pub async fn get(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<UserMfa>> {
     let mut tx = pool.begin().await?;
@@ -196,7 +212,6 @@ pub async fn is_enabled(pool: &PgPool, user_id: Uuid) -> bool {
 pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
-    revoke_active_trusted_devices(&mut tx, user_id).await?;
     sqlx::query(
         "INSERT INTO user_mfa (user_id, secret, enabled, verified_at, recovery_codes)
          VALUES ($1, $2, false, NULL, '{}')
@@ -211,6 +226,7 @@ pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sq
     .bind(secret)
     .execute(&mut *tx)
     .await?;
+    revoke_active_trusted_devices(&mut tx, user_id).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -247,11 +263,11 @@ pub async fn confirm_enrollment(
 pub async fn disable(pool: &PgPool, user_id: Uuid) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
-    revoke_active_trusted_devices(&mut tx, user_id).await?;
     let res = sqlx::query("DELETE FROM user_mfa WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    revoke_active_trusted_devices(&mut tx, user_id).await?;
     tx.commit().await?;
     Ok(res.rows_affected() > 0)
 }
@@ -290,10 +306,14 @@ pub async fn create_trusted_device(
     let plaintext = trusted_device_token();
     let hash = trusted_device_hash(&plaintext);
     let label = normalize_trusted_device_label(label);
-    let expires_at = chrono::Utc::now() + chrono::Duration::days(TRUSTED_DEVICE_LIFETIME_DAYS);
 
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
+    if !lock_enabled_mfa(&mut tx, user_id).await? {
+        tx.commit().await?;
+        return Err(sqlx::Error::RowNotFound);
+    }
+
     let row: (
         Uuid,
         Uuid,
@@ -302,19 +322,14 @@ pub async fn create_trusted_device(
         Option<chrono::DateTime<chrono::Utc>>,
         chrono::DateTime<chrono::Utc>,
         chrono::DateTime<chrono::Utc>,
-    ) = sqlx::query_as(
-        "INSERT INTO user_mfa_trusted_devices
-             (user_id, token_hash, label, user_agent, expires_at)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, user_id, label, user_agent, last_used_at, expires_at, created_at",
-    )
-    .bind(user_id)
-    .bind(hash)
-    .bind(label)
-    .bind(user_agent)
-    .bind(expires_at)
-    .fetch_one(&mut *tx)
-    .await?;
+    ) = sqlx::query_as(CREATE_TRUSTED_DEVICE_SQL)
+        .bind(user_id)
+        .bind(hash)
+        .bind(label)
+        .bind(user_agent)
+        .bind(TRUSTED_DEVICE_LIFETIME_DAYS)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     Ok((
@@ -339,6 +354,11 @@ pub async fn validate_trusted_device(
     let hash = trusted_device_hash(plaintext_token);
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
+    if !lock_enabled_mfa(&mut tx, user_id).await? {
+        tx.commit().await?;
+        return Ok(TrustedDeviceCheck::Invalid);
+    }
+
     let row: Option<(
         Uuid,
         Uuid,
@@ -470,7 +490,8 @@ pub async fn replace_recovery_codes(
 mod tests {
     use super::{
         normalize_trusted_device_label, trusted_device_hash, trusted_device_token, TrustedDevice,
-        TrustedDeviceCheck, REVOKE_ACTIVE_TRUSTED_DEVICES_SQL, VALIDATE_TRUSTED_DEVICE_SQL,
+        TrustedDeviceCheck, CREATE_TRUSTED_DEVICE_SQL, LOCK_ENABLED_MFA_SQL,
+        REVOKE_ACTIVE_TRUSTED_DEVICES_SQL, VALIDATE_TRUSTED_DEVICE_SQL,
     };
 
     fn normalized_sql(sql: &str) -> String {
@@ -562,6 +583,25 @@ mod tests {
                  last_used_at, expires_at, created_at"
             ),
             "{validate}"
+        );
+    }
+
+    #[test]
+    fn trusted_device_sql_locks_enabled_mfa_and_uses_db_expiry() {
+        let lock = normalized_sql(LOCK_ENABLED_MFA_SQL);
+        assert_eq!(
+            lock,
+            "SELECT enabled FROM user_mfa WHERE user_id = $1 FOR UPDATE"
+        );
+
+        let create = normalized_sql(CREATE_TRUSTED_DEVICE_SQL);
+        assert!(
+            create.contains(
+                "INSERT INTO user_mfa_trusted_devices (user_id, token_hash, label, user_agent, \
+                 expires_at) VALUES ($1, $2, $3, $4, now() + ($5 * interval '1 day')) \
+                 RETURNING id, user_id, label, user_agent, last_used_at, expires_at, created_at"
+            ),
+            "{create}"
         );
     }
 }
