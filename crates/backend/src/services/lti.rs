@@ -19,12 +19,9 @@
 //! as `auth::jwks` / `auth::verify`. We fetch the platform JWKS on demand (no
 //! long-lived cache here — launches are infrequent relative to API traffic, and a
 //! per-tenant cache would need keying we don't yet have; a TTL cache is a clean
-//! follow-up). The state/nonce store is in-memory with a TTL, mirroring the
-//! short-lived publish-nonce pattern already in the codebase.
-
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+//! follow-up). The login `state`/`nonce` round-trip is persisted in
+//! `db::lti::lti_login_states` so multi-replica deployments can complete
+//! launches without sticky routing.
 
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
@@ -87,66 +84,6 @@ pub struct LaunchClaims {
     pub custom_course: Option<String>,
     /// `target_link_uri` — where the platform wants the user to land.
     pub target_link_uri: Option<String>,
-}
-
-/// A pending OIDC login leg: the `nonce` we issued for a given `state`, plus the
-/// `target_link_uri` we want to honor after the launch, with an expiry.
-#[derive(Clone)]
-struct PendingState {
-    nonce: String,
-    target_link_uri: Option<String>,
-    expires_at: Instant,
-}
-
-/// In-memory state/nonce store for the OIDC login → launch round-trip. TTL-bounded
-/// and self-pruning on insert. Process-local: a multi-replica deployment behind a
-/// shared cookie-affinity proxy is fine; a fully stateless fleet should swap this
-/// for Redis (noted in pending). Mirrors the short-lived publish-nonce store.
-pub struct LtiStateStore {
-    inner: Mutex<HashMap<String, PendingState>>,
-    ttl: Duration,
-}
-
-impl Default for LtiStateStore {
-    fn default() -> Self {
-        Self::new(Duration::from_secs(10 * 60))
-    }
-}
-
-impl LtiStateStore {
-    pub fn new(ttl: Duration) -> Self {
-        Self {
-            inner: Mutex::new(HashMap::new()),
-            ttl,
-        }
-    }
-
-    /// Record a freshly-minted `(state, nonce)` for the login leg.
-    pub fn put(&self, state: String, nonce: String, target_link_uri: Option<String>) {
-        let now = Instant::now();
-        let mut guard = self.inner.lock().expect("lti state store poisoned");
-        guard.retain(|_, v| v.expires_at > now);
-        guard.insert(
-            state,
-            PendingState {
-                nonce,
-                target_link_uri,
-                expires_at: now + self.ttl,
-            },
-        );
-    }
-
-    /// Consume the pending state (single-use) and return its `(nonce,
-    /// target_link_uri)`. `None` if unknown or expired.
-    pub fn take(&self, state: &str) -> Option<(String, Option<String>)> {
-        let now = Instant::now();
-        let mut guard = self.inner.lock().expect("lti state store poisoned");
-        let entry = guard.remove(state)?;
-        if entry.expires_at <= now {
-            return None;
-        }
-        Some((entry.nonce, entry.target_link_uri))
-    }
 }
 
 /// Cryptographically-random URL-safe token (state / nonce). Reuses the same
@@ -414,23 +351,5 @@ mod tests {
         claims[CLAIM_CUSTOM] = json!({ "course_slug": "intro-bio" });
         let out = project_claims(&claims, "d", "n").unwrap();
         assert_eq!(out.custom_course.as_deref(), Some("intro-bio"));
-    }
-
-    #[test]
-    fn state_store_is_single_use_and_ttl_bounded() {
-        let store = LtiStateStore::new(Duration::from_secs(60));
-        store.put("s1".into(), "n1".into(), Some("/courses".into()));
-        let taken = store.take("s1").unwrap();
-        assert_eq!(taken.0, "n1");
-        assert_eq!(taken.1.as_deref(), Some("/courses"));
-        // Single-use: a second take fails.
-        assert!(store.take("s1").is_none());
-    }
-
-    #[test]
-    fn expired_state_is_not_returned() {
-        let store = LtiStateStore::new(Duration::from_millis(0));
-        store.put("s".into(), "n".into(), None);
-        assert!(store.take("s").is_none());
     }
 }

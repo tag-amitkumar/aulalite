@@ -96,8 +96,9 @@ async fn login_inner(s: &AppState, p: LoginParams) -> Result<Response, ApiError>
     // Mint single-use state + nonce and remember them for the launch leg.
     let state = lti::random_token(24);
     let nonce = lti::random_token(24);
-    s.lti_state
-        .put(state.clone(), nonce.clone(), p.target_link_uri.clone());
+    db::lti::insert_login_state(&s.pool, &state, &nonce, p.target_link_uri.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // Our launch endpoint is the OIDC redirect_uri the platform calls back.
     let redirect_uri = format!("{}/v1/lti/launch", s.app_origin.trim_end_matches('/'));
@@ -146,10 +147,12 @@ async fn launch(State(s): State<AppState>, Form(form): Form<LaunchForm>) -> Resp
 
 async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiError> {
     // Consume the pending state (single-use) → recover the nonce we issued.
-    let (expected_nonce, target_link_uri) = s
-        .lti_state
-        .take(&form.state)
+    let pending = db::lti::take_login_state(&s.pool, &form.state)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::Unauthorized("lti state invalid or expired".into()))?;
+    let expected_nonce = pending.nonce;
+    let target_link_uri = pending.target_link_uri;
 
     // Read the issuer + client_id from the UNVERIFIED token only to look up the
     // platform; the signature + claims are verified immediately after against

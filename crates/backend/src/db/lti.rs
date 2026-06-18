@@ -18,6 +18,8 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::begin_system_context;
+
 /// One registered LTI platform. The `client_id` is what the platform issued to
 /// AulaLite; it is also the `aud` we require on inbound launch tokens.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -35,6 +37,12 @@ pub struct LtiPlatformRow {
     pub default_course_id: Option<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginState {
+    pub nonce: String,
+    pub target_link_uri: Option<String>,
 }
 
 const SELECT_COLS: &str = "id, tenant_id, name, issuer, client_id, auth_login_url, \
@@ -159,4 +167,50 @@ pub async fn find_by_issuer(
     };
     tx.commit().await?;
     Ok(row)
+}
+
+/// Persist one in-flight LTI OIDC login keyed by the random `state`.
+/// Cross-context (system) write because `/v1/lti/login` is unauthenticated and
+/// runs before a tenant is resolved.
+pub async fn insert_login_state(
+    pool: &PgPool,
+    state: &str,
+    nonce: &str,
+    target_link_uri: Option<&str>,
+) -> sqlx::Result<()> {
+    let mut tx = begin_system_context(pool).await?;
+    sqlx::query(
+        "INSERT INTO lti_login_states (state, nonce, target_link_uri)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(state)
+    .bind(nonce)
+    .bind(target_link_uri)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Atomically consume a login state by `state`, but only if it is still within
+/// the 15-minute TTL. Returns `None` for unknown, already-consumed, or expired
+/// state values. Cross-context because `/v1/lti/launch` is unauthenticated.
+pub async fn take_login_state(pool: &PgPool, state: &str) -> sqlx::Result<Option<LoginState>> {
+    let mut tx = begin_system_context(pool).await?;
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "DELETE FROM lti_login_states
+          WHERE state = $1 AND created_at > now() - interval '15 minutes'
+         RETURNING nonce, target_link_uri",
+    )
+    .bind(state)
+    .fetch_optional(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM lti_login_states WHERE created_at <= now() - interval '15 minutes'")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(row.map(|(nonce, target_link_uri)| LoginState {
+        nonce,
+        target_link_uri,
+    }))
 }

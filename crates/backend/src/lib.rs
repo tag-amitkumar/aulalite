@@ -63,9 +63,6 @@ pub struct AppState {
     /// `AULALITE_RATE_LIMIT=on`; `None` (default) installs no layer, so dev and
     /// tests are unaffected.
     pub rate_limit: Option<crate::services::rate_limit::RateLimitState>,
-    /// In-memory TTL store for the LTI 1.3 OIDC login->launch state+nonce
-    /// round-trip (services::lti). Process-local; see module docs.
-    pub lti_state: std::sync::Arc<crate::services::lti::LtiStateStore>,
 }
 
 pub fn router(state: AppState) -> Router {

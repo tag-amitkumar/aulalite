@@ -582,7 +582,6 @@ async fn main() -> anyhow::Result<()> {
         email_notifier,
         push_sender,
         rate_limit,
-        lti_state: std::sync::Arc::new(backend::services::lti::LtiStateStore::default()),
     });
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
