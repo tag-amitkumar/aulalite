@@ -117,6 +117,55 @@ pub fn use_api() -> ApiContext {
     use_context::<Signal<ApiContext>>().read().clone()
 }
 
+pub fn signed_out_api_context() -> ApiContext {
+    #[cfg(target_arch = "wasm32")]
+    let base_url = String::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let base_url = features_courses::api::native_api_base_url();
+
+    ApiContext {
+        base_url,
+        id_token: String::new(),
+    }
+}
+
+pub fn use_signout_action() -> impl FnMut() + 'static {
+    let nav = dioxus_router::use_navigator();
+    let mut api_signal = use_context::<Signal<ApiContext>>();
+    let mut user_signal = use_context::<UserContextSignal>();
+
+    move || {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use platform_bridge::PlatformBridge;
+            spawn(async move {
+                platform_bridge::web::clear_local_token();
+                let _ = platform_bridge::web::WebBridge.sign_out().await;
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use platform_bridge::PlatformBridge;
+            spawn(async move {
+                let _ = platform_bridge::native::NativeBridge.sign_out().await;
+            });
+        }
+
+        api_signal.set(signed_out_api_context());
+        user_signal.set(None);
+        nav.push(crate::route_enum::Route::Login {});
+    }
+}
+
+#[cfg(test)]
+mod signout_tests {
+    #[test]
+    fn signed_out_api_context_clears_token() {
+        let ctx = super::signed_out_api_context();
+        assert!(ctx.id_token.is_empty());
+    }
+}
+
 #[cfg(debug_assertions)]
 pub mod dev_components;
 #[cfg(debug_assertions)]

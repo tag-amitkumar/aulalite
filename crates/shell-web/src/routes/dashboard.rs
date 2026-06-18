@@ -12,6 +12,7 @@ use crate::routes::{use_api, use_user_context};
 #[component]
 pub fn Dashboard() -> Element {
     let nav = use_navigator();
+    let mut signout = crate::routes::use_signout_action();
     let api = use_api();
     let user_ctx = use_user_context();
 
@@ -130,16 +131,7 @@ pub fn Dashboard() -> Element {
     rsx! {
         AppShell {
             user: user,
-            on_signout: move |_| {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    use platform_bridge::PlatformBridge;
-                    spawn(async move {
-                        let _ = platform_bridge::web::WebBridge.sign_out().await;
-                    });
-                }
-                nav.push(Route::Login {});
-            },
+            on_signout: move |_| signout(),
             { dashboard_body }
         }
     }
