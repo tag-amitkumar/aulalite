@@ -9,7 +9,8 @@
 // Follows the project-wide four-state UX: loading (skeleton), error, and loaded
 // (there is no "empty" state — preferences always default to all-true).
 use design_system::{
-    use_toast_sender, Button, ButtonVariant, Card, PageHeader, SkeletonCard, Switch, ToastLevel,
+    use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Card, PageHeader, SkeletonCard,
+    Switch, ToastLevel,
 };
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -56,6 +57,131 @@ fn browser_push_section(busy: bool, on_enable: EventHandler<()>) -> Element {
                 variant: ButtonVariant::Secondary,
                 loading: busy,
                 on_click: move |_| on_enable.call(()),
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+enum BrowserPushStatus {
+    Idle,
+    Enabled,
+    MissingConfig,
+    Unsupported,
+    PermissionDenied,
+    ServiceWorkerFailed,
+    TokenFailed,
+}
+
+fn push_status_copy(status: &BrowserPushStatus) -> &'static str {
+    match status {
+        BrowserPushStatus::Idle => "",
+        BrowserPushStatus::Enabled => "Browser notifications are enabled on this device.",
+        BrowserPushStatus::MissingConfig => "Browser push is not configured for this workspace.",
+        BrowserPushStatus::Unsupported => "This browser does not support push notifications.",
+        BrowserPushStatus::PermissionDenied => "Notifications are blocked in this browser.",
+        BrowserPushStatus::ServiceWorkerFailed => {
+            "The notification service worker could not start."
+        }
+        BrowserPushStatus::TokenFailed => "The browser could not create a push token.",
+    }
+}
+
+fn device_label(device: &api::DeviceTokenDto) -> String {
+    device
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(&device.platform)
+        .to_string()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_label_from_user_agent(user_agent: &str) -> &'static str {
+    if user_agent.contains("Edg/") {
+        "Edge"
+    } else if user_agent.contains("Firefox") {
+        "Firefox"
+    } else if user_agent.contains("Chrome") || user_agent.contains("Chromium") {
+        "Chrome"
+    } else if user_agent.contains("Safari") {
+        "Safari"
+    } else {
+        "Browser"
+    }
+}
+
+fn device_list_section(
+    devices: &[api::DeviceTokenDto],
+    error: Option<&str>,
+    loading: bool,
+    on_retry: EventHandler<()>,
+    on_revoke: EventHandler<String>,
+) -> Element {
+    rsx! {
+        div { class: "notif-device-section",
+            div { class: "notif-device-header",
+                div { class: "notif-device-heading",
+                    span { class: "notif-device-title", "Registered devices" }
+                    span { class: "notif-device-help",
+                        "Browsers and devices allowed to receive push notifications."
+                    }
+                }
+                Button {
+                    label: "Refresh".to_string(),
+                    variant: ButtonVariant::Secondary,
+                    loading,
+                    on_click: move |_| on_retry.call(()),
+                }
+            }
+            if let Some(error) = error {
+                p { class: "notif-device-error", "Could not load devices: {error}" }
+            }
+            if loading && devices.is_empty() {
+                p { class: "notif-device-loading", "Loading registered devices..." }
+            } else if devices.is_empty() {
+                p { class: "notif-device-empty", "No registered devices yet." }
+            } else {
+                ul { class: "notif-device-list",
+                    for device in devices.iter() {
+                        {
+                            let id = device.id.clone();
+                            let label = device_label(device);
+                            let user_agent = device
+                                .user_agent
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|ua| !ua.is_empty())
+                                .unwrap_or("Unknown browser")
+                                .to_string();
+                            let revoke = on_revoke.clone();
+                            rsx! {
+                                li { class: "notif-device-item", key: "{id}",
+                                    div { class: "notif-device-main",
+                                        div { class: "notif-device-name-row",
+                                            span { class: "notif-device-label", "{label}" }
+                                            Badge {
+                                                label: device.platform.clone(),
+                                                tone: BadgeTone::Info,
+                                            }
+                                        }
+                                        span { class: "notif-device-meta",
+                                            "{device.platform} - Last seen {device.last_seen_at}"
+                                        }
+                                        span { class: "notif-device-user-agent", "{user_agent}" }
+                                    }
+                                    Button {
+                                        label: "Revoke".to_string(),
+                                        variant: ButtonVariant::Danger,
+                                        on_click: move |_| revoke.call(id.clone()),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -187,11 +313,71 @@ pub fn NotificationSettings() -> Element {
     // browser notifications" drives the FCM JS bridge (register SW + request
     // permission + fetch token) and registers the token with the backend.
     let push_busy = use_signal(|| false);
+    let devices = use_signal(Vec::<api::DeviceTokenDto>::new);
+    let devices_loading = use_signal(|| true);
+    let devices_error = use_signal(|| None::<String>);
+    let push_status = use_signal(|| BrowserPushStatus::Idle);
+
+    let load_devices = {
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            let mut devices = devices;
+            let mut devices_loading = devices_loading;
+            let mut devices_error = devices_error;
+            spawn(async move {
+                devices_loading.set(true);
+                devices_error.set(None);
+                match api::list_device_tokens(&api).await {
+                    Ok(resp) => devices.set(resp.devices),
+                    Err(e) => devices_error.set(Some(format!("{e}"))),
+                }
+                devices_loading.set(false);
+            });
+        }
+    };
+
+    {
+        let load_devices = load_devices.clone();
+        use_effect(move || {
+            load_devices();
+        });
+    }
+
+    let revoke_device = {
+        let api = api.clone();
+        move |id: String| {
+            let api = api.clone();
+            let mut devices = devices;
+            let mut toast = toast;
+            spawn(async move {
+                match api::revoke_device_token(&api, &id).await {
+                    Ok(()) => {
+                        devices.write().retain(|device| device.id != id);
+                        toast.push(
+                            ToastLevel::Success,
+                            "Device revoked",
+                            "This device will no longer receive push notifications.",
+                        );
+                    }
+                    Err(err) => toast.push(
+                        ToastLevel::Danger,
+                        "Could not revoke device",
+                        format!("{err}"),
+                    ),
+                }
+            });
+        }
+    };
+
     let enable_browser_push = {
         let api = api.clone();
+        let load_devices = load_devices.clone();
         move |_: ()| {
             let _api = api.clone();
+            let load_devices = load_devices.clone();
             let mut push_busy = push_busy;
+            let mut push_status = push_status;
             let mut toast = toast;
             #[cfg(target_arch = "wasm32")]
             {
@@ -200,16 +386,35 @@ pub fn NotificationSettings() -> Element {
                 }
                 push_busy.set(true);
                 spawn(async move {
-                    match platform_bridge::web::fcm_request_token().await {
-                        Ok(Some(token)) => {
+                    match platform_bridge::web::fcm_request_token_outcome().await {
+                        Ok(platform_bridge::web::FcmRequestTokenOutcome::Token(token)) => {
+                            let user_agent = web_sys::window()
+                                .and_then(|window| window.navigator().user_agent().ok());
+                            let label = user_agent
+                                .as_deref()
+                                .map(browser_label_from_user_agent)
+                                .unwrap_or("Browser")
+                                .to_string();
                             // Permission granted (or already granted) and a token
                             // was issued — (re)register it with the backend.
-                            match api::register_device_token(&_api, &token, "web").await {
-                                Ok(()) => toast.push(
-                                    ToastLevel::Success,
-                                    "Browser notifications enabled",
-                                    "This browser will now receive push notifications.",
-                                ),
+                            match api::register_device_token_with_metadata(
+                                &_api,
+                                &token,
+                                "web",
+                                Some(&label),
+                                user_agent.as_deref(),
+                            )
+                            .await
+                            {
+                                Ok(()) => {
+                                    push_status.set(BrowserPushStatus::Enabled);
+                                    load_devices();
+                                    toast.push(
+                                        ToastLevel::Success,
+                                        "Browser notifications enabled",
+                                        "This browser will now receive push notifications.",
+                                    );
+                                }
                                 Err(err) => toast.push(
                                     ToastLevel::Danger,
                                     "Could not enable",
@@ -217,18 +422,50 @@ pub fn NotificationSettings() -> Element {
                                 ),
                             }
                         }
-                        // Gracefully disabled: either no VAPID key is configured
-                        // or the user denied/dismissed the permission prompt.
-                        Ok(None) => toast.push(
-                            ToastLevel::Info,
-                            "Push isn't configured yet",
-                            "Browser push notifications aren't available, or permission was not granted.",
-                        ),
-                        Err(err) => toast.push(
-                            ToastLevel::Danger,
-                            "Could not enable",
-                            format!("{err}"),
-                        ),
+                        Ok(platform_bridge::web::FcmRequestTokenOutcome::MissingVapidKey) => {
+                            push_status.set(BrowserPushStatus::MissingConfig);
+                            toast.push(
+                                ToastLevel::Info,
+                                "Push isn't configured yet",
+                                push_status_copy(&BrowserPushStatus::MissingConfig),
+                            );
+                        }
+                        Ok(platform_bridge::web::FcmRequestTokenOutcome::Unsupported) => {
+                            push_status.set(BrowserPushStatus::Unsupported);
+                            toast.push(
+                                ToastLevel::Info,
+                                "Browser push unavailable",
+                                push_status_copy(&BrowserPushStatus::Unsupported),
+                            );
+                        }
+                        Ok(platform_bridge::web::FcmRequestTokenOutcome::PermissionDenied) => {
+                            push_status.set(BrowserPushStatus::PermissionDenied);
+                            toast.push(
+                                ToastLevel::Info,
+                                "Notifications blocked",
+                                push_status_copy(&BrowserPushStatus::PermissionDenied),
+                            );
+                        }
+                        Ok(platform_bridge::web::FcmRequestTokenOutcome::ServiceWorkerFailed) => {
+                            push_status.set(BrowserPushStatus::ServiceWorkerFailed);
+                            toast.push(
+                                ToastLevel::Danger,
+                                "Could not enable",
+                                push_status_copy(&BrowserPushStatus::ServiceWorkerFailed),
+                            );
+                        }
+                        Ok(platform_bridge::web::FcmRequestTokenOutcome::TokenFailed) => {
+                            push_status.set(BrowserPushStatus::TokenFailed);
+                            toast.push(
+                                ToastLevel::Danger,
+                                "Could not enable",
+                                push_status_copy(&BrowserPushStatus::TokenFailed),
+                            );
+                        }
+                        Err(err) => {
+                            push_status.set(BrowserPushStatus::TokenFailed);
+                            toast.push(ToastLevel::Danger, "Could not enable", format!("{err}"));
+                        }
                     }
                     push_busy.set(false);
                 });
@@ -237,7 +474,7 @@ pub fn NotificationSettings() -> Element {
             {
                 // No browser/service-worker on the server; the affordance is a
                 // no-op outside wasm. Silence unused-capture warnings.
-                let _ = (&mut push_busy, &mut toast);
+                let _ = (&mut push_busy, &mut push_status, &mut toast, &load_devices);
             }
         }
     };
@@ -256,6 +493,15 @@ pub fn NotificationSettings() -> Element {
             let base_push = p.clone();
             let enable_push = enable_browser_push.clone();
             let push_is_busy = *push_busy.read();
+            let push_status_text = {
+                let status = push_status.read();
+                push_status_copy(&status)
+            };
+            let device_rows = devices.read().clone();
+            let device_error = devices_error.read().clone();
+            let device_loading = *devices_loading.read();
+            let retry_devices = load_devices.clone();
+            let revoke_push_device = revoke_device.clone();
 
             rsx! {
                 Card {
@@ -288,7 +534,19 @@ pub fn NotificationSettings() -> Element {
                             push_is_busy,
                             EventHandler::new(move |_| enable_push(())),
                         )}
+                        if !push_status_text.is_empty() {
+                            p { class: "notif-push-status", "{push_status_text}" }
+                        }
                     }
+                }
+                Card {
+                    {device_list_section(
+                        &device_rows,
+                        device_error.as_deref(),
+                        device_loading,
+                        EventHandler::new(move |_| retry_devices()),
+                        EventHandler::new(move |id: String| revoke_push_device(id)),
+                    )}
                 }
             }
         }
@@ -448,5 +706,44 @@ mod ssr_tests {
         );
         // Rendered as a design-system button.
         assert!(html.contains("ds-button"), "button missing: {html}");
+    }
+
+    #[test]
+    fn device_table_renders_registered_devices_without_tokens() {
+        fn app() -> Element {
+            device_list_section(
+                &[api::DeviceTokenDto {
+                    id: "device-1".into(),
+                    platform: "web".into(),
+                    label: Some("Chrome".into()),
+                    user_agent: Some("Mozilla/5.0".into()),
+                    created_at: "2026-06-18T00:00:00Z".into(),
+                    last_seen_at: "2026-06-18T00:01:00Z".into(),
+                }],
+                None,
+                false,
+                EventHandler::new(|_| {}),
+                EventHandler::new(|_| {}),
+            )
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Registered devices"), "{html}");
+        assert!(html.contains("Chrome"), "{html}");
+        assert!(html.contains("Revoke"), "{html}");
+        assert!(!html.contains("tok-"), "{html}");
+    }
+
+    #[test]
+    fn browser_push_status_text_distinguishes_denied_permission() {
+        assert_eq!(
+            push_status_copy(&BrowserPushStatus::PermissionDenied),
+            "Notifications are blocked in this browser."
+        );
+        assert_eq!(
+            push_status_copy(&BrowserPushStatus::MissingConfig),
+            "Browser push is not configured for this workspace."
+        );
     }
 }

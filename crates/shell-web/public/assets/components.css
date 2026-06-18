@@ -4491,6 +4491,88 @@ body .ui-data-table-th { color: var(--color-green-800); }
   font-size: var(--text-sm);
   color: var(--color-text-muted);
 }
+.notif-push-status {
+  margin: 0;
+  padding: 8px 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.notif-device-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.notif-device-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.notif-device-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.notif-device-title {
+  font-weight: 700;
+  color: var(--color-text);
+}
+.notif-device-help,
+.notif-device-empty,
+.notif-device-loading,
+.notif-device-meta,
+.notif-device-user-agent {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.notif-device-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+.notif-device-empty,
+.notif-device-loading {
+  margin: 0;
+}
+.notif-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.notif-device-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--color-border);
+}
+.notif-device-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.notif-device-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.notif-device-label {
+  font-weight: 650;
+  color: var(--color-text);
+}
+.notif-device-user-agent {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(100%, 720px);
+}
 
 /* Assignment editor: give the form a heading and stop it sprawling
    full-width — long form rows are hard to scan past ~760px. */
