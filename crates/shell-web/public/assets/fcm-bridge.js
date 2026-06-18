@@ -6,12 +6,11 @@
 // on first use.
 //
 // `requestToken()` is the only entry point the app needs:
-//   1. bail out (null) if push is unconfigured (no VAPID key) or unsupported
+//   1. bail out with a status object if push is unconfigured or unsupported
 //   2. register the background service worker (/firebase-messaging-sw.js)
 //   3. ask the browser for Notification permission
 //   4. on grant, fetch an FCM registration token with the configured VAPID key
-// It returns the token string, or null for any "gracefully disabled / denied"
-// outcome so the caller can show a friendly message instead of an error.
+// It returns { status: "token", token } or a graceful failure status object.
 (function () {
   const firebaseConfig = {
     apiKey: window.__AULALITE_FIREBASE_API_KEY__,
@@ -50,20 +49,20 @@
 
   window.aula = window.aula || {};
   window.aula.fcm = {
-    // Returns the FCM registration token (string) on success, or null when push
-    // is unconfigured, unsupported, or permission was denied/dismissed.
+    // Returns an FCM registration token status object, preserving graceful setup
+    // failures so the UI can show a specific message.
     async requestToken() {
       const vapidKey = window.__AULALITE_FCM_VAPID_KEY__;
       // No VAPID key => push is not configured. Degrade gracefully.
       if (!vapidKey) {
-        return null;
+        return { status: "missing_vapid_key" };
       }
       // Feature support check (older browsers / no service worker support).
       if (
         typeof Notification === "undefined" ||
         !("serviceWorker" in navigator)
       ) {
-        return null;
+        return { status: "unsupported" };
       }
 
       // Register the background service worker at the origin root.
@@ -74,13 +73,13 @@
         );
       } catch (error) {
         console.error("FCM service worker registration failed", error);
-        return null;
+        return { status: "service_worker_failed" };
       }
 
       // Ask for (or confirm) notification permission.
       const permission = await Notification.requestPermission();
       if (permission !== "granted") {
-        return null;
+        return { status: "permission_denied" };
       }
 
       try {
@@ -89,10 +88,10 @@
           vapidKey,
           serviceWorkerRegistration: registration,
         });
-        return token || null;
+        return token ? { status: "token", token } : { status: "token_failed" };
       } catch (error) {
         console.error("FCM getToken failed", error);
-        return null;
+        return { status: "token_failed" };
       }
     },
   };

@@ -26,22 +26,50 @@ extern "C" {
     async fn js_fcm_request_token() -> Result<JsValue, JsValue>;
 }
 
-/// Request an FCM web-push registration token. Drives the JS bridge
-/// (`window.aula.fcm.requestToken`) which registers the service worker, asks
-/// for notification permission, and fetches a token using the configured VAPID
-/// key.
-///
-/// Returns:
-/// - `Ok(Some(token))` — permission granted and a token was issued
-/// - `Ok(None)` — push gracefully disabled (no VAPID key / unsupported) or the
-///   user denied/dismissed the permission prompt
-/// - `Err(_)` — the JS call itself threw (unexpected)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FcmRequestTokenOutcome {
+    Token(String),
+    MissingVapidKey,
+    Unsupported,
+    PermissionDenied,
+    ServiceWorkerFailed,
+    TokenFailed,
+}
+
+/// Request an FCM web-push registration token, preserving backwards
+/// compatibility for callers that only need token-or-none.
 pub async fn fcm_request_token() -> Result<Option<String>, BridgeError> {
+    match fcm_request_token_outcome().await? {
+        FcmRequestTokenOutcome::Token(token) => Ok(Some(token)),
+        _ => Ok(None),
+    }
+}
+
+/// Request an FCM web-push registration token and classify graceful setup
+/// failures so the UI can show specific state.
+pub async fn fcm_request_token_outcome() -> Result<FcmRequestTokenOutcome, BridgeError> {
     let value = js_fcm_request_token().await?;
     if value.is_null() || value.is_undefined() {
-        return Ok(None);
+        return Ok(FcmRequestTokenOutcome::TokenFailed);
     }
-    Ok(value.as_string())
+    if let Some(token) = value.as_string() {
+        return Ok(FcmRequestTokenOutcome::Token(token));
+    }
+    let status = js_sys::Reflect::get(&value, &JsValue::from_str("status"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_else(|| "token_failed".into());
+    let token = js_sys::Reflect::get(&value, &JsValue::from_str("token"))
+        .ok()
+        .and_then(|v| v.as_string());
+    Ok(match (status.as_str(), token) {
+        ("token", Some(token)) => FcmRequestTokenOutcome::Token(token),
+        ("missing_vapid_key", _) => FcmRequestTokenOutcome::MissingVapidKey,
+        ("unsupported", _) => FcmRequestTokenOutcome::Unsupported,
+        ("permission_denied", _) => FcmRequestTokenOutcome::PermissionDenied,
+        ("service_worker_failed", _) => FcmRequestTokenOutcome::ServiceWorkerFailed,
+        _ => FcmRequestTokenOutcome::TokenFailed,
+    })
 }
 
 /// localStorage key mirroring the dev "local-login" bypass token. The Firebase
