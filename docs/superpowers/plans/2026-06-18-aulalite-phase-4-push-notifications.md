@@ -17,7 +17,7 @@
 - Modify: `crates/backend/src/db/notifications.rs`
   - Adds `DeviceTokenRow`, delivery DTOs, active-device queries, revoke-by-id, target hashing, delivery inserts, and admin delivery queries.
 - Modify: `crates/backend/src/handlers/notifications.rs`
-  - Adds `GET /v1/me/device-tokens`, `DELETE /v1/me/device-tokens/:id`, and admin delivery diagnostics endpoints.
+  - Adds `GET /v1/me/device-tokens`, `DELETE /v1/me/device-tokens/{id}`, and admin delivery diagnostics endpoints.
 - Modify: `crates/backend/src/services/notifications.rs`
   - Replaces the FCM scaffolding with config parsing, OAuth token provider, safe link filtering, payload construction, cached token exchange, and one-token sends.
 - Modify: `crates/backend/src/main.rs`
@@ -887,7 +887,7 @@ Update both `routes()` and `router_for_tests()` to include the new paths:
     routing::get(list_device_tokens).post(register_device_token).delete(remove_device_token),
 )
 .route(
-    "/v1/me/device-tokens/:id",
+    "/v1/me/device-tokens/{id}",
     routing::delete(revoke_device_token),
 )
 .route(
@@ -895,12 +895,15 @@ Update both `routes()` and `router_for_tests()` to include the new paths:
     routing::get(list_admin_deliveries),
 )
 .route(
-    "/v1/admin/notification-deliveries/:id",
+    "/v1/admin/notification-deliveries/{id}",
     routing::get(get_admin_delivery),
 )
 ```
 
-For the test router, use the `_t` wrappers with the same paths.
+For the test router, use the `_t` wrappers with the same paths. Also change the
+existing notification read route from `/v1/me/notifications/:id/read` to
+`/v1/me/notifications/{id}/read` in both production and test routers; Axum 0.8
+rejects legacy colon capture syntax at router construction.
 
 - [ ] **Step 5: Add endpoint inner functions**
 
