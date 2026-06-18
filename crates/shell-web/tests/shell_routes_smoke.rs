@@ -217,6 +217,17 @@ fn admin_audit_route_renders_for_admin() {
 }
 
 #[test]
+fn admin_notification_deliveries_route_renders_for_non_admin_as_forbidden() {
+    let mut dom = dom_for_path("/admin/notifications", true);
+    let _ = dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(
+        html.contains("Forbidden") || html.contains("permission"),
+        "non-admin should see Forbidden, got: {html}"
+    );
+}
+
+#[test]
 fn unauthenticated_dashboard_does_not_panic() {
     let mut dom = dom_for_path("/", false);
     let _ = dom.rebuild_in_place();

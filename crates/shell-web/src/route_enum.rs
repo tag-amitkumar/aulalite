@@ -9,14 +9,14 @@ use dioxus_router::Routable;
 use crate::routes::DevComponents;
 use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
-    AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew,
-    CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
-    CourseDetail, CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
-    CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
-    CourseScormPage, CourseSyllabusPage, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
-    Login, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotificationSettings,
-    Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search,
-    Signup, SsoFinish,
+    AdminNotificationDeliveries, AdminTenant, AssignmentDetail, AssignmentEdit, AssignmentGrade,
+    AssignmentList, AssignmentNew, CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage,
+    CourseCertificatesPage, CourseDetail, CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage,
+    CourseGradebookPage, CourseLeaderboardPage, CourseList, CourseNew, CoursePeople,
+    CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage, Dashboard, Forgot,
+    LessonEdit, LessonPage, LiveSession, Login, LtiLanding, MyCalendar, MyCertificatesPage,
+    MySchedule, NotificationSettings, Onboarding, ParentHome, Platform, QuizEditPage, QuizListPage,
+    QuizTakePage, Redeem, Search, Signup, SsoFinish,
 };
 
 #[rustfmt::skip]
@@ -118,6 +118,8 @@ pub enum Route {
     AdminBranding {},
     #[route("/admin/audit")]
     AdminAudit {},
+    #[route("/admin/notifications")]
+    AdminNotificationDeliveries {},
     #[route("/admin/tenant")]
     AdminTenant {},
     #[route("/admin/files")]

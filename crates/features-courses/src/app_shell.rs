@@ -177,6 +177,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             ("Branding", "/admin/branding", UiIcon::Settings),
             ("Members", "/admin/tenant", UiIcon::People),
             ("Audit log", "/admin/audit", UiIcon::File),
+            ("Delivery log", "/admin/notifications", UiIcon::File),
             ("Files", "/admin/files", UiIcon::File),
         ]);
     }
