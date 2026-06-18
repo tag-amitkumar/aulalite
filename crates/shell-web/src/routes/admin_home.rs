@@ -108,6 +108,12 @@ pub fn AdminHome() -> Element {
                     member_meta,
                 )}
                 {admin_card(
+                    "/admin/integrations",
+                    "Integrations",
+                    "Manage API keys, webhooks, SSO, and LTI setup.",
+                    None,
+                )}
+                {admin_card(
                     "/admin/audit",
                     "Audit log",
                     "Review significant actions across the tenant.",
@@ -162,6 +168,7 @@ mod ssr_tests {
             rsx! {
                 div { class: "admin-hub-grid",
                     {admin_card("/admin/tenant", "Members & settings", "blurb", Some("3 members".to_string()))}
+                    {admin_card("/admin/integrations", "Integrations", "blurb", None)}
                     {admin_card("/admin/audit", "Audit log", "blurb", None)}
                     {admin_card("/admin/files", "Files", "blurb", None)}
                     {admin_card("/onboarding", "Onboarding", "blurb", None)}
@@ -173,6 +180,7 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("admin-hub-grid"));
         assert!(html.contains("/admin/tenant"));
+        assert!(html.contains("/admin/integrations"));
         assert!(html.contains("/admin/audit"));
         assert!(html.contains("/admin/files"));
         assert!(html.contains("/onboarding"));

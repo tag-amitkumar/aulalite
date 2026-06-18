@@ -101,6 +101,11 @@ fn build_destinations(
                     description: "Plan and invoices",
                 },
                 Destination {
+                    href: "/admin/integrations",
+                    label: "Integrations",
+                    description: "API keys, webhooks, SSO, and LTI",
+                },
+                Destination {
                     href: "/admin/audit",
                     label: "Audit log",
                     description: "Review audit events",

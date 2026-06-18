@@ -83,6 +83,9 @@ pub use admin_branding::AdminBranding;
 pub mod admin_audit;
 pub use admin_audit::AdminAudit;
 
+pub mod admin_integrations;
+pub use admin_integrations::AdminIntegrations;
+
 pub mod admin_notification_deliveries;
 pub use admin_notification_deliveries::AdminNotificationDeliveries;
 

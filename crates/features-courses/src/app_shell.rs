@@ -175,6 +175,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             ("Analytics", "/admin/analytics", UiIcon::Dashboard),
             ("Billing", "/admin/billing", UiIcon::Redeem),
             ("Branding", "/admin/branding", UiIcon::Settings),
+            ("Integrations", "/admin/integrations", UiIcon::Settings),
             ("Members", "/admin/tenant", UiIcon::People),
             ("Audit log", "/admin/audit", UiIcon::File),
             ("Delivery log", "/admin/notifications", UiIcon::File),
@@ -465,6 +466,9 @@ mod ssr_tests {
         // Branding link is in the admin section.
         assert!(html.contains("/admin/branding\""));
         assert!(html.contains(">Branding<"));
+        // Integrations link is in the admin section.
+        assert!(html.contains("/admin/integrations\""));
+        assert!(html.contains(">Integrations<"));
         // An org admin who is NOT a platform admin must NOT see the Platform link.
         assert!(
             !html.contains("/platform\""),
