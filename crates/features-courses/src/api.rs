@@ -3399,6 +3399,257 @@ pub async fn get_notification_delivery(
     .await
 }
 
+// --- Admin integrations: API keys, webhooks, SSO, and LTI ---
+
+pub const ADMIN_API_KEY_SCOPES: &[&str] =
+    &["read", "courses:read", "roster:read", "grades:read", "*"];
+
+pub const ADMIN_WEBHOOK_EVENTS: &[&str] = &[
+    "course.created",
+    "course.updated",
+    "course.published",
+    "enrollment.created",
+    "assignment.published",
+    "submission.graded",
+    "announcement.created",
+];
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AdminApiKeyDto {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: Vec<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct MintedAdminApiKeyDto {
+    #[serde(flatten)]
+    pub key: AdminApiKeyDto,
+    pub plaintext: String,
+}
+
+#[derive(serde::Serialize)]
+struct MintAdminApiKeyBody<'a> {
+    name: &'a str,
+    scopes: Vec<String>,
+}
+
+pub async fn list_admin_api_keys(ctx: &ApiContext) -> Result<Vec<AdminApiKeyDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/api-keys", None::<&()>).await
+}
+
+pub async fn mint_admin_api_key(
+    ctx: &ApiContext,
+    name: &str,
+    scopes: &[String],
+) -> Result<MintedAdminApiKeyDto, ApiError> {
+    let body = MintAdminApiKeyBody {
+        name,
+        scopes: scopes.to_vec(),
+    };
+    fetch_json(ctx, "POST", "/v1/admin/api-keys", Some(&body)).await
+}
+
+pub async fn revoke_admin_api_key(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/admin/api-keys/{id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AdminWebhookSubscriptionDto {
+    pub id: String,
+    pub url: String,
+    pub events: Vec<String>,
+    pub active: bool,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CreatedAdminWebhookSubscriptionDto {
+    #[serde(flatten)]
+    pub subscription: AdminWebhookSubscriptionDto,
+    pub secret: String,
+}
+
+#[derive(serde::Serialize)]
+struct CreateAdminWebhookSubscriptionBody<'a> {
+    url: &'a str,
+    events: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, PartialEq)]
+pub struct UpdateAdminWebhookSubscriptionBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AdminWebhookDeliveryDto {
+    pub id: String,
+    pub subscription_id: String,
+    pub event: String,
+    pub payload_json: serde_json::Value,
+    pub status: String,
+    pub attempts: i32,
+    pub last_attempt_at: Option<String>,
+    pub response_code: Option<i32>,
+    pub created_at: String,
+}
+
+pub async fn list_admin_webhooks(
+    ctx: &ApiContext,
+) -> Result<Vec<AdminWebhookSubscriptionDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/webhooks", None::<&()>).await
+}
+
+pub async fn create_admin_webhook(
+    ctx: &ApiContext,
+    url: &str,
+    events: &[String],
+) -> Result<CreatedAdminWebhookSubscriptionDto, ApiError> {
+    let body = CreateAdminWebhookSubscriptionBody {
+        url,
+        events: events.to_vec(),
+    };
+    fetch_json(ctx, "POST", "/v1/admin/webhooks", Some(&body)).await
+}
+
+pub async fn update_admin_webhook(
+    ctx: &ApiContext,
+    id: &str,
+    body: &UpdateAdminWebhookSubscriptionBody,
+) -> Result<AdminWebhookSubscriptionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/admin/webhooks/{id}"),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn delete_admin_webhook(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/admin/webhooks/{id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn list_admin_webhook_deliveries(
+    ctx: &ApiContext,
+    subscription_id: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Vec<AdminWebhookDeliveryDto>, ApiError> {
+    let mut path = match subscription_id {
+        Some(id) => format!("/v1/admin/webhooks/{id}/deliveries"),
+        None => "/v1/admin/webhooks/deliveries".to_string(),
+    };
+    if let Some(value) = limit {
+        path.push_str(&format!("?limit={value}"));
+    }
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AdminSsoConfigDto {
+    pub issuer: String,
+    pub client_id: String,
+    pub authorize_url: String,
+    pub token_url: String,
+    pub jwks_url: String,
+    pub enabled: bool,
+    pub has_client_secret: bool,
+    pub login_url: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct UpsertAdminSsoConfigBody {
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    pub authorize_url: String,
+    pub token_url: String,
+    pub jwks_url: String,
+    pub enabled: bool,
+}
+
+pub async fn get_admin_sso_config(ctx: &ApiContext) -> Result<Option<AdminSsoConfigDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/sso", None::<&()>).await
+}
+
+pub async fn upsert_admin_sso_config(
+    ctx: &ApiContext,
+    body: &UpsertAdminSsoConfigBody,
+) -> Result<AdminSsoConfigDto, ApiError> {
+    fetch_json(ctx, "PUT", "/v1/admin/sso", Some(body)).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct AdminLtiPlatformDto {
+    pub id: String,
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub auth_login_url: String,
+    pub jwks_url: String,
+    pub deployment_id: String,
+    pub default_course_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct RegisterAdminLtiPlatformBody {
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub auth_login_url: String,
+    pub jwks_url: String,
+    pub deployment_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_course_id: Option<String>,
+}
+
+pub async fn list_admin_lti_platforms(
+    ctx: &ApiContext,
+) -> Result<Vec<AdminLtiPlatformDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/admin/lti/platforms", None::<&()>).await
+}
+
+pub async fn register_admin_lti_platform(
+    ctx: &ApiContext,
+    body: &RegisterAdminLtiPlatformBody,
+) -> Result<AdminLtiPlatformDto, ApiError> {
+    fetch_json(ctx, "POST", "/v1/admin/lti/platforms", Some(body)).await
+}
+
+pub async fn delete_admin_lti_platform(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/admin/lti/platforms/{id}"),
+        None::<&()>,
+    )
+    .await
+}
+
 // --- Global search (courses + assignments) ---
 //
 // Mirrors the backend SEARCH contract EXACTLY. The backend serializes `id` /
@@ -3991,6 +4242,172 @@ mod tests {
         let dto: DeliveryListDto = serde_json::from_value(json).unwrap();
         assert_eq!(dto.deliveries[0].target_hash, "abc123");
         assert_eq!(dto.deliveries[0].status, "failed");
+    }
+
+    #[test]
+    fn admin_api_key_contracts_preserve_one_time_plaintext() {
+        let body = MintAdminApiKeyBody {
+            name: "Reporting",
+            scopes: vec!["courses:read".into(), "grades:read".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({
+                "name": "Reporting",
+                "scopes": ["courses:read", "grades:read"]
+            })
+        );
+
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "name": "Reporting",
+            "prefix": "ak_abc123",
+            "scopes": ["courses:read"],
+            "created_by": "22222222-2222-2222-2222-222222222222",
+            "created_at": "2026-06-18T00:00:00Z",
+            "last_used_at": null,
+            "revoked_at": null,
+            "plaintext": "ak_abc123_secret"
+        });
+        let dto: MintedAdminApiKeyDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.key.prefix, "ak_abc123");
+        assert_eq!(dto.plaintext, "ak_abc123_secret");
+    }
+
+    #[test]
+    fn admin_webhook_contracts_preserve_create_secret_and_sparse_update() {
+        let create = CreateAdminWebhookSubscriptionBody {
+            url: "https://hooks.example.com/aula",
+            events: vec!["course.published".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&create).unwrap(),
+            serde_json::json!({
+                "url": "https://hooks.example.com/aula",
+                "events": ["course.published"]
+            })
+        );
+
+        let update = UpdateAdminWebhookSubscriptionBody {
+            url: None,
+            events: None,
+            active: Some(false),
+        };
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            serde_json::json!({ "active": false })
+        );
+
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "url": "https://hooks.example.com/aula",
+            "events": ["course.published"],
+            "active": true,
+            "created_at": "2026-06-18T00:00:00Z",
+            "secret": "whsec_one_time"
+        });
+        let dto: CreatedAdminWebhookSubscriptionDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.subscription.events, vec!["course.published"]);
+        assert_eq!(dto.secret, "whsec_one_time");
+    }
+
+    #[test]
+    fn admin_webhook_delivery_decodes_payload_json() {
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "subscription_id": "22222222-2222-2222-2222-222222222222",
+            "event": "submission.graded",
+            "payload_json": { "submission_id": "sub-1", "score": 9 },
+            "status": "failed",
+            "attempts": 3,
+            "last_attempt_at": "2026-06-18T00:05:00Z",
+            "response_code": 500,
+            "created_at": "2026-06-18T00:00:00Z"
+        });
+        let dto: AdminWebhookDeliveryDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.payload_json["score"], 9);
+        assert_eq!(dto.response_code, Some(500));
+    }
+
+    #[test]
+    fn admin_sso_body_omits_absent_secret_to_preserve_existing_secret() {
+        let body = UpsertAdminSsoConfigBody {
+            issuer: "https://idp.example.com".into(),
+            client_id: "client-1".into(),
+            client_secret: None,
+            authorize_url: "https://idp.example.com/authorize".into(),
+            token_url: "https://idp.example.com/token".into(),
+            jwks_url: "https://idp.example.com/jwks".into(),
+            enabled: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({
+                "issuer": "https://idp.example.com",
+                "client_id": "client-1",
+                "authorize_url": "https://idp.example.com/authorize",
+                "token_url": "https://idp.example.com/token",
+                "jwks_url": "https://idp.example.com/jwks",
+                "enabled": true
+            })
+        );
+    }
+
+    #[test]
+    fn admin_sso_config_decodes_secret_presence_without_secret_value() {
+        let json = serde_json::json!({
+            "issuer": "https://idp.example.com",
+            "client_id": "client-1",
+            "authorize_url": "https://idp.example.com/authorize",
+            "token_url": "https://idp.example.com/token",
+            "jwks_url": "https://idp.example.com/jwks",
+            "enabled": true,
+            "has_client_secret": true,
+            "login_url": "https://app.example.com/v1/sso/acme/start"
+        });
+        let dto: AdminSsoConfigDto = serde_json::from_value(json).unwrap();
+        assert!(dto.enabled);
+        assert!(dto.has_client_secret);
+        assert_eq!(dto.login_url, "https://app.example.com/v1/sso/acme/start");
+    }
+
+    #[test]
+    fn admin_lti_platform_contracts_omit_absent_default_course() {
+        let body = RegisterAdminLtiPlatformBody {
+            name: "Canvas".into(),
+            issuer: "https://canvas.example.com".into(),
+            client_id: "client-1".into(),
+            auth_login_url: "https://canvas.example.com/login/oauth2/auth".into(),
+            jwks_url: "https://canvas.example.com/api/lti/security/jwks".into(),
+            deployment_id: "deployment-1".into(),
+            default_course_id: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({
+                "name": "Canvas",
+                "issuer": "https://canvas.example.com",
+                "client_id": "client-1",
+                "auth_login_url": "https://canvas.example.com/login/oauth2/auth",
+                "jwks_url": "https://canvas.example.com/api/lti/security/jwks",
+                "deployment_id": "deployment-1"
+            })
+        );
+
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "name": "Canvas",
+            "issuer": "https://canvas.example.com",
+            "client_id": "client-1",
+            "auth_login_url": "https://canvas.example.com/login/oauth2/auth",
+            "jwks_url": "https://canvas.example.com/api/lti/security/jwks",
+            "deployment_id": "deployment-1",
+            "default_course_id": null,
+            "created_at": "2026-06-18T00:00:00Z"
+        });
+        let dto: AdminLtiPlatformDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.name, "Canvas");
+        assert!(dto.default_course_id.is_none());
     }
 
     #[test]
