@@ -11,8 +11,10 @@
 //!   * `notification_preferences` is GLOBAL per-user (PK = user_id, no RLS, like
 //!     `users`). Access control is the handler scoping by `ctx.user_id`.
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::fmt::Write as _;
 use uuid::Uuid;
 
 // ===========================================================================
@@ -164,6 +166,65 @@ pub async fn mark_all_read(pool: &PgPool, tenant_id: Uuid, user_id: Uuid) -> sql
 // device_tokens
 // ===========================================================================
 
+#[derive(Debug, Serialize, sqlx::FromRow, Clone)]
+pub struct DeviceTokenRow {
+    pub id: Uuid,
+    pub platform: String,
+    pub label: Option<String>,
+    pub user_agent: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, Clone)]
+pub struct DeliveryRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub notification_id: Option<Uuid>,
+    pub channel: String,
+    pub provider: String,
+    pub target_hash: String,
+    pub target_label: Option<String>,
+    pub device_token_id: Option<Uuid>,
+    pub kind: String,
+    pub status: String,
+    pub provider_message_id: Option<String>,
+    pub provider_status: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewDelivery<'a> {
+    pub tenant_id: Uuid,
+    pub user_id: Uuid,
+    pub notification_id: Option<Uuid>,
+    pub channel: &'a str,
+    pub provider: &'a str,
+    pub target_hash: &'a str,
+    pub target_label: Option<&'a str>,
+    pub device_token_id: Option<Uuid>,
+    pub kind: &'a str,
+    pub status: &'a str,
+    pub provider_message_id: Option<&'a str>,
+    pub provider_status: Option<&'a str>,
+    pub error_code: Option<&'a str>,
+    pub error_message: Option<&'a str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DeliveryFilter {
+    pub channel: Option<String>,
+    pub status: Option<String>,
+    pub user_id: Option<Uuid>,
+    pub kind: Option<String>,
+    pub provider: Option<String>,
+    pub before: Option<DateTime<Utc>>,
+    pub limit: i64,
+}
+
 /// Register (or refresh) a push device token for `user_id` in `tenant_id`.
 /// `token` is globally UNIQUE: a re-register upserts in place, refreshing
 /// `last_seen_at` and re-homing the token to the current (user, tenant) so a
@@ -174,29 +235,37 @@ pub async fn register_device_token(
     user_id: Uuid,
     token: &str,
     platform: &str,
-) -> sqlx::Result<()> {
+    label: Option<&str>,
+    user_agent: Option<&str>,
+) -> sqlx::Result<Uuid> {
     let mut tx = pool.begin().await?;
     set_guc(&mut tx, tenant_id, user_id).await?;
-    sqlx::query(
-        "INSERT INTO device_tokens (tenant_id, user_id, token, platform)
-         VALUES ($1, $2, $3, $4)
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO device_tokens (tenant_id, user_id, token, platform, label, user_agent, revoked_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NULL)
          ON CONFLICT (token) DO UPDATE
             SET tenant_id = EXCLUDED.tenant_id,
                 user_id = EXCLUDED.user_id,
                 platform = EXCLUDED.platform,
-                last_seen_at = now()",
+                label = EXCLUDED.label,
+                user_agent = EXCLUDED.user_agent,
+                revoked_at = NULL,
+                last_seen_at = now()
+         RETURNING id",
     )
     .bind(tenant_id)
     .bind(user_id)
     .bind(token)
     .bind(platform)
-    .execute(&mut *tx)
+    .bind(label)
+    .bind(user_agent)
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(id)
 }
 
-/// Remove a device token owned by `user_id` in `tenant_id`.
+/// Revoke a device token owned by `user_id` in `tenant_id`.
 pub async fn remove_device_token(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -205,13 +274,78 @@ pub async fn remove_device_token(
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     set_guc(&mut tx, tenant_id, user_id).await?;
-    sqlx::query("DELETE FROM device_tokens WHERE token = $1 AND user_id = $2")
-        .bind(token)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE device_tokens
+            SET revoked_at = now()
+          WHERE token = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(token)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
+}
+
+pub async fn revoke_device_token_by_id(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    set_guc(&mut tx, tenant_id, user_id).await?;
+    let res = sqlx::query(
+        "UPDATE device_tokens
+            SET revoked_at = now()
+          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn list_device_token_rows(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<DeviceTokenRow>> {
+    let mut tx = pool.begin().await?;
+    set_guc(&mut tx, tenant_id, user_id).await?;
+    let rows = sqlx::query_as::<_, DeviceTokenRow>(
+        "SELECT id, platform, label, user_agent, created_at, last_seen_at
+           FROM device_tokens
+          WHERE user_id = $1 AND revoked_at IS NULL
+          ORDER BY last_seen_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+pub async fn list_active_device_tokens(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<(Uuid, String, String, Option<String>)>> {
+    let mut tx = pool.begin().await?;
+    set_guc(&mut tx, tenant_id, user_id).await?;
+    let rows = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
+        "SELECT id, token, platform, label
+           FROM device_tokens
+          WHERE user_id = $1 AND revoked_at IS NULL
+          ORDER BY last_seen_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// Load `user_id`'s push device tokens in `tenant_id` (used by the `notify`
@@ -221,15 +355,123 @@ pub async fn list_device_tokens(
     tenant_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Vec<String>> {
+    let rows = list_active_device_tokens(pool, tenant_id, user_id).await?;
+    Ok(rows.into_iter().map(|(_, token, _, _)| token).collect())
+}
+
+pub fn target_hash(channel: &str, target: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(channel.as_bytes());
+    hasher.update(b":");
+    hasher.update(target.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+pub fn device_target_label(platform: &str, label: Option<&str>) -> String {
+    match label.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(label) => format!("{platform} - {label}"),
+        None => platform.to_string(),
+    }
+}
+
+pub async fn record_delivery(
+    pool: &PgPool,
+    delivery: NewDelivery<'_>,
+) -> sqlx::Result<DeliveryRow> {
     let mut tx = pool.begin().await?;
-    set_guc(&mut tx, tenant_id, user_id).await?;
-    let tokens: Vec<String> =
-        sqlx::query_scalar("SELECT token FROM device_tokens WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_all(&mut *tx)
-            .await?;
+    set_guc(&mut tx, delivery.tenant_id, delivery.user_id).await?;
+    let row = sqlx::query_as::<_, DeliveryRow>(
+        "INSERT INTO notification_deliveries (
+            tenant_id, user_id, notification_id, channel, provider, target_hash,
+            target_label, device_token_id, kind, status, provider_message_id,
+            provider_status, error_code, error_message
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         RETURNING id, user_id, notification_id, channel, provider, target_hash,
+                   target_label, device_token_id, kind, status, provider_message_id,
+                   provider_status, error_code, error_message, created_at, updated_at",
+    )
+    .bind(delivery.tenant_id)
+    .bind(delivery.user_id)
+    .bind(delivery.notification_id)
+    .bind(delivery.channel)
+    .bind(delivery.provider)
+    .bind(delivery.target_hash)
+    .bind(delivery.target_label)
+    .bind(delivery.device_token_id)
+    .bind(delivery.kind)
+    .bind(delivery.status)
+    .bind(delivery.provider_message_id)
+    .bind(delivery.provider_status)
+    .bind(delivery.error_code)
+    .bind(delivery.error_message)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(tokens)
+    Ok(row)
+}
+
+pub async fn list_deliveries_for_admin(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+    filter: DeliveryFilter,
+) -> sqlx::Result<Vec<DeliveryRow>> {
+    let mut tx = pool.begin().await?;
+    set_guc(&mut tx, tenant_id, actor_user_id).await?;
+    let limit = filter.limit.clamp(1, 200);
+    let rows = sqlx::query_as::<_, DeliveryRow>(
+        "SELECT id, user_id, notification_id, channel, provider, target_hash,
+                target_label, device_token_id, kind, status, provider_message_id,
+                provider_status, error_code, error_message, created_at, updated_at
+           FROM notification_deliveries
+          WHERE ($1::text IS NULL OR channel = $1)
+            AND ($2::text IS NULL OR status = $2)
+            AND ($3::uuid IS NULL OR user_id = $3)
+            AND ($4::text IS NULL OR kind = $4)
+            AND ($5::text IS NULL OR provider = $5)
+            AND ($6::timestamptz IS NULL OR created_at < $6)
+          ORDER BY created_at DESC
+          LIMIT $7",
+    )
+    .bind(filter.channel.as_deref())
+    .bind(filter.status.as_deref())
+    .bind(filter.user_id)
+    .bind(filter.kind.as_deref())
+    .bind(filter.provider.as_deref())
+    .bind(filter.before)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+pub async fn get_delivery_for_admin(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<Option<DeliveryRow>> {
+    let mut tx = pool.begin().await?;
+    set_guc(&mut tx, tenant_id, actor_user_id).await?;
+    let row = sqlx::query_as::<_, DeliveryRow>(
+        "SELECT id, user_id, notification_id, channel, provider, target_hash,
+                target_label, device_token_id, kind, status, provider_message_id,
+                provider_status, error_code, error_message, created_at, updated_at
+           FROM notification_deliveries
+          WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 // ===========================================================================

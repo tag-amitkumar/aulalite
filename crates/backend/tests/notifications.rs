@@ -197,6 +197,110 @@ async fn device_token_register_then_remove() {
 }
 
 #[tokio::test]
+async fn device_tokens_can_be_listed_and_revoked_by_id() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, _, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "student").await;
+    let app = notif_app(&pool, user, email, tenant);
+    let token = format!("tok-{}", Uuid::new_v4());
+
+    let (status, _) = fire(
+        &app,
+        "POST",
+        "/v1/me/device-tokens",
+        Some(json!({
+            "token": token,
+            "platform": "web",
+            "label": "Chrome on Windows",
+            "user_agent": "Mozilla/5.0"
+        })),
+    )
+    .await;
+    assert_eq!(status, 204);
+
+    let rows = backend::db::notifications::list_device_token_rows(&pool, tenant, user)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].platform, "web");
+    assert_eq!(rows[0].label.as_deref(), Some("Chrome on Windows"));
+    assert_eq!(rows[0].user_agent.as_deref(), Some("Mozilla/5.0"));
+
+    backend::db::notifications::revoke_device_token_by_id(&pool, tenant, user, rows[0].id)
+        .await
+        .unwrap();
+    let rows = backend::db::notifications::list_device_token_rows(&pool, tenant, user)
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+}
+
+#[tokio::test]
+async fn delivery_rows_are_tenant_scoped_and_sanitized() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "student").await;
+    let device_id = backend::db::notifications::register_device_token(
+        &pool,
+        tenant,
+        user,
+        "secret-push-token",
+        "web",
+        Some("Browser"),
+        Some("Mozilla/5.0"),
+    )
+    .await
+    .unwrap();
+
+    let row = backend::db::notifications::record_delivery(
+        &pool,
+        backend::db::notifications::NewDelivery {
+            tenant_id: tenant,
+            user_id: user,
+            notification_id: None,
+            channel: "push",
+            provider: "fcm",
+            target_hash: &backend::db::notifications::target_hash("push", "secret-push-token"),
+            target_label: Some("web - Browser"),
+            device_token_id: Some(device_id),
+            kind: "test",
+            status: "sent",
+            provider_message_id: Some("projects/p/messages/123"),
+            provider_status: Some("200"),
+            error_code: None,
+            error_message: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(row.status, "sent");
+    assert_ne!(row.target_hash, "secret-push-token");
+    assert_eq!(row.target_label.as_deref(), Some("web - Browser"));
+
+    let listed = backend::db::notifications::list_deliveries_for_admin(
+        &pool,
+        tenant,
+        user,
+        backend::db::notifications::DeliveryFilter {
+            channel: Some("push".into()),
+            status: Some("sent".into()),
+            user_id: Some(user),
+            kind: Some("test".into()),
+            provider: Some("fcm".into()),
+            before: None,
+            limit: 20,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, row.id);
+}
+
+#[tokio::test]
 async fn notify_facade_in_app_disabled_suppresses_row() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;

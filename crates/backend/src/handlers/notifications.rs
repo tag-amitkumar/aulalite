@@ -86,6 +86,8 @@ pub struct ListQuery {
 pub struct DeviceTokenBody {
     pub token: String,
     pub platform: String,
+    pub label: Option<String>,
+    pub user_agent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +126,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/me/notifications/unread-count",
             routing::get(unread_count),
         )
-        .route("/v1/me/notifications/:id/read", routing::post(mark_read))
+        .route("/v1/me/notifications/{id}/read", routing::post(mark_read))
         .route(
             "/v1/me/notifications/read-all",
             routing::post(mark_all_read),
@@ -147,7 +149,7 @@ pub fn router_for_tests(pool: PgPool) -> Router {
             "/v1/me/notifications/unread-count",
             routing::get(unread_count_t),
         )
-        .route("/v1/me/notifications/:id/read", routing::post(mark_read_t))
+        .route("/v1/me/notifications/{id}/read", routing::post(mark_read_t))
         .route(
             "/v1/me/notifications/read-all",
             routing::post(mark_all_read_t),
@@ -237,9 +239,17 @@ async fn register_device_token_inner(
             b.platform
         )));
     }
-    db::notifications::register_device_token(pool, tenant_id, ctx.user_id, &b.token, &b.platform)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::notifications::register_device_token(
+        pool,
+        tenant_id,
+        ctx.user_id,
+        &b.token,
+        &b.platform,
+        b.label.as_deref(),
+        b.user_agent.as_deref(),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
