@@ -3270,6 +3270,50 @@ pub async fn set_notification_preferences(
 struct DeviceTokenBody<'a> {
     token: &'a str,
     platform: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_agent: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DeviceTokenDto {
+    pub id: String,
+    pub platform: String,
+    pub label: Option<String>,
+    pub user_agent: Option<String>,
+    pub created_at: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DeviceTokenListDto {
+    pub devices: Vec<DeviceTokenDto>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DeliveryDto {
+    pub id: String,
+    pub user_id: String,
+    pub notification_id: Option<String>,
+    pub channel: String,
+    pub provider: String,
+    pub target_hash: String,
+    pub target_label: Option<String>,
+    pub device_token_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub provider_message_id: Option<String>,
+    pub provider_status: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct DeliveryListDto {
+    pub deliveries: Vec<DeliveryDto>,
 }
 
 /// `POST /v1/me/device-tokens` — register (upsert) a push device token. Wired
@@ -3280,11 +3324,77 @@ pub async fn register_device_token(
     token: &str,
     platform: &str,
 ) -> Result<(), ApiError> {
+    register_device_token_with_metadata(ctx, token, platform, None, None).await
+}
+
+pub async fn register_device_token_with_metadata(
+    ctx: &ApiContext,
+    token: &str,
+    platform: &str,
+    label: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<(), ApiError> {
     fetch_json(
         ctx,
         "POST",
         "/v1/me/device-tokens",
-        Some(&DeviceTokenBody { token, platform }),
+        Some(&DeviceTokenBody {
+            token,
+            platform,
+            label,
+            user_agent,
+        }),
+    )
+    .await
+}
+
+pub async fn list_device_tokens(ctx: &ApiContext) -> Result<DeviceTokenListDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/device-tokens", None::<&()>).await
+}
+
+pub async fn revoke_device_token(ctx: &ApiContext, id: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        &format!("/v1/me/device-tokens/{id}"),
+        None::<&()>,
+    )
+    .await
+}
+
+pub async fn list_notification_deliveries(
+    ctx: &ApiContext,
+    channel: Option<&str>,
+    status: Option<&str>,
+    limit: Option<i64>,
+) -> Result<DeliveryListDto, ApiError> {
+    let mut path = String::from("/v1/admin/notification-deliveries");
+    let mut parts = Vec::<String>::new();
+    if let Some(value) = channel {
+        parts.push(format!("channel={}", urlencode(value)));
+    }
+    if let Some(value) = status {
+        parts.push(format!("status={}", urlencode(value)));
+    }
+    if let Some(value) = limit {
+        parts.push(format!("limit={value}"));
+    }
+    if !parts.is_empty() {
+        path.push('?');
+        path.push_str(&parts.join("&"));
+    }
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+pub async fn get_notification_delivery(
+    ctx: &ApiContext,
+    id: &str,
+) -> Result<DeliveryDto, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/admin/notification-deliveries/{id}"),
+        None::<&()>,
     )
     .await
 }
@@ -3830,11 +3940,57 @@ mod tests {
         let body = DeviceTokenBody {
             token: "tok-abc",
             platform: "web",
+            label: None,
+            user_agent: None,
         };
         assert_eq!(
             serde_json::to_value(&body).unwrap(),
             serde_json::json!({ "token": "tok-abc", "platform": "web" })
         );
+    }
+
+    #[test]
+    fn device_token_list_dto_decodes_without_raw_token() {
+        let json = serde_json::json!({
+            "devices": [{
+                "id": "11111111-1111-1111-1111-111111111111",
+                "platform": "web",
+                "label": "Chrome",
+                "user_agent": "Mozilla/5.0",
+                "created_at": "2026-06-18T00:00:00Z",
+                "last_seen_at": "2026-06-18T00:01:00Z"
+            }]
+        });
+        let dto: DeviceTokenListDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.devices[0].platform, "web");
+        assert_eq!(dto.devices[0].label.as_deref(), Some("Chrome"));
+    }
+
+    #[test]
+    fn delivery_list_dto_decodes_sanitized_provider_fields() {
+        let json = serde_json::json!({
+            "deliveries": [{
+                "id": "11111111-1111-1111-1111-111111111111",
+                "user_id": "22222222-2222-2222-2222-222222222222",
+                "notification_id": null,
+                "channel": "push",
+                "provider": "fcm",
+                "target_hash": "abc123",
+                "target_label": "web - Chrome",
+                "device_token_id": null,
+                "kind": "grade_released",
+                "status": "failed",
+                "provider_message_id": null,
+                "provider_status": "404",
+                "error_code": "UNREGISTERED",
+                "error_message": "token is not registered",
+                "created_at": "2026-06-18T00:00:00Z",
+                "updated_at": "2026-06-18T00:00:00Z"
+            }]
+        });
+        let dto: DeliveryListDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.deliveries[0].target_hash, "abc123");
+        assert_eq!(dto.deliveries[0].status, "failed");
     }
 
     #[test]
