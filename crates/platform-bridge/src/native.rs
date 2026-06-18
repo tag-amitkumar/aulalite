@@ -15,11 +15,12 @@
 // is not encrypted at rest.
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{BridgeError, PlatformBridge};
+pub use crate::native_store::{TokenFile, TrustedDeviceFile};
 
 /// Env var holding the publishable Firebase web API key (same key the web
 /// bundle injects as `window.__AULALITE_FIREBASE_API_KEY__`).
@@ -32,21 +33,6 @@ impl From<reqwest::Error> for BridgeError {
     fn from(value: reqwest::Error) -> Self {
         BridgeError::Io(value.to_string())
     }
-}
-
-/// Persisted auth state. Written to `<config>/aulalite/auth.json` at sign-in
-/// and refreshed in place when the id token nears expiry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TokenFile {
-    pub id_token: String,
-    pub refresh_token: String,
-    /// Absolute unix expiry (seconds) of `id_token`.
-    pub expires_at_unix: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct TrustedDeviceFile {
-    pub tokens_by_email: std::collections::BTreeMap<String, String>,
 }
 
 impl TokenFile {
