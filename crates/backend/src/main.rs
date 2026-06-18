@@ -281,36 +281,28 @@ async fn main() -> anyhow::Result<()> {
             }
         };
 
-    // Notification push sender (FCM HTTP v1). Push is SCAFFOLDING for the MVP
-    // (OAuth2 token minting from the service account is not yet implemented), so
-    // a missing FCM_PROJECT_ID never fails boot: outside prod we inject the
-    // MockPushSender; with FCM_PROJECT_ID set we build the FcmPushSender, which
-    // is a best-effort stub that no-ops (returns NotConfigured) without an
-    // access token (FCM_ACCESS_TOKEN).
+    // Notification push sender (FCM HTTP v1). Missing or invalid provider
+    // config does not fail boot; attempts are recorded as skipped.
     let push_sender: Arc<dyn backend::services::notifications::PushSender> =
-        match std::env::var("FCM_PROJECT_ID") {
-            Ok(project_id) if !project_id.trim().is_empty() => {
-                let access_token = std::env::var("FCM_ACCESS_TOKEN")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                if access_token.is_none() {
-                    tracing::warn!(
-                        "FCM_PROJECT_ID set but FCM_ACCESS_TOKEN unset; FcmPushSender is \
-                         scaffolding and will skip push sends until token minting is wired."
-                    );
-                }
-                Arc::new(backend::services::notifications::FcmPushSender::new(
-                    project_id,
-                    access_token,
-                ))
+        match backend::services::notifications::FcmProviderConfig::from_env() {
+            Ok(Some(cfg)) => {
+                tracing::info!(project_id = %cfg.project_id, "FCM push sender configured");
+                Arc::new(backend::services::notifications::FcmPushSender::from_config(cfg))
             }
-            _ => {
+            Ok(None) => {
                 tracing::warn!(
-                    "FCM_PROJECT_ID unset; using MockPushSender. Push notifications are \
-                     logged-only. Push is MVP scaffolding."
+                    "FCM push is not fully configured; using DisabledPushSender. \
+                     Push notification attempts will be recorded as skipped."
                 );
-                Arc::new(backend::services::notifications::mock::MockPushSender::new())
+                Arc::new(backend::services::notifications::DisabledPushSender)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "FCM push configuration is invalid; using DisabledPushSender. \
+                     Push notification attempts will be recorded as skipped."
+                );
+                Arc::new(backend::services::notifications::DisabledPushSender)
             }
         };
 

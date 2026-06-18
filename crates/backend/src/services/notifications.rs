@@ -337,16 +337,16 @@ pub struct FcmAccessToken {
 }
 
 #[async_trait]
-trait FcmAccessTokenSource: Send + Sync {
+pub trait FcmAccessTokenSource: Send + Sync {
     async fn mint_access_token(&self) -> Result<FcmAccessToken, NotifyError>;
 }
 
-trait Clock: Send + Sync {
+pub trait Clock: Send + Sync {
     fn now_unix(&self) -> i64;
 }
 
 #[derive(Clone)]
-struct SystemClock;
+pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_unix(&self) -> i64 {
@@ -358,7 +358,7 @@ impl Clock for SystemClock {
 }
 
 #[derive(Clone)]
-struct GoogleServiceAccountTokenSource {
+pub struct GoogleServiceAccountTokenSource {
     cfg: FcmProviderConfig,
     http: reqwest::Client,
     clock: SystemClock,
@@ -409,7 +409,7 @@ impl FcmAccessTokenSource for GoogleServiceAccountTokenSource {
     }
 }
 
-struct CachedFcmAccessTokenProvider<S, C> {
+pub struct CachedFcmAccessTokenProvider<S, C> {
     source: S,
     clock: C,
     cached: Mutex<Option<FcmAccessToken>>,
@@ -443,6 +443,22 @@ where
     }
 }
 
+#[async_trait]
+trait FcmTokenProvider: Send + Sync {
+    async fn access_token(&self) -> Result<String, NotifyError>;
+}
+
+#[async_trait]
+impl<S, C> FcmTokenProvider for CachedFcmAccessTokenProvider<S, C>
+where
+    S: FcmAccessTokenSource,
+    C: Clock,
+{
+    async fn access_token(&self) -> Result<String, NotifyError> {
+        CachedFcmAccessTokenProvider::access_token(self).await
+    }
+}
+
 fn sanitize_provider_text(text: &str) -> String {
     text.replace('\n', " ").chars().take(500).collect()
 }
@@ -460,42 +476,53 @@ pub trait PushSender: Send + Sync {
     ) -> Result<(), NotifyError>;
 }
 
-/// Production `PushSender` SCAFFOLDING for Firebase Cloud Messaging HTTP v1.
-///
-/// FCM HTTP v1 requires a per-message POST to
-/// `https://fcm.googleapis.com/v1/projects/{project_id}/messages:send` with an
-/// OAuth2 Bearer access token minted from a service-account JSON key. Minting
-/// that token (JWT-grant exchange against Google's OAuth endpoint, with
-/// caching/refresh) is non-trivial and out of scope for the MVP, so this impl
-/// is intentionally a BEST-EFFORT STUB: it is constructed from FCM creds and,
-/// when given a pre-obtained `access_token`, will POST one message per token;
-/// otherwise it logs and returns `NotConfigured`. Wiring the real token mint is
-/// a follow-up (see the spec's "push is scaffolding" note).
-#[derive(Clone)]
-pub struct FcmPushSender {
+/// Production `PushSender` for Firebase Cloud Messaging HTTP v1.
+pub struct FcmPushSender<P> {
     project_id: String,
-    /// Optional pre-obtained OAuth2 access token. When absent, the sender is a
-    /// no-op that returns `NotConfigured` (the `notify` facade logs + skips).
-    access_token: Option<String>,
     base_url: String,
+    token_provider: P,
     http: reqwest::Client,
 }
 
-impl FcmPushSender {
-    /// Construct from FCM creds. `access_token` is the pre-minted OAuth2 token
-    /// (None in the MVP, where token minting is not yet implemented).
-    pub fn new(project_id: impl Into<String>, access_token: Option<String>) -> Self {
+impl FcmPushSender<CachedFcmAccessTokenProvider<GoogleServiceAccountTokenSource, SystemClock>> {
+    pub fn from_config(cfg: FcmProviderConfig) -> Self {
+        let source = GoogleServiceAccountTokenSource {
+            cfg: cfg.clone(),
+            http: reqwest::Client::new(),
+            clock: SystemClock,
+        };
+        let provider = CachedFcmAccessTokenProvider::new(source, SystemClock);
         Self {
-            project_id: project_id.into(),
-            access_token,
-            base_url: "https://fcm.googleapis.com".into(),
+            project_id: cfg.project_id,
+            base_url: cfg.fcm_base_url,
+            token_provider: provider,
             http: reqwest::Client::new(),
         }
     }
 }
 
+impl<P> FcmPushSender<P> {
+    #[cfg(test)]
+    fn with_token_provider(
+        project_id: impl Into<String>,
+        base_url: impl Into<String>,
+        token_provider: P,
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
+            project_id: project_id.into(),
+            base_url: base_url.into(),
+            token_provider,
+            http,
+        }
+    }
+}
+
 #[async_trait]
-impl PushSender for FcmPushSender {
+impl<P> PushSender for FcmPushSender<P>
+where
+    P: FcmTokenProvider,
+{
     async fn send_push(
         &self,
         tokens: &[String],
@@ -503,37 +530,19 @@ impl PushSender for FcmPushSender {
         body: &str,
         link: Option<&str>,
     ) -> Result<(), NotifyError> {
-        let Some(access_token) = self.access_token.as_deref() else {
-            tracing::warn!(
-                project_id = %self.project_id,
-                token_count = tokens.len(),
-                "FcmPushSender has no OAuth2 access token; push is scaffolding only — skipping"
-            );
-            return Err(NotifyError::NotConfigured);
-        };
+        let access_token = self.token_provider.access_token().await?;
         let url = format!(
             "{}/v1/projects/{}/messages:send",
-            self.base_url, self.project_id
+            self.base_url.trim_end_matches('/'),
+            self.project_id
         );
-        // FCM HTTP v1 is one message per request (no native multicast). Best
-        // effort: POST per token, return the first error but attempt all.
         let mut first_err: Option<NotifyError> = None;
         for token in tokens {
-            let mut data = serde_json::Map::new();
-            if let Some(l) = link {
-                data.insert("link".into(), serde_json::Value::String(l.to_string()));
-            }
-            let message = serde_json::json!({
-                "message": {
-                    "token": token,
-                    "notification": { "title": title, "body": body },
-                    "data": data,
-                }
-            });
+            let message = build_fcm_message(token, title, body, link);
             let resp = self
                 .http
                 .post(&url)
-                .bearer_auth(access_token)
+                .bearer_auth(&access_token)
                 .json(&message)
                 .send()
                 .await;
@@ -557,6 +566,23 @@ impl PushSender for FcmPushSender {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct DisabledPushSender;
+
+#[async_trait]
+impl PushSender for DisabledPushSender {
+    async fn send_push(
+        &self,
+        tokens: &[String],
+        title: &str,
+        _body: &str,
+        _link: Option<&str>,
+    ) -> Result<(), NotifyError> {
+        tracing::debug!(token_count = tokens.len(), %title, "push disabled; skipping send");
+        Err(NotifyError::NotConfigured)
     }
 }
 
@@ -730,11 +756,13 @@ pub async fn notify(
     };
 
     // (2) In-app row.
+    let mut notification_id: Option<Uuid> = None;
     if prefs.in_app_enabled {
-        if let Err(e) =
-            ndb::create_notification(pool, tenant_id, user_id, kind, title, body, link).await
-        {
-            tracing::warn!(error = %e, %user_id, %kind, "notify: create_notification failed");
+        match ndb::create_notification(pool, tenant_id, user_id, kind, title, body, link).await {
+            Ok(row) => notification_id = Some(row.id),
+            Err(e) => {
+                tracing::warn!(error = %e, %user_id, %kind, "notify: create_notification failed");
+            }
         }
     }
 
@@ -750,12 +778,65 @@ pub async fn notify(
                 // the HTML-injection seam (e.g. a `grade_released` event carrying
                 // a crafted assignment title). See `build_email_subject_html`.
                 let (esc_subject, html) = build_email_subject_html(title, body, link);
-                if let Err(e) = email.send_email(&to, &esc_subject, &html, text).await {
-                    tracing::warn!(error = %e, %user_id, "notify: send_email failed");
+                let (status, error_message) =
+                    match email.send_email(&to, &esc_subject, &html, text).await {
+                        Ok(()) => ("sent", None),
+                        Err(e) => {
+                            tracing::warn!(error = %e, %user_id, "notify: send_email failed");
+                            ("failed", Some(e.to_string()))
+                        }
+                    };
+                let target_hash = ndb::target_hash("email", &to);
+                if let Err(e) = ndb::record_delivery(
+                    pool,
+                    ndb::NewDelivery {
+                        tenant_id,
+                        user_id,
+                        notification_id,
+                        channel: "email",
+                        provider: "resend",
+                        target_hash: &target_hash,
+                        target_label: Some("email"),
+                        device_token_id: None,
+                        kind,
+                        status,
+                        provider_message_id: None,
+                        provider_status: None,
+                        error_code: None,
+                        error_message: error_message.as_deref(),
+                    },
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, %user_id, "notify: record email delivery failed");
                 }
             }
             Ok(None) => {
                 tracing::debug!(%user_id, "notify: no email on file; skipping email channel");
+                let target_hash = ndb::target_hash("email", "missing-email");
+                if let Err(e) = ndb::record_delivery(
+                    pool,
+                    ndb::NewDelivery {
+                        tenant_id,
+                        user_id,
+                        notification_id,
+                        channel: "email",
+                        provider: "resend",
+                        target_hash: &target_hash,
+                        target_label: Some("email missing"),
+                        device_token_id: None,
+                        kind,
+                        status: "skipped",
+                        provider_message_id: None,
+                        provider_status: None,
+                        error_code: Some("email_missing"),
+                        error_message: None,
+                    },
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, %user_id, "notify: record email skipped delivery failed");
+                }
             }
             Err(e) => {
                 tracing::warn!(error = %e, %user_id, "notify: lookup_user_email failed");
@@ -765,11 +846,48 @@ pub async fn notify(
 
     // (4) Push.
     if prefs.push_enabled {
-        match ndb::list_device_tokens(pool, tenant_id, user_id).await {
-            Ok(tokens) if !tokens.is_empty() => {
+        match ndb::list_active_device_tokens(pool, tenant_id, user_id).await {
+            Ok(devices) if !devices.is_empty() => {
                 let push_body = body.unwrap_or(title);
-                if let Err(e) = push.send_push(&tokens, title, push_body, link).await {
-                    tracing::warn!(error = %e, %user_id, "notify: send_push failed");
+                for (device_id, token, platform, label) in devices {
+                    let target_hash = ndb::target_hash("push", &token);
+                    let target_label = ndb::device_target_label(&platform, label.as_deref());
+                    let (status, error_code, error_message) = match push
+                        .send_push(std::slice::from_ref(&token), title, push_body, link)
+                        .await
+                    {
+                        Ok(()) => ("sent", None, None),
+                        Err(NotifyError::NotConfigured) => {
+                            ("skipped", Some("push_not_configured"), None)
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, %user_id, "notify: send_push failed");
+                            ("failed", None, Some(e.to_string()))
+                        }
+                    };
+                    if let Err(e) = ndb::record_delivery(
+                        pool,
+                        ndb::NewDelivery {
+                            tenant_id,
+                            user_id,
+                            notification_id,
+                            channel: "push",
+                            provider: "fcm",
+                            target_hash: &target_hash,
+                            target_label: Some(&target_label),
+                            device_token_id: Some(device_id),
+                            kind,
+                            status,
+                            provider_message_id: None,
+                            provider_status: None,
+                            error_code,
+                            error_message: error_message.as_deref(),
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %e, %user_id, "notify: record push delivery failed");
+                    }
                 }
             }
             Ok(_) => {
@@ -778,6 +896,31 @@ pub async fn notify(
             Err(e) => {
                 tracing::warn!(error = %e, %user_id, "notify: list_device_tokens failed");
             }
+        }
+    } else {
+        let target_hash = ndb::target_hash("push", "preference-disabled");
+        if let Err(e) = ndb::record_delivery(
+            pool,
+            ndb::NewDelivery {
+                tenant_id,
+                user_id,
+                notification_id,
+                channel: "push",
+                provider: "fcm",
+                target_hash: &target_hash,
+                target_label: Some("push preference disabled"),
+                device_token_id: None,
+                kind,
+                status: "skipped",
+                provider_message_id: None,
+                provider_status: None,
+                error_code: Some("push_disabled"),
+                error_message: None,
+            },
+        )
+        .await
+        {
+            tracing::warn!(error = %e, %user_id, "notify: record push skipped delivery failed");
         }
     }
 }
@@ -814,16 +957,6 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0.len(), 2);
         assert_eq!(calls[0].3.as_deref(), Some("https://app/x"));
-    }
-
-    #[tokio::test]
-    async fn fcm_without_token_is_not_configured() {
-        let s = FcmPushSender::new("proj-123", None);
-        let res = s.send_push(&["tok".to_string()], "T", "B", None).await;
-        assert!(
-            matches!(res, Err(NotifyError::NotConfigured)),
-            "got {res:?}"
-        );
     }
 
     #[test]
@@ -905,6 +1038,31 @@ mod tests {
         assert_eq!(provider.access_token().await.unwrap(), "access-1");
         assert_eq!(provider.access_token().await.unwrap(), "access-1");
         assert_eq!(source.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn fcm_sender_uses_cached_bearer_and_http_v1_endpoint() {
+        let source = mock::MockAccessTokenSource::new(vec![Ok(FcmAccessToken {
+            token: "access-1".into(),
+            expires_at_unix: 1_800_003_600,
+        })]);
+        let provider =
+            CachedFcmAccessTokenProvider::new(source, mock::TestClock::new(1_800_000_000));
+        let sender = FcmPushSender::with_token_provider(
+            "project-123",
+            "http://127.0.0.1:9",
+            provider,
+            reqwest::Client::new(),
+        );
+        let err = sender
+            .send_push(&["tok".to_string()], "Title", "Body", Some("/app/x"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("transport") || err.contains("provider api error"),
+            "{err}"
+        );
     }
 
     // --- HTML-injection hardening ------------------------------------------

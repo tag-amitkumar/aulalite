@@ -511,3 +511,73 @@ async fn notify_facade_in_app_enabled_persists_row() {
     assert_eq!(rows[0].title, "Grade released");
     assert_eq!(email.calls().len(), 1);
 }
+
+#[tokio::test]
+async fn notify_facade_records_delivery_rows() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, _, _email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "student").await;
+    let device_id = backend::db::notifications::register_device_token(
+        &pool,
+        tenant,
+        user,
+        "tok-for-delivery-log",
+        "web",
+        Some("Chrome"),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let email = Arc::new(backend::services::notifications::mock::MockEmailNotifier::new());
+    let push = Arc::new(backend::services::notifications::mock::MockPushSender::new());
+
+    backend::services::notifications::notify(
+        &pool,
+        email.as_ref(),
+        push.as_ref(),
+        tenant,
+        user,
+        "grade_released",
+        "Grade released",
+        Some("body text"),
+        Some("/app/courses/math"),
+    )
+    .await;
+
+    let rows = backend::db::notifications::list_deliveries_for_admin(
+        &pool,
+        tenant,
+        user,
+        backend::db::notifications::DeliveryFilter {
+            channel: Some("push".into()),
+            status: Some("sent".into()),
+            limit: 20,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].device_token_id, Some(device_id));
+    assert_eq!(rows[0].target_label.as_deref(), Some("web - Chrome"));
+    assert!(!rows[0].target_hash.contains("tok-for-delivery-log"));
+
+    let email_rows = backend::db::notifications::list_deliveries_for_admin(
+        &pool,
+        tenant,
+        user,
+        backend::db::notifications::DeliveryFilter {
+            channel: Some("email".into()),
+            status: Some("sent".into()),
+            limit: 20,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(email_rows.len(), 1);
+    assert_eq!(email_rows[0].target_label.as_deref(), Some("email"));
+    assert!(!email_rows[0].target_hash.contains("@example.test"));
+}
