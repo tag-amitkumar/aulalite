@@ -277,9 +277,10 @@ pub async fn remove_device_token(
     sqlx::query(
         "UPDATE device_tokens
             SET revoked_at = now()
-          WHERE token = $1 AND user_id = $2 AND revoked_at IS NULL",
+          WHERE token = $1 AND tenant_id = $2 AND user_id = $3 AND revoked_at IS NULL",
     )
     .bind(token)
+    .bind(tenant_id)
     .bind(user_id)
     .execute(&mut *tx)
     .await?;
@@ -298,9 +299,10 @@ pub async fn revoke_device_token_by_id(
     let res = sqlx::query(
         "UPDATE device_tokens
             SET revoked_at = now()
-          WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+          WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND revoked_at IS NULL",
     )
     .bind(id)
+    .bind(tenant_id)
     .bind(user_id)
     .execute(&mut *tx)
     .await?;
@@ -318,9 +320,10 @@ pub async fn list_device_token_rows(
     let rows = sqlx::query_as::<_, DeviceTokenRow>(
         "SELECT id, platform, label, user_agent, created_at, last_seen_at
            FROM device_tokens
-          WHERE user_id = $1 AND revoked_at IS NULL
+          WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL
           ORDER BY last_seen_at DESC",
     )
+    .bind(tenant_id)
     .bind(user_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -338,9 +341,10 @@ pub async fn list_active_device_tokens(
     let rows = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
         "SELECT id, token, platform, label
            FROM device_tokens
-          WHERE user_id = $1 AND revoked_at IS NULL
+          WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL
           ORDER BY last_seen_at DESC",
     )
+    .bind(tenant_id)
     .bind(user_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -430,15 +434,17 @@ pub async fn list_deliveries_for_admin(
                 target_label, device_token_id, kind, status, provider_message_id,
                 provider_status, error_code, error_message, created_at, updated_at
            FROM notification_deliveries
-          WHERE ($1::text IS NULL OR channel = $1)
-            AND ($2::text IS NULL OR status = $2)
-            AND ($3::uuid IS NULL OR user_id = $3)
-            AND ($4::text IS NULL OR kind = $4)
-            AND ($5::text IS NULL OR provider = $5)
-            AND ($6::timestamptz IS NULL OR created_at < $6)
+          WHERE tenant_id = $1
+            AND ($2::text IS NULL OR channel = $2)
+            AND ($3::text IS NULL OR status = $3)
+            AND ($4::uuid IS NULL OR user_id = $4)
+            AND ($5::text IS NULL OR kind = $5)
+            AND ($6::text IS NULL OR provider = $6)
+            AND ($7::timestamptz IS NULL OR created_at < $7)
           ORDER BY created_at DESC
-          LIMIT $7",
+          LIMIT $8",
     )
+    .bind(tenant_id)
     .bind(filter.channel.as_deref())
     .bind(filter.status.as_deref())
     .bind(filter.user_id)
@@ -465,8 +471,9 @@ pub async fn get_delivery_for_admin(
                 target_label, device_token_id, kind, status, provider_message_id,
                 provider_status, error_code, error_message, created_at, updated_at
            FROM notification_deliveries
-          WHERE id = $1",
+          WHERE tenant_id = $1 AND id = $2",
     )
+    .bind(tenant_id)
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;

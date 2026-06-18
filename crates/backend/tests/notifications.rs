@@ -14,6 +14,7 @@ mod fixtures;
 
 use fixtures::*;
 use serde_json::json;
+use std::ops::Not;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -28,6 +29,26 @@ fn notif_app(pool: &sqlx::PgPool, user: Uuid, email: String, tenant: Uuid) -> ax
             email,
             tenant_id: Some(tenant),
             tenant_role: Some(core_types::TenantRole::Student),
+        },
+    )
+}
+
+fn admin_notif_app(
+    pool: &sqlx::PgPool,
+    user: Uuid,
+    email: String,
+    tenant: Uuid,
+    role: core_types::TenantRole,
+) -> axum::Router {
+    build_test_app(
+        backend::handlers::notifications::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: user,
+            firebase_uid: format!("fb-{}", Uuid::new_v4()),
+            email,
+            tenant_id: Some(tenant),
+            tenant_role: Some(role),
         },
     )
 }
@@ -298,6 +319,122 @@ async fn delivery_rows_are_tenant_scoped_and_sanitized() {
     .unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, row.id);
+}
+
+#[tokio::test]
+async fn device_list_and_revoke_routes_are_owner_scoped() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, _, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "student").await;
+    let app = notif_app(&pool, user, email, tenant);
+
+    let token = format!("tok-{}", Uuid::new_v4());
+    let (status, _) = fire(
+        &app,
+        "POST",
+        "/v1/me/device-tokens",
+        Some(json!({
+            "token": token,
+            "platform": "web",
+            "label": "Edge",
+            "user_agent": "Mozilla/5.0"
+        })),
+    )
+    .await;
+    assert_eq!(status, 204);
+
+    let (status, body) = fire(&app, "GET", "/v1/me/device-tokens", None).await;
+    assert_eq!(status, 200, "{body}");
+    let devices = body["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    let id = devices[0]["id"].as_str().unwrap();
+    assert_eq!(devices[0]["label"], "Edge");
+    assert_eq!(devices[0]["platform"], "web");
+    assert!(body.to_string().contains("tok-").not());
+
+    let (status, _) = fire(&app, "DELETE", &format!("/v1/me/device-tokens/{id}"), None).await;
+    assert_eq!(status, 204);
+    let (_, body) = fire(&app, "GET", "/v1/me/device-tokens", None).await;
+    assert_eq!(body["devices"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn admin_delivery_routes_require_admin_role() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (student, _, student_email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (admin, _, admin_email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+
+    let target_hash = backend::db::notifications::target_hash("push", "tok-secret");
+    let row = backend::db::notifications::record_delivery(
+        &pool,
+        backend::db::notifications::NewDelivery {
+            tenant_id: tenant,
+            user_id: student,
+            notification_id: None,
+            channel: "push",
+            provider: "fcm",
+            target_hash: &target_hash,
+            target_label: Some("web"),
+            device_token_id: None,
+            kind: "test",
+            status: "failed",
+            provider_message_id: None,
+            provider_status: Some("404"),
+            error_code: Some("UNREGISTERED"),
+            error_message: Some("token is not registered"),
+        },
+    )
+    .await
+    .unwrap();
+
+    let student_app = admin_notif_app(
+        &pool,
+        student,
+        student_email,
+        tenant,
+        core_types::TenantRole::Student,
+    );
+    let (status, _) = fire(
+        &student_app,
+        "GET",
+        "/v1/admin/notification-deliveries",
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    let admin_app = admin_notif_app(
+        &pool,
+        admin,
+        admin_email,
+        tenant,
+        core_types::TenantRole::OrgAdmin,
+    );
+    let (status, body) = fire(
+        &admin_app,
+        "GET",
+        "/v1/admin/notification-deliveries?channel=push&status=failed",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deliveries"].as_array().unwrap().len(), 1);
+    assert_eq!(body["deliveries"][0]["id"], row.id.to_string());
+    assert!(!body.to_string().contains("tok-secret"));
+
+    let (status, body) = fire(
+        &admin_app,
+        "GET",
+        &format!("/v1/admin/notification-deliveries/{}", row.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["id"], row.id.to_string());
 }
 
 #[tokio::test]

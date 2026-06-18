@@ -60,6 +60,82 @@ pub struct ReadAllDto {
 }
 
 #[derive(Serialize)]
+pub struct DeviceTokenDto {
+    pub id: Uuid,
+    pub platform: String,
+    pub label: Option<String>,
+    pub user_agent: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub last_seen_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+pub struct DeviceTokenListDto {
+    pub devices: Vec<DeviceTokenDto>,
+}
+
+impl From<db::notifications::DeviceTokenRow> for DeviceTokenDto {
+    fn from(row: db::notifications::DeviceTokenRow) -> Self {
+        Self {
+            id: row.id,
+            platform: row.platform,
+            label: row.label,
+            user_agent: row.user_agent,
+            created_at: row.created_at,
+            last_seen_at: row.last_seen_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct DeliveryDto {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub notification_id: Option<Uuid>,
+    pub channel: String,
+    pub provider: String,
+    pub target_hash: String,
+    pub target_label: Option<String>,
+    pub device_token_id: Option<Uuid>,
+    pub kind: String,
+    pub status: String,
+    pub provider_message_id: Option<String>,
+    pub provider_status: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+pub struct DeliveryListDto {
+    pub deliveries: Vec<DeliveryDto>,
+}
+
+impl From<db::notifications::DeliveryRow> for DeliveryDto {
+    fn from(row: db::notifications::DeliveryRow) -> Self {
+        Self {
+            id: row.id,
+            user_id: row.user_id,
+            notification_id: row.notification_id,
+            channel: row.channel,
+            provider: row.provider,
+            target_hash: row.target_hash,
+            target_label: row.target_label,
+            device_token_id: row.device_token_id,
+            kind: row.kind,
+            status: row.status,
+            provider_message_id: row.provider_message_id,
+            provider_status: row.provider_status,
+            error_code: row.error_code,
+            error_message: row.error_message,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub struct PrefDto {
     pub email_enabled: bool,
     pub push_enabled: bool,
@@ -96,6 +172,17 @@ pub struct RemoveDeviceTokenBody {
 }
 
 #[derive(Deserialize)]
+pub struct DeliveryQuery {
+    pub channel: Option<String>,
+    pub status: Option<String>,
+    pub user_id: Option<Uuid>,
+    pub kind: Option<String>,
+    pub provider: Option<String>,
+    pub before: Option<chrono::DateTime<chrono::Utc>>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
 pub struct PatchPrefBody {
     pub email_enabled: Option<bool>,
     pub push_enabled: Option<bool>,
@@ -113,6 +200,10 @@ fn normalize_limit(limit: Option<i64>) -> i64 {
 
 fn valid_platform(p: &str) -> bool {
     matches!(p, "web" | "ios" | "android")
+}
+
+fn is_admin(ctx: &RequestContext) -> bool {
+    ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
 }
 
 // ===========================================================================
@@ -133,11 +224,25 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/me/device-tokens",
-            routing::post(register_device_token).delete(remove_device_token),
+            routing::get(list_device_tokens)
+                .post(register_device_token)
+                .delete(remove_device_token),
+        )
+        .route(
+            "/v1/me/device-tokens/{id}",
+            routing::delete(revoke_device_token),
         )
         .route(
             "/v1/me/notification-preferences",
             routing::get(get_preferences).patch(patch_preferences),
+        )
+        .route(
+            "/v1/admin/notification-deliveries",
+            routing::get(list_admin_deliveries),
+        )
+        .route(
+            "/v1/admin/notification-deliveries/{id}",
+            routing::get(get_admin_delivery),
         )
 }
 
@@ -156,11 +261,25 @@ pub fn router_for_tests(pool: PgPool) -> Router {
         )
         .route(
             "/v1/me/device-tokens",
-            routing::post(register_device_token_t).delete(remove_device_token_t),
+            routing::get(list_device_tokens_t)
+                .post(register_device_token_t)
+                .delete(remove_device_token_t),
+        )
+        .route(
+            "/v1/me/device-tokens/{id}",
+            routing::delete(revoke_device_token_t),
         )
         .route(
             "/v1/me/notification-preferences",
             routing::get(get_preferences_t).patch(patch_preferences_t),
+        )
+        .route(
+            "/v1/admin/notification-deliveries",
+            routing::get(list_admin_deliveries_t),
+        )
+        .route(
+            "/v1/admin/notification-deliveries/{id}",
+            routing::get(get_admin_delivery_t),
         )
         .with_state(TestState { pool })
 }
@@ -265,6 +384,76 @@ async fn remove_device_token_inner(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn list_device_tokens_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<DeviceTokenListDto>, ApiError> {
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let rows = db::notifications::list_device_token_rows(pool, tenant_id, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(DeviceTokenListDto {
+        devices: rows.into_iter().map(DeviceTokenDto::from).collect(),
+    }))
+}
+
+async fn revoke_device_token_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<StatusCode, ApiError> {
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let revoked = db::notifications::revoke_device_token_by_id(pool, tenant_id, ctx.user_id, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !revoked {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_admin_deliveries_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    q: DeliveryQuery,
+) -> Result<Json<DeliveryListDto>, ApiError> {
+    if !is_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let filter = db::notifications::DeliveryFilter {
+        channel: q.channel,
+        status: q.status,
+        user_id: q.user_id,
+        kind: q.kind,
+        provider: q.provider,
+        before: q.before,
+        limit: q.limit.unwrap_or(50).clamp(1, 200),
+    };
+    let rows = db::notifications::list_deliveries_for_admin(pool, tenant_id, ctx.user_id, filter)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(DeliveryListDto {
+        deliveries: rows.into_iter().map(DeliveryDto::from).collect(),
+    }))
+}
+
+async fn get_admin_delivery_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    id: Uuid,
+) -> Result<Json<DeliveryDto>, ApiError> {
+    if !is_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let row = db::notifications::get_delivery_for_admin(pool, tenant_id, ctx.user_id, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(DeliveryDto::from(row)))
+}
+
 async fn get_preferences_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -343,6 +532,37 @@ async fn remove_device_token(
     remove_device_token_inner(&s.pool, &ctx, b).await
 }
 
+async fn list_device_tokens(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<DeviceTokenListDto>, ApiError> {
+    list_device_tokens_inner(&s.pool, &ctx).await
+}
+
+async fn revoke_device_token(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    revoke_device_token_inner(&s.pool, &ctx, id).await
+}
+
+async fn list_admin_deliveries(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Query(q): Query<DeliveryQuery>,
+) -> Result<Json<DeliveryListDto>, ApiError> {
+    list_admin_deliveries_inner(&s.pool, &ctx, q).await
+}
+
+async fn get_admin_delivery(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DeliveryDto>, ApiError> {
+    get_admin_delivery_inner(&s.pool, &ctx, id).await
+}
+
 async fn get_preferences(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -406,6 +626,37 @@ async fn remove_device_token_t(
     Json(b): Json<RemoveDeviceTokenBody>,
 ) -> Result<StatusCode, ApiError> {
     remove_device_token_inner(&s.pool, &ctx, b).await
+}
+
+async fn list_device_tokens_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<DeviceTokenListDto>, ApiError> {
+    list_device_tokens_inner(&s.pool, &ctx).await
+}
+
+async fn revoke_device_token_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    revoke_device_token_inner(&s.pool, &ctx, id).await
+}
+
+async fn list_admin_deliveries_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Query(q): Query<DeliveryQuery>,
+) -> Result<Json<DeliveryListDto>, ApiError> {
+    list_admin_deliveries_inner(&s.pool, &ctx, q).await
+}
+
+async fn get_admin_delivery_t(
+    State(s): State<TestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DeliveryDto>, ApiError> {
+    get_admin_delivery_inner(&s.pool, &ctx, id).await
 }
 
 async fn get_preferences_t(
