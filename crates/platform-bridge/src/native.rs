@@ -16,9 +16,9 @@
 
 use async_trait::async_trait;
 use serde::Deserialize;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::native_store::selected_token_store;
 use crate::{BridgeError, PlatformBridge};
 pub use crate::native_store::{TokenFile, TrustedDeviceFile};
 
@@ -72,99 +72,32 @@ impl NativeBridge {
         }
     }
 
-    /// `<config>/aulalite/auth.json`.
-    fn token_path() -> Result<PathBuf, BridgeError> {
-        let dirs = directories::ProjectDirs::from("com", "aulalite", "aulalite")
-            .ok_or_else(|| BridgeError::Io("could not resolve OS config dir".into()))?;
-        Ok(dirs.config_dir().join("auth.json"))
-    }
-
     fn load_tokens() -> Result<Option<TokenFile>, BridgeError> {
-        let path = Self::token_path()?;
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let tf: TokenFile = serde_json::from_slice(&bytes)
-                    .map_err(|e| BridgeError::Io(format!("corrupt auth.json: {e}")))?;
-                Ok(Some(tf))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(BridgeError::Io(e.to_string())),
-        }
+        selected_token_store()?.load_primary()
     }
 
     fn save_tokens(tf: &TokenFile) -> Result<(), BridgeError> {
-        let path = Self::token_path()?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| BridgeError::Io(e.to_string()))?;
-        }
-        let json = serde_json::to_vec_pretty(tf).map_err(|e| BridgeError::Io(e.to_string()))?;
-        std::fs::write(&path, json).map_err(|e| BridgeError::Io(e.to_string()))
+        selected_token_store()?.save_primary(tf)
     }
 
     fn clear_tokens() -> Result<(), BridgeError> {
-        let path = Self::token_path()?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(BridgeError::Io(e.to_string())),
-        }
-    }
-
-    fn trusted_devices_path() -> Result<PathBuf, BridgeError> {
-        let dirs = directories::ProjectDirs::from("com", "aulalite", "aulalite")
-            .ok_or_else(|| BridgeError::Io("could not resolve OS config dir".into()))?;
-        Ok(dirs.config_dir().join("mfa_trusted_devices.json"))
-    }
-
-    fn load_trusted_devices() -> Result<TrustedDeviceFile, BridgeError> {
-        let path = Self::trusted_devices_path()?;
-        match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| BridgeError::Io(format!("corrupt mfa_trusted_devices.json: {e}"))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TrustedDeviceFile::default()),
-            Err(e) => Err(BridgeError::Io(e.to_string())),
-        }
-    }
-
-    fn save_trusted_devices(file: &TrustedDeviceFile) -> Result<(), BridgeError> {
-        let path = Self::trusted_devices_path()?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| BridgeError::Io(e.to_string()))?;
-        }
-        let json = serde_json::to_vec_pretty(file).map_err(|e| BridgeError::Io(e.to_string()))?;
-        std::fs::write(&path, json).map_err(|e| BridgeError::Io(e.to_string()))
+        selected_token_store()?.clear_primary()
     }
 
     pub fn persist_trusted_device_token(email: &str, token: &str) -> Result<(), BridgeError> {
-        let mut file = Self::load_trusted_devices()?;
-        file.tokens_by_email
-            .insert(email.trim().to_ascii_lowercase(), token.to_string());
-        Self::save_trusted_devices(&file)
+        selected_token_store()?.persist_trusted_device_token(email, token)
     }
 
     pub fn trusted_device_token(email: &str) -> Result<Option<String>, BridgeError> {
-        let file = Self::load_trusted_devices()?;
-        Ok(file
-            .tokens_by_email
-            .get(&email.trim().to_ascii_lowercase())
-            .filter(|v| !v.trim().is_empty())
-            .cloned())
+        selected_token_store()?.trusted_device_token(email)
     }
 
     pub fn clear_trusted_device_token(email: &str) -> Result<(), BridgeError> {
-        let mut file = Self::load_trusted_devices()?;
-        file.tokens_by_email
-            .remove(&email.trim().to_ascii_lowercase());
-        Self::save_trusted_devices(&file)
+        selected_token_store()?.clear_trusted_device_token(email)
     }
 
     fn clear_all_trusted_device_tokens() -> Result<(), BridgeError> {
-        let path = Self::trusted_devices_path()?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(BridgeError::Io(e.to_string())),
-        }
+        selected_token_store()?.clear_all_trusted_device_tokens()
     }
 
     /// Shared body for accounts:signInWithPassword / accounts:signUp. Persists

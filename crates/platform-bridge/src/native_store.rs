@@ -2,8 +2,9 @@
 
 use crate::BridgeError;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub const TOKEN_STORE_ENV: &str = "AULALITE_TOKEN_STORE";
 
@@ -70,6 +71,15 @@ impl DevFileTokenStore {
             auth_path,
             trusted_devices_path,
         }
+    }
+
+    pub fn default_paths() -> Result<Self, BridgeError> {
+        let dirs = directories::ProjectDirs::from("com", "aulalite", "aulalite")
+            .ok_or_else(|| BridgeError::Io("could not resolve OS config dir".into()))?;
+        Ok(Self::new(
+            dirs.config_dir().join("auth.json"),
+            dirs.config_dir().join("mfa_trusted_devices.json"),
+        ))
     }
 }
 
@@ -161,11 +171,170 @@ impl TokenStore for DevFileTokenStore {
 }
 
 #[derive(Debug, Clone)]
-pub struct SecureTokenStore;
+pub struct SecureTokenStore {
+    store: Arc<keyring_core::CredentialStore>,
+}
 
 impl SecureTokenStore {
     pub fn new() -> Result<Self, BridgeError> {
-        Err(BridgeError::Io("secure token store unavailable".into()))
+        Ok(Self {
+            store: secure_credential_store()?,
+        })
+    }
+
+    fn entry(&self, user: &str) -> Result<keyring_core::Entry, BridgeError> {
+        self.store
+            .build(KEYRING_SERVICE, user, None)
+            .map_err(keyring_error)
+    }
+
+    fn trusted_device_entry(&self, email: &str) -> Result<keyring_core::Entry, BridgeError> {
+        let user = format!("{TRUSTED_DEVICE_PREFIX}{}", normalize_email(email));
+        self.entry(&user)
+    }
+
+    fn load_trusted_device_index(&self) -> Result<BTreeSet<String>, BridgeError> {
+        match self.entry(TRUSTED_DEVICE_INDEX_ENTRY)?.get_password() {
+            Ok(json) => serde_json::from_str(&json)
+                .map_err(|e| BridgeError::Io(format!("corrupt secure trusted-device index: {e}"))),
+            Err(keyring_core::Error::NoEntry) => Ok(BTreeSet::new()),
+            Err(err) => Err(keyring_error(err)),
+        }
+    }
+
+    fn save_trusted_device_index(&self, emails: &BTreeSet<String>) -> Result<(), BridgeError> {
+        let json = serde_json::to_string(emails).map_err(|e| BridgeError::Io(e.to_string()))?;
+        self.entry(TRUSTED_DEVICE_INDEX_ENTRY)?
+            .set_password(&json)
+            .map_err(keyring_error)
+    }
+}
+
+const KEYRING_SERVICE: &str = "aulalite";
+const PRIMARY_ENTRY: &str = "auth.primary";
+const TRUSTED_DEVICE_INDEX_ENTRY: &str = "mfa.trusted-device-index";
+const TRUSTED_DEVICE_PREFIX: &str = "mfa.trusted-device.";
+
+pub fn selected_token_store() -> Result<Box<dyn TokenStore>, BridgeError> {
+    let raw = std::env::var(TOKEN_STORE_ENV).ok();
+    match TokenStoreMode::parse(raw.as_deref())?.resolve(cfg!(test)) {
+        TokenStoreMode::DevFile => Ok(Box::new(DevFileTokenStore::default_paths()?)),
+        TokenStoreMode::Secure => Ok(Box::new(SecureTokenStore::new()?)),
+        TokenStoreMode::Auto => unreachable!("auto is resolved before selecting a store"),
+    }
+}
+
+#[cfg(windows)]
+fn secure_credential_store() -> Result<Arc<keyring_core::CredentialStore>, BridgeError> {
+    windows_native_keyring_store::Store::new()
+        .map(|store| -> Arc<keyring_core::CredentialStore> { store })
+        .map_err(keyring_error)
+}
+
+#[cfg(target_os = "macos")]
+fn secure_credential_store() -> Result<Arc<keyring_core::CredentialStore>, BridgeError> {
+    apple_native_keyring_store::keychain::Store::new()
+        .map(|store| -> Arc<keyring_core::CredentialStore> { store })
+        .map_err(keyring_error)
+}
+
+#[cfg(target_os = "ios")]
+fn secure_credential_store() -> Result<Arc<keyring_core::CredentialStore>, BridgeError> {
+    apple_native_keyring_store::protected::Store::new()
+        .map(|store| -> Arc<keyring_core::CredentialStore> { store })
+        .map_err(keyring_error)
+}
+
+#[cfg(target_os = "linux")]
+fn secure_credential_store() -> Result<Arc<keyring_core::CredentialStore>, BridgeError> {
+    zbus_secret_service_keyring_store::Store::new()
+        .map(|store| -> Arc<keyring_core::CredentialStore> { store })
+        .map_err(keyring_error)
+}
+
+#[cfg(target_os = "android")]
+fn secure_credential_store() -> Result<Arc<keyring_core::CredentialStore>, BridgeError> {
+    android_native_keyring_store::Store::new()
+        .map(|store| -> Arc<keyring_core::CredentialStore> { store })
+        .map_err(keyring_error)
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "android"
+)))]
+fn secure_credential_store() -> Result<Arc<keyring_core::CredentialStore>, BridgeError> {
+    Err(BridgeError::Io("secure token store unavailable".into()))
+}
+
+fn keyring_error(err: keyring_core::Error) -> BridgeError {
+    BridgeError::Io(format!("secure token store unavailable: {err}"))
+}
+
+fn ignore_missing_credential(result: keyring_core::Result<()>) -> Result<(), BridgeError> {
+    match result {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(err) => Err(keyring_error(err)),
+    }
+}
+
+impl TokenStore for SecureTokenStore {
+    fn load_primary(&self) -> Result<Option<TokenFile>, BridgeError> {
+        match self.entry(PRIMARY_ENTRY)?.get_password() {
+            Ok(json) => serde_json::from_str(&json)
+                .map(Some)
+                .map_err(|e| BridgeError::Io(format!("corrupt secure auth token: {e}"))),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(err) => Err(keyring_error(err)),
+        }
+    }
+
+    fn save_primary(&self, tokens: &TokenFile) -> Result<(), BridgeError> {
+        let json = serde_json::to_string(tokens).map_err(|e| BridgeError::Io(e.to_string()))?;
+        self.entry(PRIMARY_ENTRY)?
+            .set_password(&json)
+            .map_err(keyring_error)
+    }
+
+    fn clear_primary(&self) -> Result<(), BridgeError> {
+        ignore_missing_credential(self.entry(PRIMARY_ENTRY)?.delete_credential())
+    }
+
+    fn trusted_device_token(&self, email: &str) -> Result<Option<String>, BridgeError> {
+        match self.trusted_device_entry(email)?.get_password() {
+            Ok(token) if token.trim().is_empty() => Ok(None),
+            Ok(token) => Ok(Some(token)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(err) => Err(keyring_error(err)),
+        }
+    }
+
+    fn persist_trusted_device_token(&self, email: &str, token: &str) -> Result<(), BridgeError> {
+        let normalized = normalize_email(email);
+        self.trusted_device_entry(&normalized)?
+            .set_password(token)
+            .map_err(keyring_error)?;
+        let mut index = self.load_trusted_device_index()?;
+        index.insert(normalized);
+        self.save_trusted_device_index(&index)
+    }
+
+    fn clear_trusted_device_token(&self, email: &str) -> Result<(), BridgeError> {
+        let normalized = normalize_email(email);
+        ignore_missing_credential(self.trusted_device_entry(&normalized)?.delete_credential())?;
+        let mut index = self.load_trusted_device_index()?;
+        index.remove(&normalized);
+        self.save_trusted_device_index(&index)
+    }
+
+    fn clear_all_trusted_device_tokens(&self) -> Result<(), BridgeError> {
+        for email in self.load_trusted_device_index()? {
+            ignore_missing_credential(self.trusted_device_entry(&email)?.delete_credential())?;
+        }
+        ignore_missing_credential(self.entry(TRUSTED_DEVICE_INDEX_ENTRY)?.delete_credential())
     }
 }
 
@@ -268,5 +437,24 @@ mod tests {
             let err = SecureTokenStore::new().unwrap_err().to_string();
             assert!(err.contains("secure token store unavailable"), "{err}");
         }
+    }
+
+    #[test]
+    fn dev_file_store_paths_match_existing_native_paths() {
+        let store = DevFileTokenStore::default_paths().unwrap();
+        assert!(store.auth_path.ends_with("auth.json"), "{:?}", store.auth_path);
+        assert!(
+            store
+                .trusted_devices_path
+                .ends_with("mfa_trusted_devices.json"),
+            "{:?}",
+            store.trusted_devices_path
+        );
+    }
+
+    #[test]
+    fn selected_store_uses_dev_file_in_cfg_test_auto_mode() {
+        let mode = TokenStoreMode::Auto.resolve(true);
+        assert_eq!(mode, TokenStoreMode::DevFile);
     }
 }
