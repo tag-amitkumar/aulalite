@@ -19,8 +19,8 @@ use serde::Deserialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::native_store::selected_token_store;
-use crate::{BridgeError, PlatformBridge};
 pub use crate::native_store::{TokenFile, TrustedDeviceFile};
+use crate::{BridgeError, PlatformBridge};
 
 /// Env var holding the publishable Firebase web API key (same key the web
 /// bundle injects as `window.__AULALITE_FIREBASE_API_KEY__`).

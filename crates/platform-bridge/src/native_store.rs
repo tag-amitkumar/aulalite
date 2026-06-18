@@ -353,7 +353,10 @@ mod tests {
     #[test]
     fn token_store_mode_parse_accepts_known_values() {
         assert_eq!(TokenStoreMode::parse(None).unwrap(), TokenStoreMode::Auto);
-        assert_eq!(TokenStoreMode::parse(Some("")).unwrap(), TokenStoreMode::Auto);
+        assert_eq!(
+            TokenStoreMode::parse(Some("")).unwrap(),
+            TokenStoreMode::Auto
+        );
         assert_eq!(
             TokenStoreMode::parse(Some("auto")).unwrap(),
             TokenStoreMode::Auto
@@ -420,8 +423,13 @@ mod tests {
             store.trusted_device_token("ada@example.test").unwrap(),
             Some("device-token".into())
         );
-        store.clear_trusted_device_token("ada@example.test").unwrap();
-        assert_eq!(store.trusted_device_token("ada@example.test").unwrap(), None);
+        store
+            .clear_trusted_device_token("ada@example.test")
+            .unwrap();
+        assert_eq!(
+            store.trusted_device_token("ada@example.test").unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -442,7 +450,11 @@ mod tests {
     #[test]
     fn dev_file_store_paths_match_existing_native_paths() {
         let store = DevFileTokenStore::default_paths().unwrap();
-        assert!(store.auth_path.ends_with("auth.json"), "{:?}", store.auth_path);
+        assert!(
+            store.auth_path.ends_with("auth.json"),
+            "{:?}",
+            store.auth_path
+        );
         assert!(
             store
                 .trusted_devices_path
