@@ -12,7 +12,11 @@
 //! never propagated to the caller.
 
 use async_trait::async_trait;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Escape a string for safe inclusion in HTML *text* content (and, since it
@@ -166,6 +170,282 @@ impl EmailNotifier for ResendEmailNotifier {
 // ===========================================================================
 // Push
 // ===========================================================================
+
+const FCM_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
+const DEFAULT_FCM_BASE_URL: &str = "https://fcm.googleapis.com";
+const DEFAULT_FCM_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+const OAUTH_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
+
+#[derive(Debug, Clone)]
+pub struct FcmProviderConfig {
+    pub project_id: String,
+    pub client_email: String,
+    pub private_key: String,
+    pub private_key_id: Option<String>,
+    pub token_uri: String,
+    pub fcm_base_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServiceAccountJson {
+    project_id: Option<String>,
+    private_key_id: Option<String>,
+    private_key: Option<String>,
+    client_email: Option<String>,
+    token_uri: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FcmConfigError {
+    #[error("invalid service account json: {0}")]
+    InvalidJson(String),
+    #[error("service account is missing {0}")]
+    MissingField(&'static str),
+}
+
+impl FcmProviderConfig {
+    pub fn from_env() -> Result<Option<Self>, FcmConfigError> {
+        let project_id = std::env::var("FCM_PROJECT_ID").ok();
+        let inline_json = std::env::var("FCM_SERVICE_ACCOUNT_JSON").ok();
+        let json_path = std::env::var("FCM_SERVICE_ACCOUNT_JSON_PATH").ok();
+        let token_uri = std::env::var("FCM_TOKEN_URI").ok();
+        let fcm_base_url = std::env::var("FCM_BASE_URL").ok();
+        Self::from_parts(project_id, inline_json, json_path, token_uri, fcm_base_url)
+    }
+
+    pub fn from_parts(
+        project_id: Option<String>,
+        inline_json: Option<String>,
+        json_path: Option<String>,
+        token_uri: Option<String>,
+        fcm_base_url: Option<String>,
+    ) -> Result<Option<Self>, FcmConfigError> {
+        let raw_json = match inline_json
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(value) => value,
+            None => match json_path
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+            {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| FcmConfigError::InvalidJson(e.to_string()))?,
+                None => return Ok(None),
+            },
+        };
+
+        let parsed: ServiceAccountJson = serde_json::from_str(&raw_json)
+            .map_err(|e| FcmConfigError::InvalidJson(e.to_string()))?;
+        let project_id = project_id
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| parsed.project_id.clone().and_then(trim_non_empty))
+            .ok_or(FcmConfigError::MissingField("project_id"))?;
+        let client_email = required(parsed.client_email, "client_email")?;
+        let private_key = required(parsed.private_key, "private_key")?;
+        Ok(Some(Self {
+            project_id,
+            client_email,
+            private_key,
+            private_key_id: parsed.private_key_id.and_then(trim_non_empty),
+            token_uri: token_uri
+                .and_then(trim_non_empty)
+                .or_else(|| parsed.token_uri.and_then(trim_non_empty))
+                .unwrap_or_else(|| DEFAULT_FCM_TOKEN_URI.to_string()),
+            fcm_base_url: fcm_base_url
+                .and_then(trim_non_empty)
+                .unwrap_or_else(|| DEFAULT_FCM_BASE_URL.to_string()),
+        }))
+    }
+}
+
+fn trim_non_empty(value: String) -> Option<String> {
+    let value = value.trim().to_string();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn required(value: Option<String>, name: &'static str) -> Result<String, FcmConfigError> {
+    value
+        .and_then(trim_non_empty)
+        .ok_or(FcmConfigError::MissingField(name))
+}
+
+fn safe_push_link(link: Option<&str>) -> Option<String> {
+    let link = link.map(str::trim).filter(|value| !value.is_empty())?;
+    if link.starts_with("/app/") || link == "/" {
+        Some(link.to_string())
+    } else {
+        None
+    }
+}
+
+fn build_fcm_message(
+    token: &str,
+    title: &str,
+    body: &str,
+    link: Option<&str>,
+) -> serde_json::Value {
+    let safe_link = safe_push_link(link);
+    let mut data = serde_json::Map::new();
+    if let Some(link) = safe_link.as_deref() {
+        data.insert("link".into(), serde_json::Value::String(link.to_string()));
+    }
+    let mut message = serde_json::json!({
+        "token": token,
+        "notification": { "title": title, "body": body },
+        "data": data,
+    });
+    if let Some(link) = safe_link {
+        message["webpush"] = serde_json::json!({
+            "fcm_options": { "link": link }
+        });
+    }
+    serde_json::json!({ "message": message })
+}
+
+#[derive(Debug, Serialize)]
+struct FcmJwtClaims {
+    iss: String,
+    scope: String,
+    aud: String,
+    exp: i64,
+    iat: i64,
+}
+
+impl FcmJwtClaims {
+    fn new(client_email: &str, token_uri: &str, now_unix: i64) -> Self {
+        Self {
+            iss: client_email.to_string(),
+            scope: FCM_SCOPE.to_string(),
+            aud: token_uri.to_string(),
+            iat: now_unix,
+            exp: now_unix + 3600,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FcmAccessToken {
+    pub token: String,
+    pub expires_at_unix: i64,
+}
+
+#[async_trait]
+trait FcmAccessTokenSource: Send + Sync {
+    async fn mint_access_token(&self) -> Result<FcmAccessToken, NotifyError>;
+}
+
+trait Clock: Send + Sync {
+    fn now_unix(&self) -> i64;
+}
+
+#[derive(Clone)]
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_unix(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+    }
+}
+
+#[derive(Clone)]
+struct GoogleServiceAccountTokenSource {
+    cfg: FcmProviderConfig,
+    http: reqwest::Client,
+    clock: SystemClock,
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthTokenResponse {
+    access_token: String,
+    expires_in: Option<i64>,
+}
+
+#[async_trait]
+impl FcmAccessTokenSource for GoogleServiceAccountTokenSource {
+    async fn mint_access_token(&self) -> Result<FcmAccessToken, NotifyError> {
+        let now = self.clock.now_unix();
+        let mut header = Header::new(Algorithm::RS256);
+        header.typ = Some("JWT".into());
+        header.kid = self.cfg.private_key_id.clone();
+        let claims = FcmJwtClaims::new(&self.cfg.client_email, &self.cfg.token_uri, now);
+        let key = EncodingKey::from_rsa_pem(self.cfg.private_key.as_bytes())
+            .map_err(|e| NotifyError::Api(format!("fcm service account key: {e}")))?;
+        let assertion = jsonwebtoken::encode(&header, &claims, &key)
+            .map_err(|e| NotifyError::Api(format!("fcm jwt sign: {e}")))?;
+        let resp = self
+            .http
+            .post(&self.cfg.token_uri)
+            .form(&[
+                ("grant_type", OAUTH_GRANT_TYPE),
+                ("assertion", assertion.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| NotifyError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(NotifyError::Api(format!(
+                "fcm oauth {status}: {}",
+                sanitize_provider_text(&text)
+            )));
+        }
+        let parsed: OAuthTokenResponse = serde_json::from_str(&text)
+            .map_err(|e| NotifyError::Api(format!("fcm oauth decode: {e}")))?;
+        Ok(FcmAccessToken {
+            token: parsed.access_token,
+            expires_at_unix: now + parsed.expires_in.unwrap_or(3600),
+        })
+    }
+}
+
+struct CachedFcmAccessTokenProvider<S, C> {
+    source: S,
+    clock: C,
+    cached: Mutex<Option<FcmAccessToken>>,
+}
+
+impl<S, C> CachedFcmAccessTokenProvider<S, C> {
+    fn new(source: S, clock: C) -> Self {
+        Self {
+            source,
+            clock,
+            cached: Mutex::new(None),
+        }
+    }
+}
+
+impl<S, C> CachedFcmAccessTokenProvider<S, C>
+where
+    S: FcmAccessTokenSource,
+    C: Clock,
+{
+    async fn access_token(&self) -> Result<String, NotifyError> {
+        if let Some(token) = self.cached.lock().unwrap().clone() {
+            if token.expires_at_unix - TOKEN_REFRESH_SKEW_SECONDS > self.clock.now_unix() {
+                return Ok(token.token);
+            }
+        }
+        let token = self.source.mint_access_token().await?;
+        let value = token.token.clone();
+        *self.cached.lock().unwrap() = Some(token);
+        Ok(value)
+    }
+}
+
+fn sanitize_provider_text(text: &str) -> String {
+    text.replace('\n', " ").chars().take(500).collect()
+}
 
 /// One concern: deliver a push notification to a set of device tokens.
 /// Object-safe + `Send + Sync` so it can live behind `Arc<dyn PushSender>`.
@@ -323,6 +603,51 @@ pub mod mock {
                 text.to_string(),
             ));
             Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct MockAccessTokenSource {
+        results: Arc<Mutex<Vec<Result<FcmAccessToken, String>>>>,
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl MockAccessTokenSource {
+        pub fn new(results: Vec<Result<FcmAccessToken, String>>) -> Self {
+            Self {
+                results: Arc::new(Mutex::new(results)),
+                calls: Arc::new(Mutex::new(0)),
+            }
+        }
+
+        pub fn calls(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+
+    #[async_trait]
+    impl FcmAccessTokenSource for MockAccessTokenSource {
+        async fn mint_access_token(&self) -> Result<FcmAccessToken, NotifyError> {
+            *self.calls.lock().unwrap() += 1;
+            let next = self.results.lock().unwrap().remove(0);
+            next.map_err(NotifyError::Api)
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct TestClock {
+        now: i64,
+    }
+
+    impl TestClock {
+        pub fn new(now: i64) -> Self {
+            Self { now }
+        }
+    }
+
+    impl Clock for TestClock {
+        fn now_unix(&self) -> i64 {
+            self.now
         }
     }
 
@@ -499,6 +824,87 @@ mod tests {
             matches!(res, Err(NotifyError::NotConfigured)),
             "got {res:?}"
         );
+    }
+
+    #[test]
+    fn fcm_config_parses_inline_service_account_json() {
+        let json = serde_json::json!({
+            "project_id": "project-from-json",
+            "private_key_id": "kid-123",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+            "client_email": "svc@example.iam.gserviceaccount.com",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string();
+
+        let cfg = FcmProviderConfig::from_parts(
+            Some("project-from-env".into()),
+            Some(json),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .expect("configured");
+
+        assert_eq!(cfg.project_id, "project-from-env");
+        assert_eq!(cfg.client_email, "svc@example.iam.gserviceaccount.com");
+        assert_eq!(cfg.private_key_id.as_deref(), Some("kid-123"));
+        assert_eq!(cfg.token_uri, "https://oauth2.googleapis.com/token");
+    }
+
+    #[test]
+    fn fcm_config_disabled_without_project_id() {
+        let cfg = FcmProviderConfig::from_parts(None, None, None, None, None).unwrap();
+        assert!(cfg.is_none());
+    }
+
+    #[test]
+    fn safe_push_link_keeps_relative_paths_and_rejects_script_urls() {
+        assert_eq!(
+            safe_push_link(Some("/app/courses")),
+            Some("/app/courses".into())
+        );
+        assert_eq!(safe_push_link(Some("https://app.example.com/x")), None);
+        assert_eq!(safe_push_link(Some("javascript:alert(1)")), None);
+        assert_eq!(safe_push_link(Some("   ")), None);
+    }
+
+    #[test]
+    fn fcm_message_payload_omits_unsafe_link() {
+        let value = build_fcm_message("tok", "Title", "Body", Some("javascript:alert(1)"));
+        assert_eq!(value["message"]["token"], "tok");
+        assert_eq!(value["message"]["notification"]["title"], "Title");
+        assert!(value["message"]["data"].as_object().unwrap().is_empty());
+        assert!(value["message"].get("webpush").is_none());
+    }
+
+    #[test]
+    fn jwt_claims_use_fcm_scope_and_bounded_expiration() {
+        let claims = FcmJwtClaims::new(
+            "svc@example.iam.gserviceaccount.com",
+            "https://oauth2.googleapis.com/token",
+            1_800_000_000,
+        );
+        assert_eq!(claims.iss, "svc@example.iam.gserviceaccount.com");
+        assert_eq!(claims.scope, FCM_SCOPE);
+        assert_eq!(claims.aud, "https://oauth2.googleapis.com/token");
+        assert_eq!(claims.iat, 1_800_000_000);
+        assert_eq!(claims.exp, 1_800_003_600);
+    }
+
+    #[tokio::test]
+    async fn cached_token_provider_reuses_fresh_token() {
+        let source = mock::MockAccessTokenSource::new(vec![Ok(FcmAccessToken {
+            token: "access-1".into(),
+            expires_at_unix: 1_800_003_600,
+        })]);
+        let provider =
+            CachedFcmAccessTokenProvider::new(source.clone(), mock::TestClock::new(1_800_000_000));
+
+        assert_eq!(provider.access_token().await.unwrap(), "access-1");
+        assert_eq!(provider.access_token().await.unwrap(), "access-1");
+        assert_eq!(source.calls(), 1);
     }
 
     // --- HTML-injection hardening ------------------------------------------
