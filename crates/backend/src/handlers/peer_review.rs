@@ -4,12 +4,12 @@
 //! anonymized) reviews; staff see an aggregate.
 //!
 //! Routes (all under the authed router):
-//!   * PUT  /v1/assignments/:id/peer-review            — config (staff)
-//!   * POST /v1/assignments/:id/peer-review/allocate   — round-robin (staff)
-//!   * GET  /v1/assignments/:id/peer-review/mine       — reviewer queue (student)
-//!   * POST /v1/peer-review/allocations/:id            — submit a review (reviewer)
-//!   * GET  /v1/assignments/:id/peer-review/received   — author's received reviews
-//!   * GET  /v1/assignments/:id/peer-review/summary    — staff aggregate
+//!   * PUT  /v1/assignments/{id}/peer-review            — config (staff)
+//!   * POST /v1/assignments/{id}/peer-review/allocate   — round-robin (staff)
+//!   * GET  /v1/assignments/{id}/peer-review/mine       — reviewer queue (student)
+//!   * POST /v1/peer-review/allocations/{id}            — submit a review (reviewer)
+//!   * GET  /v1/assignments/{id}/peer-review/received   — author's received reviews
+//!   * GET  /v1/assignments/{id}/peer-review/summary    — staff aggregate
 //!
 //! Allocation is a deterministic round-robin: each eligible (turned-in)
 //! submission is assigned to N distinct reviewers drawn from the OTHER authors,
@@ -103,25 +103,25 @@ pub struct AllocationDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/assignments/:id/peer-review", routing::put(put_config))
+        .route("/v1/assignments/{id}/peer-review", routing::put(put_config))
         .route(
-            "/v1/assignments/:id/peer-review/allocate",
+            "/v1/assignments/{id}/peer-review/allocate",
             routing::post(allocate),
         )
         .route(
-            "/v1/assignments/:id/peer-review/mine",
+            "/v1/assignments/{id}/peer-review/mine",
             routing::get(my_queue),
         )
         .route(
-            "/v1/peer-review/allocations/:id",
+            "/v1/peer-review/allocations/{id}",
             routing::post(submit_review),
         )
         .route(
-            "/v1/assignments/:id/peer-review/received",
+            "/v1/assignments/{id}/peer-review/received",
             routing::get(received),
         )
         .route(
-            "/v1/assignments/:id/peer-review/summary",
+            "/v1/assignments/{id}/peer-review/summary",
             routing::get(summary),
         )
 }

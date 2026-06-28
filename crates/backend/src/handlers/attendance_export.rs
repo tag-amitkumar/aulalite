@@ -1,7 +1,7 @@
 // crates/backend/src/handlers/attendance_export.rs
 //! Staff-only CSV export of a live session's durable attendance.
 //!
-//! `GET /v1/sessions/:id/attendance.csv` returns a `text/csv` download with a
+//! `GET /v1/sessions/{id}/attendance.csv` returns a `text/csv` download with a
 //! `Content-Disposition: attachment` header and the columns
 //! `display_name, user_id, first_join, last_leave, total_seconds,
 //! reconnect_count`.
@@ -148,7 +148,7 @@ async fn attendance_csv(
 /// other handler modules.
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new().route(
-        "/v1/sessions/:id/attendance.csv",
+        "/v1/sessions/{id}/attendance.csv",
         axum::routing::get(attendance_csv),
     )
 }

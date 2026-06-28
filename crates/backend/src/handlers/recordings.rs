@@ -4,14 +4,14 @@
 //! Course staff author and delete chapters; anyone who can read the course
 //! reads them back on the replay view to seek the <video>. These live here
 //! (NOT in `handlers::live_sessions`) but reuse the existing
-//! `/v1/sessions/:id/recording` URL family so the replay UI keys everything by
+//! `/v1/sessions/{id}/recording` URL family so the replay UI keys everything by
 //! `session_id` — the recording's id is resolved server-side via
 //! `db::recordings::fetch_by_session`.
 //!
 //! Routes (authed router):
-//!   * GET    /v1/sessions/:id/recording/chapters       — read-gated, timeline order
-//!   * POST   /v1/sessions/:id/recording/chapters       — staff-only; label + position
-//!   * DELETE /v1/sessions/:id/recording/chapters/:cid   — staff-only
+//!   * GET    /v1/sessions/{id}/recording/chapters       — read-gated, timeline order
+//!   * POST   /v1/sessions/{id}/recording/chapters       — staff-only; label + position
+//!   * DELETE /v1/sessions/{id}/recording/chapters/{cid}   — staff-only
 //!
 //! TENANT-SCOPED under RLS: the chapter reads/writes run inside a tx opened with
 //! `db::begin_with_context` so the `tenant_isolation` policy on
@@ -62,11 +62,11 @@ impl From<db::recordings::RecordingChapterRow> for ChapterDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/sessions/:id/recording/chapters",
+            "/v1/sessions/{id}/recording/chapters",
             routing::get(list).post(create),
         )
         .route(
-            "/v1/sessions/:id/recording/chapters/:cid",
+            "/v1/sessions/{id}/recording/chapters/{cid}",
             routing::delete(delete_one),
         )
 }

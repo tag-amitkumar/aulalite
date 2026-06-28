@@ -1,10 +1,10 @@
 //! Certificate endpoints (learning-suite Cycle 5).
 //!
-//! - `GET  /v1/courses/:cid/certificates`                — staff: eligible + issued list
-//! - `POST /v1/courses/:cid/certificates/:user_id/issue` — staff: issue (or re-issue)
-//! - `POST /v1/courses/:cid/certificates/:user_id/revoke`— staff: revoke
+//! - `GET  /v1/courses/{cid}/certificates`                — staff: eligible + issued list
+//! - `POST /v1/courses/{cid}/certificates/{user_id}/issue` — staff: issue (or re-issue)
+//! - `POST /v1/courses/{cid}/certificates/{user_id}/revoke`— staff: revoke
 //! - `GET  /v1/me/certificates`                          — student: own certificates
-//! - `GET  /v1/verify/:credential_id`                    — PUBLIC, unauthenticated
+//! - `GET  /v1/verify/{credential_id}`                    — PUBLIC, unauthenticated
 //!
 //! Eligibility rows are created by `db::certificates::sync_eligibility` from
 //! the lesson-completion and quiz-submission flows; these endpoints only read
@@ -23,15 +23,15 @@ use crate::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/certificates",
+            "/v1/courses/{cid}/certificates",
             routing::get(list_for_course),
         )
         .route(
-            "/v1/courses/:cid/certificates/:user_id/issue",
+            "/v1/courses/{cid}/certificates/{user_id}/issue",
             routing::post(issue),
         )
         .route(
-            "/v1/courses/:cid/certificates/:user_id/revoke",
+            "/v1/courses/{cid}/certificates/{user_id}/revoke",
             routing::post(revoke),
         )
         .route("/v1/me/certificates", routing::get(my_certificates))
@@ -39,7 +39,7 @@ pub fn routes() -> Router<AppState> {
 
 /// Unauthenticated verification route. Merged OUTSIDE the require_auth layer.
 pub fn public_routes() -> Router<AppState> {
-    Router::new().route("/v1/verify/:credential_id", routing::get(verify))
+    Router::new().route("/v1/verify/{credential_id}", routing::get(verify))
 }
 
 #[derive(Clone)]
@@ -51,19 +51,19 @@ struct TestState {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/certificates",
+            "/v1/courses/{cid}/certificates",
             routing::get(list_for_course_t),
         )
         .route(
-            "/v1/courses/:cid/certificates/:user_id/issue",
+            "/v1/courses/{cid}/certificates/{user_id}/issue",
             routing::post(issue_t),
         )
         .route(
-            "/v1/courses/:cid/certificates/:user_id/revoke",
+            "/v1/courses/{cid}/certificates/{user_id}/revoke",
             routing::post(revoke_t),
         )
         .route("/v1/me/certificates", routing::get(my_certificates_t))
-        .route("/v1/verify/:credential_id", routing::get(verify_t))
+        .route("/v1/verify/{credential_id}", routing::get(verify_t))
         .with_state(TestState { pool })
 }
 

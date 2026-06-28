@@ -1,20 +1,20 @@
 //! Flashcard endpoints (learning-suite Cycle 6).
 //!
 //! Teacher (course staff):
-//! - `GET    /v1/courses/:cid/decks`                      — all decks (drafts included)
-//! - `POST   /v1/courses/:cid/decks`                      — create deck
-//! - `PATCH  /v1/courses/:cid/decks/:deck_id`             — title/description/status
-//! - `DELETE /v1/courses/:cid/decks/:deck_id`
-//! - `GET    /v1/courses/:cid/decks/:deck_id/cards`       — full card list
-//! - `POST   /v1/courses/:cid/decks/:deck_id/cards`
-//! - `PATCH  /v1/courses/:cid/decks/:deck_id/cards/:card_id`
-//! - `DELETE /v1/courses/:cid/decks/:deck_id/cards/:card_id`
+//! - `GET    /v1/courses/{cid}/decks`                      — all decks (drafts included)
+//! - `POST   /v1/courses/{cid}/decks`                      — create deck
+//! - `PATCH  /v1/courses/{cid}/decks/{deck_id}`             — title/description/status
+//! - `DELETE /v1/courses/{cid}/decks/{deck_id}`
+//! - `GET    /v1/courses/{cid}/decks/{deck_id}/cards`       — full card list
+//! - `POST   /v1/courses/{cid}/decks/{deck_id}/cards`
+//! - `PATCH  /v1/courses/{cid}/decks/{deck_id}/cards/{card_id}`
+//! - `DELETE /v1/courses/{cid}/decks/{deck_id}/cards/{card_id}`
 //!
 //! Student (course member; published decks only):
-//! - `GET  /v1/courses/:cid/decks` (published subset via the same route)
-//! - `GET  /v1/courses/:cid/decks/:deck_id/review`        — due + new cards
-//! - `POST /v1/courses/:cid/decks/:deck_id/review/:card_id` — record a rating
-//! - `GET  /v1/courses/:cid/flashcards/due-count`         — badge count
+//! - `GET  /v1/courses/{cid}/decks` (published subset via the same route)
+//! - `GET  /v1/courses/{cid}/decks/{deck_id}/review`        — due + new cards
+//! - `POST /v1/courses/{cid}/decks/{deck_id}/review/{card_id}` — record a rating
+//! - `GET  /v1/courses/{cid}/flashcards/due-count`         — badge count
 //!
 //! SM-2 scheduling is server-authoritative (`db::flashcards::next_review`,
 //! mirroring the kinetics helper).
@@ -32,31 +32,31 @@ use crate::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/decks",
+            "/v1/courses/{cid}/decks",
             routing::get(list_decks).post(create_deck),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id",
+            "/v1/courses/{cid}/decks/{deck_id}",
             routing::patch(patch_deck).delete(delete_deck),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/cards",
+            "/v1/courses/{cid}/decks/{deck_id}/cards",
             routing::get(list_cards).post(create_card),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/cards/:card_id",
+            "/v1/courses/{cid}/decks/{deck_id}/cards/{card_id}",
             routing::patch(patch_card).delete(delete_card),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/review",
+            "/v1/courses/{cid}/decks/{deck_id}/review",
             routing::get(review_queue),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/review/:card_id",
+            "/v1/courses/{cid}/decks/{deck_id}/review/{card_id}",
             routing::post(record_review),
         )
         .route(
-            "/v1/courses/:cid/flashcards/due-count",
+            "/v1/courses/{cid}/flashcards/due-count",
             routing::get(due_count),
         )
 }
@@ -70,31 +70,31 @@ struct TestState {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/decks",
+            "/v1/courses/{cid}/decks",
             routing::get(list_decks_t).post(create_deck_t),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id",
+            "/v1/courses/{cid}/decks/{deck_id}",
             routing::patch(patch_deck_t).delete(delete_deck_t),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/cards",
+            "/v1/courses/{cid}/decks/{deck_id}/cards",
             routing::get(list_cards_t).post(create_card_t),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/cards/:card_id",
+            "/v1/courses/{cid}/decks/{deck_id}/cards/{card_id}",
             routing::patch(patch_card_t).delete(delete_card_t),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/review",
+            "/v1/courses/{cid}/decks/{deck_id}/review",
             routing::get(review_queue_t),
         )
         .route(
-            "/v1/courses/:cid/decks/:deck_id/review/:card_id",
+            "/v1/courses/{cid}/decks/{deck_id}/review/{card_id}",
             routing::post(record_review_t),
         )
         .route(
-            "/v1/courses/:cid/flashcards/due-count",
+            "/v1/courses/{cid}/flashcards/due-count",
             routing::get(due_count_t),
         )
         .with_state(TestState { pool })

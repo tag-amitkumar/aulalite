@@ -112,32 +112,35 @@ fn dto_for_viewer(row: db::submissions::SubmissionRow, is_teacher: bool) -> Subm
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/assignments/:aid/submissions",
+            "/v1/assignments/{aid}/submissions",
             routing::post(create_or_get).get(list_for_assignment),
         )
-        .route("/v1/submissions/:id", routing::get(get_one).patch(patch))
-        .route("/v1/submissions/:id/submit", routing::post(submit))
-        .route("/v1/submissions/:id/grade", routing::post(grade))
-        .route("/v1/submissions/:id/release", routing::post(release))
-        .route("/v1/submissions/:id/return", routing::post(return_resubmit))
+        .route("/v1/submissions/{id}", routing::get(get_one).patch(patch))
+        .route("/v1/submissions/{id}/submit", routing::post(submit))
+        .route("/v1/submissions/{id}/grade", routing::post(grade))
+        .route("/v1/submissions/{id}/release", routing::post(release))
+        .route(
+            "/v1/submissions/{id}/return",
+            routing::post(return_resubmit),
+        )
 }
 
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/assignments/:aid/submissions",
+            "/v1/assignments/{aid}/submissions",
             routing::post(create_or_get_t).get(list_for_assignment_t),
         )
         .route(
-            "/v1/submissions/:id",
+            "/v1/submissions/{id}",
             routing::get(get_one_t).patch(patch_t),
         )
-        .route("/v1/submissions/:id/submit", routing::post(submit_t))
-        .route("/v1/submissions/:id/grade", routing::post(grade_t))
-        .route("/v1/submissions/:id/release", routing::post(release_t))
+        .route("/v1/submissions/{id}/submit", routing::post(submit_t))
+        .route("/v1/submissions/{id}/grade", routing::post(grade_t))
+        .route("/v1/submissions/{id}/release", routing::post(release_t))
         .route(
-            "/v1/submissions/:id/return",
+            "/v1/submissions/{id}/return",
             routing::post(return_resubmit_t),
         )
         .with_state(TestState { pool })
@@ -717,7 +720,7 @@ async fn submit(
 ) -> Result<Json<SubmissionDto>, ApiError> {
     let dto = submit_inner(&s.pool, &ctx, id).await?;
     // Best-effort plagiarism fingerprint of the submitted text (never fails the
-    // submission). Compared within the assignment via /v1/assignments/:id/plagiarism.
+    // submission). Compared within the assignment via /v1/assignments/{id}/plagiarism.
     if let (Some(tenant), Some(text)) = (ctx.tenant_id, dto.0.text_answer.as_deref()) {
         let fp = crate::services::plagiarism::fingerprint(text);
         if !fp.is_empty() {

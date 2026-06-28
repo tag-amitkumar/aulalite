@@ -6,10 +6,10 @@
 //! Routes (authed router):
 //!   * GET    /v1/admin/webhooks                       — list subscriptions
 //!   * POST   /v1/admin/webhooks                       — create; returns secret ONCE
-//!   * PATCH  /v1/admin/webhooks/:id                   — update url/events/active
-//!   * DELETE /v1/admin/webhooks/:id                   — delete (cascades deliveries)
+//!   * PATCH  /v1/admin/webhooks/{id}                   — update url/events/active
+//!   * DELETE /v1/admin/webhooks/{id}                   — delete (cascades deliveries)
 //!   * GET    /v1/admin/webhooks/deliveries            — recent deliveries (tenant)
-//!   * GET    /v1/admin/webhooks/:id/deliveries        — recent deliveries (one sub)
+//!   * GET    /v1/admin/webhooks/{id}/deliveries        — recent deliveries (one sub)
 //!
 //! On create we mint a per-subscription signing `secret` (`whsec_…`) and return
 //! it in the POST response body exactly ONCE; thereafter only the public row is
@@ -55,7 +55,7 @@ pub fn routes() -> Router<AppState> {
             routing::get(list_subscriptions).post(create_subscription),
         )
         .route(
-            "/v1/admin/webhooks/:id",
+            "/v1/admin/webhooks/{id}",
             routing::patch(update_subscription).delete(delete_subscription),
         )
         .route(
@@ -63,7 +63,7 @@ pub fn routes() -> Router<AppState> {
             routing::get(list_tenant_deliveries),
         )
         .route(
-            "/v1/admin/webhooks/:id/deliveries",
+            "/v1/admin/webhooks/{id}/deliveries",
             routing::get(list_subscription_deliveries),
         )
 }

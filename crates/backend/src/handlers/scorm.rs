@@ -5,15 +5,15 @@
 //!   1. A SCORM `.zip` is uploaded via the standard presigned-upload path
 //!      (`/v1/uploads/begin` with `purpose: "scorm"`, `linked_entity_type:
 //!      "course"`) → produces an `available` `file_assets` row.
-//!   2. Staff REGISTER it against the course (`POST /v1/courses/:cid/scorm`),
+//!   2. Staff REGISTER it against the course (`POST /v1/courses/{cid}/scorm`),
 //!      supplying the package title + the `imsmanifest.xml` text so we can parse
 //!      the SCORM version + launch href. We store the metadata in
 //!      `scorm_packages`.
-//!   3. The player resolves the launch URL (`GET /v1/scorm/:id/launch`) — a
+//!   3. The player resolves the launch URL (`GET /v1/scorm/{id}/launch`) — a
 //!      presigned base + the manifest launch href — and loads it in an iframe.
 //!      The JS bridge (`/assets/scorm-bridge.js`) exposes `window.API` /
 //!      `window.API_1484_11` and round-trips CMI through
-//!      `GET/PUT /v1/scorm/:id/cmi`.
+//!      `GET/PUT /v1/scorm/{id}/cmi`.
 //!
 //! Manifest parsing is a HAND-ROLLED minimal extractor (no XML/zip dep): we read
 //! the SCORM version off the `schemaversion`/`<metadata>` and the launch href off
@@ -43,12 +43,12 @@ const MAX_MANIFEST_LEN: usize = 1024 * 1024; // 1 MiB guard on the pasted manife
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/scorm",
+            "/v1/courses/{cid}/scorm",
             routing::get(list_packages).post(register_package),
         )
-        .route("/v1/scorm/:id", routing::delete(delete_package))
-        .route("/v1/scorm/:id/launch", routing::get(launch))
-        .route("/v1/scorm/:id/cmi", routing::get(load_cmi).put(save_cmi))
+        .route("/v1/scorm/{id}", routing::delete(delete_package))
+        .route("/v1/scorm/{id}/launch", routing::get(launch))
+        .route("/v1/scorm/{id}/cmi", routing::get(load_cmi).put(save_cmi))
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {

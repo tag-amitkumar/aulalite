@@ -13,7 +13,7 @@
 //!     short-lived handoff the SPA completes.
 //!   * GET      /v1/admin/lti/platforms        — list (org-admin, authed router)
 //!   * POST     /v1/admin/lti/platforms        — register (org-admin)
-//!   * DELETE   /v1/admin/lti/platforms/:id    — delete (org-admin)
+//!   * DELETE   /v1/admin/lti/platforms/{id}    — delete (org-admin)
 //!
 //! Platform resolution during login/launch is cross-tenant (the tenant is
 //! unknown until the platform row is found) via `db::lti::find_by_issuer`, which
@@ -53,7 +53,7 @@ pub fn admin_routes() -> Router<AppState> {
             routing::get(list_platforms).post(register_platform),
         )
         .route(
-            "/v1/admin/lti/platforms/:id",
+            "/v1/admin/lti/platforms/{id}",
             routing::delete(delete_platform),
         )
 }

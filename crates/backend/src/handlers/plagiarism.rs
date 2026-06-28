@@ -6,10 +6,10 @@
 //! `services::plagiarism`. Staff-gated end to end.
 //!
 //! Routes (all under the authed router):
-//!   * GET  /v1/assignments/:id/plagiarism            — pairs with similarity
+//!   * GET  /v1/assignments/{id}/plagiarism            — pairs with similarity
 //!         >= `min_score` (default 0.3), each with the two student ids + score,
 //!         sorted by score descending. Staff-only.
-//!   * POST /v1/assignments/:id/plagiarism/recompute   — (re)build fingerprints
+//!   * POST /v1/assignments/{id}/plagiarism/recompute   — (re)build fingerprints
 //!         for every submission of the assignment from its current text answer.
 //!         Staff-only. Returns how many fingerprints were written.
 //!
@@ -67,9 +67,9 @@ pub struct RecomputeDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/assignments/:id/plagiarism", routing::get(report))
+        .route("/v1/assignments/{id}/plagiarism", routing::get(report))
         .route(
-            "/v1/assignments/:id/plagiarism/recompute",
+            "/v1/assignments/{id}/plagiarism/recompute",
             routing::post(recompute),
         )
 }

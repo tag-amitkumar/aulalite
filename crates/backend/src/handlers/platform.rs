@@ -101,7 +101,7 @@ pub fn routes() -> Router<AppState> {
             routing::get(list_tenants).post(create_tenant),
         )
         .route(
-            "/v1/platform/tenants/:id",
+            "/v1/platform/tenants/{id}",
             routing::patch(patch_tenant_status),
         )
 }
@@ -116,7 +116,7 @@ pub fn router_for_tests(pool: PgPool) -> Router {
             routing::get(list_tenants_t).post(create_tenant_t),
         )
         .route(
-            "/v1/platform/tenants/:id",
+            "/v1/platform/tenants/{id}",
             routing::patch(patch_tenant_status_t),
         )
         .with_state(TestState { pool })

@@ -9,9 +9,9 @@
 //!
 //! Surface (all GET, all scoped to the key's tenant):
 //!   * GET /api/v1/courses                      — list courses in the tenant
-//!   * GET /api/v1/courses/:id                  — one course
-//!   * GET /api/v1/courses/:id/roster           — active members
-//!   * GET /api/v1/courses/:id/grades           — released numeric grades matrix
+//!   * GET /api/v1/courses/{id}                  — one course
+//!   * GET /api/v1/courses/{id}/roster           — active members
+//!   * GET /api/v1/courses/{id}/grades           — released numeric grades matrix
 //!
 //! Scopes: a key carries a `scopes TEXT[]`. The wildcard `"*"` or `"read"` grants
 //! all read endpoints; finer scopes (`courses:read`, `roster:read`, `grades:read`)
@@ -47,9 +47,9 @@ const ALLOWED_SCOPES: &[&str] = &["*", "read", "courses:read", "roster:read", "g
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/courses", routing::get(list_courses))
-        .route("/api/v1/courses/:id", routing::get(get_course))
-        .route("/api/v1/courses/:id/roster", routing::get(get_roster))
-        .route("/api/v1/courses/:id/grades", routing::get(get_grades))
+        .route("/api/v1/courses/{id}", routing::get(get_course))
+        .route("/api/v1/courses/{id}/roster", routing::get(get_roster))
+        .route("/api/v1/courses/{id}/grades", routing::get(get_grades))
 }
 
 /// ADMIN router for minting/listing/revoking API keys. Merged INSIDE the
@@ -57,7 +57,7 @@ pub fn routes() -> Router<AppState> {
 pub fn admin_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/admin/api-keys", routing::get(list_keys).post(mint_key))
-        .route("/v1/admin/api-keys/:id", routing::delete(revoke_key))
+        .route("/v1/admin/api-keys/{id}", routing::delete(revoke_key))
 }
 
 // ---------------------------------------------------------------------------

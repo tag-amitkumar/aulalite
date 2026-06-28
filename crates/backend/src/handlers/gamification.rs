@@ -4,7 +4,7 @@
 //! - `POST /v1/me/gamification/seen`     — mark unlock celebrations seen
 //! - `GET  /v1/me/leaderboard-opt-out`   — current opt-out state
 //! - `PUT  /v1/me/leaderboard-opt-out`   — set opt-out state
-//! - `GET  /v1/courses/:cid/leaderboard` — per-course standings
+//! - `GET  /v1/courses/{cid}/leaderboard` — per-course standings
 //!
 //! Awards themselves happen inside the lesson/quiz/attendance flows via
 //! `db::gamification::award`.
@@ -28,7 +28,7 @@ pub fn routes() -> Router<AppState> {
             routing::get(get_opt_out).put(put_opt_out),
         )
         .route(
-            "/v1/courses/:cid/leaderboard",
+            "/v1/courses/{cid}/leaderboard",
             routing::get(course_leaderboard),
         )
 }
@@ -48,7 +48,7 @@ pub fn router_for_tests(pool: PgPool) -> Router {
             routing::get(get_opt_out_t).put(put_opt_out_t),
         )
         .route(
-            "/v1/courses/:cid/leaderboard",
+            "/v1/courses/{cid}/leaderboard",
             routing::get(course_leaderboard_t),
         )
         .with_state(TestState { pool })

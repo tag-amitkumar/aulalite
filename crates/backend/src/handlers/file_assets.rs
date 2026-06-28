@@ -31,17 +31,17 @@ pub struct LessonFileDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/file-assets/:id/url", routing::get(get_url))
-        .route("/v1/file-assets/:id", routing::delete(delete_asset))
-        .route("/v1/lessons/:lid/files", routing::get(list_lesson_files))
+        .route("/v1/file-assets/{id}/url", routing::get(get_url))
+        .route("/v1/file-assets/{id}", routing::delete(delete_asset))
+        .route("/v1/lessons/{lid}/files", routing::get(list_lesson_files))
 }
 
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool, storage: Arc<dyn S3Client>) -> Router {
     Router::new()
-        .route("/v1/file-assets/:id/url", routing::get(get_url_t))
-        .route("/v1/file-assets/:id", routing::delete(delete_asset_t))
-        .route("/v1/lessons/:lid/files", routing::get(list_lesson_files_t))
+        .route("/v1/file-assets/{id}/url", routing::get(get_url_t))
+        .route("/v1/file-assets/{id}", routing::delete(delete_asset_t))
+        .route("/v1/lessons/{lid}/files", routing::get(list_lesson_files_t))
         .with_state(TestState { pool, storage })
 }
 

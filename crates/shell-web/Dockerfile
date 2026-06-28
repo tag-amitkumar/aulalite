@@ -29,12 +29,21 @@ COPY crates/ crates/
 COPY tools/ tools/
 COPY migrations/ migrations/
 
+# Dioxus optimizes public .js assets with esbuild. The vendored MediaPipe
+# Emscripten loaders contain Node fallback branches (`require("fs")` /
+# `require("path")`) that are safe in browsers but produce noisy esbuild errors
+# before Dioxus falls back to copying. Keep those files out of the optimizer and
+# restore them verbatim into the final static bundle.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
+    mkdir -p /tmp/mediapipe-wasm-js && \
+    mv crates/shell-web/public/vendor/mediapipe/wasm/*_internal.js /tmp/mediapipe-wasm-js/ && \
     cargo install dioxus-cli --version 0.7.4 --locked && \
     cd crates/shell-web && dx build --release && \
     mkdir -p /tmp/frontend-dist && \
-    cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/
+    cp -r /app/target/dx/shell-web/release/web/public/* /tmp/frontend-dist/ && \
+    mkdir -p /tmp/frontend-dist/vendor/mediapipe/wasm && \
+    cp /tmp/mediapipe-wasm-js/*_internal.js /tmp/frontend-dist/vendor/mediapipe/wasm/
 
 # Unprivileged nginx (runs as uid 101 `nginx`, never root). Pinned by digest.
 FROM nginxinc/nginx-unprivileged:alpine@sha256:85bcbc6b2edd325462560c597d784ecee415024f1c6a004e53ac5f202b8ca561

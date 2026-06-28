@@ -3,12 +3,12 @@
 //! CALLER (`user_id = ctx.user_id`) and readable only by the owner.
 //!
 //! Routes (authed):
-//!   * GET    /v1/lessons/:id/notes     — the caller's own note (may be empty)
-//!   * PUT    /v1/lessons/:id/notes     — upsert the caller's note; empty body
+//!   * GET    /v1/lessons/{id}/notes     — the caller's own note (may be empty)
+//!   * PUT    /v1/lessons/{id}/notes     — upsert the caller's note; empty body
 //!                                        deletes the row
 //!   * GET    /v1/me/bookmarks          — the caller's bookmarks, newest-first
-//!   * POST   /v1/lessons/:id/bookmark  — bookmark the lesson (idempotent)
-//!   * DELETE /v1/lessons/:id/bookmark  — remove the bookmark (idempotent)
+//!   * POST   /v1/lessons/{id}/bookmark  — bookmark the lesson (idempotent)
+//!   * DELETE /v1/lessons/{id}/bookmark  — remove the bookmark (idempotent)
 //!
 //! Authorization: the lesson must exist in the active tenant AND the caller must
 //! be able to READ its course (`db::courses::caller_can_read_course`). That
@@ -48,7 +48,7 @@ impl From<db::notes::NoteRow> for NoteDto {
     }
 }
 
-/// GET /v1/lessons/:id/notes returns this even when there is no stored row, so
+/// GET /v1/lessons/{id}/notes returns this even when there is no stored row, so
 /// the client can render an empty editor without branching on 404.
 #[derive(Serialize)]
 pub struct NoteResponse {
@@ -87,12 +87,12 @@ pub struct BookmarkStateDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/lessons/:id/notes",
+            "/v1/lessons/{id}/notes",
             routing::get(get_note).put(put_note),
         )
         .route("/v1/me/bookmarks", routing::get(list_bookmarks))
         .route(
-            "/v1/lessons/:id/bookmark",
+            "/v1/lessons/{id}/bookmark",
             routing::post(add_bookmark).delete(remove_bookmark),
         )
 }

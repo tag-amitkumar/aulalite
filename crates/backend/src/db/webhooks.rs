@@ -270,9 +270,9 @@ pub async fn claim_due_deliveries(pool: &PgPool, limit: i64) -> sqlx::Result<Vec
          )
          UPDATE webhook_deliveries d
             SET status = 'sending'
-           FROM due
-           JOIN webhook_subscriptions s ON s.id = d.subscription_id
+           FROM due, webhook_subscriptions s
           WHERE d.id = due.id
+            AND s.id = d.subscription_id
         RETURNING d.id, d.tenant_id, d.subscription_id, d.event,
                   d.payload_json, d.attempts, s.url, s.secret",
     )

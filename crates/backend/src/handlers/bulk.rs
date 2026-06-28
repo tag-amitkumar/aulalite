@@ -3,14 +3,14 @@
 //!
 //! Routes (course-scoped, staff-only — mirror the gate in
 //! `handlers::announcements::require_course_staff`):
-//!   * POST /v1/courses/:cid/bulk/enroll  — CSV of (email, role) rows. For each
+//!   * POST /v1/courses/{cid}/bulk/enroll  — CSV of (email, role) rows. For each
 //!     row we either directly enroll an existing tenant member into the course
 //!     (reusing the role semantics of the single-invite accept path) or, when
 //!     the email has no platform user / tenant seat yet, create a pending
 //!     `course_invitations` row + email (reusing
 //!     `db::enrollments::insert_invitation` + the EmailLinkSender), exactly like
 //!     `handlers::enrollments::create_invitation_inner`.
-//!   * POST /v1/courses/:cid/bulk/grades  — CSV of
+//!   * POST /v1/courses/{cid}/bulk/grades  — CSV of
 //!     (student_email_or_id, assignment_id_or_title, grade) rows. Each row is
 //!     applied through the same grade write the single-grade path uses
 //!     (`db::submissions::save_grade`) honoring the assignment's grading_mode,
@@ -102,8 +102,8 @@ impl BulkSummary {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/courses/:cid/bulk/enroll", routing::post(enroll))
-        .route("/v1/courses/:cid/bulk/grades", routing::post(grades))
+        .route("/v1/courses/{cid}/bulk/enroll", routing::post(enroll))
+        .route("/v1/courses/{cid}/bulk/grades", routing::post(grades))
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {

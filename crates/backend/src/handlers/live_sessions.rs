@@ -149,23 +149,23 @@ pub struct PatchOccurrence {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/courses/:cid/sessions", routing::post(create_series))
+        .route("/v1/courses/{cid}/sessions", routing::post(create_series))
         .route(
-            "/v1/series/:sid",
+            "/v1/series/{sid}",
             routing::get(get_series).delete(delete_series),
         )
-        .route("/v1/sessions/:id", routing::patch(patch_occurrence_h))
+        .route("/v1/sessions/{id}", routing::patch(patch_occurrence_h))
 }
 
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
-        .route("/v1/courses/:cid/sessions", routing::post(create_series_t))
+        .route("/v1/courses/{cid}/sessions", routing::post(create_series_t))
         .route(
-            "/v1/series/:sid",
+            "/v1/series/{sid}",
             routing::get(get_series_t).delete(delete_series_t),
         )
-        .route("/v1/sessions/:id", routing::patch(patch_occurrence_t))
+        .route("/v1/sessions/{id}", routing::patch(patch_occurrence_t))
         .with_state(TestState { pool })
 }
 
@@ -1569,35 +1569,35 @@ async fn refresh_token_t(
 pub fn live_room_routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/sessions/start-now",
+            "/v1/courses/{cid}/sessions/start-now",
             routing::post(start_now),
         )
         .route(
-            "/v1/courses/:cid/active-session",
+            "/v1/courses/{cid}/active-session",
             routing::get(active_session),
         )
         .route(
-            "/v1/courses/:cid/recordings",
+            "/v1/courses/{cid}/recordings",
             routing::get(list_course_recordings),
         )
-        .route("/v1/sessions/:id/go-live", routing::post(go_live))
-        .route("/v1/sessions/:id/end-class", routing::post(end_class))
-        .route("/v1/sessions/:id/join", routing::post(join))
+        .route("/v1/sessions/{id}/go-live", routing::post(go_live))
+        .route("/v1/sessions/{id}/end-class", routing::post(end_class))
+        .route("/v1/sessions/{id}/join", routing::post(join))
         .route(
-            "/v1/sessions/:id/refresh-token",
+            "/v1/sessions/{id}/refresh-token",
             routing::post(refresh_token),
         )
-        .route("/v1/sessions/:id/messages", routing::get(messages))
-        .route("/v1/sessions/:id/socket", routing::get(socket))
+        .route("/v1/sessions/{id}/messages", routing::get(messages))
+        .route("/v1/sessions/{id}/socket", routing::get(socket))
         .route("/v1/mediamtx/healthz", routing::get(mediamtx_healthz))
-        .route("/v1/sessions/:id/recording", routing::get(recording))
-        .route("/v1/sessions/:id/attendance", routing::get(attendance))
+        .route("/v1/sessions/{id}/recording", routing::get(recording))
+        .route("/v1/sessions/{id}/attendance", routing::get(attendance))
         .route(
-            "/v1/sessions/:id/recording/chat",
+            "/v1/sessions/{id}/recording/chat",
             routing::get(recording_chat),
         )
         .route(
-            "/v1/sessions/:id/recording/retry",
+            "/v1/sessions/{id}/recording/retry",
             routing::post(recording_retry),
         )
 }
@@ -1676,34 +1676,34 @@ pub fn live_room_router_for_tests(
         Arc::new(crate::storage::mock::MockS3Client::new());
     Router::new()
         .route(
-            "/v1/courses/:cid/sessions/start-now",
+            "/v1/courses/{cid}/sessions/start-now",
             routing::post(start_now_t),
         )
         .route(
-            "/v1/courses/:cid/active-session",
+            "/v1/courses/{cid}/active-session",
             routing::get(active_session_t),
         )
-        .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
-        .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
-        .route("/v1/sessions/:id/join", routing::post(join_t))
+        .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
+        .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/{id}/join", routing::post(join_t))
         .route(
-            "/v1/sessions/:id/refresh-token",
+            "/v1/sessions/{id}/refresh-token",
             routing::post(refresh_token_t),
         )
-        .route("/v1/sessions/:id/messages", routing::get(messages_t))
-        .route("/v1/sessions/:id/socket", routing::get(socket_t))
+        .route("/v1/sessions/{id}/messages", routing::get(messages_t))
+        .route("/v1/sessions/{id}/socket", routing::get(socket_t))
         .route(
             "/v1/mediamtx/auth/publish",
             routing::post(mediamtx_auth_publish_t),
         )
-        .route("/v1/sessions/:id/recording", routing::get(recording_t))
-        .route("/v1/sessions/:id/attendance", routing::get(attendance_t))
+        .route("/v1/sessions/{id}/recording", routing::get(recording_t))
+        .route("/v1/sessions/{id}/attendance", routing::get(attendance_t))
         .route(
-            "/v1/sessions/:id/recording/chat",
+            "/v1/sessions/{id}/recording/chat",
             routing::get(recording_chat_t),
         )
         .route(
-            "/v1/sessions/:id/recording/retry",
+            "/v1/sessions/{id}/recording/retry",
             routing::post(recording_retry_t),
         )
         .with_state(LiveRoomTestState {
@@ -1730,34 +1730,34 @@ pub fn live_room_router_for_tests_with_broker(
         Arc::new(crate::storage::mock::MockS3Client::new());
     Router::new()
         .route(
-            "/v1/courses/:cid/sessions/start-now",
+            "/v1/courses/{cid}/sessions/start-now",
             routing::post(start_now_t),
         )
         .route(
-            "/v1/courses/:cid/active-session",
+            "/v1/courses/{cid}/active-session",
             routing::get(active_session_t),
         )
-        .route("/v1/sessions/:id/go-live", routing::post(go_live_t))
-        .route("/v1/sessions/:id/end-class", routing::post(end_class_t))
-        .route("/v1/sessions/:id/join", routing::post(join_t))
+        .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
+        .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/{id}/join", routing::post(join_t))
         .route(
-            "/v1/sessions/:id/refresh-token",
+            "/v1/sessions/{id}/refresh-token",
             routing::post(refresh_token_t),
         )
-        .route("/v1/sessions/:id/messages", routing::get(messages_t))
-        .route("/v1/sessions/:id/socket", routing::get(socket_t))
+        .route("/v1/sessions/{id}/messages", routing::get(messages_t))
+        .route("/v1/sessions/{id}/socket", routing::get(socket_t))
         .route(
             "/v1/mediamtx/auth/publish",
             routing::post(mediamtx_auth_publish_t),
         )
-        .route("/v1/sessions/:id/recording", routing::get(recording_t))
-        .route("/v1/sessions/:id/attendance", routing::get(attendance_t))
+        .route("/v1/sessions/{id}/recording", routing::get(recording_t))
+        .route("/v1/sessions/{id}/attendance", routing::get(attendance_t))
         .route(
-            "/v1/sessions/:id/recording/chat",
+            "/v1/sessions/{id}/recording/chat",
             routing::get(recording_chat_t),
         )
         .route(
-            "/v1/sessions/:id/recording/retry",
+            "/v1/sessions/{id}/recording/retry",
             routing::post(recording_retry_t),
         )
         .with_state(LiveRoomTestState {
@@ -2062,7 +2062,7 @@ async fn mediamtx_healthz(State(s): State<AppState>) -> Json<MediaMtxHealthDto> 
 }
 
 // ============================================================================
-// Phase 1b-γ: GET /v1/sessions/:id/messages — paginated chat history
+// Phase 1b-γ: GET /v1/sessions/{id}/messages — paginated chat history
 // ============================================================================
 
 #[derive(serde::Deserialize, Default)]
@@ -2175,7 +2175,7 @@ async fn messages_t(
 }
 
 // ============================================================================
-// Phase 1b-γ: GET /v1/sessions/:id/socket — WebSocket upgrade + auth + kick gate
+// Phase 1b-γ: GET /v1/sessions/{id}/socket — WebSocket upgrade + auth + kick gate
 // ============================================================================
 
 use axum::extract::ws::{WebSocket, WebSocketUpgrade};
@@ -4081,7 +4081,7 @@ async fn recording_t(
 }
 
 // ============================================================================
-// Phase 2: GET /v1/sessions/:id/attendance — durable attendance report.
+// Phase 2: GET /v1/sessions/{id}/attendance — durable attendance report.
 // Staff-only (platform admin, org admin, course owner, or assigned teacher/TA).
 // ============================================================================
 
@@ -4165,7 +4165,7 @@ async fn attendance_t(
 }
 
 // ============================================================================
-// Phase 1b-δ Task 12: GET /v1/sessions/:id/recording/chat — windowed chat replay
+// Phase 1b-δ Task 12: GET /v1/sessions/{id}/recording/chat — windowed chat replay
 // ============================================================================
 
 #[derive(serde::Deserialize, Default)]
@@ -4340,7 +4340,7 @@ async fn recording_chat_t(
 }
 
 // ============================================================================
-// Phase 1b-δ Task 13: POST /v1/sessions/:id/recording/retry — teacher resets failed
+// Phase 1b-δ Task 13: POST /v1/sessions/{id}/recording/retry — teacher resets failed
 // ============================================================================
 
 async fn recording_retry_inner(

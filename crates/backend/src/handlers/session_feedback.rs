@@ -2,8 +2,8 @@
 //! Post-session feedback / ratings.
 //!
 //! Routes (under the authed router, session-scoped):
-//!   * POST /v1/sessions/:id/feedback — enrolled participant; rating 1..5 + comment
-//!   * GET  /v1/sessions/:id/feedback — staff-only summary (count, average, recent)
+//!   * POST /v1/sessions/{id}/feedback — enrolled participant; rating 1..5 + comment
+//!   * GET  /v1/sessions/{id}/feedback — staff-only summary (count, average, recent)
 //!
 //! Both routes first resolve the session's `course_id` (tenant-scoped under RLS
 //! via `db::session_feedback::fetch_session_course`) and then gate against the
@@ -90,7 +90,7 @@ pub struct FeedbackSummaryDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(
-        "/v1/sessions/:id/feedback",
+        "/v1/sessions/{id}/feedback",
         routing::get(get_feedback).post(submit_feedback),
     )
 }
@@ -146,7 +146,7 @@ async fn require_course_staff(
     Ok(())
 }
 
-/// POST /v1/sessions/:id/feedback — an enrolled participant rates the session.
+/// POST /v1/sessions/{id}/feedback — an enrolled participant rates the session.
 /// Upserts so a student can revise their rating. Returns the persisted row.
 async fn submit_feedback(
     State(s): State<AppState>,
@@ -192,7 +192,7 @@ async fn submit_feedback(
     }))
 }
 
-/// GET /v1/sessions/:id/feedback — staff-only aggregate summary.
+/// GET /v1/sessions/{id}/feedback — staff-only aggregate summary.
 async fn get_feedback(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,

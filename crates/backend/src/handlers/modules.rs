@@ -46,10 +46,10 @@ impl From<db::modules::ModuleRow> for ModuleDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/courses/:cid/modules", routing::post(create))
-        .route("/v1/courses/:cid/modules/reorder", routing::post(reorder))
+        .route("/v1/courses/{cid}/modules", routing::post(create))
+        .route("/v1/courses/{cid}/modules/reorder", routing::post(reorder))
         .route(
-            "/v1/courses/:cid/modules/:mid",
+            "/v1/courses/{cid}/modules/{mid}",
             routing::patch(patch).delete(delete_one),
         )
 }
@@ -57,10 +57,13 @@ pub fn routes() -> Router<AppState> {
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
-        .route("/v1/courses/:cid/modules", routing::post(create_t))
-        .route("/v1/courses/:cid/modules/reorder", routing::post(reorder_t))
+        .route("/v1/courses/{cid}/modules", routing::post(create_t))
         .route(
-            "/v1/courses/:cid/modules/:mid",
+            "/v1/courses/{cid}/modules/reorder",
+            routing::post(reorder_t),
+        )
+        .route(
+            "/v1/courses/{cid}/modules/{mid}",
             routing::patch(patch_t).delete(delete_one_t),
         )
         .with_state(TestState { pool })

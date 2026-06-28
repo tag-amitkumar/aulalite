@@ -4,12 +4,12 @@
 //! non-staff caller gets 403, so the frontend panel can self-hide students.
 //!
 //! Routes (authed router):
-//!   * GET    /v1/courses/:cid/grade-categories                 — list
-//!   * POST   /v1/courses/:cid/grade-categories                 — create
-//!   * DELETE /v1/courses/:cid/grade-categories/:id             — delete
-//!   * PUT    /v1/courses/:cid/assignments/:aid/category        — (un)assign
-//!   * GET    /v1/courses/:cid/gradebook                        — JSON matrix
-//!   * GET    /v1/courses/:cid/gradebook.csv                    — CSV download
+//!   * GET    /v1/courses/{cid}/grade-categories                 — list
+//!   * POST   /v1/courses/{cid}/grade-categories                 — create
+//!   * DELETE /v1/courses/{cid}/grade-categories/{id}             — delete
+//!   * PUT    /v1/courses/{cid}/assignments/{aid}/category        — (un)assign
+//!   * GET    /v1/courses/{cid}/gradebook                        — JSON matrix
+//!   * GET    /v1/courses/{cid}/gradebook.csv                    — CSV download
 //!
 //! The JSON matrix is `students × assignments` with each released numeric grade
 //! PLUS a per-student weighted total. The weighting math lives in
@@ -34,20 +34,20 @@ const MAX_CATEGORY_NAME_LEN: usize = 100;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/grade-categories",
+            "/v1/courses/{cid}/grade-categories",
             routing::get(list_categories).post(create_category),
         )
         .route(
-            "/v1/courses/:cid/grade-categories/:id",
+            "/v1/courses/{cid}/grade-categories/{id}",
             routing::delete(delete_category),
         )
         .route(
-            "/v1/courses/:cid/assignments/:aid/category",
+            "/v1/courses/{cid}/assignments/{aid}/category",
             routing::put(set_assignment_category),
         )
-        .route("/v1/courses/:cid/gradebook", routing::get(get_gradebook))
+        .route("/v1/courses/{cid}/gradebook", routing::get(get_gradebook))
         .route(
-            "/v1/courses/:cid/gradebook.csv",
+            "/v1/courses/{cid}/gradebook.csv",
             routing::get(get_gradebook_csv),
         )
 }

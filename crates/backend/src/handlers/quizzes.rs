@@ -1,20 +1,20 @@
 //! Quiz endpoints (learning-suite Cycle 3).
 //!
 //! Teacher/staff:
-//! - `POST   /v1/courses/:cid/quizzes`                    — create
-//! - `PATCH  /v1/courses/:cid/quizzes/:qid`               — update / publish
-//! - `DELETE /v1/courses/:cid/quizzes/:qid`               — delete
-//! - `PUT    /v1/courses/:cid/quizzes/:qid/questions`     — replace questions
-//! - `GET    /v1/courses/:cid/quizzes/:qid/results`       — per-student rollup
+//! - `POST   /v1/courses/{cid}/quizzes`                    — create
+//! - `PATCH  /v1/courses/{cid}/quizzes/{qid}`               — update / publish
+//! - `DELETE /v1/courses/{cid}/quizzes/{qid}`               — delete
+//! - `PUT    /v1/courses/{cid}/quizzes/{qid}/questions`     — replace questions
+//! - `GET    /v1/courses/{cid}/quizzes/{qid}/results`       — per-student rollup
 //!
 //! Everyone in the course:
-//! - `GET /v1/courses/:cid/quizzes`        — list (students: published only)
-//! - `GET /v1/courses/:cid/quizzes/:qid`   — detail (students: keys stripped)
+//! - `GET /v1/courses/{cid}/quizzes`        — list (students: published only)
+//! - `GET /v1/courses/{cid}/quizzes/{qid}`   — detail (students: keys stripped)
 //!
 //! Students:
-//! - `POST /v1/courses/:cid/quizzes/:qid/attempts`              — start/resume
-//! - `POST /v1/courses/:cid/quizzes/:qid/attempts/:aid/submit`  — grade + store
-//! - `GET  /v1/courses/:cid/quizzes/:qid/attempts`              — my attempts
+//! - `POST /v1/courses/{cid}/quizzes/{qid}/attempts`              — start/resume
+//! - `POST /v1/courses/{cid}/quizzes/{qid}/attempts/{aid}/submit`  — grade + store
+//! - `GET  /v1/courses/{cid}/quizzes/{qid}/attempts`              — my attempts
 //!
 //! Grading is server-authoritative via `core_types::quiz::grade_answer`.
 
@@ -35,25 +35,25 @@ const TIME_LIMIT_GRACE_SECONDS: i64 = 30;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/courses/:cid/quizzes", routing::post(create).get(list))
+        .route("/v1/courses/{cid}/quizzes", routing::post(create).get(list))
         .route(
-            "/v1/courses/:cid/quizzes/:qid",
+            "/v1/courses/{cid}/quizzes/{qid}",
             routing::get(detail).patch(patch).delete(delete_one),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/questions",
+            "/v1/courses/{cid}/quizzes/{qid}/questions",
             routing::put(replace_questions),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/results",
+            "/v1/courses/{cid}/quizzes/{qid}/results",
             routing::get(results),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/attempts",
+            "/v1/courses/{cid}/quizzes/{qid}/attempts",
             routing::post(start_attempt).get(my_attempts),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/attempts/:aid/submit",
+            "/v1/courses/{cid}/quizzes/{qid}/attempts/{aid}/submit",
             routing::post(submit_attempt),
         )
 }
@@ -67,27 +67,27 @@ struct TestState {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/quizzes",
+            "/v1/courses/{cid}/quizzes",
             routing::post(create_t).get(list_t),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid",
+            "/v1/courses/{cid}/quizzes/{qid}",
             routing::get(detail_t).patch(patch_t).delete(delete_one_t),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/questions",
+            "/v1/courses/{cid}/quizzes/{qid}/questions",
             routing::put(replace_questions_t),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/results",
+            "/v1/courses/{cid}/quizzes/{qid}/results",
             routing::get(results_t),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/attempts",
+            "/v1/courses/{cid}/quizzes/{qid}/attempts",
             routing::post(start_attempt_t).get(my_attempts_t),
         )
         .route(
-            "/v1/courses/:cid/quizzes/:qid/attempts/:aid/submit",
+            "/v1/courses/{cid}/quizzes/{qid}/attempts/{aid}/submit",
             routing::post(submit_attempt_t),
         )
         .with_state(TestState { pool })

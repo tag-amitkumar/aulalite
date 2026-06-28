@@ -44,14 +44,14 @@ pub struct AssetCompletedDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/uploads/begin", routing::post(begin))
-        .route("/v1/uploads/:asset_id/complete", routing::post(complete))
+        .route("/v1/uploads/{asset_id}/complete", routing::post(complete))
 }
 
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool, storage: Arc<dyn S3Client>, bucket: String) -> Router {
     Router::new()
         .route("/v1/uploads/begin", routing::post(begin_t))
-        .route("/v1/uploads/:asset_id/complete", routing::post(complete_t))
+        .route("/v1/uploads/{asset_id}/complete", routing::post(complete_t))
         .with_state(TestState {
             pool,
             storage,

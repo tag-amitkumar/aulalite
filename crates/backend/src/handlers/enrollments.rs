@@ -43,11 +43,11 @@ pub struct RedeemedDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/codes",
+            "/v1/courses/{cid}/codes",
             routing::post(create_code).get(list_codes),
         )
         .route(
-            "/v1/courses/:cid/codes/:codeid",
+            "/v1/courses/{cid}/codes/{codeid}",
             routing::delete(revoke_code),
         )
         .route("/v1/codes/redeem", routing::post(redeem))
@@ -57,11 +57,11 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/codes",
+            "/v1/courses/{cid}/codes",
             routing::post(create_code_t).get(list_codes_t),
         )
         .route(
-            "/v1/courses/:cid/codes/:codeid",
+            "/v1/courses/{cid}/codes/{codeid}",
             routing::delete(revoke_code_t),
         )
         .route("/v1/codes/redeem", routing::post(redeem_t))
@@ -400,15 +400,15 @@ pub struct AcceptInvitationBody {}
 pub fn invitation_routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/invitations",
+            "/v1/courses/{cid}/invitations",
             routing::post(create_invitation_h).get(list_invitations_h),
         )
         .route(
-            "/v1/courses/:cid/invitations/:iid",
+            "/v1/courses/{cid}/invitations/{iid}",
             routing::delete(revoke_invitation_h),
         )
         .route(
-            "/v1/invitations/:token/accept",
+            "/v1/invitations/{token}/accept",
             routing::post(accept_invitation_h),
         )
 }
@@ -426,15 +426,15 @@ pub fn invitation_router_for_tests(
     };
     Router::new()
         .route(
-            "/v1/courses/:cid/invitations",
+            "/v1/courses/{cid}/invitations",
             routing::post(create_invitation_t).get(list_invitations_t),
         )
         .route(
-            "/v1/courses/:cid/invitations/:iid",
+            "/v1/courses/{cid}/invitations/{iid}",
             routing::delete(revoke_invitation_t),
         )
         .route(
-            "/v1/invitations/:token/accept",
+            "/v1/invitations/{token}/accept",
             routing::post(accept_invitation_t),
         )
         .with_state(state)

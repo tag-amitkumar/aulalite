@@ -53,7 +53,7 @@ pub fn routes() -> Router<AppState> {
             routing::get(list_memberships),
         )
         .route(
-            "/v1/admin/tenant/memberships/:user_id",
+            "/v1/admin/tenant/memberships/{user_id}",
             routing::patch(patch_membership),
         )
         .route(

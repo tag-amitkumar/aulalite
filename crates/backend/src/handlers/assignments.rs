@@ -126,38 +126,38 @@ pub struct ListQuery {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/assignments",
+            "/v1/courses/{cid}/assignments",
             routing::post(create).get(list_for_course),
         )
         .route(
-            "/v1/lessons/:lid/assignments",
+            "/v1/lessons/{lid}/assignments",
             routing::get(list_for_lesson),
         )
         .route(
-            "/v1/assignments/:id",
+            "/v1/assignments/{id}",
             routing::get(get_one).patch(patch).delete(delete_one),
         )
-        .route("/v1/assignments/:id/publish", routing::post(publish))
-        .route("/v1/assignments/:id/unpublish", routing::post(unpublish))
+        .route("/v1/assignments/{id}/publish", routing::post(publish))
+        .route("/v1/assignments/{id}/unpublish", routing::post(unpublish))
 }
 
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/assignments",
+            "/v1/courses/{cid}/assignments",
             routing::post(create_t).get(list_for_course_t),
         )
         .route(
-            "/v1/lessons/:lid/assignments",
+            "/v1/lessons/{lid}/assignments",
             routing::get(list_for_lesson_t),
         )
         .route(
-            "/v1/assignments/:id",
+            "/v1/assignments/{id}",
             routing::get(get_one_t).patch(patch_t).delete(delete_one_t),
         )
-        .route("/v1/assignments/:id/publish", routing::post(publish_t))
-        .route("/v1/assignments/:id/unpublish", routing::post(unpublish_t))
+        .route("/v1/assignments/{id}/publish", routing::post(publish_t))
+        .route("/v1/assignments/{id}/unpublish", routing::post(unpublish_t))
         .with_state(TestState { pool })
 }
 

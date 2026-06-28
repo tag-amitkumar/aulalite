@@ -49,7 +49,7 @@ impl From<db::courses::CourseRow> for CourseDto {
 }
 
 /// Public-ish syllabus payload: the two markdown fields plus title/slug for
-/// context. Returned by `GET /v1/courses/:id/syllabus` for anyone who can read
+/// context. Returned by `GET /v1/courses/{id}/syllabus` for anyone who can read
 /// the course.
 #[derive(Serialize)]
 pub struct CourseSyllabusDto {
@@ -187,15 +187,15 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/courses", routing::post(create).get(list))
         .route(
-            "/v1/courses/:cid/modules-with-lessons",
+            "/v1/courses/{cid}/modules-with-lessons",
             routing::get(modules_with_lessons),
         )
-        .route("/v1/courses/:cid/sessions", routing::get(sessions))
-        .route("/v1/courses/:cid/members", routing::get(members))
-        .route("/v1/courses/:cid/duplicate", routing::post(duplicate))
-        .route("/v1/courses/:cid/syllabus", routing::get(syllabus))
+        .route("/v1/courses/{cid}/sessions", routing::get(sessions))
+        .route("/v1/courses/{cid}/members", routing::get(members))
+        .route("/v1/courses/{cid}/duplicate", routing::post(duplicate))
+        .route("/v1/courses/{cid}/syllabus", routing::get(syllabus))
         .route(
-            "/v1/courses/:cid",
+            "/v1/courses/{cid}",
             routing::get(get_one).patch(patch).delete(delete_one),
         )
 }
@@ -205,15 +205,15 @@ pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/courses", routing::post(create_t).get(list_t))
         .route(
-            "/v1/courses/:cid/modules-with-lessons",
+            "/v1/courses/{cid}/modules-with-lessons",
             routing::get(modules_with_lessons_t),
         )
-        .route("/v1/courses/:cid/sessions", routing::get(sessions_t))
-        .route("/v1/courses/:cid/members", routing::get(members_t))
-        .route("/v1/courses/:cid/duplicate", routing::post(duplicate_t))
-        .route("/v1/courses/:cid/syllabus", routing::get(syllabus_t))
+        .route("/v1/courses/{cid}/sessions", routing::get(sessions_t))
+        .route("/v1/courses/{cid}/members", routing::get(members_t))
+        .route("/v1/courses/{cid}/duplicate", routing::post(duplicate_t))
+        .route("/v1/courses/{cid}/syllabus", routing::get(syllabus_t))
         .route(
-            "/v1/courses/:cid",
+            "/v1/courses/{cid}",
             routing::get(get_one_t).patch(patch_t).delete(delete_one_t),
         )
         .with_state(TestState { pool })

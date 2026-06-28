@@ -2,9 +2,9 @@
 //! Course announcements: staff post; everyone who can read the course reads.
 //!
 //! Routes (all under the authed router, course-scoped):
-//!   * GET    /v1/courses/:cid/announcements        — list newest-first, read-gated
-//!   * POST   /v1/courses/:cid/announcements        — staff-only; title + body_md
-//!   * DELETE /v1/courses/:cid/announcements/:id     — author or course staff
+//!   * GET    /v1/courses/{cid}/announcements        — list newest-first, read-gated
+//!   * POST   /v1/courses/{cid}/announcements        — staff-only; title + body_md
+//!   * DELETE /v1/courses/{cid}/announcements/{id}     — author or course staff
 //!
 //! On POST we fan a "course_announcement" notification out to every enrolled
 //! student via the `services::notifications::notify` facade — mirroring the
@@ -62,11 +62,11 @@ impl From<db::announcements::AnnouncementRow> for AnnouncementDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/announcements",
+            "/v1/courses/{cid}/announcements",
             routing::get(list).post(create),
         )
         .route(
-            "/v1/courses/:cid/announcements/:id",
+            "/v1/courses/{cid}/announcements/{id}",
             routing::delete(delete_one),
         )
 }

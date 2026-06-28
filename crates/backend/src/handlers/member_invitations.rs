@@ -72,7 +72,7 @@ pub fn routes() -> Router<AppState> {
             routing::post(create_member_invitation).get(list_member_invitations),
         )
         .route(
-            "/v1/admin/member-invitations/:id",
+            "/v1/admin/member-invitations/{id}",
             routing::delete(revoke_member_invitation),
         )
 }
@@ -94,7 +94,7 @@ pub fn router_for_tests(
             routing::post(create_member_invitation_t).get(list_member_invitations_t),
         )
         .route(
-            "/v1/admin/member-invitations/:id",
+            "/v1/admin/member-invitations/{id}",
             routing::delete(revoke_member_invitation_t),
         )
         .with_state(state)

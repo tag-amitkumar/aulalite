@@ -3,7 +3,7 @@
 //!
 //! * `GET /v1/analytics/overview` — tenant-wide rollup. Org-admin (or platform
 //!   admin) only.
-//! * `GET /v1/courses/:cid/analytics` — course rollup + per-assignment progress.
+//! * `GET /v1/courses/{cid}/analytics` — course rollup + per-assignment progress.
 //!   Course-staff (platform admin / org_admin / owner / assigned teacher|ta).
 //!
 //! Both delegate the SQL to `db::analytics`, which opens its own tx and sets the
@@ -223,7 +223,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/analytics/overview", routing::get(overview))
         .route("/v1/analytics/activity", routing::get(activity))
-        .route("/v1/courses/:cid/analytics", routing::get(course))
+        .route("/v1/courses/{cid}/analytics", routing::get(course))
 }
 
 #[doc(hidden)]
@@ -231,7 +231,7 @@ pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/analytics/overview", routing::get(overview_t))
         .route("/v1/analytics/activity", routing::get(activity_t))
-        .route("/v1/courses/:cid/analytics", routing::get(course_t))
+        .route("/v1/courses/{cid}/analytics", routing::get(course_t))
         .with_state(TestState { pool })
 }
 

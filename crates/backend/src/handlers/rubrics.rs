@@ -4,10 +4,10 @@
 //! scoring in the grade flow (see `handlers::submissions::grade_inner`).
 //!
 //! Routes (all under the authed router):
-//!   * GET    /v1/assignments/:aid/rubric  — read the rubric + criteria (staff)
-//!   * POST   /v1/assignments/:aid/rubric  — create/replace the rubric (staff)
-//!   * PUT    /v1/assignments/:aid/rubric  — alias of POST (create/replace)
-//!   * DELETE /v1/assignments/:aid/rubric  — remove the rubric (staff)
+//!   * GET    /v1/assignments/{aid}/rubric  — read the rubric + criteria (staff)
+//!   * POST   /v1/assignments/{aid}/rubric  — create/replace the rubric (staff)
+//!   * PUT    /v1/assignments/{aid}/rubric  — alias of POST (create/replace)
+//!   * DELETE /v1/assignments/{aid}/rubric  — remove the rubric (staff)
 //!
 //! The rubric links to its assignment via `rubrics.assignment_id`; the
 //! `assignments` table itself is never altered. Everything is tenant-scoped
@@ -70,7 +70,7 @@ pub struct RubricDto {
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(
-        "/v1/assignments/:aid/rubric",
+        "/v1/assignments/{aid}/rubric",
         routing::get(get_rubric)
             .post(upsert_rubric)
             .put(upsert_rubric)
@@ -82,7 +82,7 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/assignments/:aid/rubric",
+            "/v1/assignments/{aid}/rubric",
             routing::get(get_rubric_t)
                 .post(upsert_rubric_t)
                 .put(upsert_rubric_t)

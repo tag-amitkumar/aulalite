@@ -3,7 +3,7 @@
 //!
 //! UNAUTHENTICATED browser-facing endpoints (mounted OUTSIDE `require_auth`, like
 //! the mediamtx/stripe callbacks + dev_login), reached via `public_routes`:
-//!   * GET /v1/sso/:tenant_slug/start  — 302 to the tenant's IdP authorize URL,
+//!   * GET /v1/sso/{tenant_slug}/start  — 302 to the tenant's IdP authorize URL,
 //!     after persisting a server-side `state`+`nonce` for this login.
 //!   * GET /v1/sso/callback            — exchange `code` for tokens, validate the
 //!     id_token (sig+nonce), JIT-provision the user into the tenant, mint an app
@@ -53,7 +53,7 @@ pub struct SsoState {
 /// public callbacks.
 pub fn public_routes(state: SsoState) -> Router {
     Router::new()
-        .route("/v1/sso/:tenant_slug/start", get(start))
+        .route("/v1/sso/{tenant_slug}/start", get(start))
         .route("/v1/sso/callback", get(callback))
         .with_state(state)
 }
@@ -80,7 +80,7 @@ fn endpoints_from_config(c: &db::sso::SsoConfig) -> oidc::OidcEndpoints {
 }
 
 // ---------------------------------------------------------------------------
-// GET /v1/sso/:tenant_slug/start
+// GET /v1/sso/{tenant_slug}/start
 // ---------------------------------------------------------------------------
 
 async fn start(

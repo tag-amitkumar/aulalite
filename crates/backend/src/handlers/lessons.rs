@@ -110,21 +110,21 @@ impl From<db::lessons::LessonLockState> for LessonLockDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/modules/:mid/lessons",
+            "/v1/courses/{cid}/modules/{mid}/lessons",
             routing::post(create),
         )
         .route(
-            "/v1/courses/:cid/modules/:mid/lessons/reorder",
+            "/v1/courses/{cid}/modules/{mid}/lessons/reorder",
             routing::post(reorder),
         )
         .route(
-            "/v1/courses/:cid/modules/:mid/lessons/:lid",
+            "/v1/courses/{cid}/modules/{mid}/lessons/{lid}",
             routing::patch(patch).delete(delete_one),
         )
         // Prerequisite CRUD (staff): list / replace / clear a lesson's
         // required-lesson set.
         .route(
-            "/v1/courses/:cid/lessons/:lid/prerequisites",
+            "/v1/courses/{cid}/lessons/{lid}/prerequisites",
             routing::get(get_prereqs)
                 .put(put_prereqs)
                 .delete(delete_prereqs),
@@ -132,7 +132,7 @@ pub fn routes() -> Router<AppState> {
         // Per-lesson lock state for the caller across a whole course
         // (student-facing; staff always unlocked).
         .route(
-            "/v1/courses/:cid/lessons/lock-state",
+            "/v1/courses/{cid}/lessons/lock-state",
             routing::get(course_lock_state),
         )
 }
@@ -141,25 +141,25 @@ pub fn routes() -> Router<AppState> {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/modules/:mid/lessons",
+            "/v1/courses/{cid}/modules/{mid}/lessons",
             routing::post(create_t),
         )
         .route(
-            "/v1/courses/:cid/modules/:mid/lessons/reorder",
+            "/v1/courses/{cid}/modules/{mid}/lessons/reorder",
             routing::post(reorder_t),
         )
         .route(
-            "/v1/courses/:cid/modules/:mid/lessons/:lid",
+            "/v1/courses/{cid}/modules/{mid}/lessons/{lid}",
             routing::patch(patch_t).delete(delete_one_t),
         )
         .route(
-            "/v1/courses/:cid/lessons/:lid/prerequisites",
+            "/v1/courses/{cid}/lessons/{lid}/prerequisites",
             routing::get(get_prereqs_t)
                 .put(put_prereqs_t)
                 .delete(delete_prereqs_t),
         )
         .route(
-            "/v1/courses/:cid/lessons/lock-state",
+            "/v1/courses/{cid}/lessons/lock-state",
             routing::get(course_lock_state_t),
         )
         .with_state(TestState { pool })

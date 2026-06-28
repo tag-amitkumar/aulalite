@@ -4,13 +4,13 @@
 //! their own thread/post.
 //!
 //! Routes (all under the authed router):
-//!   * GET    /v1/courses/:cid/discussions        — list, pinned-first; read-gated
-//!   * POST   /v1/courses/:cid/discussions        — open a thread; read-gated (enrolled)
-//!   * GET    /v1/discussions/:id                 — thread + nested posts; read-gated
-//!   * POST   /v1/discussions/:id/posts           — reply; read-gated, honors `locked`
-//!   * DELETE /v1/discussions/:id                 — author or course staff
-//!   * PATCH  /v1/discussions/:id                 — pin/lock; course staff
-//!   * DELETE /v1/discussions/:id/posts/:pid      — author or course staff
+//!   * GET    /v1/courses/{cid}/discussions        — list, pinned-first; read-gated
+//!   * POST   /v1/courses/{cid}/discussions        — open a thread; read-gated (enrolled)
+//!   * GET    /v1/discussions/{id}                 — thread + nested posts; read-gated
+//!   * POST   /v1/discussions/{id}/posts           — reply; read-gated, honors `locked`
+//!   * DELETE /v1/discussions/{id}                 — author or course staff
+//!   * PATCH  /v1/discussions/{id}                 — pin/lock; course staff
+//!   * DELETE /v1/discussions/{id}/posts/{pid}      — author or course staff
 //!
 //! On a new reply we best-effort notify the thread author via the
 //! `services::notifications::notify` facade — mirroring the announcements
@@ -126,18 +126,18 @@ pub struct ThreadDetailDto {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/discussions",
+            "/v1/courses/{cid}/discussions",
             routing::get(list_threads).post(create_thread),
         )
         .route(
-            "/v1/discussions/:id",
+            "/v1/discussions/{id}",
             routing::get(get_thread)
                 .delete(delete_thread)
                 .patch(patch_thread),
         )
-        .route("/v1/discussions/:id/posts", routing::post(create_post))
+        .route("/v1/discussions/{id}/posts", routing::post(create_post))
         .route(
-            "/v1/discussions/:id/posts/:pid",
+            "/v1/discussions/{id}/posts/{pid}",
             routing::delete(delete_post),
         )
 }

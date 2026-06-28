@@ -191,19 +191,19 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/parent/children", routing::get(children))
         .route(
-            "/v1/parent/children/:student_id/grades",
+            "/v1/parent/children/{student_id}/grades",
             routing::get(child_grades),
         )
         .route(
-            "/v1/parent/children/:student_id/attendance",
+            "/v1/parent/children/{student_id}/attendance",
             routing::get(child_attendance),
         )
         .route(
-            "/v1/parent/children/:student_id/schedule",
+            "/v1/parent/children/{student_id}/schedule",
             routing::get(child_schedule),
         )
         .route(
-            "/v1/parent/children/:student_id/gamification",
+            "/v1/parent/children/{student_id}/gamification",
             routing::get(child_gamification),
         )
         // Admin parent-invitation endpoints (org-admin / platform-admin).
@@ -212,7 +212,7 @@ pub fn routes() -> Router<AppState> {
             routing::post(create_parent_invitation).get(list_parent_invitations),
         )
         .route(
-            "/v1/admin/parent-invitations/:id",
+            "/v1/admin/parent-invitations/{id}",
             routing::delete(revoke_parent_invitation),
         )
 }
@@ -231,19 +231,19 @@ pub fn router_for_tests(
     Router::new()
         .route("/v1/parent/children", routing::get(children_t))
         .route(
-            "/v1/parent/children/:student_id/grades",
+            "/v1/parent/children/{student_id}/grades",
             routing::get(child_grades_t),
         )
         .route(
-            "/v1/parent/children/:student_id/attendance",
+            "/v1/parent/children/{student_id}/attendance",
             routing::get(child_attendance_t),
         )
         .route(
-            "/v1/parent/children/:student_id/schedule",
+            "/v1/parent/children/{student_id}/schedule",
             routing::get(child_schedule_t),
         )
         .route(
-            "/v1/parent/children/:student_id/gamification",
+            "/v1/parent/children/{student_id}/gamification",
             routing::get(child_gamification_t),
         )
         .route(
@@ -251,7 +251,7 @@ pub fn router_for_tests(
             routing::post(create_parent_invitation_t).get(list_parent_invitations_t),
         )
         .route(
-            "/v1/admin/parent-invitations/:id",
+            "/v1/admin/parent-invitations/{id}",
             routing::delete(revoke_parent_invitation_t),
         )
         .with_state(state)

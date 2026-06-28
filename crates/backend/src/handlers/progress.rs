@@ -1,9 +1,9 @@
 //! Lesson progress endpoints (learning-suite Cycle 2).
 //!
-//! - `PUT    /v1/courses/:cid/lessons/:lid/completion` — student marks complete
-//! - `DELETE /v1/courses/:cid/lessons/:lid/completion` — student undoes it
-//! - `GET    /v1/courses/:cid/progress`                — caller's own progress
-//! - `GET    /v1/courses/:cid/progress/students`       — staff: per-student
+//! - `PUT    /v1/courses/{cid}/lessons/{lid}/completion` — student marks complete
+//! - `DELETE /v1/courses/{cid}/lessons/{lid}/completion` — student undoes it
+//! - `GET    /v1/courses/{cid}/progress`                — caller's own progress
+//! - `GET    /v1/courses/{cid}/progress/students`       — staff: per-student
 //! - `GET    /v1/me/progress`                          — all enrolled courses
 
 use axum::extract::{Extension, Path, State};
@@ -19,12 +19,12 @@ use crate::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/v1/courses/:cid/lessons/:lid/completion",
+            "/v1/courses/{cid}/lessons/{lid}/completion",
             routing::put(mark_complete).delete(unmark_complete),
         )
-        .route("/v1/courses/:cid/progress", routing::get(course_progress))
+        .route("/v1/courses/{cid}/progress", routing::get(course_progress))
         .route(
-            "/v1/courses/:cid/progress/students",
+            "/v1/courses/{cid}/progress/students",
             routing::get(course_student_progress),
         )
         .route("/v1/me/progress", routing::get(my_progress))
@@ -39,12 +39,15 @@ struct TestState {
 pub fn router_for_tests(pool: PgPool) -> Router {
     Router::new()
         .route(
-            "/v1/courses/:cid/lessons/:lid/completion",
+            "/v1/courses/{cid}/lessons/{lid}/completion",
             routing::put(mark_complete_t).delete(unmark_complete_t),
         )
-        .route("/v1/courses/:cid/progress", routing::get(course_progress_t))
         .route(
-            "/v1/courses/:cid/progress/students",
+            "/v1/courses/{cid}/progress",
+            routing::get(course_progress_t),
+        )
+        .route(
+            "/v1/courses/{cid}/progress/students",
             routing::get(course_student_progress_t),
         )
         .route("/v1/me/progress", routing::get(my_progress_t))
