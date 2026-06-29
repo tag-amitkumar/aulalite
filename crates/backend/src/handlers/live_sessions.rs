@@ -1279,6 +1279,251 @@ pub struct JoinResponse {
     pub ice_servers: Vec<crate::services::ice::IceServer>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveHealthStatus {
+    Ok,
+    Warning,
+    Error,
+    Unknown,
+    NotApplicable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LiveHealthCheckDto {
+    pub status: LiveHealthStatus,
+    pub label: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LiveSessionLifecycleHealthDto {
+    pub status: LiveHealthStatus,
+    pub lifecycle: String,
+    pub scheduled_starts_at: chrono::DateTime<chrono::Utc>,
+    pub actual_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub actual_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LiveRecordingHealthDto {
+    pub enabled: bool,
+    pub status: LiveHealthStatus,
+    pub processing_status: Option<String>,
+    pub processing_error: Option<String>,
+    pub retry_eligible: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LiveSessionHealthDto {
+    pub session_id: Uuid,
+    pub checked_at: chrono::DateTime<chrono::Utc>,
+    pub session: LiveSessionLifecycleHealthDto,
+    pub media_server: LiveHealthCheckDto,
+    pub main_stream: LiveHealthCheckDto,
+    pub screen_stream: LiveHealthCheckDto,
+    pub recording: LiveRecordingHealthDto,
+}
+
+// Task 2 wires these private health helpers into GET /v1/sessions/{id}/health.
+#[allow(dead_code)]
+fn health_check(
+    status: LiveHealthStatus,
+    label: impl Into<String>,
+    detail: impl Into<String>,
+) -> LiveHealthCheckDto {
+    LiveHealthCheckDto {
+        status,
+        label: label.into(),
+        detail: detail.into(),
+    }
+}
+
+#[allow(dead_code)]
+fn media_server_health(
+    result: Result<(), crate::services::mediamtx::MediaMtxError>,
+) -> LiveHealthCheckDto {
+    match result {
+        Ok(()) => health_check(
+            LiveHealthStatus::Ok,
+            "Media server",
+            "Media server API is reachable",
+        ),
+        Err(_) => health_check(
+            LiveHealthStatus::Error,
+            "Media server",
+            "Media server API check failed",
+        ),
+    }
+}
+
+#[allow(dead_code)]
+fn main_stream_health(
+    session_status: &str,
+    path_status: Option<
+        Result<crate::services::mediamtx::PathStatus, crate::services::mediamtx::MediaMtxError>,
+    >,
+) -> LiveHealthCheckDto {
+    use crate::services::mediamtx::PathStatus;
+
+    if session_status != "live" {
+        return health_check(
+            LiveHealthStatus::NotApplicable,
+            "Main stream",
+            "Main stream is checked after the session is live",
+        );
+    }
+
+    match path_status {
+        Some(Ok(PathStatus::Active)) => health_check(
+            LiveHealthStatus::Ok,
+            "Main stream",
+            "Teacher stream is active on the media server",
+        ),
+        Some(Ok(PathStatus::Inactive)) => health_check(
+            LiveHealthStatus::Error,
+            "Main stream",
+            "Session is live but the teacher stream is not active on the media server",
+        ),
+        Some(Err(_)) => health_check(
+            LiveHealthStatus::Unknown,
+            "Main stream",
+            "Could not check teacher stream path",
+        ),
+        None => health_check(
+            LiveHealthStatus::Unknown,
+            "Main stream",
+            "Session is live but no main media path is recorded yet",
+        ),
+    }
+}
+
+#[allow(dead_code)]
+fn screen_stream_health(
+    path_status: Option<
+        Result<crate::services::mediamtx::PathStatus, crate::services::mediamtx::MediaMtxError>,
+    >,
+) -> LiveHealthCheckDto {
+    use crate::services::mediamtx::PathStatus;
+
+    match path_status {
+        Some(Ok(PathStatus::Active)) => health_check(
+            LiveHealthStatus::Ok,
+            "Screen share",
+            "Screen share path is active on the media server",
+        ),
+        Some(Ok(PathStatus::Inactive)) | None => health_check(
+            LiveHealthStatus::NotApplicable,
+            "Screen share",
+            "No active screen share is visible on the media server",
+        ),
+        Some(Err(_)) => health_check(
+            LiveHealthStatus::Unknown,
+            "Screen share",
+            "Could not check screen share path",
+        ),
+    }
+}
+
+fn summarize_processing_error(error: Option<&str>) -> Option<String> {
+    error
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|_| "Recording processor reported a failure. Retry after class has ended.".into())
+}
+
+#[allow(dead_code)]
+fn recording_health_from_parts(
+    enabled: bool,
+    session_status: &str,
+    processing_status: Option<&str>,
+    processing_error: Option<&str>,
+) -> LiveRecordingHealthDto {
+    if !enabled {
+        return LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::NotApplicable,
+            processing_status: None,
+            processing_error: None,
+            retry_eligible: false,
+            detail: "Recording is disabled for this session".into(),
+        };
+    }
+
+    match processing_status {
+        None if session_status == "live" => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::Warning,
+            processing_status: None,
+            processing_error: None,
+            retry_eligible: false,
+            detail: "Recording is expected; processing starts after class ends".into(),
+        },
+        None if matches!(session_status, "scheduled" | "cancelled") => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::NotApplicable,
+            processing_status: None,
+            processing_error: None,
+            retry_eligible: false,
+            detail: "Recording processing is checked after class starts".into(),
+        },
+        None => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::Unknown,
+            processing_status: None,
+            processing_error: None,
+            retry_eligible: false,
+            detail: "No recording row exists for this session yet".into(),
+        },
+        Some("pending") | Some("remuxing") | Some("uploading") => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::Warning,
+            processing_status: processing_status.map(str::to_string),
+            processing_error: None,
+            retry_eligible: false,
+            detail: "Recording is still processing".into(),
+        },
+        Some("available") => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::Ok,
+            processing_status: Some("available".into()),
+            processing_error: None,
+            retry_eligible: false,
+            detail: "Recording is available".into(),
+        },
+        Some("failed") => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::Error,
+            processing_status: Some("failed".into()),
+            processing_error: summarize_processing_error(processing_error),
+            retry_eligible: session_status == "ended",
+            detail: "Recording processing failed".into(),
+        },
+        Some(other) => LiveRecordingHealthDto {
+            enabled,
+            status: LiveHealthStatus::Unknown,
+            processing_status: Some(other.to_string()),
+            processing_error: summarize_processing_error(processing_error),
+            retry_eligible: false,
+            detail: "Recording is in an unknown processing state".into(),
+        },
+    }
+}
+
+#[allow(dead_code)]
+fn recording_health(
+    enabled: bool,
+    session_status: &str,
+    row: Option<&db::recordings::RecordingRow>,
+) -> LiveRecordingHealthDto {
+    recording_health_from_parts(
+        enabled,
+        session_status,
+        row.map(|r| r.processing_status.as_str()),
+        row.and_then(|r| r.processing_error.as_deref()),
+    )
+}
+
 async fn join_inner(
     pool: &PgPool,
     signer: &JwtSigner,
@@ -4418,4 +4663,124 @@ async fn recording_retry_t(
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<RecordingDto>, ApiError> {
     recording_retry_inner(&s.pool, &ctx, session_id).await
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use crate::services::mediamtx::{MediaMtxError, PathStatus};
+
+    #[test]
+    fn media_server_health_maps_probe_result() {
+        let ok = media_server_health(Ok(()));
+        assert_eq!(ok.status, LiveHealthStatus::Ok);
+        assert_eq!(ok.detail, "Media server API is reachable");
+
+        let err = media_server_health(Err(MediaMtxError::Api("503".into())));
+        assert_eq!(err.status, LiveHealthStatus::Error);
+        assert!(
+            err.detail.contains("Media server API check failed"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn stream_error_details_do_not_expose_provider_internals() {
+        let raw = "SECRET_INTERNAL_PATH /v3/paths/get rtsp://mediamtx.local/live";
+
+        let media = media_server_health(Err(MediaMtxError::Api(raw.into())));
+        assert_eq!(media.status, LiveHealthStatus::Error);
+        assert!(media.detail.contains("Media server API check failed"));
+        assert!(!media.detail.contains("SECRET_INTERNAL_PATH"));
+        assert!(!media.detail.contains("/v3/paths/get"));
+        assert!(!media.detail.contains("rtsp://"));
+
+        let main = main_stream_health("live", Some(Err(MediaMtxError::Api(raw.into()))));
+        assert_eq!(main.status, LiveHealthStatus::Unknown);
+        assert!(!main.detail.contains("SECRET_INTERNAL_PATH"));
+        assert!(!main.detail.contains("/v3/paths/get"));
+        assert!(!main.detail.contains("rtsp://"));
+
+        let screen = screen_stream_health(Some(Err(MediaMtxError::Api(raw.into()))));
+        assert_eq!(screen.status, LiveHealthStatus::Unknown);
+        assert!(!screen.detail.contains("SECRET_INTERNAL_PATH"));
+        assert!(!screen.detail.contains("/v3/paths/get"));
+        assert!(!screen.detail.contains("rtsp://"));
+    }
+
+    #[test]
+    fn main_stream_health_uses_session_lifecycle() {
+        let inactive_live = main_stream_health("live", Some(Ok(PathStatus::Inactive)));
+        assert_eq!(inactive_live.status, LiveHealthStatus::Error);
+
+        let inactive_scheduled = main_stream_health("scheduled", None);
+        assert_eq!(inactive_scheduled.status, LiveHealthStatus::NotApplicable);
+
+        let active_live = main_stream_health("live", Some(Ok(PathStatus::Active)));
+        assert_eq!(active_live.status, LiveHealthStatus::Ok);
+    }
+
+    #[test]
+    fn screen_stream_health_does_not_infer_browser_sharing() {
+        let no_path = screen_stream_health(None);
+        assert_eq!(no_path.status, LiveHealthStatus::NotApplicable);
+
+        let inactive = screen_stream_health(Some(Ok(PathStatus::Inactive)));
+        assert_eq!(inactive.status, LiveHealthStatus::NotApplicable);
+
+        let active = screen_stream_health(Some(Ok(PathStatus::Active)));
+        assert_eq!(active.status, LiveHealthStatus::Ok);
+    }
+
+    #[test]
+    fn summarize_processing_error_returns_sanitized_generic_detail() {
+        let error =
+            summarize_processing_error(Some("ffmpeg failed writing s3://SECRET_INTERNAL_PATH/log"));
+        let error = error.expect("non-empty raw errors should produce a generic summary");
+
+        assert!(!error.contains("ffmpeg"));
+        assert!(!error.contains("s3://"));
+        assert!(!error.contains("SECRET_INTERNAL_PATH"));
+        assert!(error.contains("Recording processor reported"));
+        assert_eq!(summarize_processing_error(Some("   ")), None);
+        assert_eq!(summarize_processing_error(None), None);
+    }
+
+    #[test]
+    fn recording_health_maps_processing_states_and_retry() {
+        let disabled = recording_health_from_parts(false, "live", None, None);
+        assert_eq!(disabled.status, LiveHealthStatus::NotApplicable);
+        assert!(!disabled.retry_eligible);
+
+        let no_row_live = recording_health_from_parts(true, "live", None, None);
+        assert_eq!(no_row_live.status, LiveHealthStatus::Warning);
+        assert!(!no_row_live.retry_eligible);
+
+        let no_row_scheduled = recording_health_from_parts(true, "scheduled", None, None);
+        assert_eq!(no_row_scheduled.status, LiveHealthStatus::NotApplicable);
+        assert!(!no_row_scheduled.retry_eligible);
+
+        let remuxing = recording_health_from_parts(true, "ended", Some("remuxing"), None);
+        assert_eq!(remuxing.status, LiveHealthStatus::Warning);
+        assert!(!remuxing.retry_eligible);
+
+        let available = recording_health_from_parts(true, "ended", Some("available"), None);
+        assert_eq!(available.status, LiveHealthStatus::Ok);
+        assert!(!available.retry_eligible);
+
+        let failed = recording_health_from_parts(
+            true,
+            "ended",
+            Some("failed"),
+            Some("ffmpeg failed writing s3://SECRET_INTERNAL_PATH/provider-log.txt"),
+        );
+        assert_eq!(failed.status, LiveHealthStatus::Error);
+        assert!(failed.retry_eligible);
+        assert_eq!(failed.processing_status.as_deref(), Some("failed"));
+        let error = failed.processing_error.unwrap();
+        assert!(!error.contains("ffmpeg"));
+        assert!(!error.contains("s3://"));
+        assert!(!error.contains("SECRET_INTERNAL_PATH"));
+        assert!(error.contains("Recording processor reported a failure"));
+    }
 }
