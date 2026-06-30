@@ -2,17 +2,17 @@
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{routing, Json, Router};
+use axum::{Json, Router, routing};
 use chrono::Weekday;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::context::RequestContext;
 use crate::db;
 use crate::error::ApiError;
 use crate::services::recurrence::{EndKind, ExpandError, Frequency, SeriesSpec};
-use crate::AppState;
 
 /// Internal trait so `start_now_inner` and `active_session_inner` can be
 /// called from both the production and test routers without duplicating
@@ -899,7 +899,7 @@ async fn patch_occurrence_inner(
 // Phase 1b-beta: Live Room handlers
 // ============================================================================
 
-use crate::services::mediamtx::{JwtSigner, MediaMtxClient};
+use crate::services::mediamtx::{JwtSigner, MediaMtxClient, MediaMtxError, PathStatus};
 use rand::RngCore;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -1259,6 +1259,7 @@ async fn end_class_t(
 const VIEWER_JWT_TTL: StdDuration = StdDuration::from_secs(4 * 60 * 60);
 const JOIN_WINDOW_BEFORE: i64 = 5; // minutes
 const JOIN_WINDOW_AFTER_END: i64 = 15; // minutes
+const LIVE_HEALTH_PROBE_TIMEOUT: StdDuration = StdDuration::from_secs(2);
 
 #[derive(serde::Serialize)]
 pub struct JoinResponse {
@@ -1326,8 +1327,6 @@ pub struct LiveSessionHealthDto {
     pub recording: LiveRecordingHealthDto,
 }
 
-// Task 2 wires these private health helpers into GET /v1/sessions/{id}/health.
-#[allow(dead_code)]
 fn health_check(
     status: LiveHealthStatus,
     label: impl Into<String>,
@@ -1340,7 +1339,6 @@ fn health_check(
     }
 }
 
-#[allow(dead_code)]
 fn media_server_health(
     result: Result<(), crate::services::mediamtx::MediaMtxError>,
 ) -> LiveHealthCheckDto {
@@ -1358,7 +1356,23 @@ fn media_server_health(
     }
 }
 
-#[allow(dead_code)]
+fn media_server_timeout_health() -> LiveHealthCheckDto {
+    health_check(
+        LiveHealthStatus::Error,
+        "Media server",
+        "Media server API check timed out",
+    )
+}
+
+async fn media_server_health_with_timeout(
+    mediamtx_client: &dyn MediaMtxClient,
+) -> LiveHealthCheckDto {
+    match tokio::time::timeout(LIVE_HEALTH_PROBE_TIMEOUT, mediamtx_client.healthz()).await {
+        Ok(result) => media_server_health(result),
+        Err(_) => media_server_timeout_health(),
+    }
+}
+
 fn main_stream_health(
     session_status: &str,
     path_status: Option<
@@ -1399,7 +1413,22 @@ fn main_stream_health(
     }
 }
 
-#[allow(dead_code)]
+fn path_status_timeout() -> Option<Result<PathStatus, MediaMtxError>> {
+    Some(Err(MediaMtxError::Transport(
+        "media server path status timed out".into(),
+    )))
+}
+
+async fn path_status_with_timeout(
+    mediamtx_client: &dyn MediaMtxClient,
+    path: &str,
+) -> Option<Result<PathStatus, MediaMtxError>> {
+    match tokio::time::timeout(LIVE_HEALTH_PROBE_TIMEOUT, mediamtx_client.path_status(path)).await {
+        Ok(result) => Some(result),
+        Err(_) => path_status_timeout(),
+    }
+}
+
 fn screen_stream_health(
     path_status: Option<
         Result<crate::services::mediamtx::PathStatus, crate::services::mediamtx::MediaMtxError>,
@@ -1432,7 +1461,6 @@ fn summarize_processing_error(error: Option<&str>) -> Option<String> {
         .map(|_| "Recording processor reported a failure. Retry after class has ended.".into())
 }
 
-#[allow(dead_code)]
 fn recording_health_from_parts(
     enabled: bool,
     session_status: &str,
@@ -1510,7 +1538,6 @@ fn recording_health_from_parts(
     }
 }
 
-#[allow(dead_code)]
 fn recording_health(
     enabled: bool,
     session_status: &str,
@@ -1627,7 +1654,7 @@ async fn join_inner(
             other => {
                 return Err(ApiError::Internal(format!(
                     "unknown transport_mode '{other}'"
-                )))
+                )));
             }
         };
         // Same transport_mode contract as `main_url`. The previous fallback
@@ -1713,6 +1740,135 @@ async fn join_t(
         session_id,
     )
     .await
+}
+
+async fn health_inner(
+    pool: &PgPool,
+    mediamtx_client: &dyn MediaMtxClient,
+    ctx: &RequestContext,
+    session_id: Uuid,
+) -> Result<Json<LiveSessionHealthDto>, ApiError> {
+    let (session, tenant_id) = if ctx.is_platform_admin {
+        // Platform diagnostics may start without tenant context. Use a bounded
+        // system-context lookup for this session id, then return to the
+        // resolved tenant context for all tenant-scoped follow-up reads.
+        let mut tx = db::begin_system_context(pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let session = db::live_sessions::load_for_join(&mut *tx, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let tenant_id = session.tenant_id;
+        (session, tenant_id)
+    } else {
+        let session = db::live_sessions::load_for_join_with_context(
+            pool,
+            ctx.user_id,
+            ctx.tenant_id,
+            session_id,
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+        let tenant_id = ctx
+            .tenant_id
+            .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+        if session.tenant_id != tenant_id {
+            return Err(ApiError::NotFound);
+        }
+
+        let allowed = db::courses::caller_can_staff_course(
+            pool,
+            session.course_id,
+            ctx.user_id,
+            is_org_admin(ctx),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if !allowed {
+            return Err(ApiError::Forbidden);
+        }
+        (session, tenant_id)
+    };
+
+    let media_server_fut = media_server_health_with_timeout(mediamtx_client);
+    let main_status_fut = async {
+        match session.main_path.as_deref() {
+            Some(path) => path_status_with_timeout(mediamtx_client, path).await,
+            None => None,
+        }
+    };
+    let screen_status_fut = async {
+        match session.screen_path.as_deref() {
+            Some(path) => path_status_with_timeout(mediamtx_client, path).await,
+            None => None,
+        }
+    };
+    let (media_server, main_status, screen_status) =
+        tokio::join!(media_server_fut, main_status_fut, screen_status_fut);
+    let main_stream = main_stream_health(&session.status, main_status);
+    let screen_stream = screen_stream_health(screen_status);
+
+    let (recording_enabled, recording_row) = {
+        let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let recording_enabled = sqlx::query_scalar::<_, bool>(
+            "SELECT recording_enabled FROM live_sessions WHERE id = $1",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+        let row = db::recordings::fetch_by_session(&mut *tx, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        (recording_enabled, row)
+    };
+
+    Ok(Json(LiveSessionHealthDto {
+        session_id,
+        checked_at: chrono::Utc::now(),
+        session: LiveSessionLifecycleHealthDto {
+            status: if session.status == "live" {
+                LiveHealthStatus::Ok
+            } else {
+                LiveHealthStatus::NotApplicable
+            },
+            lifecycle: session.status.clone(),
+            scheduled_starts_at: session.starts_at,
+            actual_started_at: session.actual_started_at,
+            actual_ended_at: session.actual_ended_at,
+        },
+        media_server,
+        main_stream,
+        screen_stream,
+        recording: recording_health(recording_enabled, &session.status, recording_row.as_ref()),
+    }))
+}
+
+async fn health(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<LiveSessionHealthDto>, ApiError> {
+    health_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
+}
+
+async fn health_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<LiveSessionHealthDto>, ApiError> {
+    health_inner(&s.pool, s.mediamtx.as_ref(), &ctx, session_id).await
 }
 
 #[derive(serde::Serialize)]
@@ -1828,6 +1984,7 @@ pub fn live_room_routes() -> Router<AppState> {
         .route("/v1/sessions/{id}/go-live", routing::post(go_live))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class))
         .route("/v1/sessions/{id}/join", routing::post(join))
+        .route("/v1/sessions/{id}/health", routing::get(health))
         .route(
             "/v1/sessions/{id}/refresh-token",
             routing::post(refresh_token),
@@ -1931,6 +2088,7 @@ pub fn live_room_router_for_tests(
         .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
         .route("/v1/sessions/{id}/join", routing::post(join_t))
+        .route("/v1/sessions/{id}/health", routing::get(health_t))
         .route(
             "/v1/sessions/{id}/refresh-token",
             routing::post(refresh_token_t),
@@ -1985,6 +2143,7 @@ pub fn live_room_router_for_tests_with_broker(
         .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
         .route("/v1/sessions/{id}/join", routing::post(join_t))
+        .route("/v1/sessions/{id}/health", routing::get(health_t))
         .route(
             "/v1/sessions/{id}/refresh-token",
             routing::post(refresh_token_t),
@@ -4706,6 +4865,28 @@ mod health_tests {
         assert!(!screen.detail.contains("SECRET_INTERNAL_PATH"));
         assert!(!screen.detail.contains("/v3/paths/get"));
         assert!(!screen.detail.contains("rtsp://"));
+    }
+
+    #[test]
+    fn media_server_timeout_health_is_sanitized() {
+        let media = media_server_timeout_health();
+        assert_eq!(media.status, LiveHealthStatus::Error);
+        assert_eq!(media.label, "Media server");
+        assert_eq!(media.detail, "Media server API check timed out");
+        assert!(!media.detail.contains("SECRET_INTERNAL_PATH"));
+        assert!(!media.detail.contains("s3://"));
+        assert!(!media.detail.contains("/v3/paths/get"));
+    }
+
+    #[test]
+    fn path_status_timeout_health_is_sanitized() {
+        let main = main_stream_health("live", path_status_timeout());
+        assert_eq!(main.status, LiveHealthStatus::Unknown);
+        assert_eq!(main.detail, "Could not check teacher stream path");
+
+        let screen = screen_stream_health(path_status_timeout());
+        assert_eq!(screen.status, LiveHealthStatus::Unknown);
+        assert_eq!(screen.detail, "Could not check screen share path");
     }
 
     #[test]

@@ -219,6 +219,216 @@ async fn force_session_live(pool: &sqlx::PgPool, session_id: uuid::Uuid) {
 }
 
 #[tokio::test]
+async fn health_by_teacher_reports_main_stream_ok_and_redacts_details() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    force_session_live(&pool, session).await;
+
+    let main_path: Option<String> =
+        sqlx::query_scalar("SELECT main_path FROM live_sessions WHERE id = $1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let main_path = main_path.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    mediamtx.simulate_active(main_path.clone());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, body) = fire(&app, "GET", &format!("/v1/sessions/{session}/health"), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["session_id"], session.to_string());
+    assert_eq!(body["media_server"]["status"], "ok");
+    assert_eq!(body["main_stream"]["status"], "ok");
+
+    let serialized = serde_json::to_string(&body).unwrap();
+    assert!(!serialized.contains("publish_password"));
+    assert!(!serialized.contains("publish_nonce"));
+    assert!(!serialized.contains("MEDIAMTX_AUTH_SHARED_HEADER"));
+    assert!(!serialized.contains("precomputed"));
+    assert!(!serialized.contains(&main_path));
+}
+
+#[tokio::test]
+async fn health_by_platform_admin_without_tenant_membership_reports_ok() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    force_session_live(&pool, session).await;
+
+    let main_path: Option<String> =
+        sqlx::query_scalar("SELECT main_path FROM live_sessions WHERE id = $1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let main_path = main_path.unwrap();
+
+    let (admin, fb, em) = create_user(&pool).await;
+    sqlx::query("UPDATE users SET is_platform_admin = TRUE WHERE id = $1")
+        .bind(admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    mediamtx.simulate_active(main_path);
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: None,
+            tenant_role: None,
+        },
+    );
+
+    let (status, body) = fire(&app, "GET", &format!("/v1/sessions/{session}/health"), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["media_server"]["status"], "ok");
+    assert_eq!(body["main_stream"]["status"], "ok");
+}
+
+#[tokio::test]
+async fn health_by_student_returns_403() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (student, fb_s, em_s) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let (course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    sqlx::query("INSERT INTO course_memberships (course_id, user_id, tenant_id, role) VALUES ($1,$2,$3,'student')")
+        .bind(course).bind(student).bind(tenant).execute(&pool).await.unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            mediamtx.clone(),
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: fb_s,
+            email: em_s,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+
+    let (status, _body) = fire(&app, "GET", &format!("/v1/sessions/{session}/health"), None).await;
+    assert_eq!(status, 403);
+    assert!(mediamtx.calls().is_empty());
+}
+
+#[tokio::test]
+async fn health_reports_failed_recording_retry_eligible_after_end() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    sqlx::query(
+        "UPDATE live_sessions
+            SET status = 'ended',
+                recording_enabled = true,
+                actual_started_at = now() - interval '1 hour',
+                actual_ended_at = now()
+          WHERE id = $1",
+    )
+    .bind(session)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let raw_error = "ffmpeg failed writing s3://SECRET_INTERNAL_PATH/provider-log.txt";
+    sqlx::query(
+        "INSERT INTO recordings (tenant_id, session_id, processing_status,
+                                  processing_error, started_at, ended_at, duration_seconds)
+         VALUES ($1, $2, 'failed', $3, now() - interval '1 hour', now(), 3600)",
+    )
+    .bind(tenant)
+    .bind(session)
+    .bind(raw_error)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, body) = fire(&app, "GET", &format!("/v1/sessions/{session}/health"), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["recording"]["status"], "error");
+    assert_eq!(body["recording"]["processing_status"], "failed");
+    assert_eq!(body["recording"]["retry_eligible"], true);
+
+    let processing_error = body["recording"]["processing_error"]
+        .as_str()
+        .expect("processing_error should be a string");
+    assert!(processing_error.contains("Recording processor reported a failure"));
+    assert!(!processing_error.contains("ffmpeg failed"));
+    assert!(!processing_error.contains("SECRET_INTERNAL_PATH"));
+    assert!(!processing_error.contains("s3://"));
+    assert!(!processing_error.contains("provider-log"));
+}
+
+#[tokio::test]
 async fn end_class_happy_path() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
