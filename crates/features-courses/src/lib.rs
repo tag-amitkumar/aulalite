@@ -67,6 +67,7 @@ pub mod assignment_editor;
 pub mod breakout_rooms;
 pub mod live_now_banner;
 pub mod live_room_broadcast;
+pub mod live_room_health;
 pub mod live_room_lobby;
 pub mod live_room_session;
 pub mod live_room_shell;
