@@ -5951,3 +5951,226 @@ summary:focus-visible {
 .broadcast-camera-flip:hover, .prejoin-camera-flip:hover { background: var(--color-surface-muted, #f4f1ea); }
 .broadcast-camera-flip:active, .prejoin-camera-flip:active { transform: translateY(1px); }
 .broadcast-camera-flip[disabled], .prejoin-camera-flip[disabled] { opacity: 0.5; cursor: not-allowed; }
+
+/* Live-room health and stream recovery surfaces. */
+.live-room-health-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: var(--space-2, 0.5rem);
+}
+
+.live-room-health-panel__toggle,
+.live-room-diagnostics-sheet__refresh,
+.health-check-row__action,
+.stream-state-notice__retry {
+  min-height: 2rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--color-border, #d8d2c6);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--color-surface, #fff);
+  color: var(--color-text, #2b2620);
+  font: inherit;
+  font-size: var(--font-size-sm, 0.875rem);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.live-room-health-panel__toggle:hover,
+.live-room-diagnostics-sheet__refresh:hover,
+.health-check-row__action:hover,
+.stream-state-notice__retry:hover {
+  background: var(--color-surface-muted, #f4f1ea);
+}
+
+.live-room-health-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 0.5rem);
+  min-width: 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--color-border, #d8d2c6);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface, #fff);
+}
+
+.live-room-health-strip.health-status--ok { border-color: var(--color-success, #2f6552); }
+.live-room-health-strip.health-status--warning { border-color: var(--color-warning, #b08842); }
+.live-room-health-strip.health-status--error { border-color: var(--color-danger, #8a3b4d); }
+
+.live-room-health-strip__items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.live-room-health-strip__quality {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.live-room-health-strip__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 1.75rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--color-surface-muted, #f4f1ea);
+  color: var(--color-text-muted, #6f665c);
+  font-size: var(--font-size-xs, 0.78rem);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.live-room-health-strip__item.health-status--ok { color: var(--color-success, #2f6552); }
+.live-room-health-strip__item.health-status--warning { color: var(--color-warning, #b08842); }
+.live-room-health-strip__item.health-status--error { color: var(--color-danger, #8a3b4d); }
+.live-room-health-strip__item.health-status--unknown,
+.live-room-health-strip__item.health-status--not-applicable { color: var(--color-text-muted, #6f665c); }
+
+.live-room-health-strip__status {
+  font-weight: 800;
+}
+
+.live-room-diagnostics-sheet {
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+  margin-top: var(--space-3, 0.75rem);
+  padding: var(--space-4, 1rem);
+  border: 1px solid var(--color-border, #d8d2c6);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface, #fff);
+  box-shadow: var(--shadow-lg, 0 16px 40px rgba(31, 41, 51, 0.14));
+}
+
+.live-room-diagnostics-sheet__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3, 0.75rem);
+}
+
+.live-room-diagnostics-sheet__header h3,
+.live-room-diagnostics-sheet__header p {
+  margin: 0;
+}
+
+.live-room-diagnostics-sheet__freshness {
+  color: var(--color-text-muted, #6f665c);
+  font-size: var(--font-size-sm, 0.875rem);
+}
+
+.live-room-diagnostics-sheet__rows {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.health-check-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--color-border-subtle, #ece4d7);
+}
+
+.health-check-row__main {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: var(--space-3, 0.75rem);
+  align-items: start;
+  min-width: 0;
+}
+
+.health-check-row__status {
+  font-weight: 800;
+}
+
+.health-check-row.health-status--ok .health-check-row__status { color: var(--color-success, #2f6552); }
+.health-check-row.health-status--warning .health-check-row__status { color: var(--color-warning, #b08842); }
+.health-check-row.health-status--error .health-check-row__status { color: var(--color-danger, #8a3b4d); }
+.health-check-row.health-status--unknown .health-check-row__status,
+.health-check-row.health-status--not-applicable .health-check-row__status { color: var(--color-text-muted, #6f665c); }
+
+.health-check-row__label,
+.health-check-row__detail,
+.health-check-row__checked {
+  margin: 0;
+}
+
+.health-check-row__label {
+  font-size: var(--font-size-sm, 0.9rem);
+  font-weight: 800;
+}
+
+.health-check-row__detail,
+.health-check-row__checked {
+  color: var(--color-text-muted, #6f665c);
+  font-size: var(--font-size-sm, 0.875rem);
+}
+
+.stream-state-notice {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.5rem;
+  min-height: 14rem;
+  padding: var(--space-5, 1.25rem);
+  text-align: center;
+  color: var(--color-text, #2b2620);
+  background: var(--color-surface-muted, #f4f1ea);
+}
+
+.stream-state-notice__title,
+.stream-state-notice__detail {
+  margin: 0;
+}
+
+.stream-state-notice__title {
+  font-size: var(--font-size-lg, 1.1rem);
+  font-weight: 800;
+}
+
+.stream-state-notice__detail {
+  max-width: 34rem;
+  color: var(--color-text-muted, #6f665c);
+}
+
+.stream-state-notice--failed {
+  background: var(--color-danger-soft, #f8e8ec);
+}
+
+.stream-state-notice--waiting,
+.stream-state-notice--connecting,
+.stream-state-notice--retrying {
+  background: var(--color-surface-muted, #f4f1ea);
+}
+
+@media (max-width: 720px) {
+  .live-room-health-panel {
+    grid-template-columns: 1fr;
+  }
+
+  .live-room-health-strip {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .live-room-health-strip__quality {
+    justify-content: flex-start;
+  }
+
+  .live-room-diagnostics-sheet__header,
+  .health-check-row {
+    grid-template-columns: 1fr;
+  }
+
+  .health-check-row__main {
+    grid-template-columns: 1fr;
+  }
+}
