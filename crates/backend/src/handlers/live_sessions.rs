@@ -2,17 +2,17 @@
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing};
+use axum::{routing, Json, Router};
 use chrono::Weekday;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::context::RequestContext;
 use crate::db;
 use crate::error::ApiError;
 use crate::services::recurrence::{EndKind, ExpandError, Frequency, SeriesSpec};
+use crate::AppState;
 
 /// Internal trait so `start_now_inner` and `active_session_inner` can be
 /// called from both the production and test routers without duplicating
