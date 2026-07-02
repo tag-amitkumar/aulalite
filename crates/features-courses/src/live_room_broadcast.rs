@@ -58,6 +58,8 @@ struct BroadcastSidebarState {
     presence_count: u32,
     participants: Option<Vec<PresenceParticipant>>,
     queue: Vec<HandRaiseEntry>,
+    /// Coarse WebSocket health surfaced to teacher diagnostics.
+    socket_status: crate::live_room_socket::ConnStatus,
     /// Last server-side command failure reason, surfaced as a
     /// `.system-state--error` toast above the teacher's sidebars.
     command_error: Option<String>,
@@ -107,6 +109,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     });
 
     let sidebar_state = use_signal(BroadcastSidebarState::default);
+    let server_health = use_signal(|| None::<crate::live_room_health::LiveSessionHealthDto>);
+    let health_error = use_signal(|| None::<String>);
+    let diagnostics_open = use_signal(|| false);
 
     // Signed-in user's id (sub claim) for per-author whiteboard undo/redo +
     // cursor self-filter. Empty if unavailable (SSR/tests, via try_consume_context)
@@ -654,6 +659,68 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     };
 
     let session_id = props.session_id.clone();
+    #[cfg(target_arch = "wasm32")]
+    let refresh_health = {
+        let session_id = session_id.clone();
+        let server_health = server_health;
+        let health_error = health_error;
+        move |_| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let cx = crate::api::use_api();
+                let session_id = session_id.clone();
+                let mut server_health = server_health;
+                let mut health_error = health_error;
+                wasm_bindgen_futures::spawn_local(async move {
+                    match crate::live_room_health::fetch_session_health(&cx, &session_id).await {
+                        Ok(dto) => {
+                            server_health.set(Some(dto));
+                            health_error.set(None);
+                        }
+                        Err(err) => health_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let refresh_health = move |_| {};
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let session_id = session_id.clone();
+        let server_health = server_health;
+        let health_error = health_error;
+        let stopped: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        {
+            let stopped = stopped.clone();
+            use_drop(move || stopped.set(true));
+        }
+        use_effect(move || {
+            let cx = crate::api::use_api();
+            let session_id = session_id.clone();
+            let mut server_health = server_health;
+            let mut health_error = health_error;
+            let stopped = stopped.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    match crate::live_room_health::fetch_session_health(&cx, &session_id).await {
+                        Ok(dto) => {
+                            server_health.set(Some(dto));
+                            health_error.set(None);
+                        }
+                        Err(err) => health_error.set(Some(err.to_string())),
+                    }
+                    gloo_timers::future::TimeoutFuture::new(12_000).await;
+                    if stopped.get() {
+                        break;
+                    }
+                }
+            });
+        });
+    }
+
     let on_go_live = {
         let session_id = session_id.clone();
         let session = session;
@@ -871,6 +938,41 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     }
 
     let current = state.read().clone();
+    let server_health_snapshot = server_health.read().clone();
+    let browser_health = crate::live_room_health::BrowserRoomHealth {
+        devices_captured: matches!(
+            current,
+            PublishState::Live {
+                main_active: true,
+                ..
+            }
+        ),
+        publish_active: matches!(
+            current,
+            PublishState::Live {
+                main_active: true,
+                ..
+            }
+        ),
+        screen_publish_active: matches!(
+            current,
+            PublishState::Live {
+                screen_active: true,
+                ..
+            }
+        ),
+        socket_status: sidebar_state.read().socket_status.into(),
+        quality: *quality.read(),
+        video_error: match &current {
+            PublishState::Error(msg) => Some(msg.clone()),
+            _ => None,
+        },
+    };
+    let health_model = crate::live_room_health::merge_live_room_health(
+        server_health_snapshot.as_ref(),
+        browser_health,
+    );
+
     rsx! {
         div { class: if dock_collapsed() { "live-room-broadcast live-room-broadcast--dock-collapsed" } else { "live-room-broadcast" },
             PageHeader {
@@ -959,6 +1061,76 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                     label: "screen".to_string(),
                                     tone: BadgeTone::Info,
                                 }
+                            }
+                        }
+                        div { class: "live-room-health-panel",
+                            crate::live_room_health::LiveRoomHealthStrip {
+                                model: health_model.clone(),
+                            }
+                            button {
+                                r#type: "button",
+                                class: "live-room-health-panel__toggle",
+                                onclick: move |_| {
+                                    let mut open = diagnostics_open;
+                                    open.set(!open());
+                                },
+                                if *diagnostics_open.read() {
+                                    "Hide diagnostics"
+                                } else {
+                                    "Diagnostics"
+                                }
+                            }
+                        }
+                        if let Some(err) = health_error.read().as_ref() {
+                            div { class: "system-state system-state--error", "Health check failed: {err}" }
+                        }
+                        if *diagnostics_open.read() {
+                            crate::live_room_health::LiveRoomDiagnosticsSheet {
+                                model: health_model.clone(),
+                                on_refresh: refresh_health,
+                                on_recheck_devices: move |_| {
+                                    state.set(PublishState::Idle);
+                                    let mut open = diagnostics_open;
+                                    open.set(false);
+                                },
+                                on_retry_publish: move |_| {
+                                    state.set(PublishState::Idle);
+                                    let mut open = diagnostics_open;
+                                    open.set(false);
+                                },
+                                on_restart_screen_share: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let session = session;
+                                        let screen_stream = screen_stream;
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            stop_screen_share_flow(session, screen_stream).await;
+                                        });
+                                    }
+                                },
+                                on_retry_recording: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let cx = crate::api::use_api();
+                                        let session_id = props.session_id.clone();
+                                        let mut server_health = server_health;
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let path = format!("/v1/sessions/{session_id}/recording/retry");
+                                            let _ = crate::api::fetch_json::<serde_json::Value>(
+                                                &cx,
+                                                "POST",
+                                                &path,
+                                                None::<&()>,
+                                            )
+                                            .await;
+                                            if let Ok(dto) =
+                                                crate::live_room_health::fetch_session_health(&cx, &session_id).await
+                                            {
+                                                server_health.set(Some(dto));
+                                            }
+                                        });
+                                    }
+                                },
                             }
                         }
                         // ALWAYS-displayed positioning context. Holds the camera /
@@ -1554,14 +1726,11 @@ fn use_persistent_socket_broadcast(
             },
         );
 
-        // The teacher's broadcast chrome has no dedicated banner slot yet, so
-        // log status transitions to the console; the reconnect itself still
-        // runs (the headline fix is auto-reconnect instead of silent death).
-        let on_status: Rc<dyn Fn(crate::live_room_socket::ConnStatus)> = Rc::new(|st| {
-            web_sys::console::debug_2(
-                &"[live_room_broadcast] conn status:".into(),
-                &format!("{st:?}").into(),
-            );
+        let state_for_status = sidebar_state;
+        let on_status: Rc<dyn Fn(crate::live_room_socket::ConnStatus)> = Rc::new(move |st| {
+            let mut state_w = state_for_status;
+            let mut current = state_w.write();
+            apply_socket_status_to_broadcast_state(&mut current, st);
         });
 
         crate::live_room_socket::conn::connect_reconnecting(
@@ -1749,6 +1918,14 @@ fn apply_event_to_broadcast_state(
             // No-op for teacher sidebar state; handle in a future toast layer.
         }
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn apply_socket_status_to_broadcast_state(
+    state: &mut BroadcastSidebarState,
+    status: crate::live_room_socket::ConnStatus,
+) {
+    state.socket_status = status;
 }
 
 // ---------------------------------------------------------------------------
@@ -2244,5 +2421,49 @@ mod tests {
     #[test]
     fn breakout_participants_empty_when_none() {
         assert!(breakout_participants(&None).is_empty());
+    }
+
+    #[test]
+    fn live_broadcast_renders_teacher_health_strip() {
+        fn app() -> Element {
+            rsx! {
+                LiveRoomBroadcast {
+                    session_id: "session-1".to_string(),
+                    status: SessionStatus::Live,
+                }
+            }
+        }
+
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+
+        assert!(
+            html.contains("Live room health"),
+            "teacher health strip missing: {html}"
+        );
+        assert!(
+            html.contains("live-room-health-strip"),
+            "health strip class missing: {html}"
+        );
+    }
+
+    #[test]
+    fn broadcast_sidebar_state_tracks_socket_status() {
+        let mut state = BroadcastSidebarState::default();
+        assert_eq!(
+            state.socket_status,
+            crate::live_room_socket::ConnStatus::Connected
+        );
+
+        apply_socket_status_to_broadcast_state(
+            &mut state,
+            crate::live_room_socket::ConnStatus::Reconnecting,
+        );
+
+        assert_eq!(
+            state.socket_status,
+            crate::live_room_socket::ConnStatus::Reconnecting
+        );
     }
 }
