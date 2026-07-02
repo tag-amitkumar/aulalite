@@ -972,6 +972,8 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         server_health_snapshot.as_ref(),
         browser_health,
     );
+    #[cfg(target_arch = "wasm32")]
+    let retry_recording_session_id = session_id.clone();
 
     rsx! {
         div { class: if dock_collapsed() { "live-room-broadcast live-room-broadcast--dock-collapsed" } else { "live-room-broadcast" },
@@ -1112,7 +1114,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                     #[cfg(target_arch = "wasm32")]
                                     {
                                         let cx = crate::api::use_api();
-                                        let session_id = props.session_id.clone();
+                                        let session_id = retry_recording_session_id.clone();
                                         let mut server_health = server_health;
                                         wasm_bindgen_futures::spawn_local(async move {
                                             let path = format!("/v1/sessions/{session_id}/recording/retry");
