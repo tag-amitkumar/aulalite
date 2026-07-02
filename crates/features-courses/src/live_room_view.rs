@@ -1214,8 +1214,9 @@ fn render_webrtc(
     #[cfg(target_arch = "wasm32")]
     let session = try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
 
+    let main_url_for_effect = main_url.clone();
     use_effect(move || {
-        let main_url = main_url.clone();
+        let main_url = main_url_for_effect.clone();
         let screen_url = screen_url.clone();
         let viewer_jwt = viewer_jwt.clone();
         #[cfg(target_arch = "wasm32")]
@@ -1311,20 +1312,32 @@ fn render_webrtc(
         }
     });
 
+    if main_url.is_empty() {
+        return rsx! {
+            div { class: "live-stage-surfaces",
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Waiting,
+                    title: "Waiting for stream".to_string(),
+                    detail: "The teacher stream is not available yet.".to_string(),
+                    on_retry: move |_| {},
+                }
+            }
+        };
+    }
+
     let error_overlay: Element = match video_error.read().as_ref() {
         Some(msg) => rsx! {
             div { class: "live-video-error",
-                p { class: "live-video-error-copy", "{msg}" }
-                button {
-                    r#type: "button",
-                    class: "live-video-error-retry",
-                    onclick: move |_| {
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Failed,
+                    title: "Stream unavailable".to_string(),
+                    detail: msg.clone(),
+                    on_retry: move |_| {
                         #[cfg(target_arch = "wasm32")]
                         if let Some(win) = web_sys::window() {
                             let _ = win.location().reload();
                         }
                     },
-                    "Retry"
                 }
             }
         },
@@ -1425,11 +1438,15 @@ fn render_webrtc(
 fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
 
+    let main_url_for_effect = main_url.clone();
     use_effect(move || {
-        let main_url = main_url.clone();
+        let main_url = main_url_for_effect.clone();
         #[cfg(target_arch = "wasm32")]
         {
             wasm_bindgen_futures::spawn_local(async move {
+                if main_url.is_empty() {
+                    return;
+                }
                 if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
                     if let Some(el) = doc.get_element_by_id("live-room-main-video") {
                         use wasm_bindgen::JsCast;
@@ -1470,6 +1487,19 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
             let _ = main_url;
         }
     });
+
+    if main_url.is_empty() {
+        return rsx! {
+            div { class: "live-stage-surfaces",
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Waiting,
+                    title: "Waiting for stream".to_string(),
+                    detail: "The class stream is not available yet.".to_string(),
+                    on_retry: move |_| {},
+                }
+            }
+        };
+    }
 
     rsx! {
         // HLS has a single feed and no PiP; wrap the video in a Camera surface so
@@ -1538,5 +1568,56 @@ mod tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Group 1"), "room name missing: {html}");
+    }
+
+    #[test]
+    fn stream_notice_component_renders_failed_retry_state() {
+        fn app() -> Element {
+            rsx! {
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Failed,
+                    title: "Stream unavailable".to_string(),
+                    detail: "Could not connect to the video stream".to_string(),
+                    on_retry: move |_| {},
+                }
+            }
+        }
+
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+
+        assert!(html.contains("Stream unavailable"), "{html}");
+        assert!(html.contains("Retry"), "{html}");
+    }
+
+    #[test]
+    fn webrtc_render_shows_waiting_notice_when_main_url_missing() {
+        fn app() -> Element {
+            let stage_tab = use_signal(|| StageTab::Camera);
+            let pip_hidden = use_signal(|| false);
+            let props = LiveRoomViewProps {
+                session_id: "session-1".to_string(),
+                transport_mode: "webrtc".to_string(),
+                viewer_jwt: Some("viewer-token".to_string()),
+                main_url: None,
+                screen_url: None,
+            };
+
+            render_webrtc(&props, stage_tab, pip_hidden)
+        }
+
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+
+        assert!(
+            html.contains("The teacher stream is not available yet."),
+            "waiting notice missing: {html}"
+        );
+        assert!(
+            html.contains("stream-state-notice--waiting"),
+            "waiting notice class missing: {html}"
+        );
     }
 }
