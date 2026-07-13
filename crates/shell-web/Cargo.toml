@@ -27,6 +27,6 @@ web-sys = { version = "0.3", features = ["Window", "Storage", "Location", "Navig
 
 [dev-dependencies]
 dioxus = { workspace = true, features = ["web"] }
-dioxus-ssr = "=0.7.7"
+dioxus-ssr = "=0.7.9"
 features-courses = { path = "../features-courses" }
 core-types = { path = "../core-types" }

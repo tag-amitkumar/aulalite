@@ -20,4 +20,4 @@ core-types = { path = "../core-types" }
 design-system = { path = "../design-system" }
 
 [dev-dependencies]
-dioxus-ssr = "=0.7.7"
+dioxus-ssr = "=0.7.9"
