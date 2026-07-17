@@ -105,7 +105,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
@@ -114,12 +114,29 @@ fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
 }
 
 async fn is_staff(pool: &PgPool, ctx: &RequestContext, course_id: Uuid) -> Result<bool, ApiError> {
-    if ctx.is_platform_admin {
-        return Ok(true);
+    if !ctx.can_assist() {
+        return Ok(false);
     }
-    db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(internal)
+    db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(internal)
+}
+
+async fn require_author(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    if !ctx.can_teach() || !is_staff(pool, ctx, course_id).await? {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
 }
 
 async fn require_member(
@@ -127,12 +144,18 @@ async fn require_member(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    let ok = db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(internal)?;
+    let ok = db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(internal)?;
     if ok {
         Ok(())
     } else {
@@ -259,9 +282,7 @@ async fn create_deck_inner(
     body: CreateDeckBody,
 ) -> Result<Json<DeckDto>, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !is_staff(pool, ctx, course_id).await? {
-        return Err(ApiError::Forbidden);
-    }
+    require_author(pool, ctx, course_id).await?;
     let title = body.title.trim();
     if title.is_empty() {
         return Err(ApiError::BadRequest("title must not be empty".into()));
@@ -295,9 +316,7 @@ async fn patch_deck_inner(
     body: PatchDeckBody,
 ) -> Result<Json<DeckDto>, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !is_staff(pool, ctx, course_id).await? {
-        return Err(ApiError::Forbidden);
-    }
+    require_author(pool, ctx, course_id).await?;
     if let Some(status) = body.status.as_deref() {
         if !["draft", "published"].contains(&status) {
             return Err(ApiError::BadRequest("invalid status".into()));
@@ -336,9 +355,7 @@ async fn delete_deck_inner(
     deck_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !is_staff(pool, ctx, course_id).await? {
-        return Err(ApiError::Forbidden);
-    }
+    require_author(pool, ctx, course_id).await?;
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(internal)?;
@@ -389,9 +406,7 @@ async fn create_card_inner(
     body: CardBody,
 ) -> Result<Json<CardDto>, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !is_staff(pool, ctx, course_id).await? {
-        return Err(ApiError::Forbidden);
-    }
+    require_author(pool, ctx, course_id).await?;
     let front = body.front.as_deref().map(str::trim).unwrap_or_default();
     let back = body.back.as_deref().map(str::trim).unwrap_or_default();
     if front.is_empty() || back.is_empty() {
@@ -401,9 +416,10 @@ async fn create_card_inner(
         .await
         .map_err(internal)?;
     deck_in_course(&mut tx, course_id, deck_id).await?;
-    let id = db::flashcards::create_card(&mut tx, tenant_id, deck_id, front, back)
+    let id = db::flashcards::create_card(&mut tx, tenant_id, course_id, deck_id, front, back)
         .await
-        .map_err(internal)?;
+        .map_err(internal)?
+        .ok_or(ApiError::NotFound)?;
     let cards = db::flashcards::list_cards(&mut tx, deck_id)
         .await
         .map_err(internal)?;
@@ -430,15 +446,16 @@ async fn patch_card_inner(
     body: CardBody,
 ) -> Result<axum::http::StatusCode, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !is_staff(pool, ctx, course_id).await? {
-        return Err(ApiError::Forbidden);
-    }
+    require_author(pool, ctx, course_id).await?;
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(internal)?;
     deck_in_course(&mut tx, course_id, deck_id).await?;
     let ok = db::flashcards::patch_card(
         &mut tx,
+        tenant_id,
+        course_id,
+        deck_id,
         card_id,
         body.front.as_deref().map(str::trim),
         body.back.as_deref().map(str::trim),
@@ -460,14 +477,12 @@ async fn delete_card_inner(
     card_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !is_staff(pool, ctx, course_id).await? {
-        return Err(ApiError::Forbidden);
-    }
+    require_author(pool, ctx, course_id).await?;
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(internal)?;
     deck_in_course(&mut tx, course_id, deck_id).await?;
-    let ok = db::flashcards::delete_card(&mut tx, card_id)
+    let ok = db::flashcards::delete_card(&mut tx, tenant_id, course_id, deck_id, card_id)
         .await
         .map_err(internal)?;
     if !ok {
@@ -534,10 +549,18 @@ async fn record_review_inner(
     }
     // The card must belong to the deck.
     let belongs: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM flashcards WHERE id = $1 AND deck_id = $2)",
+        "SELECT EXISTS(
+             SELECT 1
+               FROM flashcards f
+               JOIN flashcard_decks d ON d.id = f.deck_id
+              WHERE f.tenant_id = $1 AND f.id = $4 AND f.deck_id = $3
+                AND d.tenant_id = $1 AND d.course_id = $2 AND d.id = $3
+         )",
     )
-    .bind(card_id)
+    .bind(tenant_id)
+    .bind(course_id)
     .bind(deck_id)
+    .bind(card_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
@@ -572,38 +595,9 @@ async fn due_count_inner(
     Ok(Json(serde_json::json!({ "due": due })))
 }
 
-// --- production + test wrappers ---
-
-macro_rules! wrappers {
-    ($name:ident, $name_t:ident, $inner:ident, ($($arg:ident: $ty:ty),*), $ret:ty) => {
-        async fn $name(
-            State(s): State<AppState>,
-            Extension(ctx): Extension<RequestContext>,
-            $($arg: $ty),*
-        ) -> Result<$ret, ApiError> {
-            wrappers!(@call $inner, s, ctx, $($arg),*)
-        }
-        async fn $name_t(
-            State(s): State<TestState>,
-            Extension(ctx): Extension<RequestContext>,
-            $($arg: $ty),*
-        ) -> Result<$ret, ApiError> {
-            wrappers!(@call $inner, s, ctx, $($arg),*)
-        }
-    };
-    (@call $inner:ident, $s:ident, $ctx:ident, $path:ident) => {
-        { let p = $path.0; $inner(&$s.pool, &$ctx, p).await }
-    };
-    (@call $inner:ident, $s:ident, $ctx:ident, $path:ident, $body:ident) => {
-        { let p = $path.0; let b = $body.0; wrappers!(@expand $inner, $s, $ctx, p, b) }
-    };
-    (@expand $inner:ident, $s:ident, $ctx:ident, $p:ident, $b:ident) => {
-        $inner(&$s.pool, &$ctx, $p, $b).await
-    };
-}
-
-// The macro above only covers the single-Path cases cleanly; the multi-segment
-// paths are spelled out for clarity.
+// The production and test wrappers stay explicit because several routes have
+// multi-segment paths or bodies, and the repeated signatures are easier to audit
+// than a broad routing macro.
 
 async fn list_decks(
     State(s): State<AppState>,

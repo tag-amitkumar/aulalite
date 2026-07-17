@@ -111,18 +111,18 @@ pub struct ListInvitationsQuery {
 // Authorization helpers
 // ===========================================================================
 
-/// True for the parent-role gate: tenant_role == Parent OR platform admin.
+/// True for the linked-family read capability in the selected workspace.
 fn is_parent(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::Parent)) || ctx.is_platform_admin
+    ctx.has_capability(core_types::Capability::ParentRead)
 }
 
 /// True for the admin gate on parent-invitation endpoints: org_admin OR
 /// platform admin.
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
-/// Gate a `/v1/parent/*` request to the parent role / platform admin.
+/// Gate a `/v1/parent/*` request to a caller with linked-family read access.
 fn require_parent(ctx: &RequestContext) -> Result<(), ApiError> {
     if is_parent(ctx) {
         Ok(())
@@ -131,46 +131,24 @@ fn require_parent(ctx: &RequestContext) -> Result<(), ApiError> {
     }
 }
 
-/// Gate a child-specific request: caller must be a parent AND linked to the
-/// child. Returns the resolved (tenant_id) link is not exposed here; callers
-/// that need the child's tenant use `list_children` to discover it.
+/// Gate a child-specific request to the selected workspace: the caller must
+/// have an active parent entitlement there and a link to the child there.
+/// Returning the selected tenant makes it impossible for a link in another
+/// (including suspended) workspace to redirect the subsequent read.
 async fn require_linked_child(
     pool: &PgPool,
     ctx: &RequestContext,
     student_id: Uuid,
-) -> Result<(), ApiError> {
+) -> Result<Uuid, ApiError> {
     require_parent(ctx)?;
-    // Platform admins still must resolve the link to scope reads correctly; but
-    // for a platform admin who is not a parent there may be no link. We require
-    // the link for everyone so a parent can never read an unlinked student, and
-    // a platform admin reads only what they are actually linked to via this API.
-    let linked = db::parent::is_linked(pool, ctx.user_id, student_id)
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let linked = db::parent::is_linked(pool, tenant_id, ctx.user_id, student_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !linked {
         return Err(ApiError::Forbidden);
     }
-    Ok(())
-}
-
-/// Resolve the tenant the parent is linked to the child within. `is_linked`
-/// only returns a bool, and child reads need the child's tenant for the GUC, so
-/// we look the child up via `list_children` (already tenant-correct) and find
-/// the matching row. Returns Forbidden if the child is not among the parent's
-/// linked children.
-async fn resolve_child_tenant(
-    pool: &PgPool,
-    ctx: &RequestContext,
-    student_id: Uuid,
-) -> Result<Uuid, ApiError> {
-    let children = db::parent::list_children(pool, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    children
-        .into_iter()
-        .find(|c| c.student_user_id == student_id)
-        .map(|c| c.tenant_id)
-        .ok_or(ApiError::Forbidden)
+    Ok(tenant_id)
 }
 
 fn normalize_schedule_days(days: Option<i64>) -> Result<i32, ApiError> {
@@ -416,7 +394,8 @@ async fn children_inner(
     ctx: &RequestContext,
 ) -> Result<Json<Vec<ChildDto>>, ApiError> {
     require_parent(ctx)?;
-    let rows = db::parent::list_children(pool, ctx.user_id)
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let rows = db::parent::list_children(pool, tenant_id, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(
@@ -435,8 +414,7 @@ async fn child_grades_inner(
     ctx: &RequestContext,
     student_id: Uuid,
 ) -> Result<Json<Vec<ChildGradeDto>>, ApiError> {
-    require_linked_child(pool, ctx, student_id).await?;
-    let tenant_id = resolve_child_tenant(pool, ctx, student_id).await?;
+    let tenant_id = require_linked_child(pool, ctx, student_id).await?;
     let rows = db::parent::list_released_grades_for_student(pool, tenant_id, student_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -464,8 +442,7 @@ async fn child_attendance_inner(
     ctx: &RequestContext,
     student_id: Uuid,
 ) -> Result<Json<Vec<ChildAttendanceDto>>, ApiError> {
-    require_linked_child(pool, ctx, student_id).await?;
-    let tenant_id = resolve_child_tenant(pool, ctx, student_id).await?;
+    let tenant_id = require_linked_child(pool, ctx, student_id).await?;
     let rows = db::attendance::list_for_user(pool, tenant_id, student_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -491,9 +468,8 @@ async fn child_schedule_inner(
     student_id: Uuid,
     q: ScheduleQuery,
 ) -> Result<Json<Vec<ChildScheduleItemDto>>, ApiError> {
-    require_linked_child(pool, ctx, student_id).await?;
+    let tenant_id = require_linked_child(pool, ctx, student_id).await?;
     let days = normalize_schedule_days(q.days)?;
-    let tenant_id = resolve_child_tenant(pool, ctx, student_id).await?;
     let rows = db::parent::list_upcoming_schedule_for_student(pool, tenant_id, student_id, days)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -520,8 +496,7 @@ async fn child_gamification_inner(
     ctx: &RequestContext,
     student_id: Uuid,
 ) -> Result<Json<ChildGamificationDto>, ApiError> {
-    require_linked_child(pool, ctx, student_id).await?;
-    let tenant_id = resolve_child_tenant(pool, ctx, student_id).await?;
+    let tenant_id = require_linked_child(pool, ctx, student_id).await?;
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -566,7 +541,7 @@ async fn create_parent_invitation_inner(
         ));
     }
 
-    let invitation = db::parent::create_invitation(
+    let invitation = match db::parent::create_invitation(
         pool,
         tenant_id,
         &b.parent_email,
@@ -575,7 +550,13 @@ async fn create_parent_invitation_inner(
         ctx.user_id,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        db::parent::ParentInvitationReservationOutcome::Reserved(invitation) => invitation,
+        db::parent::ParentInvitationReservationOutcome::SeatLimitReached => {
+            return Err(ApiError::Conflict(db::seats::SEAT_LIMIT_REACHED.into()));
+        }
+    };
 
     // Audit-log the creation in its own GUC-scoped tx.
     {

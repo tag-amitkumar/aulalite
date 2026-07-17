@@ -10,54 +10,143 @@ use backend::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Local development reads the repository's ignored `.env`; pre-existing
+    // process/container variables keep precedence. Production images exclude
+    // `.env` and receive secrets from the deployment environment instead.
+    let _ = dotenvy::dotenv();
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .json()
         .init();
 
-    let pool = backend::db::pool_from_env().await?;
-    backend::db::run_migrations(&pool).await?;
-
     // Resolve the runtime environment up front (fail-safe allowlist: anything
     // not explicitly local/dev/test/ci is treated as production). Used by the
-    // RLS gate below and the secret/mock fallbacks further down.
+    // migration credential gate below, the RLS gate, and the secret/mock
+    // fallbacks further down.
     let app_env = std::env::var("APP_ENV").unwrap_or_else(|_| "production".into());
     let is_production = backend::auth::local_login::is_production(&app_env);
     tracing::info!(%app_env, is_production, "resolved runtime environment");
 
-    // RLS only enforces when the DB connection role does NOT bypass it. In
-    // production, refuse to boot with a bypassing role — otherwise the
-    // FORCE ROW LEVEL SECURITY policies are no-ops and tenant isolation rests
-    // solely on application-layer checks. An operator can explicitly accept the
-    // risk with ALLOW_RLS_BYPASS=true (e.g. during a phased role cutover).
-    let rls_bypassed = backend::db::warn_if_bypassing_rls(&pool)
-        .await
-        .unwrap_or(false);
-    if is_production && rls_bypassed {
-        let allow_bypass = std::env::var("ALLOW_RLS_BYPASS")
-            .map(|v| {
+    if is_production
+        && !std::env::var("AULALITE_MFA_ENFORCE")
+            .map(|value| {
                 matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
+                    value.trim().to_ascii_lowercase().as_str(),
                     "1" | "true" | "yes" | "on"
                 )
             })
-            .unwrap_or(false);
-        if allow_bypass {
-            tracing::error!(
-                "Production is connected to Postgres with a role that BYPASSES Row Level \
-                 Security (ALLOW_RLS_BYPASS=true). Per-tenant isolation depends SOLELY on \
-                 application-layer checks. Switch DATABASE_URL to the non-superuser \
-                 `aulalite_app` role (migration 20260517000020_app_role.sql) to enforce RLS."
-            );
-        } else {
+            .unwrap_or(false)
+    {
+        anyhow::bail!(
+            "AULALITE_MFA_ENFORCE must be true in production; enrolled users must not be shown a decorative second factor"
+        );
+    }
+
+    let data_encryption_enabled = if is_production {
+        let session_secret = std::env::var("SSO_SESSION_SECRET")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| value.len() >= 32);
+        if session_secret.is_none() {
             anyhow::bail!(
-                "Refusing to start in production: the Postgres connection role bypasses Row \
-                 Level Security, so the tenant_isolation policies are no-ops and isolation \
-                 relies on app-layer checks alone. Switch DATABASE_URL to the `aulalite_app` \
-                 role (migration 20260517000020_app_role.sql), or set ALLOW_RLS_BYPASS=true to \
-                 explicitly accept running without database-enforced isolation."
+                "SSO_SESSION_SECRET must contain at least 32 characters in production; it signs SSO, LTI, and MFA step-up sessions"
             );
         }
+
+        backend::services::secret_box::validate_required_key().map_err(|error| {
+            anyhow::anyhow!("AULALITE_DATA_ENCRYPTION_KEY configuration is invalid: {error}")
+        })?;
+        true
+    } else {
+        backend::services::secret_box::current_key_configured().map_err(|error| {
+            anyhow::anyhow!("AULALITE_DATA_ENCRYPTION_KEY configuration is invalid: {error}")
+        })?
+    };
+    if !data_encryption_enabled {
+        tracing::warn!(
+            "application data encryption is disabled; TOTP and tenant OIDC secrets will be stored as plaintext (non-production only)"
+        );
+    }
+
+    // Run schema migrations through a separate owner-level connection. The
+    // runtime DATABASE_URL should use the NOBYPASSRLS `aulalite_app` role in
+    // production; that role intentionally has DML privileges only and cannot
+    // safely own schema changes. Local/dev may omit MIGRATION_DATABASE_URL and
+    // reuse DATABASE_URL for convenience, but production fails closed.
+    let migration_url = std::env::var("MIGRATION_DATABASE_URL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let pool = match migration_url {
+        Some(url) => {
+            let migration_pool = backend::db::pool_from_url(&url).await?;
+            backend::db::run_migrations(&migration_pool).await?;
+            if data_encryption_enabled {
+                let report =
+                    backend::db::secret_migration::rewrap_stored_secrets(&migration_pool).await?;
+                tracing::info!(
+                    sso_client_secrets_scanned = report.sso_client_secrets_scanned,
+                    sso_client_secrets = report.sso_client_secrets,
+                    mfa_totp_secrets_scanned = report.mfa_totp_secrets_scanned,
+                    mfa_totp_secrets = report.mfa_totp_secrets,
+                    "application secrets rewrapped under the current data key"
+                );
+            }
+            migration_pool.close().await;
+            backend::db::pool_from_env().await?
+        }
+        None if is_production => {
+            anyhow::bail!(
+                "MIGRATION_DATABASE_URL must be set in production to an owner-level Postgres \
+                 role; DATABASE_URL is reserved for the least-privileged runtime role"
+            );
+        }
+        None => {
+            tracing::warn!(
+                "MIGRATION_DATABASE_URL unset outside production; running migrations through \
+                 DATABASE_URL. Set a separate owner URL to mirror production locally."
+            );
+            let pool = backend::db::pool_from_env().await?;
+            backend::db::run_migrations(&pool).await?;
+            if data_encryption_enabled {
+                let report = backend::db::secret_migration::rewrap_stored_secrets(&pool).await?;
+                tracing::info!(
+                    sso_client_secrets_scanned = report.sso_client_secrets_scanned,
+                    sso_client_secrets = report.sso_client_secrets,
+                    mfa_totp_secrets_scanned = report.mfa_totp_secrets_scanned,
+                    mfa_totp_secrets = report.mfa_totp_secrets,
+                    "application secrets rewrapped under the current data key"
+                );
+            }
+            pool
+        }
+    };
+
+    // Production must use the dedicated runtime role. Besides RLS, privileged
+    // ownership triggers distinguish the table owner from the runtime invoker;
+    // accepting an owner-level connection here would therefore bypass both
+    // tenant isolation and those mutation boundaries.
+    let (runtime_db_role, runtime_session_role): (String, String) =
+        sqlx::query_as("SELECT current_user::text, session_user::text")
+            .fetch_one(&pool)
+            .await?;
+    let rls_bypassed = backend::db::warn_if_bypassing_rls(&pool).await?;
+    if is_production
+        && (runtime_db_role != "aulalite_app" || runtime_session_role != "aulalite_app")
+    {
+        anyhow::bail!(
+            "Refusing to start in production: DATABASE_URL has current_user \
+             `{runtime_db_role}` and session_user `{runtime_session_role}`; both must be the \
+             exact `aulalite_app` runtime role so SET ROLE cannot hide owner privileges and \
+             schema-owner access cannot reach request traffic."
+        );
+    }
+    if is_production && rls_bypassed {
+        anyhow::bail!(
+            "Refusing to start in production: the `aulalite_app` role has SUPERUSER or \
+             BYPASSRLS privileges. Restore it to NOSUPERUSER NOBYPASSRLS before starting."
+        );
     }
 
     let project_id = std::env::var("FIREBASE_PROJECT_ID")?;
@@ -68,11 +157,33 @@ async fn main() -> anyhow::Result<()> {
 
     let firebase_web_api_key = std::env::var("FIREBASE_WEB_API_KEY")?;
     let app_origin = std::env::var("APP_ORIGIN")?;
+    if is_production {
+        let parsed = reqwest::Url::parse(&app_origin).map_err(|error| {
+            anyhow::anyhow!("APP_ORIGIN must be an absolute HTTPS origin: {error}")
+        })?;
+        let canonical_origin = parsed.scheme() == "https"
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.path() == "/"
+            && parsed.query().is_none()
+            && parsed.fragment().is_none();
+        if !canonical_origin {
+            anyhow::bail!(
+                "APP_ORIGIN must be a canonical HTTPS origin with no credentials, path, query, or fragment in production"
+            );
+        }
+    }
     let email_link_sender: Arc<dyn backend::services::invitations::EmailLinkSender> = Arc::new(
         backend::services::invitations::FirebaseEmailLinkSender::new(firebase_web_api_key),
     );
 
+    // Use separate object-store endpoints: server-side traffic stays on the
+    // private Compose network, while presigned URLs must contain the public
+    // browser-reachable host because that host is covered by the signature.
     let s3_endpoint_url = std::env::var("S3_ENDPOINT_URL")?;
+    let s3_internal_endpoint_url =
+        std::env::var("S3_INTERNAL_ENDPOINT_URL").unwrap_or_else(|_| s3_endpoint_url.clone());
     let s3_region = std::env::var("S3_REGION")?;
     let bucket_name = std::env::var("S3_BUCKET")?;
     let aws_access_key_id = std::env::var("AWS_ACCESS_KEY_ID")?;
@@ -94,15 +205,34 @@ async fn main() -> anyhow::Result<()> {
              values in production (these are also RustFS's root credentials)"
         );
     }
+    if is_production {
+        let parsed = reqwest::Url::parse(&s3_endpoint_url).map_err(|error| {
+            anyhow::anyhow!("S3_ENDPOINT_URL must be an absolute public HTTPS origin: {error}")
+        })?;
+        let public_storage_origin = parsed.scheme() == "https"
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.path() == "/"
+            && parsed.query().is_none()
+            && parsed.fragment().is_none();
+        if !public_storage_origin {
+            anyhow::bail!(
+                "S3_ENDPOINT_URL must be a canonical public HTTPS origin with no credentials, path, query, or fragment in production"
+            );
+        }
+    }
 
     let storage: Arc<dyn backend::storage::S3Client> =
         Arc::new(backend::storage::object_store::S3CompatClient::new(
             backend::storage::object_store::S3CompatConfig {
-                endpoint_url: s3_endpoint_url,
+                endpoint_url: s3_internal_endpoint_url,
+                public_endpoint_url: s3_endpoint_url,
                 region: s3_region,
                 bucket: bucket_name.clone(),
                 access_key_id: aws_access_key_id,
                 secret_access_key: aws_secret_access_key,
+                browser_origin: app_origin.clone(),
             },
         ));
     // The object store (RustFS) may not accept connections the instant the
@@ -135,6 +265,27 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "http://localhost:8889".into());
     let mediamtx_public_hls_url =
         std::env::var("MEDIAMTX_PUBLIC_HLS_URL").unwrap_or_else(|_| "http://localhost:8888".into());
+    if is_production {
+        for (name, value) in [
+            ("MEDIAMTX_PUBLIC_WEBRTC_URL", &mediamtx_public_webrtc_url),
+            ("MEDIAMTX_PUBLIC_HLS_URL", &mediamtx_public_hls_url),
+        ] {
+            let parsed = reqwest::Url::parse(value).map_err(|error| {
+                anyhow::anyhow!("{name} must be an absolute HTTPS URL: {error}")
+            })?;
+            if parsed.scheme() != "https"
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                anyhow::bail!(
+                    "{name} must use HTTPS with a host and no credentials, query, or fragment in production"
+                );
+            }
+        }
+    }
     let mediamtx: Arc<dyn backend::services::mediamtx::MediaMtxClient> = Arc::new(
         backend::services::mediamtx::HttpMediaMtxClient::new(mediamtx_http_url),
     );
@@ -185,7 +336,7 @@ async fn main() -> anyhow::Result<()> {
                 use base64::Engine;
                 use rand::RngCore;
                 let mut buf = [0u8; 24];
-                rand::thread_rng().fill_bytes(&mut buf);
+                rand::rng().fill_bytes(&mut buf);
                 let generated = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
                 tracing::warn!(
                     "MEDIAMTX_AUTH_SHARED_HEADER unset/default; generated an ephemeral \
@@ -244,33 +395,64 @@ async fn main() -> anyhow::Result<()> {
 
     // Checkout success/cancel URLs. Prefer explicit env; otherwise derive from
     // APP_ORIGIN so a single origin var is enough for local/dev runs.
-    let stripe_success_url = std::env::var("STRIPE_SUCCESS_URL")
-        .unwrap_or_else(|_| format!("{}/app/admin/billing?status=success", app_origin));
-    let stripe_cancel_url = std::env::var("STRIPE_CANCEL_URL")
-        .unwrap_or_else(|_| format!("{}/app/admin/billing?status=cancel", app_origin));
+    let stripe_success_url = std::env::var("STRIPE_SUCCESS_URL").unwrap_or_else(|_| {
+        format!(
+            "{}/admin/billing?status=success",
+            app_origin.trim_end_matches('/')
+        )
+    });
+    let stripe_cancel_url = std::env::var("STRIPE_CANCEL_URL").unwrap_or_else(|_| {
+        format!(
+            "{}/admin/billing?status=cancel",
+            app_origin.trim_end_matches('/')
+        )
+    });
+    if is_production {
+        let app_url = reqwest::Url::parse(&app_origin)?;
+        for (name, value) in [
+            ("STRIPE_SUCCESS_URL", &stripe_success_url),
+            ("STRIPE_CANCEL_URL", &stripe_cancel_url),
+        ] {
+            let parsed = reqwest::Url::parse(value)
+                .map_err(|error| anyhow::anyhow!("{name} must be an absolute URL: {error}"))?;
+            if parsed.origin() != app_url.origin()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.fragment().is_some()
+            {
+                anyhow::bail!(
+                    "{name} must be a same-origin APP_ORIGIN URL with no credentials or fragment in production"
+                );
+            }
+        }
+    }
     tracing::debug!(%stripe_success_url, %stripe_cancel_url, "stripe checkout return urls configured");
 
-    // Notification email sender (Resend). Mirrors the Stripe idiom: in
-    // production a missing provider key is, per the MVP spec, a WARN-not-fail —
-    // notifications are best-effort and the platform must still boot — so we
-    // fall back to the MockEmailNotifier in every environment lacking a key.
-    // The email channel then no-ops (logs) until RESEND_API_KEY is set.
+    // Transactional email is part of the account/invitation lifecycle, not an
+    // optional cosmetic channel. Production therefore fails closed instead of
+    // acknowledging invitations that can never reach their recipient.
     let email_notifier: Arc<dyn backend::services::notifications::EmailNotifier> =
         match std::env::var("RESEND_API_KEY") {
             Ok(key) if !key.trim().is_empty() => {
                 let from = std::env::var("RESEND_FROM")
-                    .unwrap_or_else(|_| "AulaLite <notifications@aulalite.app>".into());
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                let from = match from {
+                    Some(from) => from,
+                    None if is_production => anyhow::bail!(
+                        "RESEND_FROM must be a verified sender identity in production"
+                    ),
+                    None => "AulaLite <notifications@aulalite.app>".into(),
+                };
                 Arc::new(backend::services::notifications::ResendEmailNotifier::new(
                     key, from,
                 ))
             }
             _ if is_production => {
-                tracing::warn!(
-                    "RESEND_API_KEY unset in production; using MockEmailNotifier. \
-                     Email notifications will be logged-only until a key is configured. \
-                     (MVP: email is best-effort; not a hard boot failure.)"
+                anyhow::bail!(
+                    "RESEND_API_KEY must be set in production; transactional invitations and account email cannot use a log-only mock"
                 );
-                Arc::new(backend::services::notifications::mock::MockEmailNotifier::new())
             }
             _ => {
                 tracing::warn!(
@@ -353,20 +535,6 @@ async fn main() -> anyhow::Result<()> {
                 Ok(_) => {}
                 Err(e) => tracing::warn!(?e, "sweep_auto_end failed"),
             }
-        }
-    });
-
-    // Live-room presence eviction every 30s. Production RedisLiveRoomBroker
-    // evicts lazily on each presence_count call; this task is a no-op
-    // placeholder for future explicit sweep needs.
-    let live_room_for_sweep = live_room.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            tracing::trace!("live_room presence sweep tick");
-            let _ = live_room_for_sweep.as_ref();
         }
     });
 
@@ -548,7 +716,13 @@ async fn main() -> anyhow::Result<()> {
     // otherwise None and no middleware is installed (dev/tests unaffected). If
     // the operator opted in but Redis can't be reached, refuse to run
     // unprotected rather than silently disable it.
-    let rate_limit = match backend::services::rate_limit::RateLimitConfig::from_env() {
+    let rate_limit_config = backend::services::rate_limit::RateLimitConfig::from_env();
+    if is_production && rate_limit_config.is_none() {
+        anyhow::bail!(
+            "AULALITE_RATE_LIMIT must be enabled in production; authentication and public callback edges cannot run without abuse controls"
+        );
+    }
+    let rate_limit = match rate_limit_config {
         Some(cfg) => {
             match backend::services::rate_limit::RateLimitState::connect(&redis_url, cfg).await {
                 Ok(rl) => {

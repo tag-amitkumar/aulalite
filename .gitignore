@@ -1,9 +1,13 @@
 /target
+/target-org-owner/
 /dist
 .worktrees/
 **/*.rs.bk
 .env
-.env.local
+.env.*
+*.env
+!.env.example
+!*.env.example
 node_modules/
 .DS_Store
 .idea/
@@ -17,6 +21,9 @@ android/build/
 .playwright-mcp/
 playwright-report/
 test-results/
+
+# Local logical backup artifacts (contain customer data and credentials-adjacent metadata)
+/backups/
 
 # Transient build/test logs
 *.log

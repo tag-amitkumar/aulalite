@@ -25,14 +25,25 @@ const LESSON_RETURNING: &str = "id, tenant_id, course_id, module_id, type, title
 
 pub async fn next_sort_order(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
     module_id: Uuid,
-) -> sqlx::Result<i32> {
-    let max: Option<i32> =
-        sqlx::query_scalar("SELECT MAX(sort_order) FROM lessons WHERE module_id = $1")
-            .bind(module_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    Ok(max.unwrap_or(0) + 10)
+) -> sqlx::Result<Option<i32>> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(MAX(l.sort_order), 0)::int + 10
+           FROM modules m
+           LEFT JOIN lessons l
+             ON l.module_id = m.id
+            AND l.course_id = m.course_id
+            AND l.tenant_id = m.tenant_id
+          WHERE m.tenant_id = $1 AND m.course_id = $2 AND m.id = $3
+          GROUP BY m.id",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(module_id)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub async fn insert_lesson(
@@ -45,12 +56,14 @@ pub async fn insert_lesson(
     body_md: Option<&str>,
     live_session_id: Option<Uuid>,
     sort_order: i32,
-) -> sqlx::Result<LessonRow> {
+) -> sqlx::Result<Option<LessonRow>> {
     sqlx::query_as::<_, LessonRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO lessons
             (tenant_id, course_id, module_id, type, title, body_md,
              live_session_id, sort_order)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         SELECT m.tenant_id, m.course_id, m.id, $4, $5, $6, $7, $8
+           FROM modules m
+          WHERE m.tenant_id = $1 AND m.course_id = $2 AND m.id = $3
          RETURNING {LESSON_RETURNING}"
     )))
     .bind(tenant_id)
@@ -61,33 +74,59 @@ pub async fn insert_lesson(
     .bind(body_md)
     .bind(live_session_id)
     .bind(sort_order)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
 }
 
 pub async fn reorder(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
     module_id: Uuid,
     ordered: &[Uuid],
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
+    let module_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM modules
+              WHERE tenant_id = $1 AND course_id = $2 AND id = $3
+         )",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(module_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !module_exists {
+        return Ok(false);
+    }
     for (idx, lesson_id) in ordered.iter().enumerate() {
         let new_order = ((idx as i32) + 1) * 10;
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE lessons SET sort_order = $1, updated_at = now()
-              WHERE id = $2 AND module_id = $3",
+              WHERE id = $2 AND module_id = $3
+                AND course_id = $4 AND tenant_id = $5",
         )
         .bind(new_order)
         .bind(lesson_id)
         .bind(module_id)
+        .bind(course_id)
+        .bind(tenant_id)
         .execute(&mut **tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn update_lesson(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    module_id: Uuid,
     id: Uuid,
     title: Option<&str>,
     body_md: Option<&str>,
@@ -104,7 +143,7 @@ pub async fn update_lesson(
         "body_md = COALESCE($3, body_md)".into(),
         "updated_at = now()".into(),
     ];
-    let mut next = 4;
+    let mut next = 7;
     let video_value = match video_asset_id {
         Some(v) => {
             sets.push(format!("video_asset_id = ${next}"));
@@ -130,14 +169,19 @@ pub async fn update_lesson(
     };
 
     let sql = format!(
-        "UPDATE lessons SET {} WHERE id = $1 RETURNING {LESSON_RETURNING}",
+        "UPDATE lessons SET {}
+          WHERE id = $1 AND tenant_id = $4 AND course_id = $5 AND module_id = $6
+          RETURNING {LESSON_RETURNING}",
         sets.join(", ")
     );
 
     let mut q = sqlx::query_as::<_, LessonRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(title)
-        .bind(body_md);
+        .bind(body_md)
+        .bind(tenant_id)
+        .bind(course_id)
+        .bind(module_id);
     if let Some(v) = video_value {
         q = q.bind(v);
     }
@@ -150,12 +194,24 @@ pub async fn update_lesson(
     q.fetch_optional(&mut **tx).await
 }
 
-pub async fn delete_lesson(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
-    Ok(sqlx::query("DELETE FROM lessons WHERE id = $1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected()
+pub async fn delete_lesson(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    module_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    Ok(sqlx::query(
+        "DELETE FROM lessons
+          WHERE id = $4 AND tenant_id = $1 AND course_id = $2 AND module_id = $3",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(module_id)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
         > 0)
 }
 
@@ -184,15 +240,24 @@ pub struct PrerequisiteRow {
 /// The required-lesson list for `lesson_id` (titles joined). Tenant-scoped.
 pub async fn list_prerequisites(
     conn: &mut PgConnection,
+    tenant_id: Uuid,
+    course_id: Uuid,
     lesson_id: Uuid,
 ) -> sqlx::Result<Vec<PrerequisiteRow>> {
     sqlx::query_as::<_, PrerequisiteRow>(
         "SELECT lp.required_lesson_id, l.title AS required_lesson_title
            FROM lesson_prerequisites lp
-           JOIN lessons l ON l.id = lp.required_lesson_id
-          WHERE lp.lesson_id = $1
+           JOIN lessons target
+             ON target.id = lp.lesson_id
+            AND target.tenant_id = $1 AND target.course_id = $2
+           JOIN lessons l
+             ON l.id = lp.required_lesson_id
+            AND l.tenant_id = $1 AND l.course_id = $2
+          WHERE lp.tenant_id = $1 AND lp.lesson_id = $3
           ORDER BY l.sort_order, l.title",
     )
+    .bind(tenant_id)
+    .bind(course_id)
     .bind(lesson_id)
     .fetch_all(conn)
     .await
@@ -203,20 +268,36 @@ pub async fn list_prerequisites(
 pub async fn set_prerequisites(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    course_id: Uuid,
     lesson_id: Uuid,
     required: &[Uuid],
 ) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM lesson_prerequisites WHERE lesson_id = $1")
-        .bind(lesson_id)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM lesson_prerequisites lp
+          USING lessons target
+          WHERE lp.lesson_id = target.id
+            AND lp.tenant_id = $1
+            AND target.tenant_id = $1 AND target.course_id = $2 AND target.id = $3",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(lesson_id)
+    .execute(&mut **tx)
+    .await?;
     for req in required.iter().filter(|r| **r != lesson_id) {
         sqlx::query(
             "INSERT INTO lesson_prerequisites (tenant_id, lesson_id, required_lesson_id)
-             VALUES ($1, $2, $3)
+             SELECT $1, target.id, required.id
+               FROM lessons target
+               JOIN lessons required
+                 ON required.id = $4
+                AND required.tenant_id = $1 AND required.course_id = $2
+              WHERE target.id = $3
+                AND target.tenant_id = $1 AND target.course_id = $2
              ON CONFLICT (lesson_id, required_lesson_id) DO NOTHING",
         )
         .bind(tenant_id)
+        .bind(course_id)
         .bind(lesson_id)
         .bind(*req)
         .execute(&mut **tx)
@@ -228,28 +309,57 @@ pub async fn set_prerequisites(
 /// Drop every prerequisite for `lesson_id`. Tenant-scoped.
 pub async fn clear_prerequisites(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
     lesson_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM lesson_prerequisites WHERE lesson_id = $1")
-        .bind(lesson_id)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+) -> sqlx::Result<bool> {
+    let target_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM lessons
+              WHERE tenant_id = $1 AND course_id = $2 AND id = $3
+         )",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(lesson_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !target_exists {
+        return Ok(false);
+    }
+    sqlx::query(
+        "DELETE FROM lesson_prerequisites
+          WHERE tenant_id = $1 AND lesson_id = $3
+            AND EXISTS (
+                SELECT 1 FROM lessons
+                 WHERE tenant_id = $1 AND course_id = $2 AND id = $3
+            )",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(lesson_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
 }
 
 /// True iff `required_lesson_id` exists in `course_id` — guards the staff
 /// setter so prerequisites stay within the same course/tenant.
 pub async fn lesson_exists_in_course(
     conn: &mut PgConnection,
+    tenant_id: Uuid,
     course_id: Uuid,
     lesson_id: Uuid,
 ) -> sqlx::Result<bool> {
-    let n: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM lessons WHERE id = $1 AND course_id = $2")
-            .bind(lesson_id)
-            .bind(course_id)
-            .fetch_one(conn)
-            .await?;
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lessons
+          WHERE tenant_id = $1 AND course_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(lesson_id)
+    .fetch_one(conn)
+    .await?;
     Ok(n > 0)
 }
 

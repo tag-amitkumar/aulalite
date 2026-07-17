@@ -3,9 +3,26 @@
 //! LiveRoomView render expected text/HTML for each branch.
 
 use dioxus::prelude::*;
+use features_courses::api::ApiContext;
 use features_courses::live_room_shell::{
     CallerRole, LiveRoomShell, LiveRoomShellProps, SessionStatus,
 };
+
+#[derive(Props, Clone, PartialEq)]
+struct LiveRoomTestHarnessProps {
+    shell: LiveRoomShellProps,
+}
+
+#[allow(non_snake_case)]
+fn LiveRoomTestHarness(props: LiveRoomTestHarnessProps) -> Element {
+    use_context_provider(|| {
+        Signal::new(ApiContext {
+            base_url: "http://localhost:8080".into(),
+            id_token: "ssr-test-token".into(),
+        })
+    });
+    rsx! { LiveRoomShell { ..props.shell } }
+}
 
 fn render_shell(role: CallerRole, status: SessionStatus) -> String {
     let is_teacher = matches!(role, CallerRole::Teacher);
@@ -24,7 +41,10 @@ fn render_shell(role: CallerRole, status: SessionStatus) -> String {
         has_recording: false,
         is_teacher,
     };
-    let mut vdom = VirtualDom::new_with_props(LiveRoomShell, props);
+    let mut vdom = VirtualDom::new_with_props(
+        LiveRoomTestHarness,
+        LiveRoomTestHarnessProps { shell: props },
+    );
     vdom.rebuild_in_place();
     dioxus_ssr::render(&vdom)
 }
@@ -80,9 +100,12 @@ fn teacher_scheduled_renders_broadcast_with_go_live() {
 }
 
 #[test]
-fn teacher_live_renders_share_screen_control() {
+fn teacher_live_renders_capability_gated_screen_share_control() {
     let html = render_shell(CallerRole::Teacher, SessionStatus::Live);
-    assert!(html.contains("Share screen"), "got: {html}");
+    // Host SSR has no WebView capability probe, so the shared native branch
+    // must render the disabled control rather than pretending capture works.
+    assert!(html.contains("Screen share unavailable"), "got: {html}");
+    assert!(html.contains("broadcast-capability-note"), "got: {html}");
 }
 
 use features_courses::live_room_chat::{ChatMessage, LiveRoomChat};
@@ -215,7 +238,6 @@ fn hand_raise_renders_queue_for_teacher() {
     assert!(html.contains("Accept"), "got: {html}");
 }
 
-use features_courses::api::ApiContext;
 use features_courses::live_room_replay::LiveRoomReplay;
 use features_courses::live_room_view::{LiveRoomSidebars, LiveRoomState};
 use features_courses::live_room_whiteboard::{

@@ -21,6 +21,10 @@ pub fn AssignmentNew(slug: String) -> Element {
             return rsx! { p { "Redirecting…" } };
         }
     };
+    if !user.can_teach() {
+        nav.replace(Route::AssignmentList { slug: slug.clone() });
+        return rsx! { p { "This workspace role cannot create assignments. Redirecting…" } };
+    }
 
     let course = use_resource({
         let api = api.clone();
@@ -64,7 +68,7 @@ pub fn AssignmentNew(slug: String) -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

@@ -74,7 +74,7 @@ struct TestState {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 // Production handlers
@@ -146,10 +146,15 @@ async fn create_code_inner(
     course_id: Uuid,
     b: CreateCode,
 ) -> Result<Json<CodeCreatedDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -215,10 +220,15 @@ async fn list_codes_inner(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<Json<Vec<CodeSummaryDto>>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -257,18 +267,25 @@ async fn revoke_code_inner(
     course_id: Uuid,
     code_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let mut tx = pool
-        .begin()
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let ok = db::enrollments::revoke_code(&mut tx, code_id)
+    let ok = db::enrollments::revoke_code(&mut tx, tenant_id, course_id, code_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
@@ -282,7 +299,7 @@ async fn revoke_code_inner(
 
 async fn redeem_inner(
     pool: &PgPool,
-    _ctx_unused_for_pre_lookup: &RequestContext,
+    ctx: &RequestContext,
     b: RedeemCode,
 ) -> Result<Json<RedeemedDto>, ApiError> {
     // Bypass-RLS lookup
@@ -290,6 +307,10 @@ async fn redeem_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::EnrollmentCodeInvalid)?;
+
+    if !ctx.can_target_tenant(looked_up.tenant_id) {
+        return Err(ApiError::Forbidden);
+    }
 
     if let Some(exp) = looked_up.expires_at {
         if exp <= chrono::Utc::now() {
@@ -302,13 +323,13 @@ async fn redeem_inner(
         }
     }
 
-    let mut tx = pool
-        .begin()
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(looked_up.tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(looked_up.tenant_id.to_string())
-        .execute(&mut *tx)
+
+    // Tenant first, then code: every seat-consuming path takes the shared
+    // tenant row lock before its flow-specific row lock.
+    db::seats::lock_tenant_for_seat_mutation(&mut tx, looked_up.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -328,20 +349,27 @@ async fn redeem_inner(
         }
     }
 
-    db::enrollments::increment_uses(&mut tx, looked_up.code_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::enrollments::ensure_tenant_membership_student(
+    let activation = db::enrollments::ensure_tenant_membership_student(
         &mut tx,
         looked_up.tenant_id,
-        _ctx_unused_for_pre_lookup.user_id,
+        ctx.user_id,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if activation == db::seats::MembershipActivationOutcome::SeatLimitReached {
+        return Err(ApiError::Conflict(db::seats::SEAT_LIMIT_REACHED.into()));
+    }
+    if activation == db::seats::MembershipActivationOutcome::Suspended {
+        return Err(ApiError::Forbidden);
+    }
+
+    db::enrollments::increment_uses(&mut tx, looked_up.code_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::enrollments::ensure_course_membership_student(
         &mut tx,
         looked_up.course_id,
-        _ctx_unused_for_pre_lookup.user_id,
+        ctx.user_id,
         looked_up.tenant_id,
     )
     .await
@@ -349,7 +377,7 @@ async fn redeem_inner(
     db::audit::emit_audit_event(
         &mut tx,
         looked_up.tenant_id,
-        _ctx_unused_for_pre_lookup.user_id,
+        ctx.user_id,
         "enrollment_code.redeem",
         "enrollment_code",
         looked_up.code_id,
@@ -525,10 +553,15 @@ async fn create_invitation_inner(
     course_id: Uuid,
     b: CreateInvitation,
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -611,10 +644,15 @@ async fn list_invitations_inner(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<Json<Vec<InvitationDto>>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -646,18 +684,25 @@ async fn revoke_invitation_inner(
     course_id: Uuid,
     invitation_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let mut tx = pool
-        .begin()
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let ok = db::enrollments::revoke_invitation(&mut tx, invitation_id)
+    let ok = db::enrollments::revoke_invitation(&mut tx, tenant_id, course_id, invitation_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
@@ -679,6 +724,10 @@ async fn accept_invitation_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::InvitationInvalid)?;
 
+    if !ctx.can_target_tenant(inv.tenant_id) {
+        return Err(ApiError::Forbidden);
+    }
+
     if inv.status != "pending" {
         return Err(ApiError::InvitationInvalid);
     }
@@ -689,19 +738,20 @@ async fn accept_invitation_inner(
         return Err(ApiError::InvitationInvalid);
     }
 
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(inv.tenant_id.to_string())
-        .execute(&mut *tx)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(inv.tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    db::enrollments::ensure_tenant_membership_student(&mut tx, inv.tenant_id, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let activation =
+        db::enrollments::ensure_tenant_membership_student(&mut tx, inv.tenant_id, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if activation == db::seats::MembershipActivationOutcome::SeatLimitReached {
+        return Err(ApiError::Conflict(db::seats::SEAT_LIMIT_REACHED.into()));
+    }
+    if activation == db::seats::MembershipActivationOutcome::Suspended {
+        return Err(ApiError::Forbidden);
+    }
 
     sqlx::query(
         "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)

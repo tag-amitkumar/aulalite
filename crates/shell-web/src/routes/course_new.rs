@@ -21,6 +21,10 @@ pub fn CourseNew() -> Element {
             return rsx! { p { "Redirecting…" } };
         }
     };
+    if !user.can_teach() {
+        nav.replace(Route::CourseList {});
+        return rsx! { p { "This workspace role cannot create courses. Redirecting…" } };
+    }
 
     let create_fn =
         move |(title, description, cb): (String, String, EventHandler<Result<String, String>>)| {
@@ -44,7 +48,7 @@ pub fn CourseNew() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

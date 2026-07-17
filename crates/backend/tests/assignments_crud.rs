@@ -22,6 +22,19 @@ async fn course(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid) -> Uuid {
     .unwrap()
 }
 
+async fn enroll_student(pool: &sqlx::PgPool, tenant: Uuid, course_id: Uuid, student: Uuid) {
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
+         VALUES ($1, $2, $3, 'student', 'active')",
+    )
+    .bind(course_id)
+    .bind(student)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn create_assignment(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid, cid: Uuid) -> Uuid {
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
@@ -166,6 +179,7 @@ async fn publish_then_list_excludes_drafts_for_students() {
     fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
     fixtures::attach_membership(&pool, tenant, student, "student").await;
     let cid = course(&pool, tenant, teacher).await;
+    enroll_student(&pool, tenant, cid, student).await;
     let aid = create_assignment(&pool, tenant, teacher, cid).await;
 
     // Teacher publishes.
@@ -235,6 +249,7 @@ async fn student_cannot_see_draft_assignment() {
     fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
     fixtures::attach_membership(&pool, tenant, student, "student").await;
     let cid = course(&pool, tenant, teacher).await;
+    enroll_student(&pool, tenant, cid, student).await;
     let aid = create_assignment(&pool, tenant, teacher, cid).await;
 
     let stub = fixtures::StubAuth {
@@ -247,6 +262,21 @@ async fn student_cannot_see_draft_assignment() {
     };
     let app = fixtures::build_test_app(
         backend::handlers::assignments::router_for_tests(pool.clone()),
+        stub.clone(),
+    );
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/courses/{cid}/assignments?include_drafts=true"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(body.as_array().unwrap().is_empty());
+
+    let app = fixtures::build_test_app(
+        backend::handlers::assignments::router_for_tests(pool.clone()),
         stub,
     );
     let req = Request::builder()
@@ -256,4 +286,43 @@ async fn student_cannot_see_draft_assignment() {
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn assignment_reads_require_access_to_the_concrete_course() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (student, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, student, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = create_assignment(&pool, tenant, teacher, cid).await;
+    let stub = fixtures::StubAuth {
+        pool: pool.clone(),
+        user_id: student,
+        firebase_uid: "unenrolled-student".into(),
+        email: "unenrolled@example.test".into(),
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+
+    for uri in [
+        format!("/v1/courses/{cid}/assignments?include_drafts=true"),
+        format!("/v1/assignments/{aid}"),
+    ] {
+        let app = fixtures::build_test_app(
+            backend::handlers::assignments::router_for_tests(pool.clone()),
+            stub.clone(),
+        );
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
 }

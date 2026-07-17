@@ -1,5 +1,5 @@
 // crates/shell-web/src/routes/dashboard.rs
-use core_types::TenantRole;
+use design_system::{Button, ButtonVariant, Card, PageHeader, SkeletonCard, SkeletonLine};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -10,6 +10,62 @@ use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
 
 #[component]
+fn DashboardLoading() -> Element {
+    rsx! {
+        div {
+            class: "dashboard-state dashboard-state--loading",
+            role: "status",
+            "aria-live": "polite",
+            "aria-label": "Loading your dashboard",
+            div { class: "dashboard-loading-hero",
+                div { class: "dashboard-loading-copy",
+                    SkeletonLine { width: "8rem".to_string(), height: "12px".to_string() }
+                    SkeletonLine { width: "min(28rem, 82%)".to_string(), height: "38px".to_string() }
+                    SkeletonLine { width: "min(36rem, 94%)".to_string(), height: "16px".to_string() }
+                }
+            }
+            div { class: "dashboard-loading-metrics", "aria-hidden": "true",
+                SkeletonCard { height: "112px".to_string() }
+                SkeletonCard { height: "112px".to_string() }
+                SkeletonCard { height: "112px".to_string() }
+            }
+            div { class: "dashboard-loading-panels", "aria-hidden": "true",
+                SkeletonCard { height: "260px".to_string() }
+                SkeletonCard { height: "260px".to_string() }
+            }
+            span { class: "sr-only", "Loading your courses and upcoming sessions." }
+        }
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+struct DashboardFailureProps {
+    on_retry: EventHandler<()>,
+}
+
+#[component]
+fn DashboardFailure(props: DashboardFailureProps) -> Element {
+    rsx! {
+        section {
+            class: "dashboard-state dashboard-state--error",
+            role: "alert",
+            "aria-labelledby": "dashboard-error-title",
+            div { class: "dashboard-error-mark", "aria-hidden": "true", "!" }
+            div { class: "dashboard-error-copy",
+                p { class: "dashboard-error-eyebrow", "Temporary connection issue" }
+                h2 { id: "dashboard-error-title", "We couldn’t refresh your dashboard" }
+                p { "Your work is safe. Check your connection and try loading the latest courses and schedule again." }
+            }
+            Button {
+                label: "Try again".to_string(),
+                variant: ButtonVariant::Primary,
+                on_click: move |_| props.on_retry.call(()),
+            }
+        }
+    }
+}
+
+#[component]
 pub fn Dashboard() -> Element {
     let nav = use_navigator();
     let mut signout = crate::routes::use_signout_action();
@@ -17,18 +73,54 @@ pub fn Dashboard() -> Element {
     let user_ctx = use_user_context();
 
     if user_ctx.read().is_none() {
-        nav.push(Route::Login {});
-        return rsx! { p { "Redirecting…" } };
+        return rsx! { crate::routes::landing::Landing {} };
     }
 
-    let courses_resource = use_resource({
+    let context = match user_ctx.read().as_ref() {
+        Some(context) => context.clone(),
+        None => return rsx! { p { "Loading…" } },
+    };
+    let user = ShellUser {
+        display_name: context.display_name.clone(),
+        email: context.email.clone(),
+        tenant_role: context.tenant_role,
+        is_platform_admin: context.is_platform_admin,
+    };
+
+    if context.is_platform_admin && context.tenant_id.is_none() {
+        return rsx! {
+            AppShell {
+                user,
+                on_signout: move |_| signout(),
+                section { class: "page-stack motion-page platform-entry",
+                    PageHeader {
+                        kicker: "Elementors operations".to_string(),
+                        title: format!("Welcome back, {}", context.display_name),
+                        subtitle: "Manage organizations, platform health, and provisioning from the operator console.".to_string(),
+                    }
+                    Card {
+                        div { class: "dashboard-upcoming-readout",
+                            strong { "Platform" }
+                            span { "Global operations context" }
+                        }
+                        p { class: "dashboard-upcoming-note",
+                            "Tenant data stays isolated until your account has an active membership in that workspace."
+                        }
+                        a { class: "ds-button ds-button--primary", href: "/platform", "Open platform console" }
+                    }
+                }
+            }
+        };
+    }
+
+    let mut courses_resource = use_resource({
         let api = api.clone();
         move || {
             let api = api.clone();
             async move { api::list_my_courses(&api).await }
         }
     });
-    let schedule_resource = use_resource({
+    let mut schedule_resource = use_resource({
         let api = api.clone();
         move || {
             let api = api.clone();
@@ -37,23 +129,13 @@ pub fn Dashboard() -> Element {
     });
     // Lesson progress for the resume strip. Best-effort: a failure (e.g. a
     // teacher with no student enrollments) just hides the strip.
-    let progress_resource = use_resource({
+    let mut progress_resource = use_resource({
         let api = api.clone();
         move || {
             let api = api.clone();
             async move { api::get_my_progress(&api).await }
         }
     });
-
-    let user = match user_ctx.read().as_ref() {
-        Some(u) => ShellUser {
-            display_name: u.display_name.clone(),
-            email: u.email.clone(),
-            tenant_role: u.tenant_role.clone(),
-            is_platform_admin: u.is_platform_admin,
-        },
-        None => return rsx! { p { "Loading…" } },
-    };
 
     let display_name = user.display_name.clone();
 
@@ -90,7 +172,8 @@ pub fn Dashboard() -> Element {
     // Org-admins (and platform admins) with zero courses see the onboarding CTA
     // banner. It naturally disappears once a course exists — no backend
     // "onboarded" flag needed.
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let has_tenant_override = context.is_platform_admin && context.tenant_id.is_some();
+    let is_admin = context.can_manage_organization();
 
     let my_progress: Vec<api::MyCourseProgressDto> = {
         let snap = progress_resource.read_unchecked();
@@ -117,15 +200,20 @@ pub fn Dashboard() -> Element {
                 courses: enrolled.clone(),
                 upcoming_count: *upcoming_count,
                 show_setup_banner: is_admin && enrolled.is_empty(),
+                tenant_role: user.tenant_role,
+                is_platform_admin: has_tenant_override,
             }
         },
-        (Err(Some(e)), _) => rsx! { p { class: "error",
-            "Could not load your courses: {e}"
-        } },
-        (_, Err(Some(e))) => rsx! { p { class: "error",
-            "Could not load your schedule: {e}"
-        } },
-        _ => rsx! { p { "Loading dashboard…" } },
+        (Err(Some(_)), _) | (_, Err(Some(_))) => rsx! {
+            DashboardFailure {
+                on_retry: move |_| {
+                    courses_resource.restart();
+                    schedule_resource.restart();
+                    progress_resource.restart();
+                },
+            }
+        },
+        _ => rsx! { DashboardLoading {} },
     };
 
     rsx! {
@@ -134,5 +222,33 @@ pub fn Dashboard() -> Element {
             on_signout: move |_| signout(),
             { dashboard_body }
         }
+    }
+}
+
+#[cfg(test)]
+mod ui_state_tests {
+    use super::*;
+
+    #[test]
+    fn loading_state_is_accessible_and_structured() {
+        let mut vdom = VirtualDom::new(|| rsx! { DashboardLoading {} });
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("role=\"status\""));
+        assert!(html.contains("dashboard-loading-metrics"));
+        assert!(html.contains("Loading your courses"));
+    }
+
+    #[test]
+    fn failure_state_offers_a_retry_without_leaking_backend_details() {
+        fn app() -> Element {
+            rsx! { DashboardFailure { on_retry: move |_| {} } }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("role=\"alert\""));
+        assert!(html.contains("Try again"));
+        assert!(html.contains("Your work is safe"));
     }
 }

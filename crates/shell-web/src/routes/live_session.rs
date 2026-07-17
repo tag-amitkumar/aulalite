@@ -63,7 +63,7 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
     let snap = join.read_unchecked();
     let body: Element = match snap.as_ref() {
         Some(Ok(j)) => {
-            let caller_role = if user.is_teacher() {
+            let caller_role = if user.can_teach() {
                 CallerRole::Teacher
             } else {
                 CallerRole::Student
@@ -82,7 +82,7 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
                     main_url: j.main_url.clone(),
                     screen_url: j.screen_url.clone(),
                     has_recording: j.has_recording,
-                    is_teacher: user.is_teacher(),
+                    is_teacher: user.is_course_staff(),
                 }
             }
         }

@@ -43,12 +43,18 @@ async fn seed_membership(
     tenant_id: Uuid,
     label: &str,
 ) -> anyhow::Result<()> {
-    sqlx::query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, $3, 'active')")
-        .bind(tenant_id)
-        .bind(format!("ten_{}_{}", label, tenant_id.simple()))
-        .bind(format!("Tenant {label}"))
-        .execute(&mut *conn)
-        .await?;
+    // This fixture only exercises tenant isolation and intentionally has no
+    // membership graph. Keep it in the legacy/uninitialized state so the
+    // deferred organization-owner invariant does not apply.
+    sqlx::query(
+        "INSERT INTO tenants (id, slug, name, status, ownership_initialized_at) \
+         VALUES ($1, $2, $3, 'active', NULL)",
+    )
+    .bind(tenant_id)
+    .bind(format!("ten_{}_{}", label, tenant_id.simple()))
+    .bind(format!("Tenant {label}"))
+    .execute(&mut *conn)
+    .await?;
 
     Ok(())
 }

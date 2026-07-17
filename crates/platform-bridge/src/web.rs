@@ -53,6 +53,7 @@ pub async fn fcm_request_token_outcome() -> Result<FcmRequestTokenOutcome, Bridg
         return Ok(FcmRequestTokenOutcome::TokenFailed);
     }
     if let Some(token) = value.as_string() {
+        persist_fcm_token(&token);
         return Ok(FcmRequestTokenOutcome::Token(token));
     }
     let status = js_sys::Reflect::get(&value, &JsValue::from_str("status"))
@@ -62,14 +63,18 @@ pub async fn fcm_request_token_outcome() -> Result<FcmRequestTokenOutcome, Bridg
     let token = js_sys::Reflect::get(&value, &JsValue::from_str("token"))
         .ok()
         .and_then(|v| v.as_string());
-    Ok(match (status.as_str(), token) {
+    let outcome = match (status.as_str(), token) {
         ("token", Some(token)) => FcmRequestTokenOutcome::Token(token),
         ("missing_vapid_key", _) => FcmRequestTokenOutcome::MissingVapidKey,
         ("unsupported", _) => FcmRequestTokenOutcome::Unsupported,
         ("permission_denied", _) => FcmRequestTokenOutcome::PermissionDenied,
         ("service_worker_failed", _) => FcmRequestTokenOutcome::ServiceWorkerFailed,
         _ => FcmRequestTokenOutcome::TokenFailed,
-    })
+    };
+    if let FcmRequestTokenOutcome::Token(token) = &outcome {
+        persist_fcm_token(token);
+    }
+    Ok(outcome)
 }
 
 /// localStorage key mirroring the dev "local-login" bypass token. The Firebase
@@ -77,6 +82,7 @@ pub async fn fcm_request_token_outcome() -> Result<FcmRequestTokenOutcome, Bridg
 /// no such persistence — so we stash its token here to survive a full page
 /// reload (otherwise every refresh silently logs the dev user out).
 const LOCAL_TOKEN_KEY: &str = "aulalite.local_token";
+const FCM_TOKEN_KEY: &str = "aulalite.fcm_token";
 const TRUSTED_DEVICE_PREFIX: &str = "aulalite.mfa_trusted_device.";
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -103,6 +109,24 @@ pub fn local_token() -> Option<String> {
 pub fn clear_local_token() {
     if let Some(storage) = local_storage() {
         let _ = storage.remove_item(LOCAL_TOKEN_KEY);
+    }
+}
+
+fn persist_fcm_token(token: &str) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.set_item(FCM_TOKEN_KEY, token);
+    }
+}
+
+pub fn fcm_token() -> Option<String> {
+    local_storage()
+        .and_then(|storage| storage.get_item(FCM_TOKEN_KEY).ok().flatten())
+        .filter(|token| !token.trim().is_empty())
+}
+
+pub fn clear_fcm_token() {
+    if let Some(storage) = local_storage() {
+        let _ = storage.remove_item(FCM_TOKEN_KEY);
     }
 }
 

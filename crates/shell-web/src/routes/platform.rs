@@ -1,6 +1,6 @@
 // crates/shell-web/src/routes/platform.rs
 //
-// Platform SUPER-ADMIN console. Restricted to PLATFORM admins only — org admins
+// Platform SUPER-ADMIN console. Restricted to PLATFORM admins only — workspace admins
 // are explicitly NOT allowed here (unlike the per-tenant /admin surfaces, which
 // also admit OrgAdmin). The backend `/v1/platform/*` endpoints 403 everyone who
 // is not a platform admin; this page gates client-side too so a non-platform
@@ -13,7 +13,10 @@
 // and refreshes the list. Follows the project-wide four-state UX: loading,
 // error, empty, and loaded.
 use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
-use design_system::{use_toast_sender, Button, ButtonVariant, Input, PageHeader, ToastLevel};
+use design_system::{
+    use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Input, Modal, PageHeader, Select,
+    SelectOption, ToastLevel,
+};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
@@ -85,6 +88,50 @@ fn toggle_label(status: &str) -> &'static str {
     }
 }
 
+fn recovery_candidate_options(candidates: &[api::OwnershipCandidateDto]) -> Vec<SelectOption> {
+    candidates
+        .iter()
+        // Initialized organizations expose administrators here. Legacy,
+        // uninitialized organizations may have no administrator at all, so
+        // the audited recovery API deliberately returns any active non-owner
+        // member who can be promoted atomically. Never offer the current
+        // owner as their own replacement.
+        .filter(|candidate| candidate.role != "org_owner")
+        .map(|candidate| {
+            let role = match candidate.role.as_str() {
+                "org_admin" => "Administrator",
+                "teacher" => "Teacher",
+                "ta" => "Teaching assistant",
+                "student" => "Student",
+                "parent" => "Parent",
+                _ => "Member",
+            };
+            let label = candidate
+                .display_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| format!("{name} · {} · {role}", candidate.email))
+                .unwrap_or_else(|| format!("{} · {role}", candidate.email));
+            SelectOption {
+                value: candidate.user_id.clone(),
+                label,
+            }
+        })
+        .collect()
+}
+
+fn looks_like_email(value: &str) -> bool {
+    let value = value.trim();
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !value.chars().any(char::is_whitespace)
+}
+
 /// The Forbidden panel shown to non-platform-admins (org admins included).
 /// Pure so the role gate is SSR-testable without a router/navigator.
 fn forbidden_panel() -> Element {
@@ -121,6 +168,28 @@ fn PlatformConsole() -> Element {
     let mut new_admin_email = use_signal(String::new);
     let mut provisioning = use_signal(|| false);
 
+    // Break-glass ownership recovery state. Candidate discovery happens only
+    // after the operator explicitly opens a tenant's recovery dialog.
+    let mut recovery_open = use_signal(|| false);
+    let mut recovery_tenant_id = use_signal(String::new);
+    let mut recovery_tenant_name = use_signal(String::new);
+    let mut recovery_candidates = use_signal(Vec::<api::OwnershipCandidateDto>::new);
+    let mut recovery_target = use_signal(String::new);
+    let mut recovery_confirmation = use_signal(String::new);
+    let mut recovery_loading = use_signal(|| false);
+    let mut recovering = use_signal(|| false);
+    let mut recovery_error = use_signal(|| None::<String>);
+
+    // Newly provisioned workspace typo recovery. This never creates a second
+    // invitation: the backend only replaces the sole pending owner invitation
+    // while no owner membership exists.
+    let mut replacement_open = use_signal(|| false);
+    let mut replacement_tenant_id = use_signal(String::new);
+    let mut replacement_tenant_name = use_signal(String::new);
+    let mut replacement_email = use_signal(String::new);
+    let mut replacement_confirmation = use_signal(String::new);
+    let mut replacing_invitation = use_signal(|| false);
+
     let snap = tenants.read_unchecked();
     let directory: Element = match snap.as_ref() {
         Some(Ok(list)) if list.is_empty() => rsx! {
@@ -146,6 +215,11 @@ fn PlatformConsole() -> Element {
                                 ButtonVariant::Destructive
                             };
                             let api_row = api_for_toggle.clone();
+                            let api_recovery = api_for_toggle.clone();
+                            let recovery_id = id.clone();
+                            let recovery_name = name.clone();
+                            let replacement_id = id.clone();
+                            let replacement_name = name.clone();
                             rsx! {
                                 div { class: "platform-tenant-action-row", key: "{id}",
                                     span { class: "platform-tenant-action-name", "{name}" }
@@ -180,6 +254,47 @@ fn PlatformConsole() -> Element {
                                             });
                                         },
                                     }
+                                    Button {
+                                        label: "Fix owner invite".to_string(),
+                                        variant: ButtonVariant::Ghost,
+                                        on_click: move |_| {
+                                            replacement_tenant_id.set(replacement_id.clone());
+                                            replacement_tenant_name.set(replacement_name.clone());
+                                            replacement_email.set(String::new());
+                                            replacement_confirmation.set(String::new());
+                                            replacement_open.set(true);
+                                        },
+                                    }
+                                    Button {
+                                        label: "Recover owner".to_string(),
+                                        variant: ButtonVariant::Ghost,
+                                        on_click: move |_| {
+                                            let api = api_recovery.clone();
+                                            let tenant_id = recovery_id.clone();
+                                            let tenant_name = recovery_name.clone();
+                                            recovery_tenant_id.set(tenant_id.clone());
+                                            recovery_tenant_name.set(tenant_name);
+                                            recovery_candidates.set(Vec::new());
+                                            recovery_target.set(String::new());
+                                            recovery_confirmation.set(String::new());
+                                            recovery_error.set(None);
+                                            recovery_loading.set(true);
+                                            recovery_open.set(true);
+                                            spawn(async move {
+                                                match api::platform_list_ownership_candidates(&api, &tenant_id).await {
+                                                    Ok(candidates) => {
+                                                        let options = recovery_candidate_options(&candidates);
+                                                        if let Some(first) = options.first() {
+                                                            recovery_target.set(first.value.clone());
+                                                        }
+                                                        recovery_candidates.set(candidates);
+                                                    }
+                                                    Err(err) => recovery_error.set(Some(format!("{err}"))),
+                                                }
+                                                recovery_loading.set(false);
+                                            });
+                                        },
+                                    }
                                 }
                             }
                         }
@@ -199,7 +314,7 @@ fn PlatformConsole() -> Element {
         section { class: "platform-provision-section",
             h2 { "Provision tenant" }
             p { class: "muted",
-                "Create a new workspace and seed its first org admin. The admin joins automatically the first time they sign in with the invited email."
+                "Create a new workspace and designate its first organization owner. The owner joins automatically the first time they sign in with this email."
             }
             form {
                 class: "platform-provision-form",
@@ -238,25 +353,37 @@ fn PlatformConsole() -> Element {
                         provisioning.set(false);
                     });
                 },
-                label { "Slug" }
+                label { r#for: "platform-tenant-slug", "Slug" }
                 Input {
+                    id: "platform-tenant-slug".to_string(),
+                    name: "tenant_slug".to_string(),
                     value: new_slug.read().clone(),
                     placeholder: "acme".to_string(),
+                    autocomplete: "off".to_string(),
+                    required: true,
                     disabled: *provisioning.read(),
                     on_input: move |v: String| new_slug.set(v),
                 }
-                label { "Name" }
+                label { r#for: "platform-tenant-name", "Name" }
                 Input {
+                    id: "platform-tenant-name".to_string(),
+                    name: "tenant_name".to_string(),
                     value: new_name.read().clone(),
                     placeholder: "Acme Inc".to_string(),
+                    autocomplete: "organization".to_string(),
+                    required: true,
                     disabled: *provisioning.read(),
                     on_input: move |v: String| new_name.set(v),
                 }
-                label { "Admin email" }
+                label { r#for: "platform-admin-email", "Initial owner email" }
                 Input {
+                    id: "platform-admin-email".to_string(),
+                    name: "admin_email".to_string(),
                     value: new_admin_email.read().clone(),
                     input_type: "email".to_string(),
                     placeholder: "admin@acme.com".to_string(),
+                    autocomplete: "email".to_string(),
+                    required: true,
                     disabled: *provisioning.read(),
                     on_input: move |v: String| new_admin_email.set(v),
                 }
@@ -270,18 +397,273 @@ fn PlatformConsole() -> Element {
         }
     };
 
+    let recovery_options = recovery_candidate_options(&recovery_candidates.read());
+    let recovery_phrase = api::OWNERSHIP_RECOVERY_CONFIRMATION;
+    let recovery_ready = !recovery_target.read().is_empty()
+        && recovery_confirmation.read().trim() == recovery_phrase
+        && !*recovery_loading.read();
+    let api_for_recovery = api.clone();
+    let recovery_modal: Element = rsx! {
+        Modal {
+            open: *recovery_open.read(),
+            title: format!("Recover owner · {}", recovery_tenant_name.read()),
+            on_close: move |_| {
+                if !*recovering.read() {
+                    recovery_open.set(false);
+                    recovery_confirmation.set(String::new());
+                    recovery_error.set(None);
+                }
+            },
+            div { class: "platform-owner-recovery",
+                div { class: "platform-owner-recovery__heading",
+                    Badge { label: "Break-glass action".to_string(), tone: BadgeTone::Danger }
+                    p {
+                        strong { "Use only when the recorded owner cannot exercise ownership." }
+                        " This action replaces the current owner, is audit logged, and changes control of billing and administrators."
+                    }
+                }
+                if *recovery_loading.read() {
+                    p { class: "muted", role: "status", "Loading eligible administrators…" }
+                } else if let Some(error) = recovery_error.read().as_ref() {
+                    div { class: "form-error", role: "alert", "Could not load candidates: {error}" }
+                } else if recovery_options.is_empty() {
+                    div { class: "ownership-section__notice",
+                        strong { "No eligible organization administrator" }
+                        p { class: "muted",
+                            "Recovery requires an active Organization admin. Resolve membership access before attempting this action."
+                        }
+                    }
+                } else {
+                    label { r#for: "platform-recovery-owner", "New organization owner" }
+                    Select {
+                        id: "platform-recovery-owner".to_string(),
+                        name: "recovery_owner_user_id".to_string(),
+                        value: recovery_target.read().clone(),
+                        options: recovery_options,
+                        disabled: *recovering.read(),
+                        on_change: move |value: String| {
+                            recovery_target.set(value);
+                            recovery_confirmation.set(String::new());
+                        },
+                    }
+                    p { class: "muted",
+                        "Verify the request out of band. Then type "
+                        code { "{recovery_phrase}" }
+                        " to continue."
+                    }
+                    label { r#for: "platform-recovery-confirmation", "Confirmation phrase" }
+                    Input {
+                        id: "platform-recovery-confirmation".to_string(),
+                        name: "recovery_confirmation".to_string(),
+                        value: recovery_confirmation.read().clone(),
+                        placeholder: recovery_phrase.to_string(),
+                        autocomplete: "off".to_string(),
+                        disabled: *recovering.read(),
+                        on_input: move |value: String| recovery_confirmation.set(value),
+                    }
+                    div { class: "actions platform-owner-recovery__actions",
+                        Button {
+                            label: "Cancel".to_string(),
+                            variant: ButtonVariant::Ghost,
+                            disabled: *recovering.read(),
+                            on_click: move |_| {
+                                recovery_open.set(false);
+                                recovery_confirmation.set(String::new());
+                            },
+                        }
+                        Button {
+                            label: if *recovering.read() {
+                                "Recovering…".to_string()
+                            } else {
+                                "Recover ownership".to_string()
+                            },
+                            variant: ButtonVariant::Destructive,
+                            disabled: !recovery_ready || *recovering.read(),
+                            on_click: move |_| {
+                                let tenant_id = recovery_tenant_id.read().clone();
+                                let tenant_name = recovery_tenant_name.read().clone();
+                                let target = recovery_target.read().clone();
+                                let confirmation = recovery_confirmation.read().clone();
+                                if tenant_id.is_empty()
+                                    || target.is_empty()
+                                    || confirmation.trim() != api::OWNERSHIP_RECOVERY_CONFIRMATION
+                                {
+                                    return;
+                                }
+                                let api = api_for_recovery.clone();
+                                let mut toast = toast;
+                                recovering.set(true);
+                                spawn(async move {
+                                    match api::platform_recover_tenant_owner(
+                                        &api,
+                                        &tenant_id,
+                                        &target,
+                                        confirmation.trim(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(_) => {
+                                            toast.push(
+                                                ToastLevel::Success,
+                                                "Ownership recovered",
+                                                format!("{tenant_name} now has the selected organization owner."),
+                                            );
+                                            recovery_open.set(false);
+                                            recovery_confirmation.set(String::new());
+                                            recovery_candidates.set(Vec::new());
+                                        }
+                                        Err(err) => {
+                                            toast.push(
+                                                ToastLevel::Danger,
+                                                "Recovery failed",
+                                                format!("{err}"),
+                                            );
+                                        }
+                                    }
+                                    recovering.set(false);
+                                });
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let replacement_phrase = api::OWNER_INVITATION_REPLACEMENT_CONFIRMATION;
+    let replacement_ready = looks_like_email(&replacement_email.read())
+        && replacement_confirmation.read().trim() == replacement_phrase;
+    let api_for_replacement = api.clone();
+    let replacement_modal: Element = rsx! {
+        Modal {
+            open: *replacement_open.read(),
+            title: format!("Set owner invitation · {}", replacement_tenant_name.read()),
+            on_close: move |_| {
+                if !*replacing_invitation.read() {
+                    replacement_open.set(false);
+                    replacement_email.set(String::new());
+                    replacement_confirmation.set(String::new());
+                }
+            },
+            div { class: "platform-owner-recovery",
+                div { class: "platform-owner-recovery__heading",
+                    Badge { label: "Provisioning recovery".to_string(), tone: BadgeTone::Warning }
+                    p {
+                        strong { "Create or correct the initial owner invitation." }
+                        " This works only before anyone accepts ownership. It can initialize an empty legacy organization or replace its pending owner address; every change is audit logged and a fresh email is sent."
+                    }
+                }
+                label { r#for: "platform-replacement-email", "Organization owner email" }
+                Input {
+                    id: "platform-replacement-email".to_string(),
+                    name: "replacement_owner_email".to_string(),
+                    value: replacement_email.read().clone(),
+                    input_type: "email".to_string(),
+                    placeholder: "owner@organization.com".to_string(),
+                    autocomplete: "email".to_string(),
+                    required: true,
+                    disabled: *replacing_invitation.read(),
+                    on_input: move |value: String| replacement_email.set(value),
+                }
+                p { class: "muted",
+                    "Verify the corrected address with the organization. Then type "
+                    code { "{replacement_phrase}" }
+                    " to continue."
+                }
+                label { r#for: "platform-replacement-confirmation", "Confirmation phrase" }
+                Input {
+                    id: "platform-replacement-confirmation".to_string(),
+                    name: "replacement_confirmation".to_string(),
+                    value: replacement_confirmation.read().clone(),
+                    placeholder: replacement_phrase.to_string(),
+                    autocomplete: "off".to_string(),
+                    disabled: *replacing_invitation.read(),
+                    on_input: move |value: String| replacement_confirmation.set(value),
+                }
+                div { class: "actions platform-owner-recovery__actions",
+                    Button {
+                        label: "Cancel".to_string(),
+                        variant: ButtonVariant::Ghost,
+                        disabled: *replacing_invitation.read(),
+                        on_click: move |_| {
+                            replacement_open.set(false);
+                            replacement_email.set(String::new());
+                            replacement_confirmation.set(String::new());
+                        },
+                    }
+                    Button {
+                        label: if *replacing_invitation.read() {
+                            "Saving…".to_string()
+                        } else {
+                            "Save owner invitation".to_string()
+                        },
+                        variant: ButtonVariant::Destructive,
+                        disabled: !replacement_ready || *replacing_invitation.read(),
+                        on_click: move |_| {
+                            let tenant_id = replacement_tenant_id.read().clone();
+                            let tenant_name = replacement_tenant_name.read().clone();
+                            let email = replacement_email.read().trim().to_string();
+                            let confirmation = replacement_confirmation.read().clone();
+                            if tenant_id.is_empty()
+                                || !looks_like_email(&email)
+                                || confirmation.trim()
+                                    != api::OWNER_INVITATION_REPLACEMENT_CONFIRMATION
+                            {
+                                return;
+                            }
+                            let api = api_for_replacement.clone();
+                            let mut toast = toast;
+                            replacing_invitation.set(true);
+                            spawn(async move {
+                                match api::platform_replace_pending_owner_invitation(
+                                    &api,
+                                    &tenant_id,
+                                    &email,
+                                    confirmation.trim(),
+                                )
+                                .await
+                                {
+                                    Ok(_) => {
+                                        toast.push(
+                                            ToastLevel::Success,
+                                            "Owner invitation updated",
+                                            format!("The owner invitation for {tenant_name} was sent to {email}."),
+                                        );
+                                        replacement_open.set(false);
+                                        replacement_email.set(String::new());
+                                        replacement_confirmation.set(String::new());
+                                    }
+                                    Err(err) => {
+                                        toast.push(
+                                            ToastLevel::Danger,
+                                            "Invitation could not be replaced",
+                                            format!("{err}"),
+                                        );
+                                    }
+                                }
+                                replacing_invitation.set(false);
+                            });
+                        },
+                    }
+                }
+            }
+        }
+    };
+
     rsx! {
         div { class: "platform-page",
             PageHeader {
-                title: "Platform — Elementors".to_string(),
-                kicker: "Super-admin".to_string(),
-                subtitle: "Provision tenants and manage workspace lifecycle across the platform.".to_string(),
+                title: "Elementors platform".to_string(),
+                kicker: "Platform owner".to_string(),
+                subtitle: "Provision organizations, govern workspace lifecycle, and use audited recovery controls across the platform.".to_string(),
             }
             section { class: "platform-tenants-section",
                 h2 { "Tenants" }
                 { directory }
             }
             { provision_form }
+            { recovery_modal }
+            { replacement_modal }
         }
     }
 }
@@ -308,7 +690,7 @@ pub fn Platform() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -390,6 +772,49 @@ mod ssr_tests {
         assert_eq!(toggle_label("suspended"), "Activate");
     }
 
+    #[test]
+    fn recovery_picker_excludes_owner_and_supports_legacy_members() {
+        let candidates = vec![
+            api::OwnershipCandidateDto {
+                user_id: "owner-1".into(),
+                email: "owner@example.test".into(),
+                display_name: Some("Current Owner".into()),
+                role: "org_owner".into(),
+            },
+            api::OwnershipCandidateDto {
+                user_id: "admin-1".into(),
+                email: "admin@example.test".into(),
+                display_name: Some("Recovery Admin".into()),
+                role: "org_admin".into(),
+            },
+            api::OwnershipCandidateDto {
+                user_id: "teacher-1".into(),
+                email: "teacher@example.test".into(),
+                display_name: Some("Legacy Teacher".into()),
+                role: "teacher".into(),
+            },
+        ];
+        let options = recovery_candidate_options(&candidates);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].value, "admin-1");
+        assert!(options[0].label.contains("Recovery Admin"));
+        assert!(options[0].label.contains("admin@example.test"));
+        assert!(options[0].label.contains("Administrator"));
+        assert_eq!(options[1].value, "teacher-1");
+        assert!(options[1].label.contains("Legacy Teacher"));
+        assert!(options[1].label.contains("Teacher"));
+    }
+
+    #[test]
+    fn replacement_email_requires_a_plausible_complete_address() {
+        assert!(looks_like_email("owner@example.test"));
+        assert!(looks_like_email(" owner+ops@school.example "));
+        assert!(!looks_like_email("owner"));
+        assert!(!looks_like_email("@example.test"));
+        assert!(!looks_like_email("owner@example"));
+        assert!(!looks_like_email("owner @example.test"));
+    }
+
     // --- Page-level role gating ---
     // The platform-admin path renders the console body (`PlatformConsole`),
     // which reads only the context-provided ApiContext + toast sender — no
@@ -409,8 +834,9 @@ mod ssr_tests {
     fn platform_admin() -> UserContext {
         UserContext {
             user_id: "pa-1".into(),
-            display_name: "Platform Admin".into(),
+            display_name: "Platform Owner".into(),
             email: "pa@x".into(),
+            tenant_id: Some("00000000-0000-0000-0000-000000000010".into()),
             tenant_role: Some(core_types::TenantRole::Teacher),
             is_platform_admin: true,
         }
@@ -421,6 +847,7 @@ mod ssr_tests {
             user_id: "oa-1".into(),
             display_name: "Org Admin".into(),
             email: "oa@x".into(),
+            tenant_id: Some("00000000-0000-0000-0000-000000000010".into()),
             tenant_role: Some(core_types::TenantRole::OrgAdmin),
             is_platform_admin: false,
         }
@@ -453,11 +880,12 @@ mod ssr_tests {
         assert!(platform_admin().is_platform_admin);
         let html = mount_console();
         // Page chrome.
-        assert!(html.contains("Platform — Elementors"), "got: {html}");
+        assert!(html.contains("Elementors platform"), "got: {html}");
+        assert!(html.contains("Platform owner"), "got: {html}");
         // Provision form fields render.
         assert!(html.contains("platform-provision-form"), "got: {html}");
         assert!(html.contains("Provision tenant"));
-        assert!(html.contains("Admin email"));
+        assert!(html.contains("Initial owner email"));
         // The tenants section header is always present.
         assert!(html.contains("platform-tenants-section"));
         assert!(html.contains(">Tenants<"));
@@ -483,6 +911,6 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains(">Forbidden<"), "got: {html}");
         assert!(!html.contains("platform-provision-form"), "got: {html}");
-        assert!(!html.contains("Platform — Elementors"));
+        assert!(!html.contains("Elementors platform"));
     }
 }

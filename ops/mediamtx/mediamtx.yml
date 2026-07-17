@@ -37,11 +37,10 @@ metricsAddress: :9998
 webrtc: yes
 webrtcAddress: :8889
 webrtcEncryption: no
-# Advertise 127.0.0.1 as an ICE candidate host so a host browser can reach
-# MediaMTX's UDP ICE listener (default :8189) through Docker Desktop's port
-# forwarding. Without this, MediaMTX only emits its internal container IP,
-# the browser can't route UDP to it, no RTP flows, and recordings end up
-# empty ("no segments"). Production Dokploy uses network_mode: host instead.
+# Local Docker advertises 127.0.0.1 so a host browser can reach the published
+# UDP ICE listener (default :8189). Compose overrides this list through
+# MTX_WEBRTCADDITIONALHOSTS; production supplies the node's public IP or media
+# DNS hostname. Host networking is not required.
 webrtcAdditionalHosts: [127.0.0.1]
 
 hls: yes

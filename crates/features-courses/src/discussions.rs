@@ -5,8 +5,8 @@
 //! reply; staff additionally get pin / lock / delete controls.
 //!
 //! Mirrors `announcements` for the list/empty/error shell, the MarkdownEditor
-//! composer, and the read-only markdown render (same `pulldown_cmark` path the
-//! lesson outline uses). API client functions live here and call the publicly
+//! composer, and the shared safe read-only markdown renderer. API client
+//! functions live here and call the publicly
 //! re-exported `api::fetch_json`, matching the typed-DTO pattern used elsewhere.
 
 use crate::api::{self, ApiContext, ApiError};
@@ -170,12 +170,9 @@ pub async fn delete_post(ctx: &ApiContext, id: &str, pid: &str) -> Result<(), Ap
 // Rendering helpers (mirror announcements)
 // ---------------------------------------------------------------------------
 
-/// Render markdown read-only (same pulldown_cmark path as the lesson outline).
+/// Render markdown read-only through the shared sanitizer.
 fn render_markdown(body: &str) -> Element {
-    use pulldown_cmark::{html, Parser};
-    let parser = Parser::new(body);
-    let mut out = String::new();
-    html::push_html(&mut out, parser);
+    let out = crate::markdown::render_user_markdown_html(body);
     rsx! {
         div { class: "discussion-post__body lesson-md", dangerous_inner_html: "{out}" }
     }
@@ -883,7 +880,7 @@ mod tests {
         assert_eq!(map.get(&None).unwrap().len(), 2);
         assert_eq!(map.get(&Some("p1".to_string())).unwrap().len(), 1);
         assert_eq!(map.get(&Some("p1a".to_string())).unwrap().len(), 1);
-        assert!(map.get(&Some("p2".to_string())).is_none());
+        assert!(!map.contains_key(&Some("p2".to_string())));
     }
 
     #[test]

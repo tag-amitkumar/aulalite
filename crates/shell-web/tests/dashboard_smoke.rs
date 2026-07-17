@@ -124,7 +124,39 @@ fn renders_admin_nav_for_org_admin() {
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
     assert!(
-        html.contains("All Tenant Courses"),
+        html.contains("Workspace courses"),
         "org_admin should see admin nav: {html}"
     );
+    assert!(
+        !html.contains("href=\"/admin/billing\""),
+        "org_admin should not see owner-only billing: {html}"
+    );
+}
+
+#[test]
+fn renders_owner_nav_with_billing() {
+    fn app() -> Element {
+        rsx! {
+            AppShell {
+                user: ShellUser {
+                    display_name: "Owner".to_string(),
+                    email: "owner@x".to_string(),
+                    tenant_role: Some(core_types::TenantRole::OrgOwner),
+                    is_platform_admin: false,
+                },
+                on_signout: |_| {},
+                Dashboard {
+                    display_name: "Owner".to_string(),
+                    courses: vec![],
+                    upcoming_count: 0,
+                    tenant_role: Some(core_types::TenantRole::OrgOwner),
+                }
+            }
+        }
+    }
+    let mut vdom = VirtualDom::new(app);
+    vdom.rebuild_in_place();
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("href=\"/admin/billing\""), "{html}");
+    assert!(html.contains("Owner command center"), "{html}");
 }

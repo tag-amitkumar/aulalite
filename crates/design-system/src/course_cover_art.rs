@@ -2,8 +2,8 @@
 //! Deterministic, on-brand generated cover art for courses that have no
 //! uploaded cover image. Previously every coverless course shared one raster
 //! PNG, so they all looked identical; this derives a distinct gradient + motif
-//! + initials from a stable seed (the course slug) so each course reads as its
-//! own while staying within the brand palette.
+//! + initials from a stable seed (the course slug) so each course reads as its own
+//!   while staying within the brand palette.
 //!
 //! The SVG is built as a string and injected via `dangerous_inner_html`: it is
 //! fully generated here (the only external text — the initials — is XML-escaped)

@@ -16,8 +16,17 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+fn provider_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("static notification provider HTTP client configuration must be valid")
+}
 
 /// Escape a string for safe inclusion in HTML *text* content (and, since it
 /// escapes quotes too, it is also safe inside double-quoted attributes).
@@ -129,7 +138,7 @@ impl ResendEmailNotifier {
             api_key: api_key.into(),
             from: from.into(),
             base_url: base_url.into(),
-            http: reqwest::Client::new(),
+            http: provider_http_client(),
         }
     }
 }
@@ -160,7 +169,9 @@ impl EmailNotifier for ResendEmailNotifier {
             .map_err(|e| NotifyError::Transport(e.to_string()))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::services::bounded_http::text(resp, 64 * 1024)
+                .await
+                .unwrap_or_else(|error| error.to_string());
             return Err(NotifyError::Api(format!("resend {status}: {text}")));
         }
         Ok(())
@@ -393,7 +404,9 @@ impl FcmAccessTokenSource for GoogleServiceAccountTokenSource {
             .await
             .map_err(|e| NotifyError::Transport(e.to_string()))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = crate::services::bounded_http::text(resp, 64 * 1024)
+            .await
+            .map_err(|error| NotifyError::Transport(error.to_string()))?;
         if !status.is_success() {
             return Err(NotifyError::Api(format!(
                 "fcm oauth {status}: {}",
@@ -486,9 +499,10 @@ pub struct FcmPushSender<P> {
 
 impl FcmPushSender<CachedFcmAccessTokenProvider<GoogleServiceAccountTokenSource, SystemClock>> {
     pub fn from_config(cfg: FcmProviderConfig) -> Self {
+        let http = provider_http_client();
         let source = GoogleServiceAccountTokenSource {
             cfg: cfg.clone(),
-            http: reqwest::Client::new(),
+            http: http.clone(),
             clock: SystemClock,
         };
         let provider = CachedFcmAccessTokenProvider::new(source, SystemClock);
@@ -496,7 +510,7 @@ impl FcmPushSender<CachedFcmAccessTokenProvider<GoogleServiceAccountTokenSource,
             project_id: cfg.project_id,
             base_url: cfg.fcm_base_url,
             token_provider: provider,
-            http: reqwest::Client::new(),
+            http,
         }
     }
 }
@@ -550,7 +564,9 @@ where
                 Ok(r) if r.status().is_success() => {}
                 Ok(r) => {
                     let status = r.status();
-                    let text = r.text().await.unwrap_or_default();
+                    let text = crate::services::bounded_http::text(r, 64 * 1024)
+                        .await
+                        .unwrap_or_else(|error| error.to_string());
                     let e = NotifyError::Api(format!("fcm {status}: {text}"));
                     tracing::warn!(error = %e, "fcm send_push per-token failure");
                     first_err.get_or_insert(e);

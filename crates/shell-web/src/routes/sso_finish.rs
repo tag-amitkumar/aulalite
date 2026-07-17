@@ -16,7 +16,8 @@
 
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
-use features_courses::api::{self, ApiContext};
+use features_courses::api;
+use features_courses::api::ApiContext;
 
 // `UserContext` + `Route` are referenced only inside the wasm-only branch, so on
 // the SSR/native target they would otherwise read as unused.
@@ -94,8 +95,56 @@ pub fn SsoFinish() -> Element {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // No URL fragment off the browser; nothing to do on SSR/native.
-            let _ = (&api_signal, &user_signal, &nav);
+            use platform_bridge::PlatformBridge;
+
+            let callback = match platform_bridge::deep_links::take_pending_auth_callback() {
+                Some(callback)
+                    if callback.kind == platform_bridge::deep_links::CallbackKind::Sso =>
+                {
+                    callback
+                }
+                _ => {
+                    error.set(Some("No sign-in callback was returned.".into()));
+                    return;
+                }
+            };
+            if let Some(reason) = callback.error {
+                error.set(Some(humanize_error(&reason)));
+                return;
+            }
+            let Some(token) = callback.token else {
+                error.set(Some("No sign-in token was returned.".into()));
+                return;
+            };
+            if platform_bridge::native::NativeBridge::persist_backend_callback_token(&token)
+                .is_err()
+            {
+                error.set(Some(
+                    "The sign-in response was invalid. Please try again.".into(),
+                ));
+                return;
+            }
+            let ctx = ApiContext {
+                base_url: api::native_api_base_url(),
+                id_token: token,
+            };
+            if let Some(mut api_signal) = api_signal {
+                api_signal.set(ctx.clone());
+            }
+            match api::get_me(&ctx).await {
+                Ok(dto) => {
+                    if let Some(mut user_signal) = user_signal {
+                        user_signal.set(Some(UserContext::from_dto(dto)));
+                    }
+                    nav.replace(callback.next_path);
+                }
+                Err(_) => {
+                    let _ = platform_bridge::native::NativeBridge.sign_out().await;
+                    error.set(Some(
+                        "We couldn't complete sign-in. Please try again.".into(),
+                    ));
+                }
+            }
         }
     });
 
@@ -135,13 +184,21 @@ pub(crate) fn fragment_param_for(key: &str) -> Option<String> {
     parse_param(hash.trim_start_matches('#'), key)
 }
 
-/// Remove the `#fragment` from the address bar (best-effort). Setting an empty
-/// hash drops the `#token=...` from the URL/history so it isn't left lying
-/// around. Uses only the `Location` web-sys surface (no `History` feature).
+/// Remove the sensitive fragment from the current history entry. `set_hash`
+/// would push a second entry and leave the bearer reachable via Back.
 #[cfg(target_arch = "wasm32")]
-fn clear_url_fragment() {
+pub(crate) fn clear_url_fragment() {
     if let Some(win) = web_sys::window() {
-        let _ = win.location().set_hash("");
+        let location = win.location();
+        let clean_url = format!(
+            "{}{}",
+            location.pathname().unwrap_or_else(|_| "/".into()),
+            location.search().unwrap_or_default()
+        );
+        if let Ok(history) = win.history() {
+            let _ =
+                history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&clean_url));
+        }
     }
 }
 

@@ -22,6 +22,19 @@ async fn course(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid) -> Uuid {
     .unwrap()
 }
 
+async fn enroll_student(pool: &sqlx::PgPool, tenant: Uuid, course_id: Uuid, student: Uuid) {
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
+         VALUES ($1, $2, $3, 'student', 'active')",
+    )
+    .bind(course_id)
+    .bind(student)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn published_assignment(
     pool: &sqlx::PgPool,
     tenant: Uuid,
@@ -61,6 +74,7 @@ async fn student_creates_then_submits() {
     fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
     fixtures::attach_membership(&pool, tenant, student, "student").await;
     let cid = course(&pool, tenant, teacher).await;
+    enroll_student(&pool, tenant, cid, student).await;
     let aid = published_assignment(&pool, tenant, cid, teacher, None, true).await;
 
     let stub = fixtures::StubAuth {
@@ -122,6 +136,91 @@ async fn student_creates_then_submits() {
 }
 
 #[tokio::test]
+async fn submission_writes_require_current_student_course_membership() {
+    let pool = fixtures::pool().await;
+    let tenant = fixtures::create_tenant(&pool).await;
+    let (teacher, _, _) = fixtures::create_user(&pool).await;
+    let (student, _, _) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
+    fixtures::attach_membership(&pool, tenant, student, "student").await;
+    let cid = course(&pool, tenant, teacher).await;
+    let aid = published_assignment(&pool, tenant, cid, teacher, None, true).await;
+    let stub = fixtures::StubAuth {
+        pool: pool.clone(),
+        user_id: student,
+        firebase_uid: "student-membership-regression".into(),
+        email: "student@example.test".into(),
+        tenant_id: Some(tenant),
+        tenant_role: Some(core_types::TenantRole::Student),
+    };
+
+    // A tenant-level student is not automatically enrolled in every course.
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        stub.clone(),
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/assignments/{aid}/submissions"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.oneshot(req).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    enroll_student(&pool, tenant, cid, student).await;
+    let app = fixtures::build_test_app(
+        backend::handlers::submissions::router_for_tests(pool.clone()),
+        stub.clone(),
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/assignments/{aid}/submissions"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sid = body["id"].as_str().unwrap();
+
+    sqlx::query(
+        "UPDATE course_memberships SET status = 'removed'
+          WHERE course_id = $1 AND user_id = $2",
+    )
+    .bind(cid)
+    .bind(student)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (method, path, body) in [
+        (
+            "PATCH",
+            format!("/v1/submissions/{sid}"),
+            Body::from(json!({ "text_answer": "no longer enrolled" }).to_string()),
+        ),
+        (
+            "POST",
+            format!("/v1/submissions/{sid}/submit"),
+            Body::empty(),
+        ),
+    ] {
+        let app = fixtures::build_test_app(
+            backend::handlers::submissions::router_for_tests(pool.clone()),
+            stub.clone(),
+        );
+        let mut request = Request::builder().method(method).uri(path);
+        if method == "PATCH" {
+            request = request.header("content-type", "application/json");
+        }
+        let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
 async fn teacher_lists_and_student_cannot_see_others_submission() {
     let pool = fixtures::pool().await;
     let tenant = fixtures::create_tenant(&pool).await;
@@ -132,6 +231,8 @@ async fn teacher_lists_and_student_cannot_see_others_submission() {
     fixtures::attach_membership(&pool, tenant, alice, "student").await;
     fixtures::attach_membership(&pool, tenant, bob, "student").await;
     let cid = course(&pool, tenant, teacher).await;
+    enroll_student(&pool, tenant, cid, alice).await;
+    enroll_student(&pool, tenant, cid, bob).await;
     let aid = published_assignment(&pool, tenant, cid, teacher, None, true).await;
 
     // Alice creates her submission.
@@ -498,6 +599,7 @@ async fn lock_on_submit_blocks_patch_after_submit() {
     fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
     fixtures::attach_membership(&pool, tenant, student, "student").await;
     let cid = course(&pool, tenant, teacher).await;
+    enroll_student(&pool, tenant, cid, student).await;
 
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant.to_string())
@@ -561,6 +663,7 @@ async fn late_submit_rejected_when_allow_late_false() {
     fixtures::attach_membership(&pool, tenant, teacher, "teacher").await;
     fixtures::attach_membership(&pool, tenant, student, "student").await;
     let cid = course(&pool, tenant, teacher).await;
+    enroll_student(&pool, tenant, cid, student).await;
     let past = chrono::Utc::now() - chrono::Duration::hours(1);
     let aid = published_assignment(&pool, tenant, cid, teacher, Some(past), false).await;
 

@@ -1,10 +1,10 @@
 // crates/shell-web/src/routes/admin_home.rs
 //
-// Admin landing page. Restricted to org-admin / platform-admin users.
+// Admin landing page. Restricted to organization owners/admins and contextual
+// platform operators. Commercial controls remain owner-only.
 // Renders a PageHeader plus a `design_system::Card` grid linking out to every
 // admin surface (Analytics, Billing, Branding, Members, Audit log, Files,
 // Onboarding). Shows a quick member count when memberships resolve.
-use core_types::TenantRole;
 use design_system::{Card, CardDescription, CardHeader, CardTitle, PageHeader};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -47,7 +47,7 @@ pub fn AdminHome() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -75,12 +75,28 @@ pub fn AdminHome() -> Element {
         }
     };
 
+    let billing_card = if user.can_manage_billing() {
+        admin_card(
+            "/admin/billing",
+            "Billing",
+            "Review your plan, seats, invoices, and usage limits.",
+            Some("Owner access".to_string()),
+        )
+    } else {
+        rsx! {}
+    };
+    let subtitle = if user.can_own_organization() {
+        "You hold organization ownership. Manage the team, commercial plan, security, and workspace operations."
+    } else {
+        "Manage the team and day-to-day workspace operations. Ownership and billing stay with your organization owner."
+    };
+
     let body = rsx! {
         div { class: "admin-home-page",
             PageHeader {
                 title: "Admin console".to_string(),
                 kicker: "Workspace administration".to_string(),
-                subtitle: "Manage members, review activity, and audit files for this tenant.".to_string(),
+                subtitle: subtitle.to_string(),
             }
             div { class: "admin-hub-grid",
                 {admin_card(
@@ -89,12 +105,7 @@ pub fn AdminHome() -> Element {
                     "Tenant-wide engagement, attendance, and grading metrics.",
                     None,
                 )}
-                {admin_card(
-                    "/admin/billing",
-                    "Billing",
-                    "Review your plan, seats, and usage; upgrade when needed.",
-                    None,
-                )}
+                {billing_card}
                 {admin_card(
                     "/admin/branding",
                     "Branding",
@@ -104,7 +115,7 @@ pub fn AdminHome() -> Element {
                 {admin_card(
                     "/admin/tenant",
                     "Members & settings",
-                    "Edit tenant settings and manage member roles and status.",
+                    "Edit workspace settings and manage member roles and status.",
                     member_meta,
                 )}
                 {admin_card(
@@ -138,7 +149,7 @@ pub fn AdminHome() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

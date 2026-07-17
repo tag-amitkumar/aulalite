@@ -132,7 +132,10 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     let chat_window = use_signal(Vec::<ChatMessage>::new);
 
     // 500ms polling effect: reads video.currentTime and drives video_seconds signal.
+    #[cfg(target_arch = "wasm32")]
     let mut video_seconds_for_poll = video_seconds;
+    #[cfg(not(target_arch = "wasm32"))]
+    let video_seconds_for_poll = video_seconds;
     use_effect(move || {
         #[cfg(target_arch = "wasm32")]
         {

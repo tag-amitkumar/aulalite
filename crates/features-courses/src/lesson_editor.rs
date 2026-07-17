@@ -118,14 +118,14 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
 
     // Selected prerequisite lesson ids. Seeded from the server when gating is on.
     let mut selected_prereqs = use_signal(Vec::<String>::new);
-    let mut gate_status = use_signal(String::new);
+    let gate_status = use_signal(String::new);
 
     // Load the lesson's existing prerequisites once.
     {
         let cx = api::use_api();
         let course_id = props.course_id.clone();
         let lesson_id = props.lesson_id.clone();
-        let _ = use_resource(move || {
+        let _prereqs = use_resource(move || {
             let cx = cx.clone();
             let course_id = course_id.clone();
             let lesson_id = lesson_id.clone();
@@ -144,7 +144,7 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
     }
 
     let do_save = {
-        let on_save = props.on_save.clone();
+        let on_save = props.on_save;
         let lesson_id = props.lesson_id.clone();
         let r#type = r#type.clone();
         let cx = api::use_api();
@@ -209,7 +209,7 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
                 });
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let _ = (cx, lesson_id, prereqs, release);
+                    let _ = (course_id, module_id, cx, lesson_id, prereqs, release);
                     gate_status.set(String::new());
                 }
             }
@@ -259,7 +259,7 @@ pub fn LessonEditor(props: LessonEditorProps) -> Element {
                     LessonVideoEditor {
                         lesson_id: props.lesson_id.clone(),
                         current_video_asset_id: props.linked_video_asset_id.clone(),
-                        on_uploaded: props.on_video_uploaded.clone(),
+                        on_uploaded: props.on_video_uploaded,
                     }
                 },
                 "file_bundle" => rsx! {

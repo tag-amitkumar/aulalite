@@ -54,7 +54,7 @@ impl LocalLoginConfig {
                 .unwrap_or_else(|_| firebase_uid_for_email(&student_email)),
         };
         Self::from_profiles(
-            &std::env::var("APP_ENV").unwrap_or_else(|_| "production".into()),
+            std::env::var("APP_ENV").unwrap_or_else(|_| "production".into()),
             env_bool("LOCAL_LOGIN_BYPASS_ENABLED"),
             vec![teacher, student],
         )

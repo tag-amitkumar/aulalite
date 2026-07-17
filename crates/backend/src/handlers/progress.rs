@@ -55,7 +55,7 @@ pub fn router_for_tests(pool: PgPool) -> Router {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
@@ -63,14 +63,26 @@ fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
         .ok_or_else(|| ApiError::BadRequest("no active tenant".into()))
 }
 
+fn require_learner(ctx: &RequestContext) -> Result<(), ApiError> {
+    ctx.has_capability(core_types::Capability::Learn)
+        .then_some(())
+        .ok_or(ApiError::Forbidden)
+}
+
 async fn require_course_read(
     pool: &PgPool,
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         Ok(())
     } else {
@@ -83,12 +95,18 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         Ok(())
     } else {
@@ -141,12 +159,26 @@ async fn set_completion(
     lesson_id: Uuid,
     completed: bool,
 ) -> Result<Json<CompletionResponse>, ApiError> {
+    require_learner(ctx)?;
     let tenant_id = require_tenant(ctx)?;
     require_course_read(pool, ctx, course_id).await?;
 
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !db::courses::has_active_course_membership_roles(
+        &mut tx,
+        tenant_id,
+        course_id,
+        ctx.user_id,
+        "student",
+        "student",
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::Forbidden);
+    }
     if !db::progress::lesson_in_course(&mut tx, course_id, lesson_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?

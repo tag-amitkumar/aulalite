@@ -5,10 +5,8 @@
 //! camera / mic / speaker `<select>` dropdowns, then fires `on_join` with the
 //! chosen `{ camera_id, mic_id }` when the operator clicks "Go live".
 //!
-//! All `web_sys` plumbing (getUserMedia, AudioContext analyser, device
-//! enumeration) lives behind `cfg(target_arch = "wasm32")`. On host the
-//! component still renders its chrome (dropdowns are empty, the meter is
-//! static) so SSR smoke tests compile and pass.
+//! Browser builds use `web_sys`; native Dioxus renderers run the equivalent
+//! capture/analyser flow inside their WebView through `live_room_native`.
 //!
 //! Lifecycle: the active preview `MediaStream` and `AudioContext` are held in
 //! a `use_hook`-allocated `Rc<RefCell<…>>` so a device change can tear the old
@@ -85,6 +83,10 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
     #[cfg(target_arch = "wasm32")]
     {
         imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, mic_level, error);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        native_imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, error);
     }
 
     let snapshot_cameras = cameras.read().clone();
@@ -210,6 +212,86 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native_imp {
+    use crate::live_room_devices::{partition_by_kind, DeviceKind, MediaDevice};
+    use dioxus::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn map_devices(devices: Vec<crate::live_room_native::NativeMediaDevice>) -> Vec<MediaDevice> {
+        devices
+            .into_iter()
+            .filter_map(|device| {
+                let kind = match device.kind.as_str() {
+                    "audioinput" => DeviceKind::AudioInput,
+                    "audiooutput" => DeviceKind::AudioOutput,
+                    "videoinput" => DeviceKind::VideoInput,
+                    _ => return None,
+                };
+                Some(MediaDevice {
+                    device_id: device.device_id,
+                    label: device.label,
+                    kind,
+                })
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn use_prejoin_media(
+        mut cameras: Signal<Vec<MediaDevice>>,
+        mut mics: Signal<Vec<MediaDevice>>,
+        mut speakers: Signal<Vec<MediaDevice>>,
+        mut camera_id: Signal<String>,
+        mut mic_id: Signal<String>,
+        mut error: Signal<Option<String>>,
+    ) {
+        let stopped: Rc<Cell<bool>> = use_hook(|| Rc::new(Cell::new(false)));
+        {
+            let stopped = stopped.clone();
+            use_drop(move || {
+                stopped.set(true);
+                spawn(async {
+                    let _ = crate::live_room_native::stop_prejoin().await;
+                });
+            });
+        }
+
+        let stopped_for_effect = stopped.clone();
+        use_effect(move || {
+            let selected_camera = camera_id.read().clone();
+            let selected_mic = mic_id.read().clone();
+            let stopped = stopped_for_effect.clone();
+            spawn(async move {
+                match crate::live_room_native::start_prejoin(&selected_camera, &selected_mic).await
+                {
+                    Ok(result) if !stopped.get() => {
+                        let (cams, microphones, outputs) =
+                            partition_by_kind(&map_devices(result.devices));
+                        if camera_id.read().is_empty() {
+                            if let Some(first) = cams.first() {
+                                camera_id.set(first.device_id.clone());
+                            }
+                        }
+                        if mic_id.read().is_empty() {
+                            if let Some(first) = microphones.first() {
+                                mic_id.set(first.device_id.clone());
+                            }
+                        }
+                        cameras.set(cams);
+                        mics.set(microphones);
+                        speakers.set(outputs);
+                        error.set(None);
+                    }
+                    Err(message) if !stopped.get() => error.set(Some(message)),
+                    _ => {}
+                }
+            });
+        });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // wasm media wiring
 // ---------------------------------------------------------------------------
@@ -267,7 +349,7 @@ mod imp {
         mut speakers: Signal<Vec<MediaDevice>>,
         mut camera_id: Signal<String>,
         mut mic_id: Signal<String>,
-        mut mic_level: Signal<u32>,
+        mic_level: Signal<u32>,
         mut error: Signal<Option<String>>,
     ) {
         let handles: Rc<RefCell<PreviewHandles>> =
@@ -361,22 +443,22 @@ mod imp {
 
     /// getUserMedia constraints honoring optional exact device ids.
     fn build_constraints(camera_id: &str, mic_id: &str) -> web_sys::MediaStreamConstraints {
-        let mut constraints = web_sys::MediaStreamConstraints::new();
+        let constraints = web_sys::MediaStreamConstraints::new();
 
         if camera_id.is_empty() {
-            constraints.video(&JsValue::TRUE);
+            constraints.set_video(&JsValue::TRUE);
         } else {
-            let mut vc = web_sys::MediaTrackConstraints::new();
-            vc.device_id(&JsValue::from_str(camera_id));
-            constraints.video(vc.as_ref());
+            let vc = web_sys::MediaTrackConstraints::new();
+            vc.set_device_id(&JsValue::from_str(camera_id));
+            constraints.set_video(vc.as_ref());
         }
 
         if mic_id.is_empty() {
-            constraints.audio(&JsValue::TRUE);
+            constraints.set_audio(&JsValue::TRUE);
         } else {
-            let mut ac = web_sys::MediaTrackConstraints::new();
-            ac.device_id(&JsValue::from_str(mic_id));
-            constraints.audio(ac.as_ref());
+            let ac = web_sys::MediaTrackConstraints::new();
+            ac.set_device_id(&JsValue::from_str(mic_id));
+            constraints.set_audio(ac.as_ref());
         }
         constraints
     }

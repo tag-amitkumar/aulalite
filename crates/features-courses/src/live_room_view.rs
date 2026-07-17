@@ -1,15 +1,31 @@
 // crates/features-courses/src/live_room_view.rs
 //! Student watch UI. Picks WebRTC (WHEP) or HLS based on transport_mode.
-//! Task 24: Adds chat / presence / hand-raise sidebars driven by LiveRoomState.
-//! Task 4a: Persistent WebSocket connection + state hydration.
-//! Task 20: Pulls connections from a `LiveRoomSession` provided via context;
-//! surfaces `CommandFailed` events as a `.system-state--error` toast.
+//! The shared browser/native view owns WHEP/HLS attachment, a reconnecting room
+//! socket, chat/presence/hands/polls/breakouts, and collaborative whiteboard
+//! state. `LiveRoomSession` provides route-level media teardown ownership.
 
 use crate::live_room_chat::{ChatMessage, LiveRoomChat};
 use crate::live_room_hand_raise::{HandRaiseEntry, LiveRoomHandRaise};
 use crate::live_room_presence::{LiveRoomPresence, PresenceParticipant};
 use design_system::{Badge, BadgeTone};
 use dioxus::prelude::*;
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(
+        js_namespace = ["aula", "features"],
+        js_name = attachHls,
+        catch
+    )]
+    async fn attach_hls(
+        video_id: &str,
+        source: &str,
+    ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["aula", "features"], js_name = detachHls)]
+    fn detach_hls(video_id: &str);
+}
 
 // ---------------------------------------------------------------------------
 // Tabbed-stage + dock UI state (cross-target; renders under SSR)
@@ -150,16 +166,13 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 
     // Holds the WhipPublisher for the current promotion, so Demoted can close()
     // it (releases the mic capture + tears down the WHIP PeerConnection).
-    #[cfg(target_arch = "wasm32")]
     let publisher: Signal<Option<crate::live_room_whip::WhipPublisher>> = use_signal(|| None);
 
     // Inline banner for transient WebSocket-side notifications
     // (RateLimited / Error). Auto-clears after a few seconds.
-    #[cfg(target_arch = "wasm32")]
     let banner: Signal<Option<String>> = use_signal(|| None);
 
-    // wasm32: establish persistent WebSocket, hydrate state on events.
-    #[cfg(target_arch = "wasm32")]
+    // Establish the persistent WebSocket on browser and native WebView targets.
     let socket = use_persistent_socket(
         props.session_id.clone(),
         props.viewer_jwt.clone().unwrap_or_default(),
@@ -168,119 +181,79 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         banner,
     );
 
-    // Build action closures — wasm32 sends through the socket, native is no-op.
+    // Build renderer-neutral socket actions.
     let on_send = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |body: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({"type": "chat", "body": body}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "chat", "body": body}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = body;
         }
     };
 
     let on_delete = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |id: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "delete_message", "message_id": id}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload =
+                serde_json::json!({"type": "delete_message", "message_id": id}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = id;
         }
     };
 
     let on_raise = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |raise: bool| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({"type": "hand_raise", "raise": raise}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "hand_raise", "raise": raise}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = raise;
         }
     };
 
     let on_whiteboard_stroke = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |stroke: crate::live_room_whiteboard::WhiteboardStroke| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({
-                    "type": "whiteboard_stroke",
-                    "stroke": stroke,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({
+                "type": "whiteboard_stroke",
+                "stroke": stroke,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = stroke;
         }
     };
 
     let on_whiteboard_clear = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |_| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(r#"{"type":"whiteboard_clear"}"#);
-                }
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(r#"{"type":"whiteboard_clear"}"#);
             }
         }
     };
 
     let on_whiteboard_cursor = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |(x, y): (f32, f32)| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "whiteboard_cursor", "x": x, "y": y}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload =
+                serde_json::json!({"type": "whiteboard_cursor", "x": x, "y": y}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (x, y);
         }
     };
 
     let on_react = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |emoji: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({"type": "reaction", "emoji": emoji}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "reaction", "emoji": emoji}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = emoji;
         }
     };
 
@@ -300,7 +273,6 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                 .map(|p| p.poll_id.clone());
             // Record local vote; bail if it was rejected (already voted/ended).
             let recorded = state.write().polls.record_local_vote(option_index);
-            #[cfg(target_arch = "wasm32")]
             if recorded {
                 if let Some(poll_id) = poll_id {
                     let payload = serde_json::json!({
@@ -314,8 +286,6 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                     }
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (recorded, poll_id, option_index);
         }
     };
 
@@ -330,23 +300,14 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     };
 
     // Transient WebSocket-side notifications (Error / RateLimited).
-    let banner_body: Element = {
-        #[cfg(target_arch = "wasm32")]
-        {
-            match banner.read().as_ref() {
-                Some(msg) => {
-                    let msg = msg.clone();
-                    rsx! {
-                        div { class: "live-room-banner live-room-banner--warn", "{msg}" }
-                    }
-                }
-                None => rsx! {},
+    let banner_body: Element = match banner.read().as_ref() {
+        Some(msg) => {
+            let msg = msg.clone();
+            rsx! {
+                div { class: "live-room-banner live-room-banner--warn", "{msg}" }
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            rsx! {}
-        }
+        None => rsx! {},
     };
 
     let session_ended = state.read().session_ended;
@@ -650,10 +611,9 @@ pub fn LiveRoomSidebars(props: LiveRoomSidebarsProps) -> Element {
 }
 
 // ---------------------------------------------------------------------------
-// Persistent socket — wasm32 only
+// Persistent socket — browser and native WebView renderers
 // ---------------------------------------------------------------------------
 
-#[cfg(target_arch = "wasm32")]
 fn use_persistent_socket(
     session_id: String,
     viewer_jwt: String,
@@ -674,7 +634,7 @@ fn use_persistent_socket(
         use_hook(|| Rc::new(RefCell::new(None)));
 
     // Optional session — present when this view is rendered inside the
-    // `LiveSessionShell` wrapper (Task 20). When present, the
+    // route-owned `LiveSessionShell` wrapper. When present, the
     // `StudentPublishing` handler asks the session to attach a WHEP viewer
     // to the promoted student's feed.
     let session: Option<Signal<crate::live_room_session::LiveRoomSession>> =
@@ -709,13 +669,12 @@ fn use_persistent_socket(
         if socket_for_effect.borrow().is_some() {
             return;
         }
-        let Some(win) = web_sys::window() else {
-            return;
-        };
-        let origin = win
-            .location()
-            .origin()
-            .unwrap_or_else(|_| "http://localhost:8080".into());
+        #[cfg(target_arch = "wasm32")]
+        let origin = web_sys::window()
+            .and_then(|window| window.location().origin().ok())
+            .unwrap_or_else(|| api_ctx_signal.read().base_url.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let origin = api_ctx_signal.read().base_url.clone();
 
         // URL builder — re-reads the freshest ApiContext token each connect,
         // or uses the override handed back by a 4001 token refresh.
@@ -723,7 +682,12 @@ fn use_persistent_socket(
         let api_ctx_for_url = api_ctx_signal;
         let make_url: Rc<dyn Fn(Option<String>) -> String> = Rc::new(move |override_token| {
             let token = override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
-            crate::live_room_session::build_ws_url(&origin, &session_id_url, &token)
+            crate::live_room_session::build_ws_url(
+                &origin,
+                &session_id_url,
+                &token,
+                crate::api::selected_workspace_id().as_deref(),
+            )
         });
 
         // Per-message handler (unchanged hydration of component state).
@@ -798,10 +762,9 @@ fn use_persistent_socket(
 }
 
 // ---------------------------------------------------------------------------
-// Event → state mutation — wasm32 only (depends on wasm types in Promoted arm)
+// Event → state mutation
 // ---------------------------------------------------------------------------
 
-#[cfg(target_arch = "wasm32")]
 fn apply_event_to_state(
     state: &mut LiveRoomState,
     evt: crate::live_room_socket::ServerEvent,
@@ -886,7 +849,7 @@ fn apply_event_to_state(
             // Kick off audio publish for the promoted student and store the
             // returned WhipPublisher so Demoted can close() it.
             let mut publisher = publisher;
-            wasm_bindgen_futures::spawn_local(async move {
+            spawn(async move {
                 match crate::live_room_audio_publisher::publish_audio(
                     &publish_url,
                     &publish_password,
@@ -895,7 +858,7 @@ fn apply_event_to_state(
                 {
                     Ok(p) => publisher.set(Some(p)),
                     Err(e) => {
-                        web_sys::console::warn_1(&format!("publish_audio failed: {e}").into());
+                        tracing::warn!(error = %e, "promoted-student audio publish failed");
                     }
                 }
             });
@@ -906,7 +869,7 @@ fn apply_event_to_state(
             // capture and tears down the WHIP PeerConnection (DELETE
             // resource_url).
             if let Some(mut p) = publisher.write().take() {
-                wasm_bindgen_futures::spawn_local(async move {
+                spawn(async move {
                     let _ = p.close().await;
                 });
             }
@@ -915,7 +878,7 @@ fn apply_event_to_state(
             // stops cleanly instead of lingering as a dead peer connection.
             if let Some(mut session_sig) = session {
                 if let Ok(parsed) = uuid::Uuid::parse_str(&user_id) {
-                    wasm_bindgen_futures::spawn_local(async move {
+                    spawn(async move {
                         session_sig.write().detach_student(parsed).await;
                     });
                 }
@@ -956,7 +919,7 @@ fn apply_event_to_state(
                 } else {
                     whep_url.clone()
                 };
-                wasm_bindgen_futures::spawn_local(async move {
+                spawn(async move {
                     if let Ok(parsed) = uuid::Uuid::parse_str(&uid) {
                         let _ = session_sig
                             .write()
@@ -972,16 +935,16 @@ fn apply_event_to_state(
                 retry_after_ms
             )));
             let mut banner = banner;
-            wasm_bindgen_futures::spawn_local(async move {
-                gloo_timers::future::TimeoutFuture::new(5_000).await;
+            spawn(async move {
+                transient_banner_delay().await;
                 banner.set(None);
             });
         }
         ServerEvent::Error { code, message } => {
             banner.set(Some(format!("[{code}] {message}")));
             let mut banner = banner;
-            wasm_bindgen_futures::spawn_local(async move {
-                gloo_timers::future::TimeoutFuture::new(5_000).await;
+            spawn(async move {
+                transient_banner_delay().await;
                 banner.set(None);
             });
         }
@@ -1094,11 +1057,17 @@ fn apply_event_to_state(
     }
 }
 
+async fn transient_banner_delay() {
+    #[cfg(target_arch = "wasm32")]
+    gloo_timers::future::TimeoutFuture::new(5_000).await;
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::live_room_native::delay(5_000).await;
+}
+
 /// Re-attach the main WHEP viewer to `url` (the breakout sub-room feed while
 /// assigned, or the main-room feed on return / close), then wire the resulting
 /// remote stream onto the `#live-room-main-video` element. No-op when the
 /// session aggregate is absent (SSR) or `url` is empty.
-#[cfg(target_arch = "wasm32")]
 fn reattach_main_whep(
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
     url: &str,
@@ -1112,18 +1081,27 @@ fn reattach_main_whep(
     }
     let url = url.to_string();
     let viewer_jwt = viewer_jwt.to_string();
-    wasm_bindgen_futures::spawn_local(async move {
+    spawn(async move {
         if let Err(e) = session_sig.write().attach_main(&url, &viewer_jwt).await {
+            #[cfg(target_arch = "wasm32")]
             web_sys::console::error_1(&format!("breakout re-attach_main failed: {e}").into());
+            #[cfg(not(target_arch = "wasm32"))]
+            tracing::warn!(error = %e, "native breakout WHEP re-attach failed");
+            #[cfg(target_arch = "wasm32")]
             return;
         }
-        // Wire the freshly-attached remote stream onto the main video element.
-        let stream = session_sig.read().main_remote_stream();
-        if let (Some(stream), Some(doc)) = (stream, web_sys::window().and_then(|w| w.document())) {
-            if let Some(el) = doc.get_element_by_id("live-room-main-video") {
-                use wasm_bindgen::JsCast;
-                if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                    media_el.set_src_object(Some(&stream));
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Wire the freshly-attached remote stream onto the main video element.
+            let stream = session_sig.read().main_remote_stream();
+            if let (Some(stream), Some(doc)) =
+                (stream, web_sys::window().and_then(|w| w.document()))
+            {
+                if let Some(el) = doc.get_element_by_id("live-room-main-video") {
+                    use wasm_bindgen::JsCast;
+                    if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                        media_el.set_src_object(Some(&stream));
+                    }
                 }
             }
         }
@@ -1147,7 +1125,6 @@ pub(crate) fn map_socket_breakout_rooms(
 }
 
 /// Map a socket-layer stroke into the whiteboard component vocabulary.
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn map_socket_stroke(
     stroke: crate::live_room_socket::WhiteboardStroke,
 ) -> crate::live_room_whiteboard::WhiteboardStroke {
@@ -1207,11 +1184,29 @@ fn render_webrtc(
     // a fresh viewer JWT.
     let mut video_error: Signal<Option<String>> = use_signal(|| None);
 
+    #[cfg(target_arch = "wasm32")]
+    let picture_in_picture_supported = true;
+    #[cfg(not(target_arch = "wasm32"))]
+    let native_capabilities = use_signal(|| None::<crate::live_room_native::NativeCapabilities>);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut capabilities = native_capabilities;
+        use_future(move || async move {
+            if let Ok(value) = crate::live_room_native::capabilities().await {
+                capabilities.set(Some(value));
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let picture_in_picture_supported = native_capabilities
+        .read()
+        .as_ref()
+        .is_some_and(|capabilities| capabilities.picture_in_picture);
+
     // When the route wraps us in a `LiveSessionShell`, hand the viewer off to
     // the session so it owns the WHEP connection and can close it on route
     // exit. Falls back to the legacy per-component spawn when the wrapper is
     // absent (e.g. SSR tests).
-    #[cfg(target_arch = "wasm32")]
     let session = try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
 
     use_effect(move || {
@@ -1307,10 +1302,50 @@ fn render_webrtc(
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (main_url, screen_url, viewer_jwt);
+            let session = session;
+            spawn(async move {
+                if main_url.is_empty() {
+                    return;
+                }
+                let result = if let Some(mut session) = session {
+                    let main = session.write().attach_main(&main_url, &viewer_jwt).await;
+                    if main.is_ok() && !screen_url.is_empty() {
+                        if let Err(error) = session
+                            .write()
+                            .attach_screen(&screen_url, &viewer_jwt)
+                            .await
+                        {
+                            tracing::debug!(%error, "native screen WHEP feed is not active");
+                        }
+                    }
+                    main
+                } else {
+                    crate::live_room_native::view(crate::live_room_native::ViewRequest {
+                        key: "main".into(),
+                        url: main_url,
+                        password: viewer_jwt,
+                        element_id: "live-room-main-video".into(),
+                        ice_servers: Vec::new(),
+                    })
+                    .await
+                };
+                match result {
+                    Ok(()) => video_error.set(None),
+                    Err(error) => {
+                        tracing::warn!(%error, "native WHEP attach failed");
+                        video_error.set(Some(format!(
+                            "Couldn't connect to the video stream ({error})"
+                        )));
+                    }
+                }
+            });
         }
     });
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let retry_main_url = props.main_url.clone().unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let retry_viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
     let error_overlay: Element = match video_error.read().as_ref() {
         Some(msg) => rsx! {
             div { class: "live-video-error",
@@ -1322,6 +1357,33 @@ fn render_webrtc(
                         #[cfg(target_arch = "wasm32")]
                         if let Some(win) = web_sys::window() {
                             let _ = win.location().reload();
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let mut error = video_error;
+                            error.set(Some("Reconnecting to the video stream…".into()));
+                            let session = session;
+                            let main_url = retry_main_url.clone();
+                            let viewer_jwt = retry_viewer_jwt.clone();
+                            spawn(async move {
+                                let result = if let Some(mut session) = session {
+                                    session.write().attach_main(&main_url, &viewer_jwt).await
+                                } else {
+                                    crate::live_room_native::view(
+                                        crate::live_room_native::ViewRequest {
+                                            key: "main".into(),
+                                            url: main_url,
+                                            password: viewer_jwt,
+                                            element_id: "live-room-main-video".into(),
+                                            ice_servers: Vec::new(),
+                                        },
+                                    )
+                                    .await
+                                };
+                                error.set(result.err().map(|message| format!(
+                                    "Couldn't connect to the video stream ({message})"
+                                )));
+                            });
                         }
                     },
                     "Retry"
@@ -1383,17 +1445,21 @@ fn render_webrtc(
                 button {
                     r#type: "button",
                     class: "live-pip-button",
-                    title: "Pop the teacher video into a floating window",
+                    disabled: !picture_in_picture_supported,
+                    title: if picture_in_picture_supported {
+                        "Pop the teacher video into a floating window"
+                    } else {
+                        "System picture-in-picture is unavailable on this device"
+                    },
                     onclick: move |_| {
-                        #[cfg(target_arch = "wasm32")]
-                        wasm_bindgen_futures::spawn_local(async {
+                        spawn(async {
                             let _ = crate::live_room_devices::request_picture_in_picture(
                                 "live-room-main-video",
                             )
                             .await;
                         });
                     },
-                    "Pop out video"
+                    if picture_in_picture_supported { "Pop out video" } else { "PiP unavailable" }
                 }
                 video {
                     id: "live-room-main-video",
@@ -1430,45 +1496,31 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
         #[cfg(target_arch = "wasm32")]
         {
             wasm_bindgen_futures::spawn_local(async move {
-                if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                    if let Some(el) = doc.get_element_by_id("live-room-main-video") {
-                        use wasm_bindgen::JsCast;
-                        if let Ok(video) = el.dyn_into::<web_sys::HtmlVideoElement>() {
-                            let win = web_sys::window().unwrap();
-                            let hls_ctor = js_sys::Reflect::get(&win, &"Hls".into())
-                                .unwrap_or(wasm_bindgen::JsValue::UNDEFINED);
-                            if !hls_ctor.is_undefined() {
-                                if let Ok(hls_ctor_fn) = hls_ctor.dyn_into::<js_sys::Function>() {
-                                    if let Ok(hls) = js_sys::Reflect::construct(
-                                        &hls_ctor_fn,
-                                        &js_sys::Array::new(),
-                                    ) {
-                                        if let Ok(load_source) =
-                                            js_sys::Reflect::get(&hls, &"loadSource".into())
-                                                .and_then(|v| v.dyn_into::<js_sys::Function>())
-                                        {
-                                            let _ =
-                                                load_source.call1(&hls, &main_url.clone().into());
-                                        }
-                                        if let Ok(attach) =
-                                            js_sys::Reflect::get(&hls, &"attachMedia".into())
-                                                .and_then(|v| v.dyn_into::<js_sys::Function>())
-                                        {
-                                            let video_val: wasm_bindgen::JsValue = video.into();
-                                            let _ = attach.call1(&hls, &video_val);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if !main_url.is_empty() {
+                    let _ = attach_hls("live-room-main-video", &main_url).await;
                 }
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = main_url;
+            spawn(async move {
+                if !main_url.is_empty() {
+                    let _ = crate::live_room_native::attach_hls("live-room-main-video", &main_url)
+                        .await;
+                }
+            });
         }
+    });
+
+    // hls.js owns workers, timers and network requests. Tear it down when the
+    // fallback surface unmounts instead of leaking work across route changes.
+    #[cfg(target_arch = "wasm32")]
+    use_drop(move || detach_hls("live-room-main-video"));
+    #[cfg(not(target_arch = "wasm32"))]
+    use_drop(move || {
+        spawn(async {
+            let _ = crate::live_room_native::detach_hls("live-room-main-video").await;
+        });
     });
 
     rsx! {

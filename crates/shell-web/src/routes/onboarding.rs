@@ -11,7 +11,6 @@
 //   * `invite_teacher` → `create_member_invitation(email, "teacher")`.
 //   * `create_course`  → `create_course`.
 // Navigation on the final step uses the router (CourseDetail / Dashboard).
-use core_types::TenantRole;
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api::{self, CreateCourseBody, PatchTenantBody};
@@ -26,6 +25,7 @@ pub fn Onboarding() -> Element {
     let nav = use_navigator();
     let api = use_api();
     let user_ctx = use_user_context();
+    let mut signout = crate::routes::use_signout_action();
 
     let user = match user_ctx.read().clone() {
         Some(u) => u,
@@ -36,7 +36,7 @@ pub fn Onboarding() -> Element {
     };
 
     // Only admins onboard a workspace. Non-admins → dashboard.
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         nav.push(Route::Dashboard {});
         return rsx! { p { "Redirecting…" } };
@@ -112,13 +112,11 @@ pub fn Onboarding() -> Element {
 
     // --- Step 4: navigation. ---
     let go_to_course = {
-        let nav = nav;
         move |slug: String| {
             nav.push(Route::CourseDetail { slug });
         }
     };
     let go_to_dashboard = {
-        let nav = nav;
         move |_| {
             nav.push(Route::Dashboard {});
         }
@@ -127,21 +125,14 @@ pub fn Onboarding() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
     rsx! {
         AppShell {
             user: shell_user,
-            on_signout: move |_| {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    use platform_bridge::PlatformBridge;
-                    spawn(async move { let _ = platform_bridge::web::WebBridge.sign_out().await; });
-                }
-                nav.push(Route::Login {});
-            },
+            on_signout: move |_| signout(),
             OnboardingWizard {
                 save_workspace: save_workspace,
                 invite_teacher: invite_teacher,

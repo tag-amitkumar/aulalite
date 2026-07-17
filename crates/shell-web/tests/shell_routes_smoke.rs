@@ -26,6 +26,7 @@ fn fake_user() -> UserContext {
         user_id: "00000000-0000-0000-0000-000000000001".into(),
         display_name: "Test User".into(),
         email: "test@example.test".into(),
+        tenant_id: Some("00000000-0000-0000-0000-000000000010".into()),
         tenant_role: Some(core_types::TenantRole::Teacher),
         is_platform_admin: false,
     }
@@ -80,7 +81,7 @@ fn dom_for_path(path: &str, signed_in: bool) -> VirtualDom {
 #[test]
 fn login_route_renders() {
     let mut dom = dom_for_path("/login", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     // Login form should at least render the email field.
     assert!(
@@ -92,7 +93,7 @@ fn login_route_renders() {
 #[test]
 fn dashboard_route_renders_for_signed_in_user() {
     let mut dom = dom_for_path("/", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     // Dashboard has the user's display name in the AppShell header OR the
     // welcome heading. Loading state OK too.
@@ -108,7 +109,7 @@ fn nav_links_do_not_point_at_unknown_dashboard_route() {
     // link ships pointing at "/dashboard", clicking it surfaces
     // "Failed to parse route".
     let mut dom = dom_for_path("/", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert!(
         !html.contains("href=\"/dashboard\""),
@@ -129,7 +130,7 @@ fn assert_any_of(label: &str, html: &str, needles: &[&str]) {
 #[test]
 fn course_list_route_renders_for_teacher() {
     let mut dom = dom_for_path("/courses", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     // The CourseList route renders the AppShell ("Test User" in header) +
     // either CourseListView (which contains "Courses" / class names) OR
@@ -144,7 +145,7 @@ fn course_list_route_renders_for_teacher() {
 #[test]
 fn course_detail_outline_route_renders() {
     let mut dom = dom_for_path("/courses/math", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert_any_of(
         "course_detail_outline",
@@ -161,7 +162,7 @@ fn course_detail_outline_route_renders() {
 #[test]
 fn course_detail_people_route_renders() {
     let mut dom = dom_for_path("/courses/math/people", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert_any_of(
         "course_people",
@@ -178,7 +179,7 @@ fn course_detail_people_route_renders() {
 #[test]
 fn course_detail_schedule_route_renders() {
     let mut dom = dom_for_path("/courses/math/schedule", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert_any_of(
         "course_schedule",
@@ -195,7 +196,7 @@ fn course_detail_schedule_route_renders() {
 #[test]
 fn assignment_list_route_renders() {
     let mut dom = dom_for_path("/courses/math/assignments", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert_any_of(
         "assignment_list",
@@ -208,7 +209,7 @@ fn assignment_list_route_renders() {
 fn admin_audit_route_renders_for_admin() {
     // Local helper user is a Teacher; the audit page should refuse.
     let mut dom = dom_for_path("/admin/audit", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert!(
         html.contains("Forbidden") || html.contains("permission"),
@@ -219,7 +220,7 @@ fn admin_audit_route_renders_for_admin() {
 #[test]
 fn admin_notification_deliveries_route_renders_for_non_admin_as_forbidden() {
     let mut dom = dom_for_path("/admin/notifications", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert!(
         html.contains("Forbidden") || html.contains("permission"),
@@ -230,7 +231,7 @@ fn admin_notification_deliveries_route_renders_for_non_admin_as_forbidden() {
 #[test]
 fn admin_integrations_route_renders_for_non_admin_as_forbidden() {
     let mut dom = dom_for_path("/admin/integrations", true);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let html = render(&dom);
     assert!(
         html.contains("Forbidden") || html.contains("permission"),
@@ -241,7 +242,31 @@ fn admin_integrations_route_renders_for_non_admin_as_forbidden() {
 #[test]
 fn unauthenticated_dashboard_does_not_panic() {
     let mut dom = dom_for_path("/", false);
-    let _ = dom.rebuild_in_place();
+    dom.rebuild_in_place();
     let _ = render(&dom);
     // No panic = pass. Dashboard should render the redirect placeholder or loading.
+}
+
+#[test]
+fn public_privacy_route_renders_without_authentication() {
+    let mut dom = dom_for_path("/privacy", false);
+    dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(
+        html.contains("Privacy at AulaLite"),
+        "privacy page missing: {html}"
+    );
+    assert!(html.contains("Last updated July 16, 2026"));
+}
+
+#[test]
+fn unknown_route_renders_branded_recovery_page() {
+    let mut dom = dom_for_path("/definitely/missing", false);
+    dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(
+        html.contains("This page isn’t on the lesson plan"),
+        "404 page missing: {html}"
+    );
+    assert!(html.contains("Return home"));
 }

@@ -50,7 +50,6 @@ pub fn Tooltip(props: TooltipProps) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dioxus::prelude::*;
 
     #[test]
     fn tooltip_renders_label_and_role() {

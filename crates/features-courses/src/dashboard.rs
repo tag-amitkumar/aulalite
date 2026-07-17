@@ -1,5 +1,6 @@
 // crates/features-courses/src/dashboard.rs
 use crate::schedule_view::format_session_ts;
+use core_types::TenantRole;
 use design_system::kinetics_ui::{MetricCard, MetricTone};
 use design_system::{
     Card, CardVariant, EmptyState, EmptyStateVariant, PageHeader, PageHeaderVariant,
@@ -47,6 +48,55 @@ pub struct DashboardProps {
     /// backend "onboarded" flag needed.
     #[props(default)]
     pub show_setup_banner: bool,
+    /// The tenant-level role shapes language and next actions. Course-level
+    /// roles still appear on individual course rows.
+    #[props(default)]
+    pub tenant_role: Option<TenantRole>,
+    #[props(default)]
+    pub is_platform_admin: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DashboardAudience {
+    Owner,
+    Administrator,
+    Teacher,
+    TeachingAssistant,
+    Learner,
+    Parent,
+}
+
+fn dashboard_audience(role: Option<TenantRole>, is_platform_admin: bool) -> DashboardAudience {
+    if matches!(role, Some(TenantRole::OrgOwner)) {
+        return DashboardAudience::Owner;
+    }
+    if is_platform_admin || matches!(role, Some(TenantRole::OrgAdmin)) {
+        return DashboardAudience::Administrator;
+    }
+    match role {
+        Some(TenantRole::Teacher) => DashboardAudience::Teacher,
+        Some(TenantRole::Ta) => DashboardAudience::TeachingAssistant,
+        Some(TenantRole::Parent) => DashboardAudience::Parent,
+        _ => DashboardAudience::Learner,
+    }
+}
+
+fn course_role_label(role: &str) -> &str {
+    match role {
+        "teacher" => "Teaching",
+        "ta" => "Teaching assistant",
+        "student" => "Learning",
+        _ => "Member",
+    }
+}
+
+fn status_label(status: &str) -> &str {
+    match status {
+        "draft" => "Draft",
+        "published" => "Published",
+        "archived" => "Archived",
+        _ => "Course",
+    }
 }
 
 /// The onboarding CTA banner shown above the dashboard for an org-admin with no
@@ -54,16 +104,23 @@ pub struct DashboardProps {
 fn setup_banner() -> Element {
     rsx! {
         Card {
-            variant: CardVariant::Default,
+            variant: CardVariant::Premium,
             div { class: "onboarding-banner",
+                div { class: "onboarding-banner-signal", "aria-hidden": "true",
+                    span { "01" }
+                }
                 div { class: "onboarding-banner-copy",
-                    h2 { class: "onboarding-banner-title", "Finish setting up your workspace" }
-                    p { class: "muted",
-                        "Name your workspace, pick a brand color, invite teachers, and create your first course."
+                    p { class: "onboarding-banner-eyebrow", "2-minute guided setup" }
+                    h2 { class: "onboarding-banner-title", "Turn your workspace into an academy" }
+                    p { class: "muted", "Add your brand, invite your teaching team, and create the first course." }
+                    ul { class: "onboarding-banner-checks", "aria-label": "Setup includes",
+                        li { "Brand" }
+                        li { "Team" }
+                        li { "Course" }
                     }
                 }
                 a { class: "primary-link onboarding-banner-cta", href: "/onboarding",
-                    "Set up your workspace"
+                    "Continue setup"
                 }
             }
         }
@@ -75,11 +132,123 @@ pub fn Dashboard(props: DashboardProps) -> Element {
     // Courses where this user teaches. Pure students always have zero, and a
     // "Teaching 0" tile reads as authoring vocabulary on a student surface —
     // so the Teaching metric only renders when the user actually teaches.
-    let teaching_count = props.courses.iter().filter(|c| c.role == "teacher").count();
-    let session_noun = if props.upcoming_count == 1 {
-        "session"
-    } else {
-        "sessions"
+    let teaching_count = props
+        .courses
+        .iter()
+        .filter(|c| matches!(c.role.as_str(), "teacher" | "ta"))
+        .count();
+    let audience = dashboard_audience(props.tenant_role, props.is_platform_admin);
+    let (
+        kicker,
+        subtitle,
+        courses_label,
+        sessions_label,
+        empty_title,
+        empty_description,
+        empty_cta_href,
+        empty_cta_label,
+        no_sessions_copy,
+    ) = match audience {
+        DashboardAudience::Owner => (
+            "Owner command center",
+            "Lead your academy at a glance, then jump into teaching, team, and commercial operations.",
+            "Academy courses",
+            "Upcoming sessions",
+            "Build your first learning space",
+            "Start with a course, then add lessons and schedule the first live session.",
+            "/courses/new",
+            "Create a course",
+            "Your next live session will appear here as soon as it is scheduled.",
+        ),
+        DashboardAudience::Administrator => (
+            "Academy operations",
+            "Run the teaching team, courses, and day-to-day workspace experience from one focused view.",
+            "Academy courses",
+            "Upcoming sessions",
+            "Build your first learning space",
+            "Start with a course, then add lessons and schedule the first live session.",
+            "/courses/new",
+            "Create a course",
+            "Your next live session will appear here as soon as it is scheduled.",
+        ),
+        DashboardAudience::Teacher => (
+            "Teaching studio",
+            "Your courses, live sessions, and teaching priorities are ready in one focused workspace.",
+            "Teaching courses",
+            "Upcoming sessions",
+            "Create your first course",
+            "Set up a course shell, add the outline, and invite learners when you are ready.",
+            "/courses/new",
+            "Create a course",
+            "Plan your next live session from one of your teaching courses.",
+        ),
+        DashboardAudience::TeachingAssistant => (
+            "Teaching workspace",
+            "Stay close to the courses you support, upcoming sessions, and learner activity.",
+            "Supported courses",
+            "Upcoming sessions",
+            "No assigned courses yet",
+            "Once an academy owner or teacher adds you to a course, it will appear here.",
+            "/schedule",
+            "View schedule",
+            "Assigned live sessions will appear here when your teaching team schedules them.",
+        ),
+        DashboardAudience::Learner => (
+            "Learning home",
+            "Pick up where you left off, see what is live next, and keep your learning momentum moving.",
+            "Enrolled courses",
+            "Upcoming live classes",
+            "Your next course starts here",
+            "Join with an enrollment code from your academy to unlock lessons and live classes.",
+            "/redeem",
+            "Join a course",
+            "New live classes will appear here when your teachers schedule them.",
+        ),
+        DashboardAudience::Parent => (
+            "Family overview",
+            "See the learning spaces connected to your family and keep upcoming activity in view.",
+            "Linked courses",
+            "Upcoming sessions",
+            "No learner activity linked yet",
+            "Open the family view to connect a learner invitation and follow their progress.",
+            "/parent",
+            "Open family view",
+            "Upcoming learner sessions will appear here once a learner is connected.",
+        ),
+    };
+    let session_noun = match (audience, props.upcoming_count) {
+        (DashboardAudience::Learner, 1) => "live class",
+        (DashboardAudience::Learner, _) => "live classes",
+        (_, 1) => "session",
+        _ => "sessions",
+    };
+    let hero_actions = match audience {
+        DashboardAudience::Owner => rsx! {
+            a { class: "ds-button ds-button--primary", href: "/courses/new", "Create course" }
+            a { class: "ds-button ds-button--secondary", href: "/admin/billing", "Plan & billing" }
+        },
+        DashboardAudience::Administrator => rsx! {
+            a { class: "ds-button ds-button--primary", href: "/courses/new", "Create course" }
+            a { class: "ds-button ds-button--secondary", href: "/admin", "Manage academy" }
+        },
+        DashboardAudience::Teacher => rsx! {
+            a { class: "ds-button ds-button--primary", href: "/courses/new", "Create course" }
+            a { class: "ds-button ds-button--secondary", href: "/schedule", "Teaching schedule" }
+        },
+        DashboardAudience::TeachingAssistant => rsx! {
+            a { class: "ds-button ds-button--primary", href: "/courses", "Open teaching workspace" }
+            a { class: "ds-button ds-button--secondary", href: "/schedule", "Teaching schedule" }
+        },
+        DashboardAudience::Learner => rsx! {
+            a { class: "ds-button ds-button--primary", href: "/redeem", "Join a course" }
+            a { class: "ds-button ds-button--secondary", href: "/schedule", "My schedule" }
+        },
+        DashboardAudience::Parent => rsx! {
+            a { class: "ds-button ds-button--primary", href: "/parent", "Open family view" }
+        },
+    };
+    let empty_cta = rsx! {
+        a { class: "ds-button ds-button--primary", href: "{empty_cta_href}", "{empty_cta_label}" }
     };
     rsx! {
         div { class: "dashboard page-stack motion-page",
@@ -93,10 +262,13 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             header { class: "dashboard-hero",
                 div { class: "dashboard-hero-body",
                     PageHeader {
-                        kicker: "Command center".to_string(),
+                        kicker: kicker.to_string(),
                         title: format!("Welcome back, {}", props.display_name),
-                        subtitle: "Courses, live sessions, assignments, and academy activity in one view.".to_string(),
+                        subtitle: subtitle.to_string(),
                         variant: PageHeaderVariant::Hero,
+                    }
+                    nav { class: "dashboard-hero-actions", "aria-label": "Recommended actions",
+                        {hero_actions}
                     }
                 }
                 div {
@@ -112,12 +284,12 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             div {
                 class: "dashboard-metrics",
                 MetricCard {
-                    label: "Courses".to_string(),
+                    label: courses_label.to_string(),
                     value: props.courses.len().to_string(),
                     tone: MetricTone::Info,
                 }
                 MetricCard {
-                    label: "Upcoming sessions".to_string(),
+                    label: sessions_label.to_string(),
                     value: props.upcoming_count.to_string(),
                     tone: if props.upcoming_count > 0 { MetricTone::Success } else { MetricTone::Neutral },
                 }
@@ -132,15 +304,18 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             div { class: "dashboard-grid",
                 Card {
                     variant: CardVariant::Default,
-                    div { class: "card-header",
-                        h2 { "Your Courses" }
+                    div { class: "card-header dashboard-card-header",
+                        h2 { "Your courses" }
+                        if !props.courses.is_empty() {
+                            a { class: "dashboard-card-link", href: "/courses", "View all" }
+                        }
                     }
                     if props.courses.is_empty() {
                         EmptyState {
-                            title: "No courses yet".to_string(),
-                            description: "Create one or redeem an enrollment code to get started.".to_string(),
+                            title: empty_title.to_string(),
+                            description: empty_description.to_string(),
                             variant: EmptyStateVariant::Accent,
-                            cta: None,
+                            cta: Some(empty_cta),
                         }
                     } else {
                         ul { class: "course-list-mini",
@@ -149,6 +324,8 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                                     let slug = course.slug.clone();
                                     let title = course.title.clone();
                                     let role = course.role.clone();
+                                    let role_label = course_role_label(&role);
+                                    let course_status = status_label(&course.status);
                                     // Humanize the raw backend timestamp (falls back to
                                     // the raw string if it isn't parseable).
                                     let next = course
@@ -157,10 +334,13 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                                         .map(format_session_ts);
                                     rsx! {
                                         li { class: "course-index-row",
-                                            a { href: "/courses/{slug}", "{title}" }
-                                            span { class: "role-badge", "{role}" }
+                                            div { class: "course-index-main",
+                                                a { href: "/courses/{slug}", "{title}" }
+                                                span { class: "course-index-status", "{course_status}" }
+                                            }
+                                            span { class: "role-badge", "{role_label}" }
                                             if let Some(n) = next {
-                                                span { class: "next-session", "next: {n}" }
+                                                span { class: "next-session", "Next: {n}" }
                                             }
                                         }
                                     }
@@ -171,11 +351,19 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                 }
                 Card {
                     variant: CardVariant::Default,
-                    div { class: "card-header",
-                        h2 { "Upcoming" }
+                    div { class: "card-header dashboard-card-header",
+                        h2 { "Coming up" }
+                        a { class: "dashboard-card-link", href: "/schedule", "Full schedule" }
                     }
-                    p { class: "dashboard-copy", "{props.upcoming_count} {session_noun} in the next 30 days." }
-                    a { class: "primary-link", href: "/schedule", "View full schedule" }
+                    div { class: "dashboard-upcoming-readout",
+                        strong { "{props.upcoming_count}" }
+                        span { "{session_noun} in the next 30 days" }
+                    }
+                    if props.upcoming_count == 0 {
+                        p { class: "dashboard-upcoming-note", "{no_sessions_copy}" }
+                    } else {
+                        p { class: "dashboard-upcoming-note", "Everything scheduled across your courses, all in one place." }
+                    }
                 }
             }
         }
@@ -200,7 +388,8 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("No courses yet"));
+        assert!(html.contains("Your next course starts here"));
+        assert!(html.contains("/redeem"), "learner CTA missing: {html}");
         assert!(
             html.contains("empty-state--accent"),
             "accent empty-state class missing: {html}"
@@ -231,7 +420,7 @@ mod ssr_tests {
         assert!(html.contains("Calc 1"));
         assert!(html.contains("/courses/calc-1"));
         // Non-timestamp strings pass through the formatter untouched.
-        assert!(html.contains("next: Tue 5:00 PM"), "fallback lost: {html}");
+        assert!(html.contains("Next: Tue 5:00 PM"), "fallback lost: {html}");
     }
 
     #[test]
@@ -256,7 +445,7 @@ mod ssr_tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
-            html.contains("next: Jun 19, 2026 10:39 PM"),
+            html.contains("Next: Jun 19, 2026 10:39 PM"),
             "humanized next-session missing: {html}"
         );
         assert!(
@@ -273,6 +462,7 @@ mod ssr_tests {
                     display_name: "Tee".to_string(),
                     courses: Vec::<EnrolledCourse>::new(),
                     upcoming_count: 0usize,
+                    tenant_role: Some(TenantRole::OrgOwner),
                 }
             }
         }
@@ -294,8 +484,33 @@ mod ssr_tests {
             "dashboard-hero artwork slot missing: {html}"
         );
         assert!(html.contains("<svg"), "hero accent svg missing: {html}");
-        assert!(html.contains("Command center"), "kicker missing: {html}");
+        assert!(
+            html.contains("Owner command center"),
+            "kicker missing: {html}"
+        );
+        assert!(
+            html.contains("Create course"),
+            "owner action missing: {html}"
+        );
+        assert!(
+            html.contains("Plan &#38; billing")
+                || html.contains("Plan &amp; billing")
+                || html.contains("Plan & billing"),
+            "owner action missing: {html}"
+        );
         assert!(html.contains("Welcome back, Tee"), "title missing: {html}");
+    }
+
+    #[test]
+    fn organization_admin_gets_operations_not_owner_billing() {
+        assert_eq!(
+            dashboard_audience(Some(TenantRole::OrgAdmin), false),
+            DashboardAudience::Administrator
+        );
+        assert_eq!(
+            dashboard_audience(Some(TenantRole::OrgOwner), false),
+            DashboardAudience::Owner
+        );
     }
 
     #[test]
@@ -314,7 +529,7 @@ mod ssr_tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
-            html.contains("Finish setting up your workspace"),
+            html.contains("Turn your workspace into an academy"),
             "setup banner missing: {html}"
         );
         assert!(
@@ -372,6 +587,7 @@ mod ssr_tests {
                         next_session_at: None,
                     }],
                     upcoming_count: 2usize,
+                    tenant_role: Some(TenantRole::Teacher),
                 }
             }
         }
@@ -427,6 +643,7 @@ mod ssr_tests {
                     display_name: "Stu".to_string(),
                     courses: Vec::<EnrolledCourse>::new(),
                     upcoming_count: 1usize,
+                    tenant_role: Some(TenantRole::Teacher),
                 }
             }
         }
@@ -436,6 +653,7 @@ mod ssr_tests {
                     display_name: "Stu".to_string(),
                     courses: Vec::<EnrolledCourse>::new(),
                     upcoming_count: 2usize,
+                    tenant_role: Some(TenantRole::Teacher),
                 }
             }
         }
@@ -443,17 +661,56 @@ mod ssr_tests {
         one.rebuild_in_place();
         let html = dioxus_ssr::render(&one);
         assert!(
-            html.contains("1 session in the next 30 days."),
+            html.contains("session in the next 30 days"),
             "singular copy missing: {html}"
         );
-        assert!(!html.contains("session(s)"), "parenthetical leaked: {html}");
+        assert!(html.contains(">1<"), "singular count missing: {html}");
 
         let mut two = VirtualDom::new(two_sessions);
         two.rebuild_in_place();
         let html = dioxus_ssr::render(&two);
         assert!(
-            html.contains("2 sessions in the next 30 days."),
+            html.contains("sessions in the next 30 days"),
             "plural copy missing: {html}"
         );
+        assert!(html.contains(">2<"), "plural count missing: {html}");
+    }
+
+    #[test]
+    fn learner_and_ta_actions_are_role_appropriate() {
+        fn learner() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Stu".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 0usize,
+                    tenant_role: Some(TenantRole::Student),
+                }
+            }
+        }
+        fn teaching_assistant() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Alex".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 0usize,
+                    tenant_role: Some(TenantRole::Ta),
+                }
+            }
+        }
+
+        let mut learner_dom = VirtualDom::new(learner);
+        learner_dom.rebuild_in_place();
+        let learner_html = dioxus_ssr::render(&learner_dom);
+        assert!(learner_html.contains("Learning home"));
+        assert!(learner_html.contains("Join a course"));
+        assert!(!learner_html.contains("Manage academy"));
+
+        let mut ta_dom = VirtualDom::new(teaching_assistant);
+        ta_dom.rebuild_in_place();
+        let ta_html = dioxus_ssr::render(&ta_dom);
+        assert!(ta_html.contains("Teaching workspace"));
+        assert!(ta_html.contains("No assigned courses yet"));
+        assert!(!ta_html.contains("Create course"));
     }
 }

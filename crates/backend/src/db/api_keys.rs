@@ -158,9 +158,15 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> sqlx::Result<Option<Aut
         .await?;
 
     let row: Option<(Uuid, Uuid, String, Vec<String>)> = sqlx::query_as(
-        "SELECT id, tenant_id, key_hash, scopes
-           FROM api_keys
-          WHERE prefix = $1 AND revoked_at IS NULL",
+        "SELECT k.id, k.tenant_id, k.key_hash, k.scopes
+           FROM api_keys k
+          WHERE k.prefix = $1
+            AND k.revoked_at IS NULL
+            AND EXISTS (
+                SELECT 1 FROM tenants t
+                 WHERE t.id = k.tenant_id
+                   AND tenant_access_allowed(t.id)
+            )",
     )
     .bind(&prefix)
     .fetch_optional(&mut *tx)

@@ -73,6 +73,45 @@ async fn course_with_session(
     (course, session)
 }
 
+async fn set_media_limits(
+    pool: &sqlx::PgPool,
+    tenant: uuid::Uuid,
+    class_minutes: i32,
+    recording_gb: i32,
+) {
+    let plan_id = format!("media-limit-{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO plans
+            (id, name, monthly_price_cents, included_seats,
+             included_class_minutes, included_recording_gb)
+         VALUES ($1, $1, 0, 100, $2, $3)",
+    )
+    .bind(&plan_id)
+    .bind(class_minutes)
+    .bind(recording_gb)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO subscriptions (tenant_id, plan_id, status)
+         VALUES ($1, $2, 'active')
+         ON CONFLICT (tenant_id) DO UPDATE SET
+            plan_id = EXCLUDED.plan_id, status = 'active'",
+    )
+    .bind(tenant)
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 async fn go_live_happy_path() {
     let pool = pool().await;
@@ -120,6 +159,89 @@ async fn go_live_happy_path() {
         .await
         .unwrap();
     assert_eq!(row.0, "live");
+}
+
+#[tokio::test]
+async fn go_live_blocks_before_mutation_when_projected_minutes_exceed_plan() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    // The scheduled session is 60 minutes, so a 59-minute plan cannot start it.
+    set_media_limits(&pool, tenant, 59, 1).await;
+
+    let mediamtx = Arc::new(backend::services::mediamtx::MockMediaMtxClient::new());
+    let signer = Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral());
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            mediamtx,
+            signer,
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/sessions/{session}/go-live"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 402, "{body}");
+    assert_eq!(body["error"], "class_minutes_limit_reached");
+    let state: String = sqlx::query_scalar("SELECT status FROM live_sessions WHERE id = $1")
+        .bind(session)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "scheduled");
+}
+
+#[tokio::test]
+async fn negative_media_limits_preserve_unlimited_plan_behavior() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_course, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+    set_media_limits(&pool, tenant, -1, -1).await;
+
+    let app = build_test_app(
+        backend::handlers::live_sessions::live_room_router_for_tests(
+            pool.clone(),
+            Arc::new(backend::services::mediamtx::MockMediaMtxClient::new()),
+            Arc::new(backend::services::mediamtx::JwtSigner::new_ephemeral()),
+            "http://localhost:8889".into(),
+            "http://localhost:8888".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/sessions/{session}/go-live"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
 }
 
 #[tokio::test]

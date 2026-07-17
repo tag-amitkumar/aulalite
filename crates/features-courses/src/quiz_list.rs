@@ -9,7 +9,9 @@ use dioxus::prelude::*;
 #[derive(Props, Clone, PartialEq)]
 pub struct QuizListProps {
     pub course_id: String,
-    pub is_teacher: bool,
+    pub can_author: bool,
+    pub can_take: bool,
+    pub is_staff: bool,
     pub on_open: EventHandler<String>,
     pub on_edit: EventHandler<String>,
 }
@@ -63,8 +65,10 @@ pub fn QuizList(props: QuizListProps) -> Element {
         Some(Ok(list)) if list.is_empty() => rsx! {
             EmptyState {
                 title: "No quizzes yet.".to_string(),
-                description: if props.is_teacher {
+                description: if props.can_author {
                     "Create the course's first quiz to check understanding.".to_string()
+                } else if props.is_staff {
+                    "No quizzes have been created for this course yet.".to_string()
                 } else {
                     "Your teacher hasn't published any quizzes yet.".to_string()
                 },
@@ -77,7 +81,9 @@ pub fn QuizList(props: QuizListProps) -> Element {
                     for quiz in rows {
                         QuizListRow {
                             quiz: quiz.clone(),
-                            is_teacher: props.is_teacher,
+                            can_author: props.can_author,
+                            can_take: props.can_take,
+                            is_staff: props.is_staff,
                             on_open: props.on_open,
                             on_edit: props.on_edit,
                         }
@@ -92,7 +98,7 @@ pub fn QuizList(props: QuizListProps) -> Element {
 
     rsx! {
         section { class: "quiz-list-surface",
-            if props.is_teacher {
+            if props.can_author {
                 div { class: "quiz-list-actions",
                     Button {
                         label: "New quiz".to_string(),
@@ -113,7 +119,9 @@ pub fn QuizList(props: QuizListProps) -> Element {
 #[component]
 fn QuizListRow(
     quiz: QuizDto,
-    is_teacher: bool,
+    can_author: bool,
+    can_take: bool,
+    is_staff: bool,
     on_open: EventHandler<String>,
     on_edit: EventHandler<String>,
 ) -> Element {
@@ -136,7 +144,7 @@ fn QuizListRow(
                 span { class: "quiz-list-row-title", "{quiz.title}" }
                 div { class: "quiz-list-row-meta",
                     Badge { label: quiz.mode.clone(), tone: mode_tone }
-                    if is_teacher {
+                    if is_staff {
                         Badge { label: quiz.status.clone(), tone: status_tone }
                     }
                     span { class: "quiz-list-row-count", "{quiz.question_count} questions" }
@@ -146,14 +154,14 @@ fn QuizListRow(
                 }
             }
             div { class: "quiz-list-row-actions",
-                if quiz.status == "published" {
+                if can_take && quiz.status == "published" {
                     Button {
                         label: if quiz.my_submitted_attempts > 0 { "Retake".to_string() } else { "Take quiz".to_string() },
                         variant: ButtonVariant::Secondary,
                         on_click: move |_| on_open.call(quiz_id_open.clone()),
                     }
                 }
-                if is_teacher {
+                if can_author {
                     Button {
                         label: "Edit".to_string(),
                         variant: ButtonVariant::Ghost,

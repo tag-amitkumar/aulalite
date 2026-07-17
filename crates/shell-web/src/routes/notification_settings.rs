@@ -44,16 +44,29 @@ fn pref_row(title: &str, help: &str, checked: bool, on_change: EventHandler<bool
 /// handler is supplied by the caller (wasm wires it to the FCM bridge, SSR/test
 /// passes a no-op).
 fn browser_push_section(busy: bool, on_enable: EventHandler<()>) -> Element {
+    let (title, help, button) = if cfg!(target_arch = "wasm32") {
+        (
+            "Browser notifications",
+            "Get push notifications in this browser, even when AulaLite isn't open.",
+            "Enable browser notifications",
+        )
+    } else {
+        (
+            "Device notifications",
+            "Get push notifications on this device, even when AulaLite isn't open.",
+            "Enable device notifications",
+        )
+    };
     rsx! {
         div { class: "notif-pref-row",
             div { class: "notif-pref-row-text",
-                span { class: "notif-pref-row-title", "Browser notifications" }
+                span { class: "notif-pref-row-title", "{title}" }
                 span { class: "notif-pref-row-help",
-                    "Get push notifications in this browser, even when AulaLite isn't open."
+                    "{help}"
                 }
             }
             Button {
-                label: "Enable browser notifications".to_string(),
+                label: button.to_string(),
                 variant: ButtonVariant::Secondary,
                 loading: busy,
                 on_click: move |_| on_enable.call(()),
@@ -72,19 +85,31 @@ enum BrowserPushStatus {
     PermissionDenied,
     ServiceWorkerFailed,
     TokenFailed,
+    #[cfg(not(target_arch = "wasm32"))]
+    AwaitingNativeToken,
+    #[cfg(not(target_arch = "wasm32"))]
+    RotationPending,
 }
 
 fn push_status_copy(status: &BrowserPushStatus) -> &'static str {
     match status {
         BrowserPushStatus::Idle => "",
-        BrowserPushStatus::Enabled => "Browser notifications are enabled on this device.",
+        BrowserPushStatus::Enabled => "Push notifications are enabled on this device.",
         BrowserPushStatus::MissingConfig => "Browser push is not configured for this workspace.",
-        BrowserPushStatus::Unsupported => "This browser does not support push notifications.",
+        BrowserPushStatus::Unsupported => "Push notifications are not supported on this device.",
         BrowserPushStatus::PermissionDenied => "Notifications are blocked in this browser.",
         BrowserPushStatus::ServiceWorkerFailed => {
             "The notification service worker could not start."
         }
         BrowserPushStatus::TokenFailed => "The browser could not create a push token.",
+        #[cfg(not(target_arch = "wasm32"))]
+        BrowserPushStatus::AwaitingNativeToken => {
+            "The device notification service is still registering. Try again in a moment."
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        BrowserPushStatus::RotationPending => {
+            "This device is enabled, but an older notification token still needs revocation. Try Enable again when you are online."
+        }
     }
 }
 
@@ -156,7 +181,7 @@ fn device_list_section(
                                 .filter(|ua| !ua.is_empty())
                                 .unwrap_or("Unknown browser")
                                 .to_string();
-                            let revoke = on_revoke.clone();
+                            let revoke = on_revoke;
                             rsx! {
                                 li { class: "notif-device-item", key: "{id}",
                                     div { class: "notif-device-main",
@@ -472,9 +497,99 @@ pub fn NotificationSettings() -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                // No browser/service-worker on the server; the affordance is a
-                // no-op outside wasm. Silence unused-capture warnings.
-                let _ = (&mut push_busy, &mut push_status, &mut toast, &load_devices);
+                if *push_busy.read() {
+                    return;
+                }
+                push_busy.set(true);
+                spawn(async move {
+                    match platform_bridge::native_push::registration_token_outcome() {
+                        Ok(platform_bridge::native_push::NativePushTokenOutcome::Token(
+                            registration,
+                        )) => {
+                            match api::register_device_token_with_metadata(
+                                &_api,
+                                &registration.token,
+                                &registration.platform,
+                                Some(&registration.label),
+                                None,
+                            )
+                            .await
+                            {
+                                Ok(()) => {
+                                    load_devices();
+                                    let old_token_revoked = if let Some(previous) =
+                                        registration.previous_token.as_deref()
+                                    {
+                                        api::remove_device_token(&_api, previous).await.is_ok()
+                                    } else {
+                                        true
+                                    };
+                                    if old_token_revoked {
+                                        match platform_bridge::native_push::mark_registration_synced()
+                                        {
+                                            Ok(()) => {
+                                                push_status.set(BrowserPushStatus::Enabled);
+                                                toast.push(
+                                                    ToastLevel::Success,
+                                                    "Device notifications enabled",
+                                                    "This device will now receive push notifications.",
+                                                );
+                                            }
+                                            Err(error) => {
+                                                push_status.set(BrowserPushStatus::TokenFailed);
+                                                toast.push(
+                                                    ToastLevel::Danger,
+                                                    "Could not save device state",
+                                                    format!("{error}"),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        // Keep `previous_token` in the protected store. The next
+                                        // Enable attempt retries the idempotent backend revoke.
+                                        push_status.set(BrowserPushStatus::RotationPending);
+                                        toast.push(
+                                            ToastLevel::Info,
+                                            "Older device token still active",
+                                            push_status_copy(&BrowserPushStatus::RotationPending),
+                                        );
+                                    }
+                                }
+                                Err(error) => {
+                                    push_status.set(BrowserPushStatus::TokenFailed);
+                                    toast.push(
+                                        ToastLevel::Danger,
+                                        "Could not enable",
+                                        format!("{error}"),
+                                    );
+                                }
+                            }
+                        }
+                        Ok(
+                            platform_bridge::native_push::NativePushTokenOutcome::AwaitingHostRegistration,
+                        ) => {
+                            push_status.set(BrowserPushStatus::AwaitingNativeToken);
+                            toast.push(
+                                ToastLevel::Info,
+                                "Device still registering",
+                                push_status_copy(&BrowserPushStatus::AwaitingNativeToken),
+                            );
+                        }
+                        Ok(platform_bridge::native_push::NativePushTokenOutcome::Unsupported) => {
+                            push_status.set(BrowserPushStatus::Unsupported);
+                            toast.push(
+                                ToastLevel::Info,
+                                "Push unavailable",
+                                push_status_copy(&BrowserPushStatus::Unsupported),
+                            );
+                        }
+                        Err(error) => {
+                            push_status.set(BrowserPushStatus::TokenFailed);
+                            toast.push(ToastLevel::Danger, "Could not enable", format!("{error}"));
+                        }
+                    }
+                    push_busy.set(false);
+                });
             }
         }
     };
@@ -581,6 +696,7 @@ pub fn NotificationSettings() -> Element {
         _ => rsx! {},
     };
 
+    let api_for_privacy_signout = api.clone();
     let body = rsx! {
         div { class: "notif-settings-page",
             PageHeader {
@@ -593,11 +709,8 @@ pub fn NotificationSettings() -> Element {
             SecuritySettings {}
             PrivacySettings {
                 on_signed_out: move |_| {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        use platform_bridge::PlatformBridge;
-                        spawn(async move { let _ = platform_bridge::web::WebBridge.sign_out().await; });
-                    }
+                    let cleanup_api = api_for_privacy_signout.clone();
+                    spawn(async move { crate::routes::sign_out_with_device_cleanup(cleanup_api).await; });
                     nav.push(Route::Login {});
                 },
             }
@@ -607,19 +720,17 @@ pub fn NotificationSettings() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
+    let api_for_shell_signout = api.clone();
     rsx! {
         AppShell {
             user: shell_user,
             on_signout: move |_| {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    use platform_bridge::PlatformBridge;
-                    spawn(async move { let _ = platform_bridge::web::WebBridge.sign_out().await; });
-                }
+                let cleanup_api = api_for_shell_signout.clone();
+                spawn(async move { crate::routes::sign_out_with_device_cleanup(cleanup_api).await; });
                 nav.push(Route::Login {});
             },
             { body }
@@ -688,20 +799,29 @@ mod ssr_tests {
 
     #[test]
     fn browser_push_section_renders_enable_affordance() {
-        // The "Enable browser notifications" button + helper copy must render so
-        // users have a discoverable way to opt into FCM web push.
+        // The renderer-appropriate enrollment button remains discoverable.
         fn app() -> Element {
             browser_push_section(false, EventHandler::new(|_| {}))
         }
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
+        let expected_button = if cfg!(target_arch = "wasm32") {
+            "Enable browser notifications"
+        } else {
+            "Enable device notifications"
+        };
+        let expected_title = if cfg!(target_arch = "wasm32") {
+            "Browser notifications"
+        } else {
+            "Device notifications"
+        };
         assert!(
-            html.contains("Enable browser notifications"),
+            html.contains(expected_button),
             "enable button label missing: {html}"
         );
         assert!(
-            html.contains("Browser notifications"),
+            html.contains(expected_title),
             "section title missing: {html}"
         );
         // Rendered as a design-system button.

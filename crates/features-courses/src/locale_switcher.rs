@@ -17,7 +17,7 @@ pub fn LocaleSwitcher() -> Element {
     // The active-locale signal lives in LocaleProvider's context. Writing it
     // triggers the provider's effect, which applies dir/lang + persistence.
     let mut locale = use_locale();
-    let current = locale.read().clone();
+    let current = *locale.read();
 
     let options: Vec<SelectOption> = Locale::ALL
         .iter()

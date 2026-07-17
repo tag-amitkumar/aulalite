@@ -28,6 +28,10 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
             return rsx! { p { "Redirecting…" } };
         }
     };
+    if !user.can_teach() {
+        nav.replace(Route::CourseDetail { slug: slug.clone() });
+        return rsx! { p { "This workspace role cannot edit lessons. Redirecting…" } };
+    }
 
     let course = use_resource({
         let api = api.clone();
@@ -46,7 +50,6 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
 
     let outline = use_resource({
         let api = api.clone();
-        let course = course;
         move || {
             let api = api.clone();
             async move {
@@ -198,7 +201,7 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

@@ -40,8 +40,8 @@ fn icon_for(content_type: &str) -> &'static str {
 
 #[component]
 pub fn FileCard(props: FileCardProps) -> Element {
-    let on_open = props.on_open.clone();
-    let on_delete = props.on_delete.clone();
+    let on_open = props.on_open;
+    let on_delete = props.on_delete;
     rsx! {
         div { class: "ds-file-card",
             span { class: "ds-file-icon", "{icon_for(&props.content_type)}" }

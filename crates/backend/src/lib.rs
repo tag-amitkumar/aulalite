@@ -1,9 +1,17 @@
 // crates/backend/src/lib.rs
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::doc_overindented_list_items,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+
 pub mod auth;
 pub mod context;
 pub mod db;
 pub mod error;
 pub mod handlers;
+pub mod request_trace;
 pub mod services;
 pub mod storage;
 pub mod trace_scrub;
@@ -111,6 +119,10 @@ pub fn router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
         .route(
+            "/v1/me/workspaces",
+            axum::routing::get(handlers::me::my_workspaces),
+        )
+        .route(
             "/v1/me/courses",
             axum::routing::get(handlers::me::my_courses),
         )
@@ -174,6 +186,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state.clone());
 
     let mediamtx_callbacks = Router::new()
+        .route("/readyz", axum::routing::get(handlers::health::readyz))
         .route(
             "/v1/mediamtx/auth/publish",
             axum::routing::post(handlers::live_sessions::mediamtx_auth_publish_pub),
@@ -203,27 +216,7 @@ pub fn router(state: AppState) -> Router {
     // CORS: lock to `app_origin`. Browsers will only attach credentials and
     // perform same-origin reads when origin matches. Methods are restricted
     // to what the API actually uses; headers allowed are minimal.
-    let cors = match HeaderValue::from_str(state.app_origin.as_str()) {
-        Ok(origin) => CorsLayer::new()
-            .allow_origin(origin)
-            .allow_methods([
-                Method::GET,
-                Method::POST,
-                Method::PATCH,
-                Method::PUT,
-                Method::DELETE,
-                Method::OPTIONS,
-            ])
-            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
-            .allow_credentials(true),
-        Err(_) => {
-            tracing::warn!(
-                origin = %state.app_origin,
-                "APP_ORIGIN is not a valid header value; CORS layer is permissive (any). Fix in non-dev environments."
-            );
-            CorsLayer::permissive()
-        }
-    };
+    let cors = cors_layer(&state.app_origin);
 
     // Security headers (set on every response). HSTS is only meaningful over
     // HTTPS; behind a TLS-terminating proxy the browser still sees these.
@@ -277,12 +270,16 @@ pub fn router(state: AppState) -> Router {
         crate::services::metrics::track_metrics,
     ));
 
-    // Outermost: per-request tracing span with auth secrets scrubbed from
-    // the logged URI (access_token / jwt / token / shared).
+    // Request correlation is outermost so the inner trace span can record the
+    // normalized id. The same id is returned to clients on every response.
     app.layer(
         tower_http::trace::TraceLayer::new_for_http()
-            .make_span_with(crate::trace_scrub::ScrubbingMakeSpan),
+            .make_span_with(crate::trace_scrub::ScrubbingMakeSpan)
+            // tower-http defaults successful responses to DEBUG, which makes
+            // correlation ids disappear under the production INFO filter.
+            .on_response(tower_http::trace::DefaultOnResponse::new().level(tracing::Level::INFO)),
     )
+    .layer(middleware::from_fn(crate::request_trace::correlate_request))
 }
 
 pub fn router_for_tests() -> Router {
@@ -298,4 +295,71 @@ fn env_bool(name: &str) -> bool {
             )
         })
         .unwrap_or(false)
+}
+
+fn cors_layer(app_origin: &str) -> CorsLayer {
+    match HeaderValue::from_str(app_origin) {
+        Ok(origin) => CorsLayer::new()
+            .allow_origin(origin)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PATCH,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                header::HeaderName::from_static(crate::auth::middleware::TENANT_HEADER),
+                crate::request_trace::request_id_header(),
+            ])
+            .expose_headers([crate::request_trace::request_id_header()])
+            .allow_credentials(true),
+        Err(_) => {
+            tracing::warn!(
+                origin = %app_origin,
+                "APP_ORIGIN is not a valid header value; CORS layer is closed. Fix APP_ORIGIN to enable browser access."
+            );
+            CorsLayer::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cors_layer;
+    use axum::body::Body;
+    use axum::http::{header, Method, Request};
+    use axum::{routing::get, Router};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn invalid_cors_origin_fails_closed() {
+        let app = Router::new()
+            .route("/probe", get(|| async { "ok" }))
+            .layer(cors_layer("https://good.example\r\nhttps://evil.example"));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/probe")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !response
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            "invalid APP_ORIGIN must not fall back to permissive CORS"
+        );
+    }
 }

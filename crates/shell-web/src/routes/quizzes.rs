@@ -19,6 +19,8 @@ use crate::routes::{use_api, use_user_context};
 fn quiz_page(
     slug: String,
     leaf: Option<&'static str>,
+    author_only: bool,
+    learner_only: bool,
     body: impl Fn(&api::CourseDto) -> Element + 'static,
 ) -> Element {
     let nav = use_navigator();
@@ -32,6 +34,14 @@ fn quiz_page(
             return rsx! { p { "Redirecting…" } };
         }
     };
+    if author_only && !user.can_teach() {
+        nav.replace(Route::QuizListPage { slug: slug.clone() });
+        return rsx! { p { "This workspace role cannot edit quizzes. Redirecting…" } };
+    }
+    if learner_only && !user.can_learn() {
+        nav.replace(Route::QuizListPage { slug: slug.clone() });
+        return rsx! { p { "Quiz attempts are available to enrolled students. Redirecting…" } };
+    }
 
     let course = use_resource({
         let api = api.clone();
@@ -78,7 +88,7 @@ fn quiz_page(
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -108,7 +118,7 @@ pub fn QuizListPage(slug: String) -> Element {
 #[component]
 pub fn QuizTakePage(slug: String, quiz_id: String) -> Element {
     let quiz_id_body = quiz_id.clone();
-    quiz_page(slug, Some("Take quiz"), move |course| {
+    quiz_page(slug, Some("Take quiz"), false, true, move |course| {
         rsx! {
             QuizTake {
                 course_id: course.id.clone(),
@@ -121,7 +131,7 @@ pub fn QuizTakePage(slug: String, quiz_id: String) -> Element {
 #[component]
 pub fn QuizEditPage(slug: String, quiz_id: String) -> Element {
     let quiz_id_body = quiz_id.clone();
-    quiz_page(slug, Some("Edit quiz"), move |course| {
+    quiz_page(slug, Some("Edit quiz"), true, false, move |course| {
         rsx! {
             QuizEditor {
                 course_id: course.id.clone(),

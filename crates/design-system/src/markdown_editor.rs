@@ -13,10 +13,11 @@ use pulldown_cmark::{html, CowStr, Event, Parser, Tag};
 /// content; the renderer HTML-escapes `Event::Text`, so `<script>` becomes the
 /// visible string `&lt;script&gt;` instead of executing markup.
 ///
-/// We also strip dangerous URL schemes (`javascript:` everywhere, and `data:`
-/// on non-image links) from link/image targets so they cannot smuggle script
-/// execution through anchor/`<img>` URLs.
-pub(crate) fn render_markdown_safe(input: &str) -> String {
+/// Link and image targets use a strict allowlist: HTTP(S), mail links, and
+/// local relative references. Everything else is replaced with an inert
+/// fragment so uncommon or browser-dependent schemes cannot become an XSS
+/// bypass.
+pub fn render_markdown_safe(input: &str) -> String {
     let parser = Parser::new(input).map(neutralize_event);
     let mut out = String::new();
     html::push_html(&mut out, parser);
@@ -36,7 +37,7 @@ fn neutralize_event(event: Event<'_>) -> Event<'_> {
             id,
         }) => Event::Start(Tag::Link {
             link_type,
-            dest_url: sanitize_url(dest_url, false),
+            dest_url: sanitize_url(dest_url),
             title,
             id,
         }),
@@ -47,7 +48,7 @@ fn neutralize_event(event: Event<'_>) -> Event<'_> {
             id,
         }) => Event::Start(Tag::Image {
             link_type,
-            dest_url: sanitize_url(dest_url, true),
+            dest_url: sanitize_url(dest_url),
             title,
             id,
         }),
@@ -55,36 +56,53 @@ fn neutralize_event(event: Event<'_>) -> Event<'_> {
     }
 }
 
-/// Returns the URL unchanged unless it uses a dangerous scheme, in which case it
-/// is replaced with an inert placeholder (`about:blank`). `is_image` allows
-/// `data:` URLs (commonly inline image payloads) while still blocking them for
-/// regular links.
-fn sanitize_url(url: CowStr<'_>, is_image: bool) -> CowStr<'_> {
-    if is_dangerous_url(&url, is_image) {
-        CowStr::Borrowed("about:blank")
-    } else {
+/// Keep only explicitly supported URL forms. A fragment is a safer fallback
+/// than `about:blank`: it remains in-document and itself belongs to the
+/// relative-reference allowlist.
+fn sanitize_url(url: CowStr<'_>) -> CowStr<'_> {
+    if is_allowed_url(&url) {
         url
+    } else {
+        CowStr::Borrowed("#")
     }
 }
 
-fn is_dangerous_url(url: &str, is_image: bool) -> bool {
-    // Only the part before the first ':' can be a scheme. Ignore leading
-    // ASCII whitespace and control chars that browsers strip when parsing.
-    let trimmed: String = url
-        .trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != ':')
-        .collect();
-    // No scheme delimiter -> treat as a relative/safe URL.
-    if !url.contains(':') {
+fn is_allowed_url(url: &str) -> bool {
+    let trimmed = url
+        .trim_matches(|character: char| character.is_ascii_whitespace() || character.is_control());
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // Network-path references can silently navigate away from the academy
+    // despite having no scheme. Treat only local path/query/fragment forms as
+    // relative. Backslashes are included because URL parsers normalize them
+    // to slashes for special schemes in some browser contexts.
+    if trimmed.starts_with("//")
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with("/\\")
+        || trimmed.starts_with("\\/")
+    {
         return false;
     }
-    let scheme = trimmed.to_ascii_lowercase();
-    match scheme.as_str() {
-        "javascript" | "vbscript" => true,
-        "data" => !is_image,
-        _ => false,
+
+    let first_path_delimiter = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    if let Some(colon) = trimmed.find(':') {
+        if colon < first_path_delimiter {
+            // Browsers ignore ASCII tabs/newlines in schemes. Remove all
+            // whitespace/control characters before comparing so payloads such
+            // as `java\nscript:` cannot evade the allowlist.
+            let scheme: String = trimmed[..colon]
+                .chars()
+                .filter(|character| !character.is_ascii_whitespace() && !character.is_control())
+                .flat_map(char::to_lowercase)
+                .collect();
+            return matches!(scheme.as_str(), "http" | "https" | "mailto");
+        }
     }
+
+    // A URL without a leading scheme delimiter is a local relative reference.
+    true
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -104,7 +122,7 @@ enum Mode {
 #[component]
 pub fn MarkdownEditor(props: MarkdownEditorProps) -> Element {
     let mut mode = use_signal(|| Mode::Edit);
-    let on_change = props.on_change.clone();
+    let on_change = props.on_change;
 
     let preview_html = render_markdown_safe(&props.value);
 
@@ -141,7 +159,7 @@ pub fn MarkdownEditor(props: MarkdownEditorProps) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::render_markdown_safe;
+    use super::{is_allowed_url, render_markdown_safe};
 
     #[test]
     fn escapes_raw_block_and_inline_html() {
@@ -195,25 +213,58 @@ mod tests {
             "javascript: scheme leaked into link href: {out}"
         );
         assert!(
-            out.contains("href=\"about:blank\""),
-            "dangerous link should be replaced with about:blank: {out}"
+            out.contains("href=\"#\""),
+            "dangerous link should be replaced with an inert fragment: {out}"
         );
     }
 
     #[test]
-    fn neutralizes_data_link_but_allows_data_image() {
-        // data: on a plain link is blocked.
+    fn neutralizes_data_links_and_images() {
         let link = render_markdown_safe("[x](data:text/html,<script>alert(1)</script>)");
         assert!(
-            link.contains("about:blank"),
+            link.contains("href=\"#\""),
             "data: link should be neutralized: {link}"
         );
 
-        // data: on an image is permitted (common inline image payload).
         let img = render_markdown_safe("![alt](data:image/png;base64,iVBORw0KGgo=)");
         assert!(
-            img.contains("data:image/png;base64,iVBORw0KGgo="),
-            "data: image URL should be preserved: {img}"
+            !img.contains("data:image"),
+            "data: image URL should be neutralized: {img}"
         );
+    }
+
+    #[test]
+    fn url_allowlist_rejects_obfuscated_and_unapproved_schemes() {
+        for url in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "java\tscript:alert(1)",
+            "java\nscript:alert(1)",
+            "java\rscript:alert(1)",
+            "  vbscript:msgbox(1)",
+            "data:text/html,hello",
+            "ftp://example.com/file",
+            "//evil.example/path",
+            "\\\\evil.example\\path",
+        ] {
+            assert!(!is_allowed_url(url), "dangerous URL was allowed: {url:?}");
+        }
+    }
+
+    #[test]
+    fn url_allowlist_accepts_supported_and_local_destinations() {
+        for url in [
+            "https://example.com/course",
+            "HTTP://example.com",
+            "mailto:teacher@example.com",
+            "/courses/one",
+            "courses/one",
+            "./lesson",
+            "../lesson",
+            "#week-2",
+            "?page=2",
+        ] {
+            assert!(is_allowed_url(url), "safe URL was rejected: {url:?}");
+        }
     }
 }

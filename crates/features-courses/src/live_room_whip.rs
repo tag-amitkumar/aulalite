@@ -22,9 +22,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Install the ICE servers reported by the backend. Call once before publishing.
-/// Replaces any previously installed set. No-op on non-wasm. Additive: if never
-/// called, `rtc_config_with_stun` uses the hard-coded STUN default.
+/// Install the ICE servers reported by the backend for the typed browser peer.
+/// Native publish/view requests carry their bounded ICE list directly into the
+/// WebView bridge, so the compatibility setter does not maintain native state.
+/// If never called on web, `rtc_config_with_stun` uses its STUN default.
 #[cfg(target_arch = "wasm32")]
 pub fn set_ice_servers(servers: Vec<IceServerConfig>) {
     ICE_SERVERS.with(|s| *s.borrow_mut() = servers);
@@ -109,7 +110,7 @@ mod imp {
     /// Build an `RtcConfiguration` populated with the public STUN servers in
     /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
     fn rtc_config_with_stun() -> RtcConfiguration {
-        let mut cfg = RtcConfiguration::new();
+        let cfg = RtcConfiguration::new();
         let servers = js_sys::Array::new();
 
         let installed = crate::live_room_whip::current_ice_servers();
@@ -119,8 +120,8 @@ mod imp {
             for u in STUN_URLS {
                 urls.push(&wasm_bindgen::JsValue::from_str(u));
             }
-            let mut ice_server = RtcIceServer::new();
-            ice_server.urls(&urls);
+            let ice_server = RtcIceServer::new();
+            ice_server.set_urls(&urls);
             servers.push(&ice_server);
         } else {
             for entry in &installed {
@@ -128,18 +129,18 @@ mod imp {
                 for u in &entry.urls {
                     urls.push(&wasm_bindgen::JsValue::from_str(u));
                 }
-                let mut ice_server = RtcIceServer::new();
-                ice_server.urls(&urls);
+                let ice_server = RtcIceServer::new();
+                ice_server.set_urls(&urls);
                 if let Some(user) = &entry.username {
-                    ice_server.username(user);
+                    ice_server.set_username(user);
                 }
                 if let Some(cred) = &entry.credential {
-                    ice_server.credential(cred);
+                    ice_server.set_credential(cred);
                 }
                 servers.push(&ice_server);
             }
         }
-        cfg.ice_servers(&servers);
+        cfg.set_ice_servers(&servers);
         cfg
     }
 
@@ -250,9 +251,9 @@ mod imp {
             .ok_or_else(|| "no local SDP".to_string())?
             .sdp();
 
-        let mut init = web_sys::RequestInit::new();
-        init.method("POST");
-        init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
+        let init = web_sys::RequestInit::new();
+        init.set_method("POST");
+        init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
         let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
         headers
             .set("Content-Type", "application/sdp")
@@ -264,7 +265,7 @@ mod imp {
                 .set("Authorization", &format!("Basic {token}"))
                 .map_err(|e| format!("set Authorization: {e:?}"))?;
         }
-        init.headers(&headers);
+        init.set_headers(&headers);
         let req = web_sys::Request::new_with_str_and_init(whip_url, &init)
             .map_err(|e| format!("Request: {e:?}"))?;
         let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
@@ -286,8 +287,8 @@ mod imp {
             .as_string()
             .ok_or_else(|| "non-string SDP".to_string())?;
 
-        let mut answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-        answer_init.sdp(&answer_sdp);
+        let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+        answer_init.set_sdp(&answer_sdp);
         JsFuture::from(pc.set_remote_description(&answer_init))
             .await
             .map_err(|e| format!("set_remote_description: {e:?}"))?;
@@ -382,8 +383,8 @@ mod imp {
 
             // 3. Best-effort DELETE on the WHIP resource URL.
             if let Some(url) = self.resource_url.take() {
-                let mut init = web_sys::RequestInit::new();
-                init.method("DELETE");
+                let init = web_sys::RequestInit::new();
+                init.set_method("DELETE");
                 if let Some(win) = web_sys::window() {
                     if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                         let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -421,8 +422,8 @@ mod imp {
             // Best-effort DELETE in a detached task.
             if let Some(url) = self.resource_url.take() {
                 wasm_bindgen_futures::spawn_local(async move {
-                    let mut init = web_sys::RequestInit::new();
-                    init.method("DELETE");
+                    let init = web_sys::RequestInit::new();
+                    init.set_method("DELETE");
                     if let Some(win) = web_sys::window() {
                         if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                             let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -436,24 +437,43 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    pub struct WhipPublisher;
+    pub struct WhipPublisher {
+        key: String,
+        element_id: Option<String>,
+        closed: bool,
+    }
+
+    impl WhipPublisher {
+        pub(crate) fn native(key: impl Into<String>, element_id: Option<String>) -> Self {
+            Self {
+                key: key.into(),
+                element_id,
+                closed: false,
+            }
+        }
+    }
+
     pub async fn publish(_w: &str, _p: &str, _ls: &()) -> Result<WhipPublisher, String> {
-        Err("WHIP only available on wasm32".into())
+        Err("native WHIP requires a WebView-owned media stream".into())
     }
     impl WhipPublisher {
         pub async fn close(&mut self) -> Result<(), String> {
-            Ok(())
+            if self.closed {
+                return Ok(());
+            }
+            self.closed = true;
+            crate::live_room_native::stop_publisher(&self.key, self.element_id.as_deref()).await
         }
         pub async fn replace_video_track(&self, _track: &()) -> Result<(), String> {
-            Err("replace_video_track only available on wasm32".into())
+            Err("use the native camera-switch bridge with a device id".into())
         }
         pub async fn network_quality(&self) -> crate::live_room_stats::NetQuality {
-            crate::live_room_stats::NetQuality::Unknown
+            crate::live_room_native::publisher_quality(&self.key).await
         }
     }
-    impl Drop for WhipPublisher {
-        fn drop(&mut self) {}
-    }
+    // Async resource teardown is performed explicitly by room/session
+    // lifecycle code; `live_room_native::close_all` is the route-drop safety
+    // net because Rust Drop cannot await the WebView cleanup response.
 }
 
 pub use imp::*;

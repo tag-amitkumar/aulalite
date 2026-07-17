@@ -167,24 +167,34 @@ struct TestState {
 }
 
 fn require_teacher(ctx: &RequestContext) -> Result<(), ApiError> {
-    if is_teacher(ctx) {
+    if ctx.can_teach() {
         Ok(())
     } else {
         Err(ApiError::Forbidden)
     }
 }
 
-fn is_teacher(ctx: &RequestContext) -> bool {
-    matches!(
-        ctx.tenant_role,
-        Some(core_types::TenantRole::Teacher)
-            | Some(core_types::TenantRole::OrgAdmin)
-            | Some(core_types::TenantRole::Ta)
-    ) || ctx.is_platform_admin
+fn is_org_admin(ctx: &RequestContext) -> bool {
+    ctx.can_manage_organization()
 }
 
-fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+async fn can_course_staff(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<bool, ApiError> {
+    if ctx.can_manage_organization() {
+        return Ok(true);
+    }
+    db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
 /// Course-scoped staff gate. `platform_admin` always bypasses; everyone else
@@ -195,12 +205,26 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
-        return Ok(());
+    if !can_course_staff(pool, ctx, course_id).await? {
+        return Err(ApiError::Forbidden);
     }
-    if !db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    Ok(())
+}
+
+async fn require_course_read(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    if !db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -209,13 +233,10 @@ async fn require_course_staff(
 
 async fn set_tenant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
     tenant: Uuid,
 ) -> sqlx::Result<()> {
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(tenant.to_string())
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+    db::set_request_guc(tx, user_id, Some(tenant)).await
 }
 
 // --- shared inner functions ---
@@ -289,7 +310,7 @@ async fn create_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::assignments::insert(
@@ -342,14 +363,15 @@ async fn get_one_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::assignments::fetch_by_id(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    if row.status == "draft" && !is_teacher(ctx) {
+    require_course_read(pool, ctx, row.course_id).await?;
+    if row.status == "draft" && !can_course_staff(pool, ctx, row.course_id).await? {
         return Err(ApiError::NotFound);
     }
     tx.commit()
@@ -365,12 +387,13 @@ async fn list_course_inner(
     q: ListQuery,
 ) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    let include_drafts = q.include_drafts && is_teacher(ctx);
+    require_course_read(pool, ctx, cid).await?;
+    let include_drafts = q.include_drafts && can_course_staff(pool, ctx, cid).await?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let rows = db::assignments::list_by_course(&mut tx, cid, include_drafts)
@@ -389,14 +412,23 @@ async fn list_lesson_inner(
     q: ListQuery,
 ) -> Result<Json<Vec<AssignmentDto>>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
-    let include_drafts = q.include_drafts && is_teacher(ctx);
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let course_id: Uuid =
+        sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1 AND tenant_id = $2")
+            .bind(lid)
+            .bind(tenant)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+    require_course_read(pool, ctx, course_id).await?;
+    let include_drafts = q.include_drafts && can_course_staff(pool, ctx, course_id).await?;
     let rows = db::assignments::list_by_lesson(&mut tx, lid, include_drafts)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -418,7 +450,7 @@ async fn patch_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let existing = db::assignments::fetch_by_id(&mut tx, id)
@@ -517,7 +549,7 @@ async fn publish_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let existing = db::assignments::fetch_by_id(&mut tx, id)
@@ -559,7 +591,7 @@ async fn unpublish_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let existing = db::assignments::fetch_by_id(&mut tx, id)
@@ -607,7 +639,7 @@ async fn delete_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let existing = db::assignments::fetch_by_id(&mut tx, id)

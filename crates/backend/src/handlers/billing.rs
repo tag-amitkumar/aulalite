@@ -1,11 +1,11 @@
 // crates/backend/src/handlers/billing.rs
 //
-// Billing HTTP API: org-admin billing dashboard + checkout + overage controls,
+// Billing HTTP API: organization-owner billing dashboard + checkout controls,
 // plus the PUBLIC Stripe webhook receiver.
 //
 // Routing split mirrors the rest of the codebase:
 //   * `routes()`         — AUTHED admin endpoints, merged into the require_auth
-//                          router in lib.rs (org-admin / platform-admin gated).
+//                          router in lib.rs (organization-owner gated).
 //   * `webhook_routes()` — the PUBLIC `POST /v1/stripe/webhook`, merged like the
 //                          mediamtx callbacks router WITHOUT the require_auth
 //                          layer (Stripe carries no Firebase token).
@@ -85,8 +85,8 @@ impl From<db::billing::SubscriptionRow> for SubscriptionDto {
     }
 }
 
-/// Usage-on-read for the current billing period (calendar month), paired with
-/// the plan's included caps so the UI can render used/included + soft-cap state.
+/// Usage-on-read paired with plan caps: class minutes are monthly, while seats
+/// and recording storage are point-in-time totals.
 /// `*_included` are `None` when the tenant has no plan/subscription resolved.
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageDto {
@@ -123,6 +123,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/admin/billing/checkout-session",
             routing::post(checkout_session),
         )
+        .route(
+            "/v1/admin/billing/portal-session",
+            routing::post(billing_portal_session),
+        )
         .route("/v1/admin/billing/overage", routing::patch(patch_overage))
 }
 
@@ -154,6 +158,10 @@ pub fn router_for_tests(state: BillingTestState) -> Router {
             "/v1/admin/billing/checkout-session",
             routing::post(checkout_session_t),
         )
+        .route(
+            "/v1/admin/billing/portal-session",
+            routing::post(billing_portal_session_t),
+        )
         .route("/v1/admin/billing/overage", routing::patch(patch_overage_t))
         .with_state(state)
 }
@@ -170,7 +178,7 @@ pub fn webhook_router_for_tests(state: BillingTestState) -> Router {
 // ============================================================================
 
 fn is_admin(ctx: &RequestContext) -> bool {
-    ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_billing()
 }
 
 async fn get_billing_inner(
@@ -205,11 +213,15 @@ async fn get_billing_inner(
         active_seats: usage_totals.active_seats,
         included_seats: plan.as_ref().map(|p| p.included_seats),
         class_minutes_used: usage_totals.class_minutes_used,
-        included_class_minutes: plan.as_ref().map(|p| p.included_class_minutes),
+        included_class_minutes: plan
+            .as_ref()
+            .and_then(|p| (p.included_class_minutes >= 0).then_some(p.included_class_minutes)),
         // bytes / 1e9, rounded to milli-GB so the UI shows a stable figure.
         recording_gb_used: (usage_totals.recording_bytes_used as f64 / 1e9 * 1000.0).round()
             / 1000.0,
-        included_recording_gb: plan.as_ref().map(|p| p.included_recording_gb),
+        included_recording_gb: plan
+            .as_ref()
+            .and_then(|p| (p.included_recording_gb >= 0).then_some(p.included_recording_gb)),
     };
 
     // `overage_behavior` defaults to the schema default when no subscription
@@ -268,8 +280,29 @@ pub struct CheckoutResponse {
 fn checkout_urls(app_origin: &str) -> (String, String) {
     let default = format!("{}/admin/billing", app_origin.trim_end_matches('/'));
     let success = std::env::var("STRIPE_SUCCESS_URL").unwrap_or_else(|_| default.clone());
-    let cancel = std::env::var("STRIPE_CANCEL_URL").unwrap_or_else(|_| default);
+    let cancel = std::env::var("STRIPE_CANCEL_URL").unwrap_or(default);
     (success, cancel)
+}
+
+/// Resolve a deploy-time Stripe price without requiring the runtime app role
+/// to update the global plan catalog. The seeded catalog intentionally carries
+/// no environment-specific Stripe ids; production provides, for example,
+/// `STRIPE_PRICE_ID_STARTER` and `STRIPE_PRICE_ID_PRO`.
+fn configured_price_id(plan_id: &str) -> Option<String> {
+    let suffix: String = plan_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    std::env::var(format!("STRIPE_PRICE_ID_{suffix}"))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 async fn checkout_session_inner(
@@ -286,16 +319,94 @@ async fn checkout_session_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
-    let plan = db::billing::get_plan(pool, &body.plan_id)
+    // Checkout creates a new subscription. Once Stripe has attached a
+    // provider subscription, every plan/cancellation/payment change must go
+    // through the Customer Portal; otherwise a crafted API call could create
+    // a second concurrent subscription for the same workspace.
+    let existing_subscription = db::billing::get_subscription(pool, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if existing_subscription
+        .as_ref()
+        .and_then(|subscription| subscription.stripe_subscription_id.as_deref())
+        .is_some_and(|id| !id.trim().is_empty())
+    {
+        return Err(ApiError::Conflict(
+            "manage the existing subscription in the billing portal".into(),
+        ));
+    }
+
+    let mut plan = db::billing::get_plan(pool, &body.plan_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::BadRequest(format!("unknown plan: {}", body.plan_id)))?;
+    plan.stripe_price_id = plan
+        .stripe_price_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if plan.stripe_price_id.is_none() {
+        plan.stripe_price_id = configured_price_id(&plan.id);
+    }
+    if plan.stripe_price_id.is_none() {
+        tracing::error!(plan_id = %plan.id, "Stripe price id is not configured for plan");
+        return Err(ApiError::Internal(
+            "Stripe price id is not configured for the selected plan".into(),
+        ));
+    }
 
-    // Reuse an existing Stripe customer if we have one persisted; otherwise let
-    // Stripe attach by `client_reference_id`/metadata (set inside the client).
+    // Persist one active intent before making any provider call. Same-plan
+    // retries share the key (and eventually the URL); another plan conflicts
+    // until this Checkout Session expires.
+    let candidate_expires_at = chrono::Utc::now() + chrono::Duration::hours(1);
+    let candidate_key = format!(
+        "aulalite-checkout-{}-{}",
+        tenant_id.simple(),
+        Uuid::new_v4().simple()
+    );
+    let intent = db::billing::claim_checkout_intent(
+        pool,
+        tenant_id,
+        &plan.id,
+        &ctx.email,
+        &candidate_key,
+        candidate_expires_at,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if intent.plan_id != plan.id {
+        return Err(ApiError::Conflict(format!(
+            "checkout for plan '{}' is already active until {}",
+            intent.plan_id, intent.expires_at
+        )));
+    }
+    if let Some(url) = intent.checkout_url.as_deref().filter(|url| !url.is_empty()) {
+        return Ok(Json(CheckoutResponse {
+            url: url.to_string(),
+        }));
+    }
+
+    // Create the customer before the Session and always pass it explicitly.
+    // Concurrent requests use the intent-derived customer idempotency key, and
+    // the compare-and-set keeps the first canonical tenant/customer binding.
     let existing_customer = db::billing::get_tenant_stripe_customer(pool, tenant_id)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .filter(|id| !id.trim().is_empty());
+    let customer_id = match existing_customer {
+        Some(customer_id) => customer_id,
+        None => {
+            let customer_key = format!("{}-customer", intent.idempotency_key);
+            let created = stripe
+                .ensure_customer(tenant_id, &intent.customer_email, &customer_key)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            db::billing::remember_tenant_stripe_customer(pool, tenant_id, &created)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| ApiError::Internal("could not persist the Stripe customer".into()))?
+        }
+    };
 
     let (success_url, cancel_url) = checkout_urls(app_origin);
 
@@ -303,12 +414,41 @@ async fn checkout_session_inner(
         .create_checkout_session(
             tenant_id,
             &plan,
-            existing_customer.as_deref(),
+            Some(&customer_id),
             &success_url,
             &cancel_url,
+            &intent.idempotency_key,
+            intent.expires_at.timestamp(),
         )
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let provider_expires_at =
+        chrono::DateTime::<chrono::Utc>::from_timestamp(session.expires_at, 0)
+            .filter(|expires_at| *expires_at > chrono::Utc::now())
+            .ok_or_else(|| {
+                ApiError::Internal("Stripe returned an invalid session expiry".into())
+            })?;
+    let completed = db::billing::complete_checkout_intent(
+        pool,
+        tenant_id,
+        &intent.idempotency_key,
+        &session.id,
+        &session.url,
+        provider_expires_at,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or_else(|| ApiError::Conflict("checkout intent expired; start checkout again".into()))?;
+    if completed.stripe_session_id.as_deref() != Some(session.id.as_str()) {
+        return Err(ApiError::Conflict(
+            "checkout intent was completed by another request".into(),
+        ));
+    }
+    let checkout_url = completed
+        .checkout_url
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| ApiError::Internal("checkout intent is missing its URL".into()))?;
 
     // Audit-log the intent. Best-effort metadata records the target plan.
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
@@ -329,7 +469,7 @@ async fn checkout_session_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    Ok(Json(CheckoutResponse { url: session.url }))
+    Ok(Json(CheckoutResponse { url: checkout_url }))
 }
 
 async fn checkout_session(
@@ -346,6 +486,105 @@ async fn checkout_session_t(
     Json(body): Json<CheckoutRequest>,
 ) -> Result<Json<CheckoutResponse>, ApiError> {
     checkout_session_inner(&s.pool, s.stripe.as_ref(), &s.app_origin, &ctx, body).await
+}
+
+// ============================================================================
+// POST /v1/admin/billing/portal-session
+// ============================================================================
+
+#[derive(Serialize)]
+pub struct BillingPortalResponse {
+    pub url: String,
+}
+
+/// Construct a Stripe return URL from the configured application origin only.
+/// The endpoint intentionally accepts no browser-supplied URL, closing the
+/// usual Customer Portal open-redirect footgun. APP_ORIGIN is required to be
+/// a bare HTTP(S) origin; configuration errors fail closed.
+fn billing_portal_return_url(app_origin: &str) -> Result<String, ApiError> {
+    let parsed = reqwest::Url::parse(app_origin.trim()).map_err(|_| {
+        ApiError::Internal("APP_ORIGIN is not a valid URL for Stripe billing portal".into())
+    })?;
+    let is_http = matches!(parsed.scheme(), "http" | "https");
+    let is_bare_origin = parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && matches!(parsed.path(), "" | "/")
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    if !is_http || !is_bare_origin {
+        return Err(ApiError::Internal(
+            "APP_ORIGIN must be a bare HTTP(S) origin for Stripe billing portal".into(),
+        ));
+    }
+    Ok(format!(
+        "{}/admin/billing",
+        parsed.origin().ascii_serialization()
+    ))
+}
+
+async fn billing_portal_session_inner(
+    pool: &PgPool,
+    stripe: &dyn StripeClient,
+    app_origin: &str,
+    ctx: &RequestContext,
+) -> Result<Json<BillingPortalResponse>, ApiError> {
+    if !is_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let customer_id = db::billing::get_tenant_stripe_customer(pool, tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| {
+            ApiError::Conflict(
+                "billing profile is not ready; complete subscription checkout first".into(),
+            )
+        })?;
+    let return_url = billing_portal_return_url(app_origin)?;
+    let session = stripe
+        .create_billing_portal_session(&customer_id, &return_url)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Never persist the short-lived portal URL or the Stripe customer id. The
+    // audit event records the administrator's action without provider secrets.
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "billing.portal_session_created",
+        "subscription",
+        tenant_id,
+        Some(serde_json::json!({ "provider": "stripe" })),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(BillingPortalResponse { url: session.url }))
+}
+
+async fn billing_portal_session(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<BillingPortalResponse>, ApiError> {
+    billing_portal_session_inner(&s.pool, s.stripe.as_ref(), &s.app_origin, &ctx).await
+}
+
+async fn billing_portal_session_t(
+    State(s): State<BillingTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<BillingPortalResponse>, ApiError> {
+    billing_portal_session_inner(&s.pool, s.stripe.as_ref(), &s.app_origin, &ctx).await
 }
 
 // ============================================================================
@@ -369,11 +608,10 @@ async fn patch_overage_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
-    if !matches!(body.overage_behavior.as_str(), "block" | "metered") {
-        return Err(ApiError::BadRequest(format!(
-            "overage_behavior must be 'block' or 'metered', got '{}'",
-            body.overage_behavior
-        )));
+    if body.overage_behavior != "block" {
+        return Err(ApiError::BadRequest(
+            "metered_overage_unavailable; usage over plan limits must remain blocked".into(),
+        ));
     }
 
     let updated = db::billing::set_overage_behavior(pool, tenant_id, &body.overage_behavior)
@@ -451,34 +689,147 @@ fn ts_to_dt(v: &serde_json::Value, key: &str) -> Option<chrono::DateTime<chrono:
         .and_then(|secs| chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0))
 }
 
-/// Pull the price's plan id (our `plans.id`) from a subscription object. Stripe
-/// nests it at `items.data[0].price.id`; we also accept a `lookup_key` or our
-/// own `metadata.plan_id` as overrides. Returns `None` when nothing resolves.
-fn resolve_plan_id(sub_obj: &serde_json::Value) -> Option<String> {
-    // Prefer an explicit plan id stamped in metadata (set when we create the
-    // checkout session) — robust against price-id / plan-id divergence.
-    if let Some(pid) = sub_obj
-        .get("metadata")
-        .and_then(|m| m.get("plan_id"))
-        .and_then(|p| p.as_str())
+/// Return every Stripe price id currently configured for a catalog plan.
+///
+/// The database value is useful for installations that manage the catalog at
+/// runtime, while the deploy-time value keeps immutable environment-specific
+/// Stripe ids out of seed migrations. Accepting both also makes price-id
+/// rotations safe while the database and deployment configuration converge.
+fn configured_price_ids_for_plan(
+    plan: &db::billing::PlanRow,
+    deploy_price_id: Option<String>,
+) -> Vec<String> {
+    let mut ids = Vec::with_capacity(2);
+    if let Some(id) = plan
+        .stripe_price_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
     {
-        if !pid.is_empty() {
-            return Some(pid.to_string());
+        ids.push(id.to_string());
+    }
+    if let Some(id) = deploy_price_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
         }
     }
+    ids
+}
+
+/// Resolve the internal plan represented by the subscription's CURRENT item.
+///
+/// Stripe subscription metadata is copied from the original checkout and is
+/// not rewritten by Customer Portal plan changes. Consequently the current
+/// item's price id / lookup key is authoritative. Metadata is used only when
+/// Stripe omitted all current-price identity, and only for a catalog plan that
+/// has an actual Stripe price configured.
+fn resolve_plan_id_from_catalog<F>(
+    sub_obj: &serde_json::Value,
+    plans: &[db::billing::PlanRow],
+    mut deploy_price_id: F,
+) -> Result<Option<String>, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let configured: Vec<_> = plans
+        .iter()
+        .map(|plan| {
+            let price_ids = configured_price_ids_for_plan(plan, deploy_price_id(&plan.id));
+            (plan, price_ids)
+        })
+        .collect();
+
     let price = sub_obj
         .get("items")
-        .and_then(|i| i.get("data"))
-        .and_then(|d| d.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|item| item.get("price"))?;
-    // A `lookup_key` (e.g. "pro") maps cleanly to our plan id when configured.
-    if let Some(lk) = price.get("lookup_key").and_then(|v| v.as_str()) {
-        if !lk.is_empty() {
-            return Some(lk.to_string());
+        .and_then(|items| items.get("data"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("price"));
+
+    let (price_id, lookup_key) = match price {
+        Some(serde_json::Value::String(id)) => (Some(id.trim()), None),
+        Some(serde_json::Value::Object(price)) => (
+            price
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim),
+            price
+                .get("lookup_key")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim),
+        ),
+        _ => (None, None),
+    };
+    let price_id = price_id.filter(|id| !id.is_empty());
+    let lookup_key = lookup_key.filter(|key| !key.is_empty());
+
+    // Price ids must map uniquely. A duplicate provider id across catalog
+    // plans is a deployment error, not a reason to pick whichever row happens
+    // to be returned first.
+    let by_price_id = if let Some(price_id) = price_id {
+        let mut matches = configured
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|id| id == price_id))
+            .map(|(plan, _)| plan.id.as_str());
+        let first = matches.next();
+        if matches.any(|candidate| Some(candidate) != first) {
+            return Err(format!(
+                "Stripe price {price_id} is configured for multiple plans"
+            ));
         }
+        first
+    } else {
+        None
+    };
+
+    // A lookup key is itself current Stripe price configuration. We therefore
+    // require an exact catalog id, but it need not duplicate the deploy price
+    // id mapping (Stripe commonly supplies one or the other).
+    let by_lookup_key = lookup_key.and_then(|key| {
+        configured
+            .iter()
+            .find(|(plan, _)| plan.id == key)
+            .map(|(plan, _)| plan.id.as_str())
+    });
+
+    match (by_price_id, by_lookup_key) {
+        (Some(price_plan), Some(lookup_plan)) if price_plan != lookup_plan => {
+            return Err(format!(
+                "Stripe price id resolves to plan {price_plan}, but lookup_key resolves to {lookup_plan}"
+            ));
+        }
+        (Some(plan_id), _) | (_, Some(plan_id)) => return Ok(Some(plan_id.to_string())),
+        (None, None) if price_id.is_some() || lookup_key.is_some() => {
+            // Never fall back to checkout metadata for an unknown current
+            // price: doing so would silently retain the pre-portal plan.
+            return Err("current Stripe subscription price is not in the plan catalog".into());
+        }
+        (None, None) => {}
     }
-    price.get("id").and_then(|v| v.as_str()).map(str::to_string)
+
+    let metadata_plan_id = sub_obj
+        .get("metadata")
+        .and_then(|metadata| metadata.get("plan_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|plan_id| !plan_id.is_empty());
+
+    let Some(metadata_plan_id) = metadata_plan_id else {
+        return Ok(None);
+    };
+    let Some((plan, _)) = configured
+        .iter()
+        .find(|(plan, price_ids)| plan.id == metadata_plan_id && !price_ids.is_empty())
+    else {
+        return Err(format!(
+            "metadata plan {metadata_plan_id} is missing or has no configured Stripe price"
+        ));
+    };
+    Ok(Some(plan.id.clone()))
 }
 
 /// Extract the Stripe customer id from an event object (`customer` is either a
@@ -489,6 +840,22 @@ fn customer_id_of(obj: &serde_json::Value) -> Option<String> {
         Some(serde_json::Value::Object(o)) => {
             o.get("id").and_then(|v| v.as_str()).map(str::to_string)
         }
+        _ => None,
+    }
+}
+
+/// Stripe invoices identify the subscription either by id or by an expanded
+/// subscription object. Invoice status must never be applied using customer id
+/// alone because one customer can have historical or accidental subscriptions.
+fn invoice_subscription_id_of(obj: &serde_json::Value) -> Option<String> {
+    match obj.get("subscription") {
+        Some(serde_json::Value::String(id)) if !id.trim().is_empty() => Some(id.trim().to_string()),
+        Some(serde_json::Value::Object(subscription)) => subscription
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
         _ => None,
     }
 }
@@ -516,30 +883,33 @@ async fn resolve_tenant(pool: &PgPool, obj: &serde_json::Value) -> Result<Option
 
 /// Apply a subscription object to our `subscriptions` row, resolving tenant +
 /// plan. `forced_status` overrides the object's own status (used by the
-/// deleted/payment events). No-op (logs a warn) when tenant/plan can't resolve.
+/// deleted/payment events). Resolution failures are retryable webhook errors;
+/// silently accepting one would leave local entitlements stale.
 async fn apply_subscription(
     pool: &PgPool,
     sub_obj: &serde_json::Value,
     forced_status: Option<&str>,
+    event_created_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), ApiError> {
     let Some(tenant_id) = resolve_tenant(pool, sub_obj).await? else {
-        tracing::warn!("stripe webhook: could not resolve tenant for subscription event; skipping");
-        return Ok(());
+        return Err(ApiError::Internal(
+            "stripe webhook could not resolve a tenant for the subscription".into(),
+        ));
     };
-    let Some(plan_id) = resolve_plan_id(sub_obj) else {
-        tracing::warn!(%tenant_id, "stripe webhook: could not resolve plan id; skipping");
-        return Ok(());
-    };
-    // Guard against a price/lookup id that isn't one of our plans (FK would
-    // otherwise 500). Skip with a warn so the webhook still 200s.
-    if db::billing::get_plan(pool, &plan_id)
+    let plans = db::billing::list_plans(pool)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .is_none()
-    {
-        tracing::warn!(%tenant_id, %plan_id, "stripe webhook: plan id not in catalog; skipping");
-        return Ok(());
-    }
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let plan_id =
+        resolve_plan_id_from_catalog(sub_obj, &plans, configured_price_id).map_err(|detail| {
+            ApiError::Internal(format!(
+                "stripe webhook could not safely resolve a plan for tenant {tenant_id}: {detail}"
+            ))
+        })?;
+    let Some(plan_id) = plan_id else {
+        return Err(ApiError::Internal(format!(
+            "stripe webhook could not resolve a plan for tenant {tenant_id}"
+        )));
+    };
 
     let status = forced_status.map(str::to_string).unwrap_or_else(|| {
         map_stripe_status(sub_obj.get("status").and_then(|v| v.as_str()).unwrap_or("")).to_string()
@@ -549,7 +919,7 @@ async fn apply_subscription(
     let trial_end = ts_to_dt(sub_obj, "trial_end");
     let stripe_sub_id = sub_obj.get("id").and_then(|v| v.as_str());
 
-    db::billing::upsert_subscription(
+    let applied = db::billing::apply_stripe_subscription_event(
         pool,
         tenant_id,
         &plan_id,
@@ -558,9 +928,13 @@ async fn apply_subscription(
         period_end,
         trial_end,
         stripe_sub_id,
+        event_created_at,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !applied {
+        tracing::info!(%tenant_id, %event_created_at, "stripe webhook: ignored stale subscription event");
+    }
     Ok(())
 }
 
@@ -571,32 +945,44 @@ async fn force_status_for_customer(
     pool: &PgPool,
     obj: &serde_json::Value,
     status: &str,
+    event_created_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), ApiError> {
     let Some(tenant_id) = resolve_tenant(pool, obj).await? else {
-        tracing::warn!("stripe webhook: could not resolve tenant for invoice event; skipping");
+        return Err(ApiError::Internal(
+            "stripe webhook could not resolve a tenant for the invoice".into(),
+        ));
+    };
+    let Some(invoice_subscription_id) = invoice_subscription_id_of(obj) else {
+        // One-off invoices can share the customer but are not authoritative
+        // for the tenant's recurring subscription state.
+        tracing::warn!(%tenant_id, "stripe webhook: ignored invoice without a subscription id");
         return Ok(());
     };
-    // Load the existing row to preserve plan/period; only the status changes.
-    let Some(existing) = db::billing::get_subscription(pool, tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-    else {
-        tracing::warn!(%tenant_id, "stripe webhook: no subscription row to update status; skipping");
-        return Ok(());
-    };
-    db::billing::upsert_subscription(
+    match db::billing::apply_stripe_status_event(
         pool,
         tenant_id,
-        &existing.plan_id,
+        &invoice_subscription_id,
         status,
-        existing.current_period_start,
-        existing.current_period_end,
-        existing.trial_ends_at,
-        existing.stripe_subscription_id.as_deref(),
+        event_created_at,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(())
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        db::billing::StripeStatusEventResult::Applied => Ok(()),
+        db::billing::StripeStatusEventResult::Stale => {
+            tracing::info!(%tenant_id, %event_created_at, "stripe webhook: ignored stale invoice event");
+            Ok(())
+        }
+        db::billing::StripeStatusEventResult::SubscriptionNotFound => Err(ApiError::Internal(
+            format!("stripe subscription has not arrived yet for tenant {tenant_id}"),
+        )),
+        db::billing::StripeStatusEventResult::SubscriptionMismatch => {
+            // A historical subscription on the same Stripe customer is a
+            // valid event, but cannot mutate the current entitlement.
+            tracing::warn!(%tenant_id, "stripe webhook: ignored invoice for a different subscription");
+            Ok(())
+        }
+    }
 }
 
 async fn stripe_webhook_inner(
@@ -638,53 +1024,79 @@ async fn stripe_webhook_inner(
         .get("type")
         .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError::BadRequest("event missing type".into()))?;
+    let event_created_at = event
+        .get("created")
+        .and_then(|value| value.as_i64())
+        .and_then(|seconds| chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0))
+        .ok_or_else(|| ApiError::BadRequest("event missing valid created timestamp".into()))?;
     let object = event
         .get("data")
         .and_then(|d| d.get("object"))
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    // 3. Idempotency: dedupe on the global ledger. If we've seen this id before,
-    //    no-op with 200 immediately.
-    let first_seen = db::billing::record_stripe_event(pool, event_id, event_type)
+    // 3. Idempotency: claim the event. Completed events no-op; failed or
+    //    abandoned attempts remain retryable instead of being poisoned merely
+    //    because their id was inserted before the business mutation finished.
+    let claimed = db::billing::claim_stripe_event(pool, event_id, event_type)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !first_seen {
-        tracing::info!(%event_id, %event_type, "stripe webhook: duplicate event, no-op");
+    if !claimed {
+        tracing::info!(%event_id, %event_type, "stripe webhook: completed or in-flight event, no-op");
         return Ok(StatusCode::OK);
     }
 
-    // 4. Dispatch on event type. Anything unrecognised is a 200 no-op.
-    match event_type {
-        "customer.subscription.created" | "customer.subscription.updated" => {
-            apply_subscription(pool, &object, None).await?;
-        }
-        "customer.subscription.deleted" => {
-            apply_subscription(pool, &object, Some("canceled")).await?;
-        }
-        "invoice.payment_failed" => {
-            force_status_for_customer(pool, &object, "past_due").await?;
-        }
-        "invoice.payment_succeeded" => {
-            force_status_for_customer(pool, &object, "active").await?;
-        }
-        "checkout.session.completed" => {
-            // Best-effort: link the Stripe customer to our tenant so later
-            // subscription events resolve by customer id.
-            if let Some(tenant_id) = resolve_tenant(pool, &object).await? {
-                if let Some(cid) = customer_id_of(&object) {
-                    if let Err(e) =
-                        db::billing::set_tenant_stripe_customer(pool, tenant_id, &cid).await
-                    {
-                        tracing::warn!(?e, %tenant_id, "stripe webhook: failed to link customer to tenant");
-                    }
-                }
+    // 4. Dispatch on event type. Only mark the claim complete after every
+    //    required mutation succeeds. On an error, release it so Stripe's next
+    //    delivery can retry immediately.
+    let dispatch_result: Result<(), ApiError> = async {
+        match event_type {
+            "customer.subscription.created" | "customer.subscription.updated" => {
+                apply_subscription(pool, &object, None, event_created_at).await?;
+            }
+            "customer.subscription.deleted" => {
+                apply_subscription(pool, &object, Some("canceled"), event_created_at).await?;
+            }
+            "invoice.payment_failed" => {
+                force_status_for_customer(pool, &object, "past_due", event_created_at).await?;
+            }
+            "invoice.payment_succeeded" => {
+                force_status_for_customer(pool, &object, "active", event_created_at).await?;
+            }
+            "checkout.session.completed" => {
+                let tenant_id = resolve_tenant(pool, &object).await?.ok_or_else(|| {
+                    ApiError::Internal(
+                        "stripe checkout completed without a resolvable tenant".into(),
+                    )
+                })?;
+                let customer_id = customer_id_of(&object).ok_or_else(|| {
+                    ApiError::Internal("stripe checkout completed without a customer".into())
+                })?;
+                db::billing::set_tenant_stripe_customer(pool, tenant_id, &customer_id)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            }
+            other => {
+                tracing::info!(%event_id, event_type = %other, "stripe webhook: unhandled event type, no-op");
             }
         }
-        other => {
-            tracing::info!(%event_id, event_type = %other, "stripe webhook: unhandled event type, no-op");
-        }
+        Ok(())
     }
+    .await;
+
+    if let Err(err) = dispatch_result {
+        let error_detail = err.to_string();
+        if let Err(release_err) =
+            db::billing::release_stripe_event(pool, event_id, &error_detail).await
+        {
+            tracing::error!(?release_err, %event_id, "stripe webhook: failed to release event claim");
+        }
+        return Err(err);
+    }
+
+    db::billing::complete_stripe_event(pool, event_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(StatusCode::OK)
 }
@@ -703,4 +1115,112 @@ async fn stripe_webhook_t(
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     stripe_webhook_inner(&s.pool, s.stripe_webhook_secret.as_deref(), &headers, body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{billing_portal_return_url, resolve_plan_id_from_catalog};
+    use crate::db::billing::PlanRow;
+    use serde_json::json;
+
+    fn plan(id: &str, stripe_price_id: Option<&str>) -> PlanRow {
+        PlanRow {
+            id: id.to_string(),
+            name: id.to_string(),
+            monthly_price_cents: 1_000,
+            included_seats: 10,
+            included_class_minutes: 100,
+            included_recording_gb: 10,
+            stripe_price_id: stripe_price_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn portal_return_url_is_derived_from_bare_app_origin() {
+        assert_eq!(
+            billing_portal_return_url("https://app.aulalite.test/").unwrap(),
+            "https://app.aulalite.test/admin/billing"
+        );
+        assert_eq!(
+            billing_portal_return_url("http://localhost:3000").unwrap(),
+            "http://localhost:3000/admin/billing"
+        );
+    }
+
+    #[test]
+    fn portal_return_url_rejects_non_origin_configuration() {
+        for invalid in [
+            "javascript:alert(1)",
+            "https://user:pass@app.test",
+            "https://app.test/path",
+            "https://app.test?next=https://evil.test",
+            "//app.test",
+        ] {
+            assert!(
+                billing_portal_return_url(invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn current_subscription_lookup_key_wins_over_checkout_metadata() {
+        let plans = [plan("starter", None), plan("pro", None)];
+        let subscription = json!({
+            "metadata": { "plan_id": "starter" },
+            "items": { "data": [{
+                "price": { "id": "price_portal_pro", "lookup_key": "pro" }
+            }] }
+        });
+
+        assert_eq!(
+            resolve_plan_id_from_catalog(&subscription, &plans, |_| None).unwrap(),
+            Some("pro".to_string())
+        );
+    }
+
+    #[test]
+    fn price_ids_map_from_database_and_deploy_configuration() {
+        let plans = [plan("starter", Some("price_db_starter")), plan("pro", None)];
+        let deploy_price = |plan_id: &str| match plan_id {
+            "pro" => Some("price_env_pro".to_string()),
+            _ => None,
+        };
+
+        for (price_id, expected_plan) in [("price_db_starter", "starter"), ("price_env_pro", "pro")]
+        {
+            let subscription = json!({
+                "metadata": { "plan_id": "stale-plan" },
+                "items": { "data": [{ "price": { "id": price_id } }] }
+            });
+            assert_eq!(
+                resolve_plan_id_from_catalog(&subscription, &plans, deploy_price).unwrap(),
+                Some(expected_plan.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_fallback_requires_a_stripe_configured_catalog_plan() {
+        let plans = [plan("starter", None), plan("pro", Some("price_db_pro"))];
+        let configured_metadata = json!({ "metadata": { "plan_id": "pro" } });
+        assert_eq!(
+            resolve_plan_id_from_catalog(&configured_metadata, &plans, |_| None).unwrap(),
+            Some("pro".to_string())
+        );
+
+        let unconfigured_metadata = json!({ "metadata": { "plan_id": "starter" } });
+        assert!(resolve_plan_id_from_catalog(&unconfigured_metadata, &plans, |_| None).is_err());
+    }
+
+    #[test]
+    fn unknown_current_price_never_falls_back_to_stale_metadata() {
+        let plans = [plan("starter", Some("price_starter"))];
+        let subscription = json!({
+            "metadata": { "plan_id": "starter" },
+            "items": { "data": [{ "price": { "id": "price_unknown" } }] }
+        });
+
+        assert!(resolve_plan_id_from_catalog(&subscription, &plans, |_| None).is_err());
+    }
 }

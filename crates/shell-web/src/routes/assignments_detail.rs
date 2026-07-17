@@ -24,7 +24,7 @@ pub fn AssignmentDetail(slug: String, id: String) -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -44,7 +44,8 @@ pub fn AssignmentDetail(slug: String, id: String) -> Element {
                 assignment_id: id.clone(),
                 course_slug: slug.clone(),
                 current_user_id: user.user_id.clone(),
-                is_teacher: user.is_teacher(),
+                can_author: user.can_teach(),
+                can_grade: user.can_grade(),
             }
         }
     }

@@ -3,12 +3,9 @@
 // Admin tenant member-invitation endpoints (org-admin / platform-admin only).
 //
 // A member invitation issues (or re-activates) a `tenant_memberships` seat for
-// an email under a role. The TENANT-WIDE seat cap is enforced HERE at creation
-// time, before the invite row is written:
-//   * load db::seats::seat_usage(tenant);
-//   * if overage_behavior == 'block' AND included_seats is Some(cap) AND
-//     active_seats + pending_invites >= cap -> 409 Conflict "seat_limit_reached";
-//   * otherwise create the invite + send the Firebase email link.
+// an email under a role. The TENANT-WIDE seat cap check and pending-invitation
+// reservation happen atomically behind the tenant row lock in
+// `db::member_invitations::create_invitation_with_seat_reservation`.
 //
 // The invited account is JIT-provisioned on first sign-in, at which point
 // `accept_tenant_invitations_for_email` (re)activates the membership.
@@ -26,7 +23,7 @@ use crate::AppState;
 /// Stable machine code returned (as the `ApiError::Conflict` reason) when the
 /// tenant-wide seat cap blocks a seat-consuming action. Shared so both this
 /// handler and `handlers::admin::patch_membership` surface the SAME code.
-pub const SEAT_LIMIT_REACHED: &str = "seat_limit_reached";
+pub use crate::db::seats::SEAT_LIMIT_REACHED;
 
 // ===========================================================================
 // DTOs
@@ -53,7 +50,7 @@ pub struct CreateMemberInvitation {
 
 /// org_admin OR platform admin.
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_members()
 }
 
 /// Validate the requested role against the tenant_invitations CHECK constraint.
@@ -186,25 +183,34 @@ async fn create_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
-    // SEAT CHECK FIRST: a pending invite reserves a seat, so compare
-    // active_seats + pending_invites against the plan cap. Blocks only when the
-    // tenant's overage_behavior is 'block' AND a cap exists AND it is reached.
-    let usage = db::seats::seat_usage(pool, tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if usage.would_block() {
-        return Err(ApiError::Conflict(SEAT_LIMIT_REACHED.into()));
-    }
-
     // Validate the role against the CHECK constraint.
     if !valid_role(&b.role) {
         return Err(ApiError::BadRequest(format!("invalid role: {}", b.role)));
     }
+    if b.role == "org_admin" && !ctx.owns_organization() {
+        return Err(ApiError::Forbidden);
+    }
 
-    let invitation =
-        db::member_invitations::create_invitation(pool, tenant_id, &b.email, &b.role, ctx.user_id)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let invitation = match db::member_invitations::create_invitation_with_seat_reservation(
+        pool,
+        tenant_id,
+        &b.email,
+        &b.role,
+        ctx.user_id,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        db::member_invitations::SeatReservationOutcome::Reserved(invitation) => invitation,
+        db::member_invitations::SeatReservationOutcome::SeatLimitReached => {
+            return Err(ApiError::Conflict(SEAT_LIMIT_REACHED.into()));
+        }
+    };
+    if invitation.role != b.role {
+        return Err(ApiError::Conflict(
+            "pending_invitation_role_conflict".into(),
+        ));
+    }
 
     // Audit-log the creation in its own GUC-scoped tx.
     {
@@ -281,11 +287,17 @@ async fn revoke_inner(
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
-    let ok = db::member_invitations::revoke_invitation(pool, tenant_id, id)
+    let outcome = db::member_invitations::revoke_invitation(pool, tenant_id, id, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !ok {
-        return Err(ApiError::NotFound);
+    match outcome {
+        db::member_invitations::RevokeInvitationOutcome::Revoked => {}
+        db::member_invitations::RevokeInvitationOutcome::NotFound => {
+            return Err(ApiError::NotFound)
+        }
+        db::member_invitations::RevokeInvitationOutcome::PrivilegedRole => {
+            return Err(ApiError::Forbidden)
+        }
     }
     // Audit-log the revoke in its own GUC-scoped tx.
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
@@ -321,6 +333,7 @@ mod tests {
 
     #[test]
     fn valid_role_rejects_unknown() {
+        assert!(!valid_role("org_owner"));
         assert!(!valid_role("superuser"));
         assert!(!valid_role(""));
     }

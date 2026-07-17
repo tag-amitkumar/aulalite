@@ -171,7 +171,7 @@ struct TestState {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 async fn create(
@@ -305,10 +305,15 @@ async fn create_inner(
     module_id: Uuid,
     b: CreateLesson,
 ) -> Result<Json<LessonDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -334,9 +339,10 @@ async fn create_inner(
     db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let so = db::lessons::next_sort_order(&mut tx, module_id)
+    let so = db::lessons::next_sort_order(&mut tx, tenant_id, course_id, module_id)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
     // Sanitize the lesson title + body before persistence (defense-in-depth).
     let lesson_title =
         crate::services::sanitize::clean_text(&b.title, crate::services::validate::MAX_TITLE_LEN);
@@ -355,7 +361,8 @@ async fn create_inner(
         so,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::NotFound)?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -380,23 +387,35 @@ async fn reorder_inner(
     module_id: Uuid,
     b: ReorderLessons,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::lessons::reorder(&mut tx, module_id, &b.lesson_ids)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let module_exists =
+        db::lessons::reorder(&mut tx, tenant_id, course_id, module_id, &b.lesson_ids)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !module_exists {
+        return Err(ApiError::NotFound);
+    }
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -407,14 +426,19 @@ async fn patch_inner(
     pool: &PgPool,
     ctx: &RequestContext,
     course_id: Uuid,
-    _module_id: Uuid,
+    module_id: Uuid,
     lesson_id: Uuid,
     b: PatchLesson,
 ) -> Result<Json<LessonDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -461,6 +485,9 @@ async fn patch_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::lessons::update_lesson(
         &mut tx,
+        tenant_id,
+        course_id,
+        module_id,
         lesson_id,
         b.title.as_deref(),
         b.body_md.as_deref(),
@@ -481,24 +508,32 @@ async fn delete_inner(
     pool: &PgPool,
     ctx: &RequestContext,
     course_id: Uuid,
-    _module_id: Uuid,
+    module_id: Uuid,
     lesson_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let deleted = db::lessons::delete_lesson(&mut tx, lesson_id)
+    let deleted = db::lessons::delete_lesson(&mut tx, tenant_id, course_id, module_id, lesson_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
@@ -519,17 +554,31 @@ async fn get_prereqs_inner(
     lesson_id: Uuid,
 ) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
     // Staff-only: the picker lives on the lesson editor.
-    let allowed =
-        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rows = db::lessons::list_prerequisites(&mut *tx, lesson_id)
+    if !db::lessons::lesson_exists_in_course(&mut tx, tenant_id, course_id, lesson_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::NotFound);
+    }
+    let rows = db::lessons::list_prerequisites(&mut tx, tenant_id, course_id, lesson_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
@@ -545,10 +594,20 @@ async fn put_prereqs_inner(
     lesson_id: Uuid,
     b: SetPrerequisites,
 ) -> Result<Json<Vec<PrerequisiteDto>>, ApiError> {
-    let allowed =
-        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Prerequisites change learner-visible course structure, so Assist/Grade
+    // alone is insufficient even when the TA is assigned to this course.
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
+    let allowed = db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -562,7 +621,7 @@ async fn put_prereqs_inner(
 
     // The lesson and every required lesson must live in this course (which
     // also pins them to this tenant under RLS) — reject cross-course edges.
-    if !db::lessons::lesson_exists_in_course(&mut *tx, course_id, lesson_id)
+    if !db::lessons::lesson_exists_in_course(&mut tx, tenant_id, course_id, lesson_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
     {
@@ -574,7 +633,7 @@ async fn put_prereqs_inner(
                 "a lesson cannot require itself".into(),
             ));
         }
-        if !db::lessons::lesson_exists_in_course(&mut *tx, course_id, *req)
+        if !db::lessons::lesson_exists_in_course(&mut tx, tenant_id, course_id, *req)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
         {
@@ -584,9 +643,15 @@ async fn put_prereqs_inner(
         }
     }
 
-    db::lessons::set_prerequisites(&mut tx, tenant_id, lesson_id, &b.required_lesson_ids)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::lessons::set_prerequisites(
+        &mut tx,
+        tenant_id,
+        course_id,
+        lesson_id,
+        &b.required_lesson_ids,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -598,7 +663,7 @@ async fn put_prereqs_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rows = db::lessons::list_prerequisites(&mut *tx, lesson_id)
+    let rows = db::lessons::list_prerequisites(&mut tx, tenant_id, course_id, lesson_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
@@ -613,19 +678,33 @@ async fn delete_prereqs_inner(
     course_id: Uuid,
     lesson_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
+    let allowed = db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::lessons::clear_prerequisites(&mut tx, lesson_id)
+    let target_exists = db::lessons::clear_prerequisites(&mut tx, tenant_id, course_id, lesson_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !target_exists {
+        return Err(ApiError::NotFound);
+    }
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -638,18 +717,29 @@ async fn course_lock_state_inner(
     course_id: Uuid,
 ) -> Result<Json<Vec<LessonLockDto>>, ApiError> {
     // Anyone who can read the course can ask for lock state.
-    if !db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
     // Staff are never gated: short-circuit to all-unlocked so the editor and
     // teacher preview always see every lesson.
-    let is_staff =
-        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let is_staff = db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
@@ -657,7 +747,7 @@ async fn course_lock_state_inner(
     let states = if is_staff {
         Vec::new()
     } else {
-        db::lessons::course_lock_state_for_user(&mut *tx, course_id, ctx.user_id)
+        db::lessons::course_lock_state_for_user(&mut tx, course_id, ctx.user_id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
     };

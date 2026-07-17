@@ -10,6 +10,7 @@ pub mod card;
 pub mod card_list;
 pub mod checkbox;
 pub mod course_cover_art;
+mod csp_overlays;
 pub mod datetime_picker;
 pub mod dropdown_menu;
 pub mod empty_state;
@@ -27,6 +28,7 @@ pub mod kinetics_ui;
 pub mod loading;
 pub mod markdown_editor;
 pub mod modal;
+pub mod native_styles;
 pub mod page_header;
 pub mod progress_bar;
 pub mod select;
@@ -52,6 +54,7 @@ pub use card::{
 pub use card_list::{CardList, CardListProps};
 pub use checkbox::{Checkbox, Radio};
 pub use course_cover_art::{build_cover_svg, CourseCoverArt, CourseCoverArtProps};
+pub use csp_overlays::{CommandGroup, CommandItem, CommandMenu, Tour, TourPlacement, TourStep};
 pub use datetime_picker::DateTimePicker;
 pub use dropdown_menu::{
     DropdownAlign, DropdownItemTone, DropdownMenu, DropdownMenuItem, DropdownMenuLabel,
@@ -67,8 +70,9 @@ pub use illustration::{Illustration, IllustrationKind};
 pub use input::{Input, InputProps};
 pub use kinetics_styles::{kinetics_css, KineticsStyles};
 pub use loading::{Loading, LoadingLayout};
-pub use markdown_editor::MarkdownEditor;
+pub use markdown_editor::{render_markdown_safe, MarkdownEditor};
 pub use modal::{Modal, ModalSize};
+pub use native_styles::NativeBaseStyles;
 pub use page_header::{HeadingLevel, PageHeader, PageHeaderProps, PageHeaderVariant};
 pub use progress_bar::{ProgressBar, ProgressVariant};
 pub use select::{Select, SelectOption};

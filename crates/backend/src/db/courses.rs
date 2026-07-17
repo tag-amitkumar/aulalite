@@ -22,6 +22,13 @@ pub struct CourseRow {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+pub struct CourseAccessRow {
+    #[sqlx(flatten)]
+    pub course: CourseRow,
+    pub caller_course_role: Option<String>,
+}
+
 /// Shared column list so every `courses` read returns the same shape (now that
 /// the syllabus columns exist). Use anywhere we'd otherwise hand-write `*`.
 const COURSE_COLS: &str = "id, tenant_id, slug, title, description, status, visibility, \
@@ -83,8 +90,9 @@ where
 pub async fn list_for_caller(
     pool: &PgPool,
     user_id: Uuid,
+    selected_tenant_id: Option<Uuid>,
     is_org_admin: bool,
-) -> sqlx::Result<Vec<CourseRow>> {
+) -> sqlx::Result<Vec<CourseAccessRow>> {
     // Runs the membership lookup + main query inside a single tx so the
     // RLS GUCs we set apply to both. Required when the backend connects as
     // a non-superuser role (see migration 20260517000020).
@@ -93,7 +101,8 @@ pub async fn list_for_caller(
         .bind(user_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let Some(tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
+    let Some(tenant_id) = selected_tenant_for_user_tx(&mut tx, user_id, selected_tenant_id).await?
+    else {
         return Ok(Vec::new());
     };
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
@@ -102,8 +111,8 @@ pub async fn list_for_caller(
         .await?;
 
     let rows = if is_org_admin {
-        sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {COURSE_COLS}
+        sqlx::query_as::<_, CourseAccessRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {COURSE_COLS}, NULL::text AS caller_course_role
                FROM courses
               WHERE tenant_id = $1
               ORDER BY created_at DESC"
@@ -118,8 +127,10 @@ pub async fn list_for_caller(
             .map(|c| format!("c.{c}"))
             .collect::<Vec<_>>()
             .join(", ");
-        sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {cols}
+        sqlx::query_as::<_, CourseAccessRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {cols},
+                    COALESCE(cm.role, CASE WHEN c.owner_user_id = $1 THEN 'teacher' END)
+                        AS caller_course_role
                FROM courses c
                LEFT JOIN course_memberships cm
                 ON cm.course_id = c.id
@@ -196,6 +207,7 @@ pub async fn caller_can_admin_course(
     pool: &PgPool,
     course_id: Uuid,
     user_id: Uuid,
+    selected_tenant_id: Option<Uuid>,
     is_org_admin: bool,
 ) -> sqlx::Result<bool> {
     // Single tx so RLS GUCs apply to both lookups.
@@ -204,7 +216,9 @@ pub async fn caller_can_admin_course(
         .bind(user_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let Some(active_tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
+    let Some(active_tenant_id) =
+        selected_tenant_for_user_tx(&mut tx, user_id, selected_tenant_id).await?
+    else {
         return Ok(false);
     };
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
@@ -225,18 +239,57 @@ pub async fn caller_can_admin_course(
     if is_org_admin {
         return Ok(true);
     }
-    Ok(owner_user_id == user_id)
+    // Ownership and assignment are both subordinate to the current tenant
+    // role. A demoted/suspended historical owner must immediately lose author
+    // access, while an active teacher explicitly assigned to the course must
+    // be able to operate it even when another teacher originally created it.
+    let can_teach: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM tenant_memberships
+             WHERE tenant_id = $1
+               AND user_id = $2
+               AND status = 'active'
+               AND role = 'teacher'
+         )",
+    )
+    .bind(active_tenant_id)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !can_teach {
+        return Ok(false);
+    }
+    if owner_user_id == user_id {
+        return Ok(true);
+    }
+
+    let assigned_teacher: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM course_memberships
+             WHERE course_id = $1
+               AND tenant_id = $2
+               AND user_id = $3
+               AND status = 'active'
+               AND role = 'teacher'
+         )",
+    )
+    .bind(course_id)
+    .bind(active_tenant_id)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(assigned_teacher)
 }
 
-/// Broader than `caller_can_admin_course`: returns true if the user is an
-/// org_admin, OR the course owner, OR has an ACTIVE row in `course_memberships`
-/// for that course with role in ('teacher','ta'). Used to authorize
-/// course-scoped staff actions (assignments, grading) so that a tenant-wide
+/// Broader than `caller_can_admin_course` for assistants: returns true if the
+/// user is an org-admin, an active teacher owner/assignee, or an active TA
+/// assigned to this course. Used for moderation and grading so a tenant-wide
 /// teacher/TA cannot act on courses they are neither assigned to nor own.
 pub async fn caller_can_staff_course(
     pool: &PgPool,
     course_id: Uuid,
     user_id: Uuid,
+    selected_tenant_id: Option<Uuid>,
     is_org_admin: bool,
 ) -> sqlx::Result<bool> {
     // Single tx so RLS GUCs apply to both lookups.
@@ -245,7 +298,9 @@ pub async fn caller_can_staff_course(
         .bind(user_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let Some(active_tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
+    let Some(active_tenant_id) =
+        selected_tenant_for_user_tx(&mut tx, user_id, selected_tenant_id).await?
+    else {
         return Ok(false);
     };
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
@@ -263,11 +318,27 @@ pub async fn caller_can_staff_course(
     if course_tenant_id != active_tenant_id {
         return Ok(false);
     }
-    if is_org_admin || owner_user_id == user_id {
+    if is_org_admin {
         return Ok(true);
     }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM course_memberships
+    let tenant_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM tenant_memberships
+          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+    )
+    .bind(active_tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(tenant_role) = tenant_role else {
+        return Ok(false);
+    };
+
+    if owner_user_id == user_id {
+        return Ok(tenant_role == "teacher");
+    }
+
+    let course_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM course_memberships
           WHERE course_id = $1
             AND user_id = $2
             AND tenant_id = $3
@@ -277,32 +348,71 @@ pub async fn caller_can_staff_course(
     .bind(course_id)
     .bind(user_id)
     .bind(active_tenant_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(count > 0)
+
+    Ok(matches!(
+        (tenant_role.as_str(), course_role.as_deref()),
+        ("teacher", Some("teacher" | "ta")) | ("ta", Some("ta"))
+    ))
 }
 
 pub async fn caller_can_read_course(
     pool: &PgPool,
     course_id: Uuid,
     user_id: Uuid,
+    selected_tenant_id: Option<Uuid>,
     is_org_admin: bool,
 ) -> sqlx::Result<bool> {
-    if caller_can_admin_course(pool, course_id, user_id, is_org_admin).await? {
-        return Ok(true);
-    }
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.user_id', $1, true)")
         .bind(user_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let Some(active_tenant_id) = active_tenant_for_user_tx(&mut *tx, user_id).await? else {
+    let Some(active_tenant_id) =
+        selected_tenant_for_user_tx(&mut tx, user_id, selected_tenant_id).await?
+    else {
         return Ok(false);
     };
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(active_tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
+
+    let course: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT tenant_id, owner_user_id FROM courses WHERE id = $1")
+            .bind(course_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((course_tenant_id, owner_user_id)) = course else {
+        return Ok(false);
+    };
+    if course_tenant_id != active_tenant_id {
+        return Ok(false);
+    }
+    if is_org_admin {
+        return Ok(true);
+    }
+
+    if owner_user_id == user_id {
+        let is_active_teacher: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM tenant_memberships
+                 WHERE tenant_id = $1
+                   AND user_id = $2
+                   AND status = 'active'
+                   AND role = 'teacher'
+             )",
+        )
+        .bind(active_tenant_id)
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if is_active_teacher {
+            return Ok(true);
+        }
+    }
+
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM course_memberships
           WHERE course_id = $1
@@ -318,22 +428,64 @@ pub async fn caller_can_read_course(
     Ok(count > 0)
 }
 
+/// Lock and verify the caller's active tenant + course roles inside an
+/// existing request-scoped transaction. Learner writes use this instead of
+/// trusting a stale course row or tenant role in isolation.
+pub async fn has_active_course_membership_roles(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    user_id: Uuid,
+    tenant_role: &str,
+    course_role: &str,
+) -> sqlx::Result<bool> {
+    let membership: Option<i32> = sqlx::query_scalar(
+        "SELECT 1
+           FROM tenant_memberships tm
+           JOIN course_memberships cm
+             ON cm.tenant_id = tm.tenant_id
+            AND cm.user_id = tm.user_id
+          WHERE tm.tenant_id = $1
+            AND tm.user_id = $2
+            AND tm.role = $3
+            AND tm.status = 'active'
+            AND cm.course_id = $4
+            AND cm.role = $5
+            AND cm.status = 'active'
+          FOR SHARE OF tm, cm",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .bind(tenant_role)
+    .bind(course_id)
+    .bind(course_role)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(membership.is_some())
+}
+
 /// Tx-bound variant. Callers running inside a transaction (with
 /// `app.user_id` already set on the same connection) reuse the connection
 /// so the GUC applies; this is the only variant now that all callers run
 /// inside a tx for RLS coherence.
-async fn active_tenant_for_user_tx(
+async fn selected_tenant_for_user_tx(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
+    selected_tenant_id: Option<Uuid>,
 ) -> sqlx::Result<Option<Uuid>> {
+    let Some(selected_tenant_id) = selected_tenant_id else {
+        return Ok(None);
+    };
+
     sqlx::query_scalar(
         "SELECT tenant_id
            FROM tenant_memberships
-          WHERE user_id = $1 AND status = 'active'
-          ORDER BY joined_at ASC
-          LIMIT 1",
+          WHERE user_id = $1
+            AND tenant_id = $2
+            AND status = 'active'",
     )
     .bind(user_id)
+    .bind(selected_tenant_id)
     .fetch_optional(&mut *conn)
     .await
 }
@@ -607,9 +759,13 @@ pub async fn duplicate_course(
 
 /// Allowed status transitions: draft → published → archived. Never backward.
 pub fn is_valid_status_transition(from: &str, to: &str) -> bool {
-    match (from, to) {
-        ("draft", "draft") | ("published", "published") | ("archived", "archived") => true,
-        ("draft", "published") | ("published", "archived") | ("draft", "archived") => true,
-        _ => false,
-    }
+    matches!(
+        (from, to),
+        ("draft", "draft")
+            | ("published", "published")
+            | ("archived", "archived")
+            | ("draft", "published")
+            | ("published", "archived")
+            | ("draft", "archived")
+    )
 }

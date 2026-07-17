@@ -255,6 +255,12 @@ pub fn backoff_delay_ms(attempt: u32) -> u64 {
 /// the disconnect to the UI. Matches the design doc cap.
 pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
+/// Keep presence fresh across mobile radio changes and intermediary timeouts.
+/// This is intentionally slower than media stats polling and safely below the
+/// server's stale-presence window.
+pub const PRESENCE_HEARTBEAT_INTERVAL_MS: u32 = 15_000;
+pub const PRESENCE_HEARTBEAT_PAYLOAD: &str = r#"{"type":"heartbeat"}"#;
+
 /// Coarse connection state surfaced to the live-room UI so a transient
 /// WebSocket drop (network blip, 1006, or a 4001 token expiry) is visible
 /// instead of silently killing chat / presence / hand-raise.
@@ -302,7 +308,6 @@ pub fn classify_close_action(code: u16) -> CloseAction {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn build_ws_url(api_origin: &str, session_id: &str) -> String {
     let scheme = if api_origin.starts_with("https") {
         "wss"
@@ -313,11 +318,6 @@ pub fn build_ws_url(api_origin: &str, session_id: &str) -> String {
         .trim_start_matches("http://")
         .trim_start_matches("https://");
     format!("{scheme}://{host}/v1/sessions/{session_id}/socket")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn build_ws_url(_api_origin: &str, _session_id: &str) -> String {
-    String::new()
 }
 
 #[cfg(test)]
@@ -369,6 +369,14 @@ mod tests {
         assert_eq!(backoff_delay_ms(3), 8000);
         assert_eq!(backoff_delay_ms(4), 30000);
         assert_eq!(backoff_delay_ms(99), 30000);
+    }
+
+    #[test]
+    fn presence_heartbeat_matches_the_server_protocol() {
+        let value: serde_json::Value =
+            serde_json::from_str(PRESENCE_HEARTBEAT_PAYLOAD).expect("valid heartbeat json");
+        assert_eq!(value["type"], "heartbeat");
+        assert_eq!(PRESENCE_HEARTBEAT_INTERVAL_MS, 15_000);
     }
 
     /// 4001 = AUTH_EXPIRED. The socket should request a fresh token and
@@ -780,6 +788,23 @@ pub mod conn {
         >,
         on_status: std::rc::Rc<dyn Fn(ConnStatus)>,
     ) {
+        // One heartbeat task spans every reconnect generation. It always reads
+        // the current shared socket, so a reconnect automatically redirects
+        // heartbeats to the replacement connection without spawning duplicates.
+        let heartbeat_socket = socket.clone();
+        let heartbeat_closed = closed.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                gloo_timers::future::TimeoutFuture::new(PRESENCE_HEARTBEAT_INTERVAL_MS).await;
+                if heartbeat_closed.get() {
+                    break;
+                }
+                if let Some(socket) = heartbeat_socket.borrow().as_ref() {
+                    let _ = socket.send_text(PRESENCE_HEARTBEAT_PAYLOAD);
+                }
+            }
+        });
+
         wasm_bindgen_futures::spawn_local(async move {
             let mut attempt: u32 = 0;
             let mut next_token: Option<String> = None;
@@ -851,5 +876,354 @@ pub mod conn {
                 }
             }
         });
+    }
+}
+
+// Native Dioxus renderers use the WebView's WebSocket implementation. This
+// retains browser-equivalent proxy/TLS behavior while structured Eval messages
+// keep the Rust state reducer renderer-neutral.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod conn {
+    use super::*;
+    use dioxus::prelude::*;
+    use serde::{Deserialize, Serialize};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    const NATIVE_SOCKET_SCRIPT: &str = r#"
+const config = await dioxus.recv();
+const MAX_MESSAGE_BYTES = 65536;
+const MAX_RECONNECTS = 8;
+let ws = null;
+let closed = false;
+let reconnects = 0;
+let reconnectTimer = null;
+let heartbeatTimer = null;
+let currentUrl = String(config.url || "");
+const allowInsecureLoopback = config.allow_insecure_loopback === true;
+const bytes = (value) => new TextEncoder().encode(String(value || "")).byteLength;
+const isLoopbackHost = (hostname) => hostname === "localhost"
+  || hostname === "::1"
+  || hostname === "10.0.2.2"
+  || /^127(?:\.[0-9]{1,3}){3}$/.test(hostname);
+const validUrl = (value) => {
+  if (bytes(value) > 8192) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "wss:"
+      || (allowInsecureLoopback && parsed.protocol === "ws:" && isLoopbackHost(parsed.hostname));
+  }
+  catch (_) { return false; }
+};
+const emit = (value) => dioxus.send(value);
+const stopTimers = () => {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  reconnectTimer = null;
+  heartbeatTimer = null;
+};
+const connect = () => {
+  if (closed || !validUrl(currentUrl)) {
+    emit({ kind: "fatal", message: "The live-room socket URL is invalid" });
+    return;
+  }
+  if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch (_) {} }
+  emit({ kind: "status", status: reconnects ? "reconnecting" : "reconnecting" });
+  ws = new WebSocket(currentUrl);
+  ws.onopen = () => {
+    reconnects = 0;
+    emit({ kind: "status", status: "connected" });
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"type":"heartbeat"}');
+    }, 15000);
+  };
+  ws.onmessage = (event) => {
+    if (typeof event.data !== "string" || bytes(event.data) > MAX_MESSAGE_BYTES) return;
+    emit({ kind: "message", data: event.data });
+  };
+  ws.onerror = () => {};
+  ws.onclose = (event) => {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+    emit({ kind: "close", code: Number(event.code || 1006) });
+    if (closed || event.code === 4003 || event.code === 4001) {
+      emit({ kind: "status", status: "disconnected" });
+      return;
+    }
+    if (reconnects >= MAX_RECONNECTS) {
+      emit({ kind: "status", status: "disconnected" });
+      return;
+    }
+    const delay = Math.min(30000, 1000 * (2 ** reconnects++));
+    emit({ kind: "status", status: "reconnecting" });
+    reconnectTimer = setTimeout(connect, delay);
+  };
+};
+connect();
+while (!closed) {
+  const command = await dioxus.recv();
+  if (!command || typeof command.type !== "string") continue;
+  if (command.type === "send") {
+    const body = String(command.body || "");
+    if (bytes(body) <= MAX_MESSAGE_BYTES && ws && ws.readyState === WebSocket.OPEN) ws.send(body);
+  } else if (command.type === "reconnect") {
+    const next = String(command.url || "");
+    if (validUrl(next)) { currentUrl = next; reconnects = 0; connect(); }
+  } else if (command.type === "close") {
+    closed = true;
+    stopTimers();
+    if (ws) { ws.onclose = null; try { ws.close(1000, "route closed"); } catch (_) {} }
+  }
+}
+return true;
+"#;
+
+    #[derive(Serialize)]
+    struct SocketConfig<'a> {
+        url: &'a str,
+        allow_insecure_loopback: bool,
+    }
+
+    #[derive(Serialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum SocketCommand<'a> {
+        Send { body: &'a str },
+        Reconnect { url: &'a str },
+        Close,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum SocketEvent {
+        Message { data: String },
+        Close { code: u16 },
+        Status { status: String },
+        Fatal { message: String },
+    }
+
+    type CloseHandler = Rc<RefCell<Option<Box<dyn FnMut(CloseAction, u16)>>>>;
+    type StatusHandler = Rc<RefCell<Option<Box<dyn FnMut(ConnStatus)>>>>;
+
+    fn valid_native_socket_url(value: &str) -> bool {
+        if value.len() > 8192 {
+            return false;
+        }
+        let Ok(url) = reqwest::Url::parse(value) else {
+            return false;
+        };
+        if url.scheme() == "wss" {
+            return true;
+        }
+        cfg!(debug_assertions)
+            && url.scheme() == "ws"
+            && (matches!(url.host_str(), Some("localhost" | "::1" | "10.0.2.2"))
+                || url.host_str().is_some_and(|host| host.starts_with("127.")))
+    }
+
+    pub struct LiveRoomSocket {
+        eval: document::Eval,
+        close_handler: CloseHandler,
+        status_handler: StatusHandler,
+        closed: Rc<Cell<bool>>,
+    }
+
+    impl LiveRoomSocket {
+        pub fn connect(
+            url: &str,
+            mut on_event: impl FnMut(ServerEvent) + 'static,
+        ) -> Result<Self, String> {
+            if !valid_native_socket_url(url) {
+                return Err("The live-room socket URL must use WSS".into());
+            }
+            let eval = document::eval(NATIVE_SOCKET_SCRIPT);
+            eval.send(SocketConfig {
+                url,
+                allow_insecure_loopback: cfg!(debug_assertions),
+            })
+            .map_err(|_| "native live-room socket bridge unavailable".to_string())?;
+            let close_handler: CloseHandler = Rc::new(RefCell::new(None));
+            let status_handler: StatusHandler = Rc::new(RefCell::new(None));
+            let closed = Rc::new(Cell::new(false));
+            let close_task = close_handler.clone();
+            let status_task = status_handler.clone();
+            let closed_task = closed.clone();
+            let mut receiver = eval;
+            spawn(async move {
+                while !closed_task.get() {
+                    let Ok(event) = receiver.recv::<SocketEvent>().await else {
+                        break;
+                    };
+                    match event {
+                        SocketEvent::Message { data } if data.len() <= 65_536 => {
+                            if let Ok(event) = parse_event(&data) {
+                                on_event(event);
+                            }
+                        }
+                        SocketEvent::Close { code } => {
+                            if let Some(handler) = close_task.borrow_mut().as_mut() {
+                                handler(classify_close_action(code), code);
+                            }
+                        }
+                        SocketEvent::Status { status } => {
+                            let status = match status.as_str() {
+                                "connected" => ConnStatus::Connected,
+                                "reconnecting" => ConnStatus::Reconnecting,
+                                _ => ConnStatus::Disconnected,
+                            };
+                            if let Some(handler) = status_task.borrow_mut().as_mut() {
+                                handler(status);
+                            }
+                        }
+                        SocketEvent::Fatal { message } => {
+                            tracing::warn!(error = %message, "native live-room socket failed");
+                            if let Some(handler) = status_task.borrow_mut().as_mut() {
+                                handler(ConnStatus::Disconnected);
+                            }
+                        }
+                        SocketEvent::Message { .. } => {}
+                    }
+                }
+            });
+            Ok(Self {
+                eval,
+                close_handler,
+                status_handler,
+                closed,
+            })
+        }
+
+        pub fn send_text(&self, text: &str) -> Result<(), String> {
+            if text.len() > 65_536 {
+                return Err("live-room message exceeded the safe size limit".into());
+            }
+            self.eval
+                .send(SocketCommand::Send { body: text })
+                .map_err(|_| "live-room socket is unavailable".into())
+        }
+
+        pub fn reconnect(&self, url: &str) -> Result<(), String> {
+            if !valid_native_socket_url(url) {
+                return Err("The live-room socket URL must use WSS".into());
+            }
+            self.eval
+                .send(SocketCommand::Reconnect { url })
+                .map_err(|_| "live-room socket is unavailable".into())
+        }
+
+        pub fn set_onclose(&mut self, handler: impl FnMut(CloseAction, u16) + 'static) {
+            *self.close_handler.borrow_mut() = Some(Box::new(handler));
+        }
+
+        pub fn set_onstatus(&mut self, handler: impl FnMut(ConnStatus) + 'static) {
+            *self.status_handler.borrow_mut() = Some(Box::new(handler));
+        }
+
+        pub fn close(&mut self) {
+            if self.closed.replace(true) {
+                return;
+            }
+            let _ = self.eval.send(SocketCommand::Close);
+            self.close_handler.borrow_mut().take();
+            self.status_handler.borrow_mut().take();
+        }
+    }
+
+    impl Drop for LiveRoomSocket {
+        fn drop(&mut self) {
+            self.close();
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn connect_reconnecting(
+        socket: Rc<RefCell<Option<LiveRoomSocket>>>,
+        closed: Rc<Cell<bool>>,
+        make_url: Rc<dyn Fn(Option<String>) -> String>,
+        on_event: Rc<dyn Fn(ServerEvent)>,
+        refresh: Rc<
+            dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>>>>,
+        >,
+        on_status: Rc<dyn Fn(ConnStatus)>,
+    ) {
+        if closed.get() || socket.borrow().is_some() {
+            return;
+        }
+        let url = make_url(None);
+        let event_cb = on_event.clone();
+        let Ok(mut connected) = LiveRoomSocket::connect(&url, move |event| event_cb(event)) else {
+            on_status(ConnStatus::Disconnected);
+            return;
+        };
+        let socket_for_close = socket.clone();
+        let make_url_for_close = make_url.clone();
+        let refresh_for_close = refresh.clone();
+        let status_for_close = on_status.clone();
+        let closed_for_close = closed.clone();
+        connected.set_onclose(move |action, _code| match action {
+            CloseAction::RefreshToken if !closed_for_close.get() => {
+                let socket = socket_for_close.clone();
+                let make_url = make_url_for_close.clone();
+                let refresh = refresh_for_close.clone();
+                let on_status = status_for_close.clone();
+                spawn(async move {
+                    on_status(ConnStatus::Reconnecting);
+                    match refresh().await {
+                        Some(token) => {
+                            let url = make_url(Some(token));
+                            if socket
+                                .borrow()
+                                .as_ref()
+                                .and_then(|socket| socket.reconnect(&url).err())
+                                .is_some()
+                            {
+                                on_status(ConnStatus::Disconnected);
+                            }
+                        }
+                        None => on_status(ConnStatus::Disconnected),
+                    }
+                });
+            }
+            CloseAction::RefreshToken => status_for_close(ConnStatus::Disconnected),
+            CloseAction::Surface => status_for_close(ConnStatus::Disconnected),
+            CloseAction::Reconnect => {}
+        });
+        let status_cb = on_status.clone();
+        connected.set_onstatus(move |status| status_cb(status));
+        *socket.borrow_mut() = Some(connected);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn native_socket_bridge_bounds_messages_and_recovers_connections() {
+            for contract in [
+                "MAX_MESSAGE_BYTES",
+                "MAX_RECONNECTS",
+                "heartbeat",
+                "event.code === 4001",
+                "event.code === 4003",
+                "await dioxus.recv()",
+                "allowInsecureLoopback",
+                "isLoopbackHost",
+            ] {
+                assert!(
+                    NATIVE_SOCKET_SCRIPT.contains(contract),
+                    "missing {contract}"
+                );
+            }
+        }
+
+        #[test]
+        fn native_socket_transport_policy_rejects_plaintext_remote_hosts() {
+            assert!(valid_native_socket_url("wss://live.example.test/room"));
+            assert!(!valid_native_socket_url("ws://live.example.test/room"));
+            if cfg!(debug_assertions) {
+                assert!(valid_native_socket_url("ws://127.0.0.1:8080/room"));
+                assert!(valid_native_socket_url("ws://10.0.2.2:8080/room"));
+            }
+        }
     }
 }

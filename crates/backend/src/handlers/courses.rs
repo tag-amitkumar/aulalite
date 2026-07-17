@@ -26,6 +26,9 @@ pub struct CourseDto {
     pub status: String,
     pub cover_asset_id: Option<Uuid>,
     pub owner_user_id: Uuid,
+    /// Active role on this concrete course for the caller. Workspace admins
+    /// receive `None` because their organization capability is sufficient.
+    pub caller_course_role: Option<String>,
     pub syllabus_md: Option<String>,
     pub grading_policy_md: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -41,6 +44,7 @@ impl From<db::courses::CourseRow> for CourseDto {
             status: r.status,
             cover_asset_id: r.cover_asset_id,
             owner_user_id: r.owner_user_id,
+            caller_course_role: None,
             syllabus_md: r.syllabus_md,
             grading_policy_md: r.grading_policy_md,
             created_at: r.created_at,
@@ -370,15 +374,11 @@ async fn syllabus_t(
 
 // Inner logic (state-agnostic)
 fn require_teacher_or_admin(ctx: &RequestContext) -> Result<(), ApiError> {
-    use core_types::TenantRole::*;
-    match ctx.tenant_role {
-        Some(OrgAdmin) | Some(Teacher) => Ok(()),
-        _ => Err(ApiError::Forbidden),
-    }
+    ctx.can_teach().then_some(()).ok_or(ApiError::Forbidden)
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 fn sanitize_optional_markdown_patch(value: Option<&Option<String>>) -> Option<Option<String>> {
@@ -398,9 +398,15 @@ async fn require_can_read_course(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    let allowed = db::courses::caller_can_read_course(pool, id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::CourseNotFound);
     }
@@ -444,9 +450,15 @@ async fn require_can_admin_course_detail(
     id: Uuid,
 ) -> Result<(), ApiError> {
     require_course_in_active_tenant(pool, ctx, id).await?;
-    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -519,10 +531,18 @@ async fn create_inner(
 }
 
 async fn list_inner(pool: &PgPool, ctx: &RequestContext) -> Result<Json<Vec<CourseDto>>, ApiError> {
-    let rows = db::courses::list_for_caller(pool, ctx.user_id, is_org_admin(ctx))
+    let rows = db::courses::list_for_caller(pool, ctx.user_id, ctx.tenant_id, is_org_admin(ctx))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| {
+                let mut dto = CourseDto::from(row.course);
+                dto.caller_course_role = row.caller_course_role;
+                dto
+            })
+            .collect(),
+    ))
 }
 
 async fn get_one_inner(
@@ -553,7 +573,7 @@ async fn modules_with_lessons_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rows = db::course_detail::outline(&mut *tx, id)
+    let rows = db::course_detail::outline(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
@@ -604,9 +624,15 @@ async fn patch_inner(
     id: Uuid,
     body: PatchCourse,
 ) -> Result<Json<CourseDto>, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -714,9 +740,15 @@ async fn delete_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed = db::courses::caller_can_admin_course(pool, id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -765,9 +797,15 @@ async fn duplicate_inner(
     id: Uuid,
 ) -> Result<Json<DuplicateCourseDto>, ApiError> {
     // Staff (owner/teacher/TA) or org-admin on THIS course may duplicate it.
-    let allowed = db::courses::caller_can_staff_course(pool, id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_staff_course(
+        pool,
+        id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }

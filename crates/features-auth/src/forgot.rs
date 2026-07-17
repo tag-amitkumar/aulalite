@@ -20,20 +20,31 @@ pub fn ForgotPassword() -> Element {
                     variant: PageHeaderVariant::Hero,
                 }
                 if *sent.read() {
-                    p { "If an account exists for that email, a reset link has been sent." }
+                    p {
+                        class: "auth-success",
+                        role: "status",
+                        "aria-live": "polite",
+                        "If an account exists for that email, a reset link has been sent."
+                    }
                 } else {
                     form {
                         class: "auth-form",
+                        "aria-busy": if *submitting.read() { "true" } else { "false" },
                         onsubmit: move |event| {
                             event.prevent_default();
                             submit_password_reset(email, sent, error, submitting);
                         },
                         Field {
                             label: "Email".to_string(),
+                            for_id: "forgot-email".to_string(),
                             Input {
+                                id: "forgot-email".to_string(),
+                                name: "email".to_string(),
                                 value: email.read().clone(),
                                 placeholder: "you@example.com".to_string(),
                                 input_type: "email".to_string(),
+                                autocomplete: "email".to_string(),
+                                required: true,
                                 disabled: *submitting.read(),
                                 on_input: move |value| email.set(value),
                             }
@@ -101,5 +112,23 @@ fn submit_password_reset(
             }
             submitting.set(false);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_form_has_browser_and_accessibility_semantics() {
+        let mut vdom = VirtualDom::new(ForgotPassword);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("for=\"forgot-email\""), "{html}");
+        assert!(html.contains("id=\"forgot-email\""), "{html}");
+        assert!(html.contains("name=\"email\""), "{html}");
+        assert!(html.contains("autocomplete=\"email\""), "{html}");
+        assert!(html.contains("required"), "{html}");
+        assert!(html.contains("aria-busy=\"false\""), "{html}");
     }
 }

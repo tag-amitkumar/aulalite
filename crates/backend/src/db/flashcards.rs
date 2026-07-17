@@ -181,35 +181,52 @@ pub async fn list_cards(conn: &mut PgConnection, deck_id: Uuid) -> sqlx::Result<
 pub async fn create_card(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
+    course_id: Uuid,
     deck_id: Uuid,
     front: &str,
     back: &str,
-) -> sqlx::Result<Uuid> {
+) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "INSERT INTO flashcards (tenant_id, deck_id, position, front, back)
-         VALUES ($1, $2,
-                 COALESCE((SELECT max(position) + 10 FROM flashcards WHERE deck_id = $2), 10),
-                 $3, $4)
+         SELECT $1, d.id,
+                COALESCE((SELECT max(f.position) + 10
+                            FROM flashcards f
+                           WHERE f.tenant_id = $1 AND f.deck_id = d.id), 10),
+                $4, $5
+           FROM flashcard_decks d
+          WHERE d.tenant_id = $1 AND d.course_id = $2 AND d.id = $3
          RETURNING id",
     )
     .bind(tenant_id)
+    .bind(course_id)
     .bind(deck_id)
     .bind(front)
     .bind(back)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
 }
 
 pub async fn patch_card(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    deck_id: Uuid,
     card_id: Uuid,
     front: Option<&str>,
     back: Option<&str>,
 ) -> sqlx::Result<bool> {
     let n = sqlx::query(
-        "UPDATE flashcards SET front = COALESCE($2, front), back = COALESCE($3, back)
-          WHERE id = $1",
+        "UPDATE flashcards f
+            SET front = COALESCE($5, f.front), back = COALESCE($6, f.back)
+          WHERE f.tenant_id = $1 AND f.deck_id = $3 AND f.id = $4
+            AND EXISTS (
+                SELECT 1 FROM flashcard_decks d
+                 WHERE d.tenant_id = $1 AND d.course_id = $2 AND d.id = $3
+            )",
     )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(deck_id)
     .bind(card_id)
     .bind(front)
     .bind(back)
@@ -219,12 +236,26 @@ pub async fn patch_card(
     Ok(n > 0)
 }
 
-pub async fn delete_card(tx: &mut Transaction<'_, Postgres>, card_id: Uuid) -> sqlx::Result<bool> {
-    let n = sqlx::query("DELETE FROM flashcards WHERE id = $1")
-        .bind(card_id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
+pub async fn delete_card(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    deck_id: Uuid,
+    card_id: Uuid,
+) -> sqlx::Result<bool> {
+    let n = sqlx::query(
+        "DELETE FROM flashcards f
+          USING flashcard_decks d
+          WHERE f.tenant_id = $1 AND f.deck_id = $3 AND f.id = $4
+            AND d.tenant_id = $1 AND d.course_id = $2 AND d.id = $3",
+    )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(deck_id)
+    .bind(card_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
     Ok(n > 0)
 }
 

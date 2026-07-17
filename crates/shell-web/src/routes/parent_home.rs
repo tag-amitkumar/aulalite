@@ -1,8 +1,8 @@
 // crates/shell-web/src/routes/parent_home.rs
 //
 // Parent / guardian dashboard. Restricted to users whose tenant role is Parent
-// (platform admins are also let in for support purposes — they see a gentle
-// notice rather than a hard Forbidden). The page lists the children linked to
+// (platform admins in an explicitly selected workspace are also admitted for
+// support). The page lists the children linked to
 // the signed-in parent, lets them pick one, and surfaces that child's released
 // grades, attendance rollup, and upcoming schedule as kinetics MetricCards and
 // DataTables.
@@ -10,7 +10,7 @@
 // Every backend endpoint here is read-only and 403s for an unlinked child, so
 // each section follows the project-wide four-state UX (loading skeletons /
 // error / empty / loaded).
-use core_types::TenantRole;
+use core_types::Capability;
 use design_system::kinetics_ui::{
     DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone, StreakBadge,
 };
@@ -306,13 +306,12 @@ pub fn ParentHome() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
     // Gate: only parents (or platform admins, gently) reach the dashboard.
-    let is_parent = matches!(user.tenant_role, Some(TenantRole::Parent));
-    if !is_parent && !user.is_platform_admin {
+    if !user.has_capability(Capability::ParentRead) {
         let body = rsx! {
             div { class: "parent-dashboard-page",
                 PageHeader {

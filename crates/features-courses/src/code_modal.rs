@@ -14,14 +14,14 @@ pub struct CodeModalProps {
 
 #[component]
 pub fn CodeModal(props: CodeModalProps) -> Element {
-    let mut max_uses = use_signal(|| String::new());
-    let on_generate = props.on_generate.clone();
+    let mut max_uses = use_signal(String::new);
+    let on_generate = props.on_generate;
 
     rsx! {
         Modal {
             open: props.open,
             title: "Generate enrollment code".to_string(),
-            on_close: props.on_close.clone(),
+            on_close: props.on_close,
             if let Some(code) = &props.generated_code {
                 Card {
                     div { class: "code-display",

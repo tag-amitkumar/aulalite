@@ -22,12 +22,13 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, put};
+use axum::routing::get;
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::auth::jit_provision::ensure_user;
+use crate::auth::identity::{EnterpriseProvider, IdentityScope};
+use crate::auth::jit_provision::ensure_enterprise_user;
 use crate::auth::verify::FirebaseClaims;
 use crate::context::RequestContext;
 use crate::db;
@@ -97,6 +98,10 @@ async fn start(
         .ok_or(ApiError::NotFound)?;
 
     let ep = endpoints_from_config(&cfg);
+    oidc::validate_endpoints(&ep).map_err(|error| {
+        tracing::warn!(%error, tenant_id = %cfg.tenant_id, "rejected unsafe OIDC configuration");
+        ApiError::Validation("sso_configuration_invalid".into())
+    })?;
     let csrf_state = oidc::random_token();
     let nonce = oidc::random_token();
     let our_redirect = redirect_uri(&state.app_origin);
@@ -172,35 +177,62 @@ async fn callback(
 
     // Exchange code -> id_token at the IdP token endpoint, replaying the PKCE
     // verifier we persisted at `/start`.
-    let id_token = oidc::exchange_code(&ep, code, &login.redirect_uri, &login.code_verifier)
-        .await
-        .map_err(|e| ApiError::Unauthorized(format!("token exchange failed: {e}")))?;
+    let id_token =
+        match oidc::exchange_code(&ep, code, &login.redirect_uri, &login.code_verifier).await {
+            Ok(token) => token,
+            Err(error) => {
+                // Keep provider diagnostics in structured server logs, not in the
+                // browser-facing auth response. OidcError itself redacts bodies.
+                tracing::warn!(
+                    %error,
+                    tenant_id = %login.tenant_id,
+                    "OIDC authorization-code exchange failed"
+                );
+                return Ok(sso_error_redirect(
+                    &state.app_origin,
+                    "sso_authentication_failed",
+                ));
+            }
+        };
 
     // Validate signature + issuer/audience/expiry + nonce.
-    let claims = oidc::validate_id_token(&ep, &id_token, &login.nonce)
-        .await
-        .map_err(|e| ApiError::Unauthorized(format!("id_token invalid: {e}")))?;
+    let claims = match oidc::validate_id_token(&ep, &id_token, &login.nonce).await {
+        Ok(claims) => claims,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                tenant_id = %login.tenant_id,
+                "OIDC identity token validation failed"
+            );
+            return Ok(sso_error_redirect(
+                &state.app_origin,
+                "sso_authentication_failed",
+            ));
+        }
+    };
 
     let email = claims
         .email
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::Unauthorized("id_token has no email".into()))?;
+        .filter(|s| !s.is_empty());
+    let Some(email) = email else {
+        return Ok(sso_error_redirect(
+            &state.app_origin,
+            "sso_verified_email_required",
+        ));
+    };
 
-    // Resolve the tenant slug for the synthetic uid namespace.
-    let tenant_slug = tenant_slug_for(&state.pool, login.tenant_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or_else(|| ApiError::Internal("tenant vanished".into()))?;
-
-    let firebase_uid = oidc::sso_firebase_uid(&tenant_slug, &claims.sub);
+    let firebase_uid = oidc::sso_firebase_uid(login.tenant_id, &cfg.issuer, &claims.sub);
 
     // JIT-provision the global user row (mirrors local-login/dev-login).
     let provision_claims = FirebaseClaims {
         sub: firebase_uid.clone(),
         email: Some(email.to_string()),
-        email_verified: claims.email_verified.or(Some(true)),
+        // Preserve the provider's assertion exactly. JIT provisioning requires
+        // an explicit `true`; treating an omitted claim as verified would let an
+        // unverified address claim email-based tenant/course invitations.
+        email_verified: claims.email_verified,
         name: claims.name.clone(),
         picture: None,
         aud: oidc::SSO_SESSION_AUD.into(),
@@ -209,27 +241,69 @@ async fn callback(
         iat: chrono::Utc::now().timestamp(),
         auth_time: Some(chrono::Utc::now().timestamp()),
     };
-    let user = ensure_user(&state.pool, &provision_claims)
-        .await
-        .map_err(|e| ApiError::Internal(format!("sso provisioning failed: {e}")))?;
+    let user = match ensure_enterprise_user(
+        &state.pool,
+        &provision_claims,
+        login.tenant_id,
+        EnterpriseProvider::Sso,
+    )
+    .await
+    {
+        Ok(user) => user,
+        Err(crate::auth::jit_provision::ProvisionError::MissingEmail)
+        | Err(crate::auth::jit_provision::ProvisionError::EmailNotVerified) => {
+            return Ok(sso_error_redirect(
+                &state.app_origin,
+                "sso_verified_email_required",
+            ));
+        }
+        Err(crate::auth::jit_provision::ProvisionError::SeatLimitReached) => {
+            return Ok(sso_error_redirect(
+                &state.app_origin,
+                db::seats::SEAT_LIMIT_REACHED,
+            ));
+        }
+        Err(error) => {
+            return Err(crate::auth::middleware::map_provision_error(error));
+        }
+    };
 
     // Ensure the user is an ACTIVE member of the tenant (default role student).
-    db::sso::ensure_tenant_membership(&state.pool, login.tenant_id, user.user_id, "student")
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let activation = db::sso::ensure_enterprise_tenant_membership(
+        &state.pool,
+        login.tenant_id,
+        user.user_id,
+        email,
+        "student",
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(response) = sso_activation_error(&state.app_origin, activation) {
+        return Ok(response);
+    }
 
     // Mint the app session token and hand it to the SPA in the URL fragment.
-    let token =
-        oidc::mint_session_token(session_secret, &firebase_uid, email, claims.name.as_deref())
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let token = oidc::mint_session_token(
+        session_secret,
+        &firebase_uid,
+        email,
+        claims.name.as_deref(),
+        IdentityScope::Enterprise {
+            tenant_id: login.tenant_id,
+            provider: EnterpriseProvider::Sso,
+        },
+        false,
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(sso_success_redirect(&state.app_origin, &token))
 }
 
-/// Resolve a tenant's slug by id, cross-context (system).
+/// Resolve a tenant's public slug for the admin-facing SSO login URL. This is
+/// called only after an authenticated tenant capability check.
 async fn tenant_slug_for(pool: &PgPool, tenant_id: uuid::Uuid) -> sqlx::Result<Option<String>> {
-    let mut tx = db::begin_system_context(pool).await?;
-    let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = $1")
+    let mut tx = db::begin_with_context(pool, uuid::Uuid::nil(), Some(tenant_id)).await?;
+    let slug = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = $1")
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -256,6 +330,24 @@ fn sso_error_redirect(app_origin: &str, reason: &str) -> Response {
         urlencode(reason)
     );
     Redirect::to(&url).into_response()
+}
+
+fn sso_activation_error(
+    app_origin: &str,
+    outcome: db::seats::MembershipActivationOutcome,
+) -> Option<Response> {
+    match outcome {
+        db::seats::MembershipActivationOutcome::SeatLimitReached => Some(sso_error_redirect(
+            app_origin,
+            db::seats::SEAT_LIMIT_REACHED,
+        )),
+        db::seats::MembershipActivationOutcome::Suspended => Some(sso_error_redirect(
+            app_origin,
+            db::seats::MEMBERSHIP_SUSPENDED,
+        )),
+        db::seats::MembershipActivationOutcome::AlreadyActive
+        | db::seats::MembershipActivationOutcome::Activated => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -291,10 +383,10 @@ pub struct UpsertSsoConfig {
     pub enabled: bool,
 }
 
+const MAX_CLIENT_SECRET_BYTES: usize = 8 * 1024;
+
 fn require_admin(ctx: &RequestContext) -> Result<uuid::Uuid, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.has_capability(core_types::Capability::IntegrationsManage) {
         return Err(ApiError::Forbidden);
     }
     ctx.tenant_id
@@ -305,7 +397,7 @@ async fn config_dto(
     pool: &PgPool,
     app_origin: &str,
     tenant_id: uuid::Uuid,
-    cfg: &db::sso::SsoConfig,
+    cfg: &db::sso::SsoConfigMetadata,
 ) -> Result<SsoConfigDto, ApiError> {
     let slug = tenant_slug_for(pool, tenant_id)
         .await
@@ -318,7 +410,7 @@ async fn config_dto(
         token_url: cfg.token_url.clone(),
         jwks_url: cfg.jwks_url.clone(),
         enabled: cfg.enabled,
-        has_client_secret: !cfg.client_secret.is_empty(),
+        has_client_secret: cfg.has_client_secret,
         login_url: format!("{}/v1/sso/{}/start", app_origin.trim_end_matches('/'), slug),
     })
 }
@@ -328,7 +420,7 @@ async fn get_config(
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<Option<SsoConfigDto>>, ApiError> {
     let tenant = require_admin(&ctx)?;
-    let cfg = db::sso::get_config(&s.pool, tenant)
+    let cfg = db::sso::get_config_metadata(&s.pool, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     match cfg {
@@ -347,50 +439,54 @@ async fn put_config(
 ) -> Result<Json<SsoConfigDto>, ApiError> {
     let tenant = require_admin(&ctx)?;
 
-    // Basic validation: all URLs must be absolute https/http.
-    for (name, url) in [
-        ("authorize_url", &body.authorize_url),
-        ("token_url", &body.token_url),
-        ("jwks_url", &body.jwks_url),
-        ("issuer", &body.issuer),
-    ] {
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err(ApiError::Validation(format!("{name}_must_be_absolute_url")));
-        }
-    }
     if body.client_id.trim().is_empty() {
         return Err(ApiError::Validation("client_id_required".into()));
     }
 
-    // Preserve an existing secret when the update omits it.
-    let secret = match body.client_secret.as_deref().map(str::trim) {
-        Some(s) if !s.is_empty() => s.to_string(),
-        _ => {
-            let existing = db::sso::get_config(&s.pool, tenant)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            match existing {
-                Some(c) if !c.client_secret.is_empty() => c.client_secret,
-                _ => {
-                    return Err(ApiError::Validation("client_secret_required".into()));
-                }
-            }
-        }
+    let proposed_endpoints = oidc::OidcEndpoints {
+        issuer: body.issuer.trim().to_string(),
+        client_id: body.client_id.trim().to_string(),
+        client_secret: String::new(),
+        authorize_url: body.authorize_url.trim().to_string(),
+        token_url: body.token_url.trim().to_string(),
+        jwks_url: body.jwks_url.trim().to_string(),
     };
+    oidc::validate_endpoints(&proposed_endpoints).map_err(|error| {
+        tracing::warn!(%error, %tenant, "rejected unsafe OIDC configuration update");
+        ApiError::Validation("sso_endpoints_must_be_public_https".into())
+    })?;
+
+    // An omitted/blank value preserves the encrypted DB value atomically. Do
+    // not fetch and replay the decrypted value here: a concurrent secret
+    // rotation could otherwise be lost. Nonblank provider secrets are opaque,
+    // so preserve their bytes exactly rather than trimming meaningful spaces.
+    let secret = body
+        .client_secret
+        .as_deref()
+        .filter(|secret| !secret.trim().is_empty());
+    if secret.is_some_and(|secret| secret.len() > MAX_CLIENT_SECRET_BYTES) {
+        return Err(ApiError::Validation("client_secret_too_long".into()));
+    }
 
     let cfg = db::sso::upsert_config(
         &s.pool,
         tenant,
         body.issuer.trim(),
         body.client_id.trim(),
-        &secret,
+        secret,
         body.authorize_url.trim(),
         body.token_url.trim(),
         body.jwks_url.trim(),
         body.enabled,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    .map_err(|e| {
+        if matches!(e, sqlx::Error::RowNotFound) && secret.is_none() {
+            ApiError::Validation("client_secret_required".into())
+        } else {
+            ApiError::Internal(e.to_string())
+        }
+    })?;
 
     let dto = config_dto(&s.pool, &s.app_origin, tenant, &cfg).await?;
     Ok(Json(dto))
@@ -454,6 +550,23 @@ mod tests {
         assert_eq!(
             loc,
             "https://app.example.com/sso/finish?error=access%20denied"
+        );
+    }
+
+    #[test]
+    fn suspended_membership_maps_to_stable_sso_error() {
+        let resp = sso_activation_error(
+            "https://app.example.com",
+            db::seats::MembershipActivationOutcome::Suspended,
+        )
+        .unwrap();
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "https://app.example.com/sso/finish?error=membership_suspended"
         );
     }
 }

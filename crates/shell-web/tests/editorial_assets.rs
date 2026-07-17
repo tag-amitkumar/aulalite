@@ -268,6 +268,30 @@ fn components_cover_editorial_web_surface() {
 }
 
 #[test]
+fn keyboard_focus_treatments_are_opaque_and_high_contrast() {
+    let tokens = shell_asset("tokens.css");
+    for line in tokens
+        .lines()
+        .filter(|line| line.trim_start().starts_with("--color-focus:"))
+    {
+        assert!(
+            !line.contains("rgba(") && !line.contains("transparent"),
+            "focus tokens must not lose contrast through alpha: {line}"
+        );
+    }
+
+    let components = shell_asset("components.css");
+    assert!(
+        components.contains("outline: 3px solid #765019;"),
+        "marketing keyboard focus must use the opaque focus color"
+    );
+    assert!(
+        !components.contains("outline: 3px solid rgba(188, 139, 57, 0.55)"),
+        "low-contrast translucent marketing focus outline returned"
+    );
+}
+
+#[test]
 fn brand_assets_exist_and_stay_in_sync() {
     for asset in [
         "brand/aulalite-mark.svg",
@@ -305,5 +329,135 @@ fn index_references_brand_metadata() {
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
     assert!(html.contains("AulaLite"));
     assert!(html.contains("/assets/brand/aulalite-mark.svg"));
+    assert!(html.contains("/assets/brand/app-icon-32.png"));
+    assert!(html.contains("/assets/brand/app-icon-256.png"));
     assert!(html.contains("theme-color"));
+    assert!(html.contains("property=\"og:title\""));
+    assert!(html.contains("name=\"twitter:card\""));
+    assert!(html.contains("name=\"robots\""));
+    assert!(html.contains("viewport-fit=cover"));
+    assert!(html.contains("name=\"mobile-web-app-capable\""));
+    assert!(html.contains("name=\"apple-mobile-web-app-capable\""));
+    assert!(html.contains("<noscript>"));
+}
+
+#[test]
+fn runtime_firebase_config_is_shared_and_loaded_before_bridges() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let html = fs::read_to_string(root.join("index.html")).expect("read index.html");
+    let runtime_position = html
+        .find("/runtime-config.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__")
+        .expect("index must load versioned runtime config");
+    let auth_bridge_position = html
+        .find("/assets/firebase-bridge.js")
+        .expect("index must load Firebase auth bridge");
+    assert!(
+        runtime_position < auth_bridge_position,
+        "runtime config must execute before Firebase bridges"
+    );
+
+    let local_config = fs::read_to_string(root.join("public/runtime-config.js"))
+        .expect("read local runtime config placeholder");
+    assert!(local_config.contains("__AULALITE_FIREBASE_API_KEY__ = \"\""));
+    assert!(local_config.contains("__AULALITE_FCM_VAPID_KEY__ = \"\""));
+
+    let messaging_worker = fs::read_to_string(root.join("public/firebase-messaging-sw.js"))
+        .expect("read Firebase messaging worker");
+    assert!(messaging_worker.contains("importScripts(\"/runtime-config.js\")"));
+    assert!(messaging_worker.contains("self.__AULALITE_FIREBASE_API_KEY__"));
+    assert!(messaging_worker.contains("if (firebaseConfigured)"));
+    assert!(messaging_worker.contains("notificationclick"));
+    assert!(messaging_worker.contains("url.origin !== self.location.origin"));
+
+    let entrypoint =
+        fs::read_to_string(root.join("docker-entrypoint.d/40-aulalite-runtime-config.sh"))
+            .expect("read runtime config entrypoint");
+    assert!(entrypoint.contains("FIREBASE_WEB_API_KEY"));
+    assert!(entrypoint.contains("AULALITE_REQUIRE_FIREBASE_CONFIG=false"));
+    assert!(entrypoint.contains("base64_value"));
+    assert!(entrypoint.contains("find \"$app_root\" -type f"));
+    assert!(entrypoint.contains("! -name 'runtime-config.js'"));
+}
+
+#[test]
+fn specialist_media_code_is_loaded_only_on_demand() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let html = fs::read_to_string(root.join("index.html")).expect("read index.html");
+    assert!(html.contains("/assets/feature-loader.js"));
+    assert!(
+        !html.contains("import Hls from \"/vendor/hls.js\""),
+        "the 413 KB HLS player must not be part of every page load"
+    );
+
+    let loader = fs::read_to_string(root.join("public/assets/feature-loader.js"))
+        .expect("read feature loader");
+    assert!(loader.contains("import(\"/vendor/hls.js\")"));
+    assert!(loader.contains("video.canPlayType"));
+    assert!(loader.contains("hls.destroy()"));
+    assert!(loader.contains("hlsModulePromise"));
+}
+
+#[test]
+fn pwa_cache_is_deployment_scoped_bounded_and_privacy_safe() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let html = fs::read_to_string(root.join("index.html")).expect("read index.html");
+    assert!(html.contains("/assets/app-bootstrap.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"));
+    assert!(!html.contains("<script>"), "inline scripts weaken the CSP");
+
+    let bootstrap = fs::read_to_string(root.join("public/assets/app-bootstrap.js"))
+        .expect("read app bootstrap");
+    assert!(bootstrap.contains("/service-worker.js?v="));
+    assert!(bootstrap.contains("document.currentScript.src"));
+
+    let worker =
+        fs::read_to_string(root.join("public/service-worker.js")).expect("read service worker");
+    for contract in [
+        "DEPLOY_VERSION",
+        "MAX_RUNTIME_ENTRIES",
+        "trimRuntimeCache",
+        "event.waitUntil(refresh.catch",
+        "request.headers.has(\"authorization\")",
+        "\"/runtime-config.js\"",
+        "url.pathname.startsWith(\"/v1/\")",
+        "key.includes(\"signature\")",
+        "<html lang=\"en\">",
+        "You’re offline",
+    ] {
+        assert!(
+            worker.contains(contract),
+            "service worker missing `{contract}`"
+        );
+    }
+
+    let fcm =
+        fs::read_to_string(root.join("public/assets/fcm-bridge.js")).expect("read FCM bridge");
+    assert!(fcm.contains("/firebase-cloud-messaging-push-scope"));
+
+    let manifest =
+        fs::read_to_string(root.join("public/manifest.webmanifest")).expect("read web manifest");
+    assert!(manifest.contains("/assets/brand/app-icon-256.png"));
+    assert!(manifest.contains("/assets/brand/app-icon-512.png"));
+    for asset in [
+        "assets/brand/app-icon-32.png",
+        "assets/brand/app-icon-256.png",
+        "assets/brand/app-icon-512.png",
+    ] {
+        assert!(root.join("public").join(asset).is_file(), "missing {asset}");
+    }
+}
+
+#[test]
+fn production_static_delivery_compresses_and_revalidates_workers() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dockerfile = fs::read_to_string(root.join("Dockerfile")).expect("read Dockerfile");
+    assert!(dockerfile.contains("gzip on;"));
+    assert!(dockerfile.contains("application/wasm"));
+    assert!(dockerfile.contains("rm -rf /app/target/dx/shell-web/release/web"));
+    assert!(dockerfile.contains("location = /service-worker.js"));
+    assert!(dockerfile.contains("Cache-Control \"no-cache, must-revalidate\""));
+    assert!(dockerfile.contains("Content-Security-Policy"));
+    assert!(!dockerfile.contains("script-src 'self' 'unsafe-inline'"));
+    assert!(dockerfile.contains("location = /lti/landing"));
+    assert!(dockerfile.contains("rewrite ^ /index.html break;"));
+    assert!(dockerfile.contains("stale-while-revalidate=604800"));
 }

@@ -117,3 +117,73 @@ async fn modules_create_then_reorder() {
     assert_eq!(rows[1].1, 20);
     assert_eq!(rows[2].1, 30);
 }
+
+#[tokio::test]
+async fn module_mutations_reject_a_sibling_course_module_id() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (user, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, user, "teacher").await;
+    let authorized_course = course_owned_by(&pool, tenant, user).await;
+    let sibling_course = course_owned_by(&pool, tenant, user).await;
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let sibling_module: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO modules (tenant_id, course_id, title, sort_order)
+         VALUES ($1, $2, 'Sibling module', 10) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(sibling_course)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let app = build_test_app(
+        backend::handlers::modules::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: user,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, _) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/courses/{authorized_course}/modules/{sibling_module}"),
+        Some(json!({ "title": "Taken over" })),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = fire(
+        &app,
+        "DELETE",
+        &format!("/v1/courses/{authorized_course}/modules/{sibling_module}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let title: String = sqlx::query_scalar("SELECT title FROM modules WHERE id = $1")
+        .bind(sibling_module)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(title, "Sibling module");
+}

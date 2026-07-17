@@ -411,8 +411,12 @@ fn QuestionEditor(questions: Signal<Vec<AuthoringQuestionDto>>, index: usize) ->
         },
         QuizPrompt::ShortAnswer { accepted } => rsx! {
             Field { label: "Accepted answers".to_string(),
+                for_id: format!("quiz-question-{index}-accepted-answers"),
                 helper: Some("One per line; case and spacing are ignored when grading".to_string()),
                 textarea {
+                    id: format!("quiz-question-{index}-accepted-answers"),
+                    name: format!("question_{index}_accepted_answers"),
+                    "aria-describedby": format!("quiz-question-{index}-accepted-answers-description"),
                     class: "ds-input quiz-editor-accepted",
                     value: accepted.join("\n"),
                     oninput: move |evt: FormEvent| {

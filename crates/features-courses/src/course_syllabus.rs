@@ -10,8 +10,7 @@
 //!   and renders both markdown blocks for students. Mounted as the student-
 //!   facing "Syllabus" tab.
 //!
-//! Markdown is rendered read-only via the same `pulldown_cmark` path the
-//! announcements/lesson-outline surfaces use.
+//! Markdown is rendered read-only through the shared safe markdown renderer.
 
 use crate::api::{self, ApiContext};
 use design_system::{
@@ -20,12 +19,9 @@ use design_system::{
 };
 use dioxus::prelude::*;
 
-/// Render markdown read-only. Mirrors `announcements::render_markdown`.
+/// Render markdown read-only through the shared sanitizer.
 fn render_markdown(body: &str, class: &str) -> Element {
-    use pulldown_cmark::{html, Parser};
-    let parser = Parser::new(body);
-    let mut out = String::new();
-    html::push_html(&mut out, parser);
+    let out = crate::markdown::render_user_markdown_html(body);
     let cls = format!("lesson-md {class}");
     rsx! {
         div { class: "{cls}", dangerous_inner_html: "{out}" }

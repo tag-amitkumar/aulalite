@@ -39,7 +39,7 @@ pub fn CourseList(props: CourseListProps) -> Element {
         .cloned()
         .collect();
 
-    let create_h = props.on_create_clicked.clone();
+    let create_h = props.on_create_clicked;
     let actions = if props.can_create {
         Some(rsx! {
             Button {
@@ -137,7 +137,6 @@ pub fn CourseList(props: CourseListProps) -> Element {
 #[cfg(test)]
 mod ssr_tests {
     use super::*;
-    use dioxus::prelude::*;
 
     #[test]
     fn create_button_hidden_when_not_allowed() {
@@ -151,7 +150,7 @@ mod ssr_tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(!html.contains("New Course"));
     }
@@ -168,7 +167,7 @@ mod ssr_tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("ds-page-header"),
@@ -199,7 +198,7 @@ mod ssr_tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("ds-card-list"),
@@ -233,7 +232,7 @@ mod ssr_tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             !html.contains("filter-chips"),
@@ -271,7 +270,7 @@ mod ssr_tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("filter-chips"),

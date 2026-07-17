@@ -464,22 +464,22 @@ fn leak_key(key: &str) -> &'static str {
 /// Apply `locale` to the document on wasm: set `<html dir>` + `<html lang>` and
 /// mirror the code to `localStorage` (`aula-locale`) so the boot script /
 /// `[dir=rtl]` CSS can paint before WASM hydrates. No-op off-wasm (SSR/native).
-/// Mirrors `theme::apply_theme_preference`'s `document::eval` approach so no
-/// extra `web-sys` features are needed.
+/// Uses typed browser APIs so a strict Content Security Policy does not need
+/// JavaScript `eval`.
 pub fn apply_locale(locale: Locale) {
-    let js = format!(
-        r#"(function() {{
-  try {{ localStorage.setItem('aula-locale', '{code}'); }} catch (e) {{}}
-  var el = document.documentElement;
-  if (el) {{
-    el.setAttribute('dir', '{dir}');
-    el.setAttribute('lang', '{code}');
-  }}
-}})();"#,
-        code = locale.code(),
-        dir = locale.dir().as_str(),
-    );
-    document::eval(&js);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(window) = web_sys::window() {
+        if let Ok(Some(storage)) = window.local_storage() {
+            let _ = storage.set_item("aula-locale", locale.code());
+        }
+        if let Some(root) = window.document().and_then(|doc| doc.document_element()) {
+            let _ = root.set_attribute("dir", locale.dir().as_str());
+            let _ = root.set_attribute("lang", locale.code());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = locale;
 }
 
 /// Shared signal type for the active locale.
@@ -552,7 +552,7 @@ pub fn use_locale() -> LocaleSignal {
 /// ```
 pub fn use_t() -> impl Fn(&str) -> &'static str + Copy {
     let locale = use_locale();
-    move |key: &str| translate(locale.read().clone(), key)
+    move |key: &str| translate(*locale.read(), key)
 }
 
 #[cfg(test)]

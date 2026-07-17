@@ -13,6 +13,10 @@ pub enum RecorderError {
     FfprobeFailed(String),
     #[error("io: {0}")]
     Io(String),
+    #[error("recording storage limit reached")]
+    RecordingStorageLimitReached,
+    #[error("recording finalization commit outcome is uncertain: {0}")]
+    FinalizationCommitUncertain(String),
 }
 
 /// Returns the object-storage key for a recording's MP4.
@@ -240,7 +244,9 @@ pub async fn process_one_session(
 
     let tenant_id_str = tenant_id.to_string();
 
-    // Step 1: insert pending (ON CONFLICT DO NOTHING).
+    // Step 1: atomically create/claim pending -> remuxing. This also makes the
+    // manual retry endpoint functional: resetting a failed row to pending lets
+    // the next sweep claim it without creating a duplicate recording.
     let mut tx = pool
         .begin()
         .await
@@ -250,7 +256,7 @@ pub async fn process_one_session(
         .execute(&mut *tx)
         .await
         .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
-    let row = db_rec::insert_pending(
+    let row = db_rec::claim_for_processing(
         &mut tx,
         tenant_id,
         session_id,
@@ -268,18 +274,24 @@ pub async fn process_one_session(
         None => return Ok(None),
     };
 
-    // Step 2: status → remuxing. If the transition fails the recording row
-    // would be stuck in 'pending'; fail-fast and let the sweep retry rather
-    // than silently continue with stale state.
-    if let Err(e) = transition_status(pool, &tenant_id_str, row.id, "remuxing").await {
-        mark_failed(
-            pool,
-            row.id,
-            tenant_id,
-            &format!("set status remuxing: {e}"),
-        )
-        .await;
-        return Err(RecorderError::Io(e));
+    // Refuse expensive remux work when the plan is already exactly full. The
+    // exact byte-size reservation is acquired after ffmpeg produces the MP4.
+    match crate::db::usage_limits::recording_storage_capacity(pool, tenant_id, 1).await {
+        Ok(decision) if decision.is_limit_reached() => {
+            mark_failed(pool, row.id, tenant_id, "recording_storage_limit_reached").await;
+            return Err(RecorderError::RecordingStorageLimitReached);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            mark_failed(
+                pool,
+                row.id,
+                tenant_id,
+                &format!("recording quota preflight: {e}"),
+            )
+            .await;
+            return Err(RecorderError::Io(format!("recording quota preflight: {e}")));
+        }
     }
 
     // Step 3: enumerate segments.
@@ -337,55 +349,131 @@ pub async fn process_one_session(
     let key = recording_object_key(tenant_id, asset_id, chrono::Utc::now());
     let mp4_size = mp4_bytes.len() as i64;
 
+    // Reserve exact bytes before the object-store write. The reservation is a
+    // short DB transaction and prevents concurrent recording workers from both
+    // consuming the tenant's final available storage.
+    match crate::db::usage_limits::reserve_recording_storage(pool, tenant_id, row.id, mp4_size)
+        .await
+    {
+        Ok(decision) if decision.is_limit_reached() => {
+            let _ = tokio::fs::remove_file(&tmp_mp4).await;
+            mark_failed(pool, row.id, tenant_id, "recording_storage_limit_reached").await;
+            return Err(RecorderError::RecordingStorageLimitReached);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp_mp4).await;
+            mark_failed(
+                pool,
+                row.id,
+                tenant_id,
+                &format!("reserve recording quota: {e}"),
+            )
+            .await;
+            return Err(RecorderError::Io(format!("reserve recording quota: {e}")));
+        }
+    }
+
     if let Err(e) = storage.put_object(&key, mp4_bytes, "video/mp4").await {
+        if let Err(release_error) =
+            crate::db::usage_limits::release_recording_reservation(pool, tenant_id, row.id).await
+        {
+            tracing::warn!(?release_error, recording_id = %row.id, "failed to release recording quota reservation");
+        }
+        let _ = tokio::fs::remove_file(&tmp_mp4).await;
         mark_failed(pool, row.id, tenant_id, &format!("s3 put: {e}")).await;
         return Err(RecorderError::Io(e.to_string()));
     }
 
-    // Fetch the session's primary_teacher_id to use as the file_asset owner.
-    let owner_user_id: uuid::Uuid =
-        sqlx::query_scalar("SELECT primary_teacher_id FROM live_sessions WHERE id = $1")
-            .bind(session_id)
-            .fetch_one(pool)
+    // Step 8: validate the still-current plan, insert the file_asset, consume
+    // the reservation, and mark available in one atomic DB transaction.
+    let finalization: Result<(), RecorderError> = async {
+        let mut tx = pool
+            .begin()
             .await
-            .map_err(|e| RecorderError::Io(format!("fetch session owner: {e}")))?;
-
-    // Step 8: insert file_assets row + Step 9: mark available — atomic.
-    let mut tx = pool
-        .begin()
+            .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(&tenant_id_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
+        let final_quota = crate::db::usage_limits::validate_recording_finalization(
+            &mut tx, tenant_id, row.id, mp4_size,
+        )
         .await
-        .map_err(|e| RecorderError::Io(format!("tx begin: {e}")))?;
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(&tenant_id_str)
+        .map_err(|e| RecorderError::Io(format!("validate recording quota: {e}")))?;
+        if final_quota.is_limit_reached() {
+            return Err(RecorderError::RecordingStorageLimitReached);
+        }
+
+        // Resolve the owner inside the tenant-scoped transaction. A bare pool
+        // read is filtered by FORCE RLS under the production database role.
+        let owner_user_id: uuid::Uuid = sqlx::query_scalar(
+            "SELECT primary_teacher_id
+               FROM live_sessions
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(session_id)
+        .bind(tenant_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| RecorderError::Io(format!("fetch session owner: {e}")))?;
+        sqlx::query(
+            "INSERT INTO file_assets (id, tenant_id, owner_user_id, bucket, object_key,
+                                      content_type, size_bytes, status, visibility,
+                                      linked_entity_type, linked_entity_id)
+             VALUES ($1, $2, $3, $4, $5, 'video/mp4', $6, 'available', 'private',
+                     'session_recording', $7)",
+        )
+        .bind(asset_id)
+        .bind(tenant_id)
+        .bind(owner_user_id)
+        .bind(bucket)
+        .bind(&key)
+        .bind(mp4_size)
+        .bind(row.id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| RecorderError::Io(format!("set_config: {e}")))?;
-    sqlx::query(
-        "INSERT INTO file_assets (id, tenant_id, owner_user_id, bucket, object_key,
-                                  content_type, size_bytes, status, visibility,
-                                  linked_entity_type, linked_entity_id)
-         VALUES ($1, $2, $3, $4, $5, 'video/mp4', $6, 'available', 'private',
-                 'session_recording', $7)",
-    )
-    .bind(asset_id)
-    .bind(tenant_id)
-    .bind(owner_user_id)
-    .bind(bucket)
-    .bind(&key)
-    .bind(mp4_size)
-    .bind(row.id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
-    // The recording must transition to 'available' atomically with the
-    // file_asset insert; if this fails the tx is rolled back so the next
-    // sweep can retry from a consistent state.
-    db_rec::mark_available(&mut tx, row.id, asset_id, duration)
-        .await
-        .map_err(|e| RecorderError::Io(format!("mark_available: {e}")))?;
-    tx.commit()
-        .await
-        .map_err(|e| RecorderError::Io(format!("tx commit: {e}")))?;
+        .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
+        db_rec::mark_available(&mut tx, row.id, asset_id, duration)
+            .await
+            .map_err(|e| RecorderError::Io(format!("mark_available: {e}")))?;
+        crate::db::usage_limits::consume_recording_reservation(&mut tx, row.id)
+            .await
+            .map_err(|e| RecorderError::Io(format!("consume recording reservation: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| RecorderError::FinalizationCommitUncertain(e.to_string()))?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(error) = finalization {
+        if matches!(&error, RecorderError::FinalizationCommitUncertain(_)) {
+            // A lost connection cannot tell us whether COMMIT reached
+            // PostgreSQL. Never delete the object or downgrade the row here:
+            // if the commit landed, doing either would corrupt an available
+            // recording. If it did not, the in-progress sweep reclaims the row
+            // and the byte reservation expires automatically.
+            tracing::error!(recording_id = %row.id, error = %error, "recording finalization commit outcome uncertain");
+            let _ = tokio::fs::remove_file(&tmp_mp4).await;
+            return Err(error);
+        }
+        // The DB mutation did not complete, so the object must not remain as
+        // untracked/billable storage. Deletion and reservation release are
+        // independently best-effort and loudly observable.
+        if let Err(delete_error) = storage.delete_object(&key).await {
+            tracing::warn!(?delete_error, %key, "failed to delete unfinalized recording object");
+        }
+        if let Err(release_error) =
+            crate::db::usage_limits::release_recording_reservation(pool, tenant_id, row.id).await
+        {
+            tracing::warn!(?release_error, recording_id = %row.id, "failed to release recording quota reservation");
+        }
+        let _ = tokio::fs::remove_file(&tmp_mp4).await;
+        mark_failed(pool, row.id, tenant_id, &error.to_string()).await;
+        return Err(error);
+    }
 
     // Step 10: best-effort cleanup of the temp MP4.
     let _ = tokio::fs::remove_file(&tmp_mp4).await;
@@ -453,8 +541,19 @@ async fn mark_failed(pool: &sqlx::PgPool, id: uuid::Uuid, tenant_id: uuid::Uuid,
                 tracing::warn!(?e, ?id, "mark_failed: set_status failed");
                 return;
             }
-            if let Err(e) = tx.commit().await {
-                tracing::warn!(?e, ?id, "mark_failed: tx commit failed");
+            match tx.commit().await {
+                Ok(()) => {
+                    // Release in a separate transaction so a cleanup failure
+                    // cannot roll back the operationally important `failed`
+                    // state. Reservations are lease-bound as a final fallback.
+                    if let Err(e) =
+                        crate::db::usage_limits::release_recording_reservation(pool, tenant_id, id)
+                            .await
+                    {
+                        tracing::warn!(?e, ?id, "mark_failed: release quota reservation failed");
+                    }
+                }
+                Err(e) => tracing::warn!(?e, ?id, "mark_failed: tx commit failed"),
             }
         }
         Err(e) => {

@@ -1,5 +1,5 @@
 // crates/features-courses/src/live_room_broadcast.rs
-//! Teacher publish UI. Web-only (wasm32). Native build renders a fallback.
+//! Teacher publish UI shared by web and native WebView renderers.
 //! Task 25: Adds chat / presence / hand-raise sidebars (is_teacher = true).
 //! Task 4a: Persistent WebSocket connection + state hydration.
 
@@ -153,6 +153,26 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // host SSR.
     let quality = use_signal(|| crate::live_room_stats::NetQuality::Unknown);
 
+    // A live class needs an operator-facing view of the whole delivery chain,
+    // not just a WebRTC quality badge. These signals combine browser state with
+    // the backend's MediaMTX/recording probe in `live_room_health` below.
+    let socket_status = use_signal(|| crate::live_room_socket::ConnStatus::Disconnected);
+    let server_health = use_signal(|| None::<crate::live_room_health::LiveSessionHealthDto>);
+    let health_fetch_error = use_signal(|| None::<String>);
+    let mut diagnostics_open = use_signal(|| false);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let native_capabilities = use_signal(|| None::<crate::live_room_native::NativeCapabilities>);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut capabilities = native_capabilities;
+        use_future(move || async move {
+            if let Ok(value) = crate::live_room_native::capabilities().await {
+                capabilities.set(Some(value));
+            }
+        });
+    }
+
     // In-call camera picker: the available cameras + the selected device id.
     // Populated on first Live entry (see the effect below). Switching is
     // FX-aware. Cross-target so the <select> renders under host SSR.
@@ -188,6 +208,34 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     }
                 }
             }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let state = state;
+        use_effect(move || {
+            let (main_active, screen_active) = match *state.read() {
+                PublishState::Live {
+                    main_active,
+                    screen_active,
+                } => (main_active, screen_active),
+                _ => return,
+            };
+            spawn(async move {
+                if main_active {
+                    let _ =
+                        crate::live_room_native::attach_publisher("main", "broadcast-self-video")
+                            .await;
+                }
+                if screen_active {
+                    let _ = crate::live_room_native::attach_publisher(
+                        "screen",
+                        "broadcast-screen-video",
+                    )
+                    .await;
+                }
+            });
         });
     }
 
@@ -244,7 +292,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         });
     }
 
-    // Pick up the session aggregate provided by `LiveSessionShell` (Task 20).
+    // Pick up the route-owned session aggregate provided by `LiveSessionShell`.
     // When present, `go_live_flow` / `end_class_flow` route through the
     // session so it owns the publisher and the POST-then-close ordering.
     let session: Option<Signal<crate::live_room_session::LiveRoomSession>> =
@@ -310,41 +358,81 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         });
     }
 
-    // wasm32: establish persistent WebSocket, hydrate sidebar state on events.
-    #[cfg(target_arch = "wasm32")]
-    let socket = use_persistent_socket_broadcast(props.session_id.clone(), sidebar_state);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let current_state = state;
+        let session_id = props.session_id.clone();
+        let session = session;
+        let started: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        use_effect(move || {
+            if !matches!(*current_state.read(), PublishState::Live { .. }) || started.get() {
+                return;
+            }
+            started.set(true);
+            let session_id = session_id.clone();
+            let started_on_error = started.clone();
+            let mut state = current_state;
+            spawn(async move {
+                if let Err(message) = go_live_flow_native(
+                    &session_id,
+                    session,
+                    crate::live_room_prejoin::PrejoinChoice::default(),
+                )
+                .await
+                {
+                    started_on_error.set(false);
+                    state.set(PublishState::Error(message));
+                }
+            });
+        });
+    }
+
+    // Establish the persistent room socket on web and native renderers.
+    let socket =
+        use_persistent_socket_broadcast(props.session_id.clone(), sidebar_state, socket_status);
+
+    // Probe the server-side half of the room immediately and then at a modest
+    // cadence. Fifteen seconds is fast enough for an instructor to recover a
+    // class while avoiding a per-frame/per-stats-poll API load multiplier.
+    {
+        let health_api = use_context::<Signal<crate::api::ApiContext>>();
+        let health_session_id = props.session_id.clone();
+        let health_w = server_health;
+        let error_w = health_fetch_error;
+        use_future(move || {
+            let session_id = health_session_id.clone();
+            async move {
+                loop {
+                    refresh_server_health(health_api, session_id.clone(), health_w, error_w).await;
+                    #[cfg(target_arch = "wasm32")]
+                    gloo_timers::future::TimeoutFuture::new(15_000).await;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::live_room_native::delay(15_000).await;
+                }
+            }
+        });
+    }
 
     // Build sidebar action closures — teacher view, so is_teacher = true.
     let on_send = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |body: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({"type": "chat", "body": body}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "chat", "body": body}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = body;
         }
     };
 
     let on_delete = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |id: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "delete_message", "message_id": id}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload =
+                serde_json::json!({"type": "delete_message", "message_id": id}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = id;
         }
     };
 
@@ -353,302 +441,205 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     let on_raise = move |_raise: bool| {};
 
     let on_accept = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |uid: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "accept_hand", "user_id": uid}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "accept_hand", "user_id": uid}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = uid;
         }
     };
 
     let on_demote = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |uid: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "demote_hand", "user_id": uid}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "demote_hand", "user_id": uid}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = uid;
         }
     };
 
     // on_kick closure — no broadcast UI button yet; closure exists for future use.
     #[allow(unused_variables)]
     let on_kick = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |uid: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({"type": "kick", "user_id": uid}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "kick", "user_id": uid}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = uid;
         }
     };
 
     let on_whiteboard_stroke = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |stroke: crate::live_room_whiteboard::WhiteboardStroke| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({
-                    "type": "whiteboard_stroke",
-                    "stroke": stroke,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({
+                "type": "whiteboard_stroke",
+                "stroke": stroke,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = stroke;
         }
     };
 
     let on_whiteboard_clear = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |_| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(r#"{"type":"whiteboard_clear"}"#);
-                }
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(r#"{"type":"whiteboard_clear"}"#);
             }
         }
     };
 
     let on_whiteboard_undo = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |_| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(r#"{"type":"whiteboard_undo"}"#);
-                }
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(r#"{"type":"whiteboard_undo"}"#);
             }
         }
     };
 
     let on_react = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |emoji: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({"type": "reaction", "emoji": emoji}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "reaction", "emoji": emoji}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = emoji;
         }
     };
 
     let on_whiteboard_erase = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |stroke_id: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({
-                    "type": "whiteboard_erase",
-                    "stroke_id": stroke_id,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({
+                "type": "whiteboard_erase",
+                "stroke_id": stroke_id,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = stroke_id;
         }
     };
 
     let on_whiteboard_cursor = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |(x, y): (f32, f32)| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "whiteboard_cursor", "x": x, "y": y}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload =
+                serde_json::json!({"type": "whiteboard_cursor", "x": x, "y": y}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (x, y);
         }
     };
 
     let on_set_draw_permission = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |open: bool| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "set_draw_permission", "open": open}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload =
+                serde_json::json!({"type": "set_draw_permission", "open": open}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = open;
         }
     };
 
     let on_start_poll = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |(question, options): (String, Vec<String>)| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({
-                    "type": "start_poll",
-                    "question": question,
-                    "options": options,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({
+                "type": "start_poll",
+                "question": question,
+                "options": options,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (question, options);
         }
     };
 
     let on_end_poll = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |poll_id: String| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload =
-                    serde_json::json!({"type": "end_poll", "poll_id": poll_id}).to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({"type": "end_poll", "poll_id": poll_id}).to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = poll_id;
         }
     };
 
     // Breakout-room socket commands. Each mirrors the existing send-through-
     // socket pattern: build the JSON envelope and write it if the socket is up.
     let on_breakout_auto_split = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |room_count: usize| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({
-                    "type": "auto_split_breakouts",
-                    "room_count": room_count,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({
+                "type": "auto_split_breakouts",
+                "room_count": room_count,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = room_count;
         }
     };
 
     let on_breakout_create = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |names: Vec<String>| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let payload = serde_json::json!({
-                    "type": "create_breakouts",
-                    "names": names,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            let payload = serde_json::json!({
+                "type": "create_breakouts",
+                "names": names,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = names;
         }
     };
 
     let on_breakout_assign = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |(user_id, room_id): (String, String)| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                // An empty room_id means "back to the main room" → send `null`.
-                let room_id_val = if room_id.is_empty() {
-                    serde_json::Value::Null
-                } else {
-                    serde_json::Value::String(room_id)
-                };
-                let payload = serde_json::json!({
-                    "type": "assign_breakout",
-                    "user_id": user_id,
-                    "room_id": room_id_val,
-                })
-                .to_string();
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(&payload);
-                }
+            // An empty room_id means "back to the main room" → send `null`.
+            let room_id_val = if room_id.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(room_id)
+            };
+            let payload = serde_json::json!({
+                "type": "assign_breakout",
+                "user_id": user_id,
+                "room_id": room_id_val,
+            })
+            .to_string();
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(&payload);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (user_id, room_id);
         }
     };
 
     let on_breakout_open = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |_| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(r#"{"type":"open_breakouts"}"#);
-                }
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(r#"{"type":"open_breakouts"}"#);
             }
         }
     };
 
     let on_breakout_close = {
-        #[cfg(target_arch = "wasm32")]
         let socket = socket.clone();
         move |_| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                if let Some(s) = socket.borrow().as_ref() {
-                    let _ = s.send_text(r#"{"type":"close_breakouts"}"#);
-                }
+            if let Some(s) = socket.borrow().as_ref() {
+                let _ = s.send_text(r#"{"type":"close_breakouts"}"#);
             }
         }
     };
@@ -692,10 +683,18 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let _ = (session_id.clone(), session, choice);
-                state.set(PublishState::Error(
-                    "publishing only available on web".into(),
-                ));
+                let session_id = session_id.clone();
+                let session = session;
+                let mut state_for_async = state;
+                spawn(async move {
+                    match go_live_flow_native(&session_id, session, choice).await {
+                        Ok(()) => state_for_async.set(PublishState::Live {
+                            main_active: true,
+                            screen_active: false,
+                        }),
+                        Err(message) => state_for_async.set(PublishState::Error(message)),
+                    }
+                });
             }
         }
     };
@@ -736,7 +735,14 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (session_id_for_end.clone(), session, sidebar_state_for_end);
+            let session_id = session_id_for_end.clone();
+            let session = session;
+            let mut sidebar = sidebar_state_for_end;
+            spawn(async move {
+                if let Err(message) = end_class_flow_native(&session_id, session).await {
+                    sidebar.write().command_error = Some(format!("end_class: {message}"));
+                }
+            });
         }
         state.set(PublishState::Idle);
     };
@@ -784,6 +790,29 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut quality_w = quality;
+        let stop: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        {
+            let stop_on_drop = stop.clone();
+            use_drop(move || stop_on_drop.set(true));
+        }
+        use_future(move || {
+            let stop = stop.clone();
+            async move {
+                loop {
+                    crate::live_room_native::delay(3_000).await;
+                    if stop.get() {
+                        break;
+                    }
+                    quality_w.set(crate::live_room_native::publisher_quality("main").await);
+                }
+            }
+        });
+    }
+
     // Populate the in-call camera list once Live (enumerateDevices yields
     // labels only after getUserMedia has granted permission, which
     // go_live_flow does). Re-arms when leaving Live.
@@ -818,6 +847,39 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     }
                 }
                 cameras_w.set(cams);
+            });
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let live_state = state;
+        let mut cameras = cameras;
+        let mut selected = selected_camera;
+        let loaded: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        use_effect(move || {
+            if !matches!(*live_state.read(), PublishState::Live { .. }) {
+                loaded.set(false);
+                return;
+            }
+            if loaded.replace(true) {
+                return;
+            }
+            let loaded_on_error = loaded.clone();
+            spawn(async move {
+                let devices = crate::live_room_devices::enumerate().await;
+                let (available, _, _) = crate::live_room_devices::partition_by_kind(&devices);
+                if available.is_empty() {
+                    loaded_on_error.set(false);
+                    return;
+                }
+                if selected.read().is_empty() {
+                    if let Some(first) = available.first() {
+                        selected.set(first.device_id.clone());
+                    }
+                }
+                cameras.set(available);
             });
         });
     }
@@ -871,6 +933,184 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     }
 
     let current = state.read().clone();
+    let (publish_active, screen_publish_active, video_error) = match &current {
+        PublishState::Live {
+            main_active,
+            screen_active,
+        } => (*main_active, *screen_active, None),
+        PublishState::Error(message) => (false, false, Some(message.clone())),
+        PublishState::Idle | PublishState::GoingLive => (false, false, None),
+    };
+    #[cfg(target_arch = "wasm32")]
+    let devices_captured = self_stream.read().is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let devices_captured = publish_active;
+
+    let server_snapshot = server_health.read().clone();
+    let mut health_model = crate::live_room_health::merge_live_room_health(
+        server_snapshot.as_ref(),
+        crate::live_room_health::BrowserRoomHealth {
+            devices_captured,
+            publish_active,
+            screen_publish_active,
+            socket_status: crate::live_room_health::SocketHealthStatus::from(*socket_status.read()),
+            quality: *quality.read(),
+            video_error,
+        },
+    );
+    let health_error_snapshot = health_fetch_error.read().clone();
+    if server_snapshot.is_none() {
+        if let Some(error) = health_error_snapshot.as_deref() {
+            health_model.media_server.detail =
+                format!("The room health probe could not be reached: {error}");
+        }
+    }
+    let show_health = publish_active
+        || matches!(&current, PublishState::GoingLive | PublishState::Error(_))
+        || props.status == SessionStatus::Live;
+
+    #[cfg(target_arch = "wasm32")]
+    let screen_share_supported = true;
+    #[cfg(not(target_arch = "wasm32"))]
+    let screen_share_supported = native_capabilities
+        .read()
+        .as_ref()
+        .is_some_and(|capabilities| capabilities.screen_share);
+
+    let health_api_for_actions = use_context::<Signal<crate::api::ApiContext>>();
+
+    let refresh_session_id = props.session_id.clone();
+    let on_health_refresh = move |_| {
+        let session_id = refresh_session_id.clone();
+        let health = server_health;
+        let error = health_fetch_error;
+        spawn(async move {
+            refresh_server_health(health_api_for_actions, session_id, health, error).await;
+        });
+    };
+
+    let on_recheck_devices = move |_| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let session = session;
+            let self_stream = self_stream;
+            let camera_stream = camera_stream;
+            let state = state;
+            spawn(async move {
+                reset_main_publish(session, self_stream, camera_stream, state).await;
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut state = state;
+            spawn(async move {
+                let _ =
+                    crate::live_room_native::stop_publisher("main", Some("broadcast-self-video"))
+                        .await;
+                state.set(PublishState::Idle);
+            });
+        }
+    };
+
+    let on_retry_publish = move |_| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let session = session;
+            let self_stream = self_stream;
+            let camera_stream = camera_stream;
+            let state = state;
+            spawn(async move {
+                reset_main_publish(session, self_stream, camera_stream, state).await;
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut state = state;
+            spawn(async move {
+                let _ =
+                    crate::live_room_native::stop_publisher("main", Some("broadcast-self-video"))
+                        .await;
+                state.set(PublishState::Idle);
+            });
+        }
+    };
+
+    let restart_session_id = props.session_id.clone();
+    let on_restart_screen_share = move |_| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let session_id = restart_session_id.clone();
+            let session = session;
+            let screen_stream = screen_stream;
+            let mut state = state;
+            let mut error = health_fetch_error;
+            spawn(async move {
+                stop_screen_share_flow(session, screen_stream).await;
+                state.set(PublishState::Live {
+                    main_active: true,
+                    screen_active: false,
+                });
+                match start_screen_share_flow(&session_id, session, screen_stream).await {
+                    Ok(()) => {
+                        state.set(PublishState::Live {
+                            main_active: true,
+                            screen_active: true,
+                        });
+                        error.set(None);
+                    }
+                    Err(message) => {
+                        error.set(Some(format!("Screen sharing could not restart: {message}")))
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session_id = restart_session_id.clone();
+            let session = session;
+            let mut state = state;
+            let mut error = health_fetch_error;
+            spawn(async move {
+                let _ = crate::live_room_native::stop_publisher(
+                    "screen",
+                    Some("broadcast-screen-video"),
+                )
+                .await;
+                match start_screen_share_flow_native(&session_id, session).await {
+                    Ok(()) => {
+                        state.set(PublishState::Live {
+                            main_active: true,
+                            screen_active: true,
+                        });
+                        error.set(None);
+                    }
+                    Err(message) => {
+                        error.set(Some(format!("Screen sharing could not restart: {message}")))
+                    }
+                }
+            });
+        }
+    };
+
+    let retry_recording_session_id = props.session_id.clone();
+    let on_retry_recording = move |_| {
+        let session_id = retry_recording_session_id.clone();
+        let mut error = health_fetch_error;
+        let health = server_health;
+        spawn(async move {
+            let api = health_api_for_actions.read().clone();
+            let path = format!("/v1/sessions/{session_id}/recording/retry");
+            match crate::api::fetch_json::<serde_json::Value>(&api, "POST", &path, None::<&()>)
+                .await
+            {
+                Ok(_) => {
+                    refresh_server_health(health_api_for_actions, session_id, health, error).await;
+                }
+                Err(err) => error.set(Some(format!("Recording recovery could not start: {err}"))),
+            }
+        });
+    };
+
     rsx! {
         div { class: if dock_collapsed() { "live-room-broadcast live-room-broadcast--dock-collapsed" } else { "live-room-broadcast" },
             PageHeader {
@@ -878,6 +1118,41 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 title: "Broadcast".to_string(),
                 subtitle: "Go live when you're ready. Students join automatically.".to_string(),
                 as_tag: HeadingLevel::H2,
+            }
+
+            if show_health {
+                section { class: "live-room-health-console", "aria-label": "Broadcast health console",
+                    div { class: "live-room-health-console__summary",
+                        crate::live_room_health::LiveRoomHealthStrip {
+                            model: health_model.clone(),
+                        }
+                        button {
+                            r#type: "button",
+                            class: "live-room-health-console__toggle",
+                            "aria-expanded": diagnostics_open().to_string(),
+                            onclick: move |_| {
+                                let next = !diagnostics_open();
+                                diagnostics_open.set(next);
+                            },
+                            if diagnostics_open() { "Hide diagnostics" } else { "Room diagnostics" }
+                        }
+                    }
+                    if let Some(message) = health_error_snapshot.clone() {
+                        p { class: "live-room-health-console__notice", role: "alert",
+                            "Health refresh delayed. {message}"
+                        }
+                    }
+                    if diagnostics_open() {
+                        crate::live_room_health::LiveRoomDiagnosticsSheet {
+                            model: health_model.clone(),
+                            on_refresh: on_health_refresh,
+                            on_recheck_devices: on_recheck_devices,
+                            on_retry_publish: on_retry_publish,
+                            on_restart_screen_share: on_restart_screen_share,
+                            on_retry_recording: on_retry_recording,
+                        }
+                    }
+                }
             }
 
             // Publish controls
@@ -1085,6 +1360,18 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                             set_tracks_enabled(&self_stream, TrackKind::Audio, next);
                                             mic_enabled.set(next);
                                         }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        {
+                                            let mut mic_enabled = mic_enabled;
+                                            let next = !mic_enabled();
+                                            mic_enabled.set(next);
+                                            spawn(async move {
+                                                let _ = crate::live_room_native::set_track_enabled(
+                                                    "main", "audio", next,
+                                                )
+                                                .await;
+                                            });
+                                        }
                                     },
                                 }
                                 Button {
@@ -1097,6 +1384,18 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                             let next = !cam_enabled();
                                             set_tracks_enabled(&self_stream, TrackKind::Video, next);
                                             cam_enabled.set(next);
+                                        }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        {
+                                            let mut cam_enabled = cam_enabled;
+                                            let next = !cam_enabled();
+                                            cam_enabled.set(next);
+                                            spawn(async move {
+                                                let _ = crate::live_room_native::set_track_enabled(
+                                                    "main", "video", next,
+                                                )
+                                                .await;
+                                            });
                                         }
                                     },
                                 }
@@ -1128,7 +1427,14 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                                         });
                                                     }
                                                     #[cfg(not(target_arch = "wasm32"))]
-                                                    let _ = new_id;
+                                                    spawn(async move {
+                                                        let _ = crate::live_room_native::switch_camera(
+                                                            &new_id,
+                                                            None,
+                                                            "broadcast-self-video",
+                                                        )
+                                                        .await;
+                                                    });
                                                 },
                                             }
                                         }
@@ -1161,6 +1467,20 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                             let camera_stream = camera_stream;
                                             wasm_bindgen_futures::spawn_local(async move {
                                                 flip_camera_flow(session, self_stream, camera_stream, next).await;
+                                            });
+                                        }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        {
+                                            let mut facing = facing;
+                                            let next = facing().flipped();
+                                            facing.set(next);
+                                            spawn(async move {
+                                                let _ = crate::live_room_native::switch_camera(
+                                                    "",
+                                                    Some(next.as_wire()),
+                                                    "broadcast-self-video",
+                                                )
+                                                .await;
                                             });
                                         }
                                     },
@@ -1250,12 +1570,28 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                                 });
                                             });
                                         }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        {
+                                            let mut state = state;
+                                            spawn(async move {
+                                                let _ = crate::live_room_native::stop_publisher(
+                                                    "screen",
+                                                    Some("broadcast-screen-video"),
+                                                )
+                                                .await;
+                                                state.set(PublishState::Live {
+                                                    main_active: true,
+                                                    screen_active: false,
+                                                });
+                                            });
+                                        }
                                     },
                                 }
                             } else {
                                 Button {
-                                    label: "Share screen".to_string(),
+                                    label: if screen_share_supported { "Share screen".to_string() } else { "Screen share unavailable".to_string() },
                                     variant: ButtonVariant::Secondary,
+                                    disabled: !screen_share_supported,
                                     on_click: {
                                         let session_id = session_id.clone();
                                         move |_| {
@@ -1282,9 +1618,44 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                                 });
                                             }
                                             #[cfg(not(target_arch = "wasm32"))]
-                                            let _ = &session_id;
+                                            {
+                                                let session_id = session_id.clone();
+                                                let session = session;
+                                                let mut state_for_async = state;
+                                                // Mount the screen video surface before the
+                                                // WebView attaches the captured stream.
+                                                state_for_async.set(PublishState::Live {
+                                                    main_active: true,
+                                                    screen_active: true,
+                                                });
+                                                spawn(async move {
+                                                    if let Err(message) = start_screen_share_flow_native(
+                                                        &session_id,
+                                                        session,
+                                                    )
+                                                    .await
+                                                    {
+                                                        state_for_async.set(PublishState::Live {
+                                                            main_active: true,
+                                                            screen_active: false,
+                                                        });
+                                                        tracing::warn!(error = %message, "native screen share failed");
+                                                    }
+                                                });
+                                            }
                                         }
                                     },
+                                }
+                                if !screen_share_supported {
+                                    p { class: "broadcast-capability-note",
+                                        if cfg!(target_os = "android") {
+                                            "Android screen sharing is disabled until the MediaProjection host adapter is installed."
+                                        } else if cfg!(target_os = "ios") {
+                                            "iOS screen sharing is disabled until the ReplayKit host adapter is installed."
+                                        } else {
+                                            "This desktop WebView or operating system does not expose screen capture."
+                                        }
+                                    }
                                 }
                             }
                             p { class: "broadcast-copy", "Streaming is active. Keep this room open until class ends." }
@@ -1471,14 +1842,54 @@ fn breakout_participants(presence: &Option<Vec<PresenceParticipant>>) -> Vec<(St
         .unwrap_or_default()
 }
 
-// ---------------------------------------------------------------------------
-// Persistent socket — wasm32 only
-// ---------------------------------------------------------------------------
+async fn refresh_server_health(
+    api: Signal<crate::api::ApiContext>,
+    session_id: String,
+    mut health: Signal<Option<crate::live_room_health::LiveSessionHealthDto>>,
+    mut error: Signal<Option<String>>,
+) {
+    let ctx = api.read().clone();
+    match crate::live_room_health::fetch_session_health(&ctx, &session_id).await {
+        Ok(snapshot) => {
+            health.set(Some(snapshot));
+            error.set(None);
+        }
+        Err(err) => {
+            // Keep the last known snapshot visible during a transient probe
+            // failure, but surface that its freshness could not be renewed.
+            error.set(Some(err.to_string()));
+        }
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
+async fn reset_main_publish(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut self_stream: Signal<Option<web_sys::MediaStream>>,
+    mut camera_stream: Signal<Option<web_sys::MediaStream>>,
+    mut state: Signal<PublishState>,
+) {
+    self_stream.set(None);
+    crate::live_room_video_fx::stop();
+    if let Some(stream) = camera_stream.write().take() {
+        stop_media_stream_tracks(&stream);
+    }
+    if let Some(mut session) = session {
+        session.write().stop_publishing().await;
+    }
+    // Return to the prejoin device check. The next publish is an explicit
+    // operator action, so a denied permission does not enter a retry loop.
+    state.set(PublishState::Idle);
+}
+
+// ---------------------------------------------------------------------------
+// Persistent socket — browser and native WebView renderers
+// ---------------------------------------------------------------------------
+
 fn use_persistent_socket_broadcast(
     session_id: String,
     sidebar_state: Signal<BroadcastSidebarState>,
+    socket_status: Signal<crate::live_room_socket::ConnStatus>,
 ) -> std::rc::Rc<std::cell::RefCell<Option<crate::live_room_socket::conn::LiveRoomSocket>>> {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1521,19 +1932,23 @@ fn use_persistent_socket_broadcast(
         if socket_for_effect.borrow().is_some() {
             return;
         }
-        let Some(win) = web_sys::window() else {
-            return;
-        };
-        let origin = win
-            .location()
-            .origin()
-            .unwrap_or_else(|_| "http://localhost:8080".into());
+        #[cfg(target_arch = "wasm32")]
+        let origin = web_sys::window()
+            .and_then(|window| window.location().origin().ok())
+            .unwrap_or_else(|| api_ctx_signal.read().base_url.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let origin = api_ctx_signal.read().base_url.clone();
 
         let session_id_url = session_id.clone();
         let api_ctx_for_url = api_ctx_signal;
         let make_url: Rc<dyn Fn(Option<String>) -> String> = Rc::new(move |override_token| {
             let token = override_token.unwrap_or_else(|| api_ctx_for_url.read().id_token.clone());
-            crate::live_room_session::build_ws_url(&origin, &session_id_url, &token)
+            crate::live_room_session::build_ws_url(
+                &origin,
+                &session_id_url,
+                &token,
+                crate::api::selected_workspace_id().as_deref(),
+            )
         });
 
         // `Signal` is `Copy`; copy into a local `mut` inside the `Fn` closure
@@ -1554,10 +1969,11 @@ fn use_persistent_socket_broadcast(
             },
         );
 
-        // The teacher's broadcast chrome has no dedicated banner slot yet, so
-        // log status transitions to the console; the reconnect itself still
-        // runs (the headline fix is auto-reconnect instead of silent death).
-        let on_status: Rc<dyn Fn(crate::live_room_socket::ConnStatus)> = Rc::new(|st| {
+        let socket_status_w = socket_status;
+        let on_status: Rc<dyn Fn(crate::live_room_socket::ConnStatus)> = Rc::new(move |st| {
+            let mut status = socket_status_w;
+            status.set(st);
+            #[cfg(target_arch = "wasm32")]
             web_sys::console::debug_2(
                 &"[live_room_broadcast] conn status:".into(),
                 &format!("{st:?}").into(),
@@ -1578,10 +1994,9 @@ fn use_persistent_socket_broadcast(
 }
 
 // ---------------------------------------------------------------------------
-// Event → broadcast sidebar state mutation — wasm32 only
+// Event → broadcast sidebar state mutation
 // ---------------------------------------------------------------------------
 
-#[cfg(target_arch = "wasm32")]
 fn apply_event_to_broadcast_state(
     state: &mut BroadcastSidebarState,
     evt: crate::live_room_socket::ServerEvent,
@@ -1787,7 +2202,8 @@ fn set_tracks_enabled(
 }
 
 // ---------------------------------------------------------------------------
-// Async helpers (wasm-only, unchanged from Task 23 baseline)
+// Browser-owned media helpers. Native equivalents live in
+// `live_room_native` and the renderer-neutral orchestration below.
 // ---------------------------------------------------------------------------
 
 /// Build a getUserMedia audio constraints object with the common quality
@@ -1871,19 +2287,19 @@ async fn go_live_flow(
     let media = nav
         .media_devices()
         .map_err(|e| format!("media_devices: {e:?}"))?;
-    let mut constraints = web_sys::MediaStreamConstraints::new();
+    let constraints = web_sys::MediaStreamConstraints::new();
     // Honor the prejoin-selected camera, else the browser default.
     if camera_id.is_empty() {
-        constraints.video(&wasm_bindgen::JsValue::TRUE);
+        constraints.set_video(&wasm_bindgen::JsValue::TRUE);
     } else {
-        let mut vc = web_sys::MediaTrackConstraints::new();
-        vc.device_id(&wasm_bindgen::JsValue::from_str(&camera_id));
-        constraints.video(vc.as_ref());
+        let vc = web_sys::MediaTrackConstraints::new();
+        vc.set_device_id(&wasm_bindgen::JsValue::from_str(&camera_id));
+        constraints.set_video(vc.as_ref());
     }
     // Audio polish (noise suppression, echo cancellation, auto gain) + the
     // prejoin-selected mic. A plain JS constraints object; browsers ignore
     // unknown keys.
-    constraints.audio(&audio_constraints(&mic_id));
+    constraints.set_audio(&audio_constraints(&mic_id));
     let stream_promise = media
         .get_user_media_with_constraints(&constraints)
         .map_err(|e| format!("getUserMedia: {e:?}"))?;
@@ -1982,12 +2398,12 @@ async fn start_screen_share_flow(
         .navigator()
         .media_devices()
         .map_err(|e| format!("media_devices: {e:?}"))?;
-    let mut constraints = web_sys::DisplayMediaStreamConstraints::new();
-    constraints.video(&wasm_bindgen::JsValue::TRUE);
+    let constraints = web_sys::DisplayMediaStreamConstraints::new();
+    constraints.set_video(&wasm_bindgen::JsValue::TRUE);
     // Request tab/system audio so sharing a video or slide-with-sound carries
     // its audio to students. If the teacher declines audio in the picker the
     // stream simply has no audio track (harmless) — the screen plays muted.
-    constraints.audio(&wasm_bindgen::JsValue::TRUE);
+    constraints.set_audio(&wasm_bindgen::JsValue::TRUE);
     let stream_value = JsFuture::from(
         media
             .get_display_media_with_constraints(&constraints)
@@ -2213,6 +2629,106 @@ async fn end_class_flow(
     )
     .await
     .map_err(|e: ApiError| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize)]
+struct NativeGoLiveResponse {
+    main_publish_url: String,
+    screen_publish_url: String,
+    publish_password: String,
+    #[serde(default)]
+    ice_servers: Vec<crate::live_room_whip::IceServerConfig>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_api_context(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+) -> crate::api::ApiContext {
+    session
+        .map(|session| session.read().api().clone())
+        .unwrap_or_else(crate::api::use_api)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn native_go_live_response(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+) -> Result<(crate::api::ApiContext, NativeGoLiveResponse), String> {
+    use crate::api::{fetch_json, ApiError};
+    let api = native_api_context(session);
+    let response = fetch_json(
+        &api,
+        "POST",
+        &format!("/v1/sessions/{session_id}/go-live"),
+        Some(&serde_json::json!({})),
+    )
+    .await
+    .map_err(|error: ApiError| error.to_string())?;
+    Ok((api, response))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn go_live_flow_native(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    choice: crate::live_room_prejoin::PrejoinChoice,
+) -> Result<(), String> {
+    let (_, response) = native_go_live_response(session_id, session).await?;
+    let _ = crate::live_room_native::stop_prejoin().await;
+    crate::live_room_native::publish(crate::live_room_native::PublishRequest {
+        key: "main".into(),
+        url: response.main_publish_url,
+        password: response.publish_password,
+        element_id: Some("broadcast-self-video".into()),
+        camera_id: choice.camera_id,
+        mic_id: choice.mic_id,
+        facing_mode: Some("user".into()),
+        screen: false,
+        audio_only: false,
+        ice_servers: crate::live_room_native::map_ice_servers(&response.ice_servers),
+    })
+    .await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn start_screen_share_flow_native(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+) -> Result<(), String> {
+    let (_, response) = native_go_live_response(session_id, session).await?;
+    crate::live_room_native::publish(crate::live_room_native::PublishRequest {
+        key: "screen".into(),
+        url: response.screen_publish_url,
+        password: response.publish_password,
+        element_id: Some("broadcast-screen-video".into()),
+        camera_id: String::new(),
+        mic_id: String::new(),
+        facing_mode: None,
+        screen: true,
+        audio_only: false,
+        ice_servers: crate::live_room_native::map_ice_servers(&response.ice_servers),
+    })
+    .await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn end_class_flow_native(
+    session_id: &str,
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+) -> Result<(), String> {
+    use crate::api::{fetch_json, ApiError};
+    let api = native_api_context(session);
+    let _ = crate::live_room_native::close_all().await;
+    let _: serde_json::Value = fetch_json(
+        &api,
+        "POST",
+        &format!("/v1/sessions/{session_id}/end-class"),
+        Some(&serde_json::json!({})),
+    )
+    .await
+    .map_err(|error: ApiError| error.to_string())?;
     Ok(())
 }
 

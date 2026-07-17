@@ -72,8 +72,8 @@ pub fn ScheduleView(props: ScheduleViewProps) -> Element {
                         let session_id = e.session_id.clone();
                         let cancel_id = session_id.clone();
                         let resched_id = session_id.clone();
-                        let on_cancel = props.on_cancel.clone();
-                        let on_resched = props.on_reschedule.clone();
+                        let on_cancel = props.on_cancel;
+                        let on_resched = props.on_reschedule;
                         let cancelled = e.status == "cancelled";
                         let tone = entry_tone(&e.status, e.diverged);
                         let starts_at = format_session_ts(&e.starts_at_display);

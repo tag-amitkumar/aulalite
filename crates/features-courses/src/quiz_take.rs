@@ -6,7 +6,7 @@
 //! submit endpoint grades against the stored keys (students never receive
 //! them), and the result drives the summary view.
 
-use crate::api::{self, ApiContext, QuizDetailDto, QuizSubmitResultDto, StudentQuestionDto};
+use crate::api::{self, QuizDetailDto, QuizSubmitResultDto, StudentQuestionDto};
 use core_types::quiz::StudentQuizPrompt;
 use design_system::kinetics_ui::{
     QuestionCard, QuizAnswer as KQuizAnswer, QuizChoice as KQuizChoice, QuizPrompt as KQuizPrompt,

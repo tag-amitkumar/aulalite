@@ -1,5 +1,6 @@
 // crates/features-courses/src/lesson_files_editor.rs
-use crate::api::{self, fetch_json, ApiError};
+use crate::api::ApiError;
+use crate::api::{self, fetch_json};
 use crate::file_picker::{validation, FilePicker};
 use design_system::{Card, FileCard};
 use dioxus::prelude::*;
@@ -53,7 +54,7 @@ pub fn LessonFilesEditor(props: LessonFilesEditorProps) -> Element {
                                 {
                                     let cx_d = cx_for_delete.clone();
                                     let asset_id = f.asset_id.clone();
-                                    let mut reload_inner = reload;
+                                    let reload_inner = reload;
                                     rsx! {
                                         li { key: "{asset_id}",
                                             FileCard {
@@ -62,23 +63,16 @@ pub fn LessonFilesEditor(props: LessonFilesEditorProps) -> Element {
                                                 content_type: f.content_type,
                                                 on_open: move |_| {},
                                                 on_delete: Some(EventHandler::new(move |_| {
-                                                    #[cfg(target_arch = "wasm32")]
-                                                    {
-                                                        let cx = cx_d.clone();
-                                                        let asset_id = asset_id.clone();
-                                                        let mut reload_set = reload_inner;
-                                                        wasm_bindgen_futures::spawn_local(async move {
-                                                            let path = format!("/v1/file-assets/{asset_id}");
-                                                            let _: Result<serde_json::Value, ApiError> =
-                                                                fetch_json(&cx, "DELETE", &path, None::<&()>).await;
-                                                            let next = *reload_set.read() + 1;
-                                                            reload_set.set(next);
-                                                        });
-                                                    }
-                                                    #[cfg(not(target_arch = "wasm32"))]
-                                                    {
-                                                        let _ = (cx_d.clone(), asset_id.clone(), reload_inner);
-                                                    }
+                                                    let cx = cx_d.clone();
+                                                    let asset_id = asset_id.clone();
+                                                    let mut reload_set = reload_inner;
+                                                    spawn(async move {
+                                                        let path = format!("/v1/file-assets/{asset_id}");
+                                                        let _: Result<serde_json::Value, ApiError> =
+                                                            fetch_json(&cx, "DELETE", &path, None::<&()>).await;
+                                                        let next = *reload_set.read() + 1;
+                                                        reload_set.set(next);
+                                                    });
                                                 })),
                                             }
                                         }

@@ -105,11 +105,11 @@ async fn status_inner(
     pool: &sqlx::PgPool,
     ctx: &RequestContext,
 ) -> Result<Json<MfaStatus>, ApiError> {
-    let row = db::mfa::get(pool, ctx.user_id)
+    let enabled = db::mfa::enrollment_status(pool, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let (enabled, pending) = match row {
-        Some(m) => (m.enabled, !m.enabled),
+    let (enabled, pending) = match enabled {
+        Some(enabled) => (enabled, !enabled),
         None => (false, false),
     };
     Ok(Json(MfaStatus { enabled, pending }))
@@ -135,19 +135,23 @@ async fn enroll_inner(
 ) -> Result<Json<EnrollResponse>, ApiError> {
     // Re-enrolling while already enabled would silently rotate the secret and
     // lock the user's existing app out. Require an explicit disable first.
-    if let Some(existing) = db::mfa::get(pool, ctx.user_id)
+    if db::mfa::enrollment_status(pool, ctx.user_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
+        .unwrap_or(false)
     {
-        if existing.enabled {
-            return Err(ApiError::Conflict("mfa_already_enabled".into()));
-        }
+        return Err(ApiError::Conflict("mfa_already_enabled".into()));
     }
 
     let secret = totp::generate_secret();
-    db::mfa::start_enrollment(pool, ctx.user_id, &secret)
+    let started = db::mfa::start_enrollment(pool, ctx.user_id, &secret)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !started {
+        // The database guard closes the race where another request verifies an
+        // enrollment after the optimistic read above.
+        return Err(ApiError::Conflict("mfa_already_enabled".into()));
+    }
 
     let secret_base32 = totp::base32_encode(&secret);
     let otpauth_uri = totp::otpauth_uri(&secret_base32, ISSUER, &ctx.email);
@@ -202,7 +206,7 @@ async fn verify_inner(
     // Mint plaintext recovery codes; persist only their hashes.
     let (plaintext, hashes) = mint_recovery_codes();
 
-    let activated = db::mfa::confirm_enrollment(pool, ctx.user_id, &hashes)
+    let activated = db::mfa::confirm_enrollment(pool, ctx.user_id, &row.secret, &hashes)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !activated {
@@ -455,6 +459,8 @@ async fn challenge_inner(
         &ctx.firebase_uid,
         &ctx.email,
         ctx.display_name.as_deref(),
+        ctx.identity_scope,
+        true,
     )
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -488,10 +494,10 @@ async fn challenge_t(
 fn recovery_code() -> String {
     use rand::Rng;
     const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789"; // no 0/o/1/i/l
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let pick = |rng: &mut rand::rngs::ThreadRng| {
         (0..5)
-            .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+            .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
             .collect::<String>()
     };
     format!("{}-{}", pick(&mut rng), pick(&mut rng))

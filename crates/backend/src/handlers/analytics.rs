@@ -243,7 +243,7 @@ struct TestState {
 // --- authz helpers (mirror handlers/assignments.rs) ---
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 // --- shared inner functions ---
@@ -253,8 +253,7 @@ async fn overview_inner(
     ctx: &RequestContext,
 ) -> Result<Json<OverviewDto>, ApiError> {
     // Org-admin (or platform admin) only.
-    if !(ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)))
-    {
+    if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -326,11 +325,16 @@ async fn course_inner(
 
     // Course-staff gate: platform admin bypasses; everyone else must own the
     // course or be an active teacher/ta member (org_admin via the helper).
-    if !ctx.is_platform_admin {
-        let allowed =
-            db::courses::caller_can_staff_course(pool, cid, ctx.user_id, is_org_admin(ctx))
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !ctx.can_manage_organization() {
+        let allowed = db::courses::caller_can_staff_course(
+            pool,
+            cid,
+            ctx.user_id,
+            ctx.tenant_id,
+            is_org_admin(ctx),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
         if !allowed {
             return Err(ApiError::Forbidden);
         }

@@ -19,19 +19,37 @@ pub struct SwitchProps {
     /// `label: "..".to_string()` continue to compile.
     #[props(default)]
     pub label: String,
+    #[props(default)]
+    pub id: Option<String>,
+    #[props(default)]
+    pub name: Option<String>,
+    #[props(default)]
+    pub aria_describedby: Option<String>,
     pub on_change: EventHandler<bool>,
 }
 
 #[component]
 pub fn Switch(props: SwitchProps) -> Element {
-    let on_change = props.on_change.clone();
+    let field = try_consume_context::<crate::field::FieldContext>();
+    let input_id = props
+        .id
+        .clone()
+        .or_else(|| field.as_ref().map(|context| context.control_id.clone()));
+    let described_by = props
+        .aria_describedby
+        .clone()
+        .or_else(|| field.as_ref().map(|context| context.description_id.clone()));
+    let on_change = props.on_change;
     let label = props.label.clone();
     rsx! {
         label { class: "ds-switch",
             input {
+                id: input_id,
+                name: props.name.clone(),
                 r#type: "checkbox",
                 role: "switch",
                 class: "ds-switch-input",
+                "aria-describedby": described_by,
                 checked: props.checked,
                 disabled: props.disabled,
                 onchange: move |evt| on_change.call(evt.checked()),

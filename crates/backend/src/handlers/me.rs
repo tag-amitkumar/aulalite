@@ -31,6 +31,55 @@ pub async fn me(Extension(ctx): Extension<RequestContext>) -> Result<Json<MeResp
     }))
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct MyWorkspace {
+    pub tenant_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub role: String,
+    pub current: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct MyWorkspacesResponse {
+    pub current_tenant_id: Option<Uuid>,
+    pub workspaces: Vec<MyWorkspace>,
+}
+
+/// Returns only ACTIVE tenant memberships for the signed-in user. The narrow
+/// DB function can read tenant display names across those memberships without
+/// granting a platform admin implicit tenant access.
+pub async fn my_workspaces(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MyWorkspacesResponse>, ApiError> {
+    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows: Vec<(Uuid, String, String, String)> =
+        sqlx::query_as("SELECT tenant_id, name, slug, role FROM list_my_workspaces()")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(MyWorkspacesResponse {
+        current_tenant_id: ctx.tenant_id,
+        workspaces: rows
+            .into_iter()
+            .map(|(tenant_id, name, slug, role)| MyWorkspace {
+                tenant_id,
+                name,
+                slug,
+                role,
+                current: Some(tenant_id) == ctx.tenant_id,
+            })
+            .collect(),
+    }))
+}
+
 #[derive(Serialize)]
 pub struct MyCourse {
     pub course_id: Uuid,

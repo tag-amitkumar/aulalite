@@ -2,8 +2,7 @@
 //! Course announcements: staff get a MarkdownEditor composer + the list;
 //! students get the list only. Mirrors `assignment_list` (the list/empty/error
 //! shell) and `assignment_editor` (the MarkdownEditor composer). Body markdown
-//! is rendered read-only with the same `pulldown_cmark` path the lesson outline
-//! uses (see `lesson_outline_view::render_markdown`).
+//! is rendered read-only through the shared safe markdown renderer.
 //!
 //! The API client functions live here (not in `api.rs`) and call the publicly
 //! re-exported `api::fetch_json`, matching the typed-DTO + path-format pattern
@@ -92,13 +91,9 @@ pub async fn delete_announcement(
 // Rendering helpers
 // ---------------------------------------------------------------------------
 
-/// Render announcement markdown read-only. Mirrors
-/// `lesson_outline_view::render_markdown` (same pulldown_cmark path).
+/// Render announcement markdown read-only through the shared sanitizer.
 fn render_markdown(body: &str) -> Element {
-    use pulldown_cmark::{html, Parser};
-    let parser = Parser::new(body);
-    let mut out = String::new();
-    html::push_html(&mut out, parser);
+    let out = crate::markdown::render_user_markdown_html(body);
     rsx! {
         div { class: "announcement-card__body lesson-md", dangerous_inner_html: "{out}" }
     }

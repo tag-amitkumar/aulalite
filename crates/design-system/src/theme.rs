@@ -10,8 +10,8 @@
 //! The attribute is always resolved to an explicit `light`/`dark` value —
 //! `system` is resolved against `prefers-color-scheme` here (and re-resolved
 //! live by a media-query listener while the preference stays `system`). The
-//! preference is mirrored to `localStorage` (`aula-theme`) so the inline boot
-//! script in `index.html` can paint the right theme before WASM loads; the
+//! preference is mirrored to `localStorage` (`aula-theme`) so the external boot
+//! script can paint the right theme before WASM loads; the
 //! backend `/v1/me/preferences` value is authoritative once the shell mounts.
 
 use dioxus::prelude::*;
@@ -56,27 +56,25 @@ impl ThemePreference {
 /// listener that keeps a `system` preference live. Safe to call repeatedly;
 /// no-ops where there is no document (SSR).
 pub fn apply_theme_preference(pref: ThemePreference) {
-    let js = format!(
-        r#"(function() {{
-  var p = '{pref}';
-  try {{ localStorage.setItem('aula-theme', p); }} catch (e) {{}}
-  var dark = p === 'dark' || (p !== 'light' && window.matchMedia
-      && matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.setAttribute('data-ui-theme', dark ? 'dark' : 'light');
-  if (window.matchMedia && !window.__aulaThemeMq) {{
-    window.__aulaThemeMq = matchMedia('(prefers-color-scheme: dark)');
-    window.__aulaThemeMq.addEventListener('change', function (e) {{
-      var pref = 'system';
-      try {{ pref = localStorage.getItem('aula-theme') || 'system'; }} catch (_e) {{}}
-      if (pref === 'system') {{
-        document.documentElement.setAttribute('data-ui-theme', e.matches ? 'dark' : 'light');
-      }}
-    }});
-  }}
-}})();"#,
-        pref = pref.as_str()
-    );
-    document::eval(&js);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(window) = web_sys::window() {
+        if let Ok(Some(storage)) = window.local_storage() {
+            let _ = storage.set_item("aula-theme", pref.as_str());
+        }
+        let system_dark = window
+            .match_media("(prefers-color-scheme: dark)")
+            .ok()
+            .flatten()
+            .is_some_and(|query| query.matches());
+        let dark =
+            pref == ThemePreference::Dark || (pref == ThemePreference::System && system_dark);
+        if let Some(root) = window.document().and_then(|doc| doc.document_element()) {
+            let _ = root.set_attribute("data-ui-theme", if dark { "dark" } else { "light" });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = pref;
 }
 
 /// Apply the persisted density preference as `data-ui-density` on `<html>`
@@ -86,8 +84,16 @@ pub fn apply_density_preference(density: &str) {
         "compact" | "spacious" => density,
         _ => "comfortable",
     };
-    let js = format!("document.documentElement.setAttribute('data-ui-density', '{attr}');");
-    document::eval(&js);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(root) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute("data-ui-density", attr);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = attr;
 }
 
 #[derive(Props, Clone, PartialEq)]

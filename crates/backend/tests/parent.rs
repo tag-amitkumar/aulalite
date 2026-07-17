@@ -18,6 +18,36 @@ use fixtures::*;
 use serde_json::json;
 use uuid::Uuid;
 
+async fn seed_blocking_seat_cap(pool: &sqlx::PgPool, tenant: Uuid, seats: i32) {
+    let plan_id = format!("plan-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO plans (id, name, monthly_price_cents, included_seats,
+                            included_class_minutes, included_recording_gb)
+         VALUES ($1, 'Parent seat test', 0, $2, 0, 0)",
+    )
+    .bind(&plan_id)
+    .bind(seats)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO subscriptions (tenant_id, plan_id, status, overage_behavior)
+         VALUES ($1, $2, 'active', 'block')",
+    )
+    .bind(tenant)
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 /// Insert a course (published) owned by `teacher` in `tenant`.
 async fn create_course(pool: &sqlx::PgPool, tenant: Uuid, teacher: Uuid) -> Uuid {
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
@@ -105,11 +135,16 @@ async fn create_graded_submission(
 /// auth flow does on first sign-in.
 async fn accept_as_parent(pool: &sqlx::PgPool, parent_user_id: Uuid, email: &str) -> usize {
     let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(parent_user_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let n = backend::db::parent::accept_pending_for_email(&mut tx, parent_user_id, email)
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    n
+    n.accepted
 }
 
 fn parent_app(
@@ -211,6 +246,88 @@ async fn admin_invites_then_parent_sees_linked_child() {
 }
 
 #[tokio::test]
+async fn parent_invites_reserve_one_seat_per_email_and_accept_that_reservation() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, fb_a, em_a) = create_user(&pool).await;
+    let (first_student, _, _) = create_user(&pool).await;
+    let (second_student, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    attach_membership(&pool, tenant, first_student, "student").await;
+    attach_membership(&pool, tenant, second_student, "student").await;
+    // Three active seats and one remaining seat.
+    seed_blocking_seat_cap(&pool, tenant, 4).await;
+
+    let mock =
+        std::sync::Arc::new(backend::services::invitations::mock::MockEmailLinkSender::new());
+    let app = build_test_app(
+        backend::handlers::parent::router_for_tests(
+            pool.clone(),
+            mock.clone(),
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb_a,
+            email: em_a,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+    let parent_email = format!("reserved-parent-{}@example.test", Uuid::new_v4());
+
+    for student in [first_student, second_student] {
+        let (status, body) = fire(
+            &app,
+            "POST",
+            "/v1/admin/parent-invitations",
+            Some(json!({
+                "parent_email": parent_email,
+                "student_user_id": student,
+                "relationship": "guardian"
+            })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/admin/parent-invitations",
+        Some(json!({
+            "parent_email": format!("other-parent-{}@example.test", Uuid::new_v4()),
+            "student_user_id": first_student
+        })),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "conflict: seat_limit_reached");
+    assert_eq!(mock.calls().len(), 2, "blocked invite is not emailed");
+
+    let (parent, _, _) = create_user(&pool).await;
+    sqlx::query("UPDATE users SET email = $1 WHERE id = $2")
+        .bind(&parent_email)
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(parent.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let outcome = backend::db::parent::accept_pending_for_email(&mut tx, parent, &parent_email)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(outcome.accepted, 2);
+    assert_eq!(outcome.blocked_tenants, 0);
+}
+
+#[tokio::test]
 async fn parent_forbidden_on_unlinked_student_grades() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
@@ -232,6 +349,75 @@ async fn parent_forbidden_on_unlinked_student_grades() {
         &app,
         "GET",
         &format!("/v1/parent/children/{other_student}/grades"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn parent_reads_are_bound_to_selected_active_workspace() {
+    let pool = pool().await;
+    let selected_tenant = create_tenant(&pool).await;
+    let other_tenant = create_tenant(&pool).await;
+    let (parent, _, parent_email) = create_user(&pool).await;
+    let (other_child, _, _) = create_user(&pool).await;
+    attach_membership(&pool, selected_tenant, parent, "parent").await;
+    attach_membership(&pool, other_tenant, parent, "parent").await;
+    attach_membership(&pool, other_tenant, other_child, "student").await;
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(other_tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO parent_links
+            (tenant_id, parent_user_id, student_user_id, relationship)
+         VALUES ($1, $2, $3, 'guardian')",
+    )
+    .bind(other_tenant)
+    .bind(parent)
+    .bind(other_child)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Selecting tenant A cannot follow an otherwise valid link from tenant B.
+    let app = parent_app(&pool, parent, parent_email.clone(), Some(selected_tenant));
+    let (status, body) = fire(&app, "GET", "/v1/parent/children", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.as_array().unwrap().is_empty());
+    let (status, _) = fire(
+        &app,
+        "GET",
+        &format!("/v1/parent/children/{other_child}/grades"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    // A stale Parent capability cannot resurrect a suspended tenant B
+    // membership even when tenant B is explicitly selected.
+    sqlx::query(
+        "UPDATE tenant_memberships SET status = 'suspended'
+          WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .bind(other_tenant)
+    .bind(parent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = parent_app(&pool, parent, parent_email, Some(other_tenant));
+    let (status, body) = fire(&app, "GET", "/v1/parent/children", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.as_array().unwrap().is_empty());
+    let (status, _) = fire(
+        &app,
+        "GET",
+        &format!("/v1/parent/children/{other_child}/grades"),
         None,
     )
     .await;
@@ -340,4 +526,107 @@ async fn grades_endpoint_returns_only_released() {
     assert_eq!(arr[0]["student_visible_feedback"], "nice work");
     // teacher_only_notes is never serialized into the DTO.
     assert!(arr[0].get("teacher_only_notes").is_none());
+}
+
+#[tokio::test]
+async fn parent_invitation_acceptance_rejects_a_mismatched_transaction_actor() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (student, _, _) = create_user(&pool).await;
+    let (victim, _, victim_email) = create_user(&pool).await;
+    let (attacker, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let invitation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO parent_invitations
+            (tenant_id, parent_email, student_user_id, relationship)
+         VALUES ($1, $2, $3, 'guardian') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(&victim_email)
+    .bind(student)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(attacker.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let error = backend::db::parent::accept_pending_for_email(&mut tx, victim, &victim_email)
+        .await
+        .unwrap_err();
+    tx.rollback().await.unwrap();
+    let sqlx::Error::Database(database_error) = error else {
+        panic!("expected database authorization error");
+    };
+    assert_eq!(database_error.code().as_deref(), Some("42501"));
+
+    let status: String = sqlx::query_scalar("SELECT status FROM parent_invitations WHERE id = $1")
+        .bind(invitation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending");
+    let link_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM parent_links
+          WHERE tenant_id = $1 AND parent_user_id = $2",
+    )
+    .bind(tenant)
+    .bind(victim)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(link_count, 0);
+}
+
+#[tokio::test]
+async fn parent_invitation_cannot_repurpose_an_existing_admin() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (student, _, _) = create_user(&pool).await;
+    let (admin, _, admin_email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    let invitation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO parent_invitations
+            (tenant_id, parent_email, student_user_id, relationship)
+         VALUES ($1, $2, $3, 'guardian') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(&admin_email)
+    .bind(student)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let accepted = accept_as_parent(&pool, admin, &admin_email).await;
+    assert_eq!(accepted, 0);
+    let membership: (String, String) = sqlx::query_as(
+        "SELECT role, status FROM tenant_memberships
+          WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .bind(tenant)
+    .bind(admin)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(membership, ("org_admin".into(), "active".into()));
+    let status: String = sqlx::query_scalar("SELECT status FROM parent_invitations WHERE id = $1")
+        .bind(invitation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "revoked");
+    let link_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM parent_links
+          WHERE tenant_id = $1 AND parent_user_id = $2",
+    )
+    .bind(tenant)
+    .bind(admin)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(link_count, 0);
 }

@@ -140,16 +140,16 @@ mod imp {
     }
 }
 
-// Host (non-wasm) build: only `is_supported` is referenced outside a
-// `cfg(target_arch = "wasm32")` block (the broadcast UI uses it to decide
-// whether to show the control). The stream-bearing calls live behind wasm gates.
+// Native builds capability-hide browser-only background blur/virtual backdrop
+// controls. Those pipelines depend on the web shell's canvas/MediaPipe asset
+// bridge and have not been exposed as an installed-app host capability.
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     pub fn is_supported() -> bool {
         false
     }
 
-    /// Host stub: no pipeline ever runs off the browser.
+    /// Always inactive when the native capability is hidden.
     pub fn is_active() -> bool {
         false
     }

@@ -69,9 +69,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 fn require_admin(ctx: &RequestContext) -> Result<Uuid, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.has_capability(core_types::Capability::IntegrationsManage) {
         return Err(ApiError::Forbidden);
     }
     ctx.tenant_id
@@ -166,11 +164,10 @@ pub struct DeliveryQuery {
 // Validation helpers
 // ---------------------------------------------------------------------------
 
-/// Validate a webhook target URL: non-empty, within length, https (or http only
-/// outside production — checked at delivery time too, but we reject obvious junk
-/// here). We do NOT resolve DNS / block private ranges here; the delivery worker
-/// is a trusted egress, and SSRF hardening (block-listing internal CIDRs) is a
-/// follow-up tracked in pending.
+/// Validate the stable URL shape at write time. The delivery worker repeats the
+/// check, resolves DNS, rejects non-public addresses, pins the approved address,
+/// and disables redirects so DNS rebinding or a redirect cannot reach internal
+/// services.
 fn validate_url(url: &str) -> Result<String, ApiError> {
     let url = url.trim();
     if url.is_empty() {
@@ -179,10 +176,9 @@ fn validate_url(url: &str) -> Result<String, ApiError> {
     if url.len() > MAX_URL_LEN {
         return Err(ApiError::Validation("url_too_long".into()));
     }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(ApiError::Validation("url_scheme_invalid".into()));
-    }
-    Ok(url.to_string())
+    crate::services::webhook_delivery::validate_target_url(url)
+        .map(|parsed| parsed.to_string())
+        .map_err(|reason| ApiError::Validation(reason.into()))
 }
 
 /// Validate the requested event list against `SUPPORTED_EVENTS` (non-empty,
@@ -328,7 +324,7 @@ fn random_b64(n: usize) -> String {
     use base64::Engine;
     use rand::RngCore;
     let mut bytes = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -339,7 +335,9 @@ mod tests {
     #[test]
     fn validate_url_accepts_https_rejects_junk() {
         assert!(validate_url("https://example.com/hook").is_ok());
-        assert!(validate_url("http://example.com/hook").is_ok());
+        assert!(validate_url("http://example.com/hook").is_err());
+        assert!(validate_url("https://127.0.0.1/hook").is_err());
+        assert!(validate_url("https://localhost/hook").is_err());
         assert!(validate_url("").is_err());
         assert!(validate_url("ftp://example.com").is_err());
         assert!(validate_url("not a url").is_err());

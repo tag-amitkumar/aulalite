@@ -15,13 +15,15 @@ use crate::routes::{
     CourseEdit, CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CourseList,
     CourseNew, CoursePeople, CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, LtiLanding, MyCalendar,
-    MyCertificatesPage, MySchedule, NotificationSettings, Onboarding, ParentHome, Platform,
-    QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search, Signup, SsoFinish,
+    MyCertificatesPage, MySchedule, NotFound, NotificationSettings, Onboarding, ParentHome,
+    Platform, Privacy, QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search, Signup, SsoFinish,
+    Terms,
 };
 
 #[rustfmt::skip]
 #[derive(Routable, Clone, PartialEq, Eq)]
 pub enum Route {
+    #[layout(crate::native_navigation::NativeNavigationLayout)]
     #[route("/login")]
     Login {},
     #[route("/sso/finish")]
@@ -32,6 +34,10 @@ pub enum Route {
     Signup {},
     #[route("/forgot")]
     Forgot {},
+    #[route("/privacy")]
+    Privacy {},
+    #[route("/terms")]
+    Terms {},
     #[route("/")]
     Dashboard {},
     #[route("/onboarding")]
@@ -131,4 +137,6 @@ pub enum Route {
     #[cfg(debug_assertions)]
     #[route("/dev/components")]
     DevComponents {},
+    #[route("/:..segments")]
+    NotFound { segments: Vec<String> },
 }

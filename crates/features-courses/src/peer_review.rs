@@ -185,12 +185,9 @@ fn format_ts(raw: &str) -> String {
     }
 }
 
-/// Render markdown read-only (same pulldown_cmark path the discussions view uses).
+/// Render markdown read-only through the shared sanitizer.
 fn render_markdown(body: &str) -> Element {
-    use pulldown_cmark::{html, Parser};
-    let parser = Parser::new(body);
-    let mut out = String::new();
-    html::push_html(&mut out, parser);
+    let out = crate::markdown::render_user_markdown_html(body);
     rsx! {
         div { class: "peer-review__body lesson-md", dangerous_inner_html: "{out}" }
     }

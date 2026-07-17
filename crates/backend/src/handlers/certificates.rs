@@ -72,7 +72,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
@@ -86,13 +86,18 @@ async fn require_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    let allowed =
-        db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(internal)?;
+    let allowed = db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(internal)?;
     if allowed {
         Ok(())
     } else {

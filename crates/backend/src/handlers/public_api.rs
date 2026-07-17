@@ -342,9 +342,7 @@ async fn roster_in_tenant(
 // ---------------------------------------------------------------------------
 
 fn require_admin(ctx: &RequestContext) -> Result<Uuid, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.has_capability(core_types::Capability::IntegrationsManage) {
         return Err(ApiError::Forbidden);
     }
     ctx.tenant_id
@@ -485,7 +483,7 @@ fn random_b64(n: usize) -> String {
     use base64::Engine;
     use rand::RngCore;
     let mut bytes = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

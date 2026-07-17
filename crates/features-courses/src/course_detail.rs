@@ -111,7 +111,7 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
             disabled: false,
         });
     }
-    let on_change = props.on_tab_change.clone();
+    let on_change = props.on_tab_change;
 
     let status_tone = match props.course_status.as_str() {
         "draft" => BadgeTone::Neutral,
@@ -121,7 +121,7 @@ pub fn CourseDetail(props: CourseDetailProps) -> Element {
     };
     let status_label = props.course_status.clone();
     let actions: Option<Element> = if props.can_admin {
-        let on_change_edit = props.on_tab_change.clone();
+        let on_change_edit = props.on_tab_change;
         let extras = props.extra_actions.clone();
         Some(rsx! {
             Badge { label: status_label, tone: status_tone }

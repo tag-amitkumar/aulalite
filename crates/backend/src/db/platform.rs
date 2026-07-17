@@ -10,12 +10,12 @@
 //! migration role's privileges and bypass the per-tenant RLS — exactly the
 //! mechanism used by `accept_*_invitations_for_email` (db::parent /
 //! db::member_invitations). Because the heavy lifting is server-side in those
-//! functions, the calls run directly on the pool with NO GUC set.
+//! functions. Actor-bearing operations run in a transaction with
+//! `app.user_id` set; each newer definer function requires that context to
+//! match its explicit actor argument before crossing the RLS boundary.
 //!
-//! The org_admin invite that ties a freshly provisioned tenant to its first
-//! admin is NOT created here — the handler calls
-//! `db::member_invitations::create_invitation` for that (a normal tenant-scoped
-//! write under the new tenant's GUC).
+//! Initial ownership is provisioned atomically by `platform_provision_tenant`;
+//! ordinary tenant invitation APIs cannot grant `org_owner`.
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -34,19 +34,33 @@ pub struct TenantSummaryRow {
 
 /// List EVERY tenant (newest first) with its active member count + plan id.
 /// Delegates to the cross-tenant SECURITY DEFINER `platform_list_tenants()`.
-pub async fn list_tenants(pool: &PgPool) -> sqlx::Result<Vec<TenantSummaryRow>> {
-    sqlx::query_as::<_, TenantSummaryRow>("SELECT * FROM platform_list_tenants()")
-        .fetch_all(pool)
-        .await
+pub async fn list_tenants(
+    pool: &PgPool,
+    actor_user_id: Uuid,
+) -> sqlx::Result<Vec<TenantSummaryRow>> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let rows = sqlx::query_as::<_, TenantSummaryRow>("SELECT * FROM platform_list_tenants()")
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// Re-read a single tenant's summary (same shape as the list). `None` if the
 /// id does not exist. Used to build the mutation responses.
-pub async fn get_tenant_summary(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<TenantSummaryRow>> {
-    sqlx::query_as::<_, TenantSummaryRow>("SELECT * FROM platform_get_tenant_summary($1)")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+pub async fn get_tenant_summary(
+    pool: &PgPool,
+    id: Uuid,
+    actor_user_id: Uuid,
+) -> sqlx::Result<Option<TenantSummaryRow>> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let row =
+        sqlx::query_as::<_, TenantSummaryRow>("SELECT * FROM platform_get_tenant_summary($1)")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// Stable reason returned by [`create_tenant`] when the slug is malformed. The
@@ -85,6 +99,8 @@ pub async fn create_tenant(
     pool: &PgPool,
     slug: &str,
     name: &str,
+    admin_email: &str,
+    actor_user_id: Uuid,
 ) -> sqlx::Result<CreateTenantOutcome> {
     if !is_valid_slug(slug) {
         return Ok(CreateTenantOutcome::Invalid(INVALID_SLUG));
@@ -92,21 +108,36 @@ pub async fn create_tenant(
     if name.trim().is_empty() {
         return Ok(CreateTenantOutcome::Invalid("invalid_name"));
     }
+    if admin_email.trim().is_empty() {
+        return Ok(CreateTenantOutcome::Invalid("invalid_admin_email"));
+    }
 
-    // p_status NULL -> the fn defaults to 'trialing'.
+    // Tenant, trial entitlement, initial owner invitation and audit event are
+    // committed atomically. An identical retry returns the same tenant so the
+    // handler can retry a failed email-provider handoff safely.
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
     let result: Result<Uuid, sqlx::Error> =
-        sqlx::query_scalar("SELECT platform_create_tenant($1, $2, NULL)")
+        sqlx::query_scalar("SELECT platform_provision_tenant($1, $2, $3, $4)")
             .bind(slug)
             .bind(name)
-            .fetch_one(pool)
+            .bind(admin_email)
+            .bind(actor_user_id)
+            .fetch_one(&mut *tx)
             .await;
 
     match result {
-        Ok(id) => Ok(CreateTenantOutcome::Created(id)),
+        Ok(id) => {
+            tx.commit().await?;
+            Ok(CreateTenantOutcome::Created(id))
+        }
         Err(sqlx::Error::Database(db)) if is_unique_violation(db.as_ref()) => {
+            let _ = tx.rollback().await;
             Ok(CreateTenantOutcome::Conflict(SLUG_TAKEN))
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
     }
 }
 
@@ -120,12 +151,94 @@ fn is_unique_violation(db: &dyn sqlx::error::DatabaseError) -> bool {
 /// Set a tenant's lifecycle status (`active` | `suspended` | `trialing`).
 /// Returns `true` if the tenant existed and was updated, `false` otherwise.
 /// Delegates to the cross-tenant SECURITY DEFINER `platform_set_tenant_status`.
-pub async fn set_tenant_status(pool: &PgPool, id: Uuid, status: &str) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT platform_set_tenant_status($1, $2)")
+pub async fn set_tenant_status(
+    pool: &PgPool,
+    id: Uuid,
+    status: &str,
+    actor_user_id: Uuid,
+) -> sqlx::Result<bool> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let updated = sqlx::query_scalar("SELECT platform_set_tenant_status($1, $2)")
         .bind(id)
         .bind(status)
-        .fetch_one(pool)
-        .await
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct OwnerRecoveryRow {
+    pub previous_owner_user_id: Option<Uuid>,
+    pub new_owner_user_id: Uuid,
+    pub transferred_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct OwnerCandidateRow {
+    pub user_id: Uuid,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub role: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct PendingOwnerInvitationRow {
+    pub invitation_id: Uuid,
+    pub email: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn replace_pending_owner_invitation(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    new_email: &str,
+    actor_user_id: Uuid,
+) -> sqlx::Result<PendingOwnerInvitationRow> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let row = sqlx::query_as("SELECT * FROM platform_replace_pending_owner_invitation($1, $2, $3)")
+        .bind(tenant_id)
+        .bind(new_email)
+        .bind(actor_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn list_tenant_owner_candidates(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+) -> sqlx::Result<Vec<OwnerCandidateRow>> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let rows = sqlx::query_as("SELECT * FROM platform_list_tenant_owner_candidates($1, $2)")
+        .bind(tenant_id)
+        .bind(actor_user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Explicit platform-owner break-glass recovery. The SECURITY DEFINER function
+/// independently verifies the actor and performs the tenant-scoped transfer,
+/// because this caller deliberately has no ordinary tenant RLS context.
+pub async fn recover_tenant_owner(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    target_user_id: Uuid,
+    actor_user_id: Uuid,
+) -> sqlx::Result<OwnerRecoveryRow> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let row = sqlx::query_as("SELECT * FROM platform_recover_tenant_owner($1, $2, $3)")
+        .bind(tenant_id)
+        .bind(target_user_id)
+        .bind(actor_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 #[cfg(test)]

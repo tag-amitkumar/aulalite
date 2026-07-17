@@ -65,7 +65,7 @@ pub fn MySchedule() -> Element {
                 duration_minutes: s.duration_minutes,
                 status: s.status.clone(),
                 diverged: false,
-                can_edit: user.is_teacher(),
+                can_edit: user.can_teach(),
             })
             .collect(),
         _ => vec![],
@@ -75,7 +75,7 @@ pub fn MySchedule() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

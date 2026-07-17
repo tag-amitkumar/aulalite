@@ -469,3 +469,33 @@ async fn drafts_are_invisible_to_students_and_practice_is_unlimited() {
         assert_eq!(s, 200);
     }
 }
+
+#[tokio::test]
+async fn staff_cannot_create_learner_quiz_attempts() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, tfb, tem) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let course = published_course(&pool, tenant, teacher).await;
+    let teacher_app = build_test_app(
+        backend::handlers::quizzes::router_for_tests(pool.clone()),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            tfb,
+            tem,
+            core_types::TenantRole::Teacher,
+        ),
+    );
+    let quiz_id = author_published_quiz(&teacher_app, course, "graded", Some(1)).await;
+
+    let (status, _) = fire(
+        &teacher_app,
+        "POST",
+        &format!("/v1/courses/{course}/quizzes/{quiz_id}/attempts"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+}

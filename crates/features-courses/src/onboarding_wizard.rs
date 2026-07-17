@@ -23,7 +23,8 @@
 
 use design_system::kinetics_ui::{Stepper, StepperStep};
 use design_system::{
-    use_toast_sender, Button, ButtonVariant, Card, Field, Input, PageHeader, ToastLevel,
+    use_toast_sender, Button, ButtonVariant, Card, CardVariant, Field, Input, PageHeader,
+    ToastLevel,
 };
 use dioxus::prelude::*;
 
@@ -37,6 +38,7 @@ pub const STEP_WORKSPACE: &str = "workspace";
 pub const STEP_INVITE: &str = "invite";
 pub const STEP_COURSE: &str = "course";
 pub const STEP_DONE: &str = "done";
+pub const STEP_ORDER: [&str; 4] = [STEP_WORKSPACE, STEP_INVITE, STEP_COURSE, STEP_DONE];
 
 /// Build the ordered `Stepper` steps. Pure so SSR tests can assert the labels.
 pub fn wizard_steps() -> Vec<StepperStep> {
@@ -61,11 +63,29 @@ pub fn picker_value(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// Return true when a value can be persisted as a six-digit CSS hex color.
+/// The API remains authoritative, but validating here gives immediate feedback
+/// instead of saving a value the browser cannot preview.
+pub fn is_valid_brand_color(raw: &str) -> bool {
+    let t = raw.trim();
+    t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Very light email sanity check used only to skip obviously-empty rows before
 /// firing an invite. The backend is the source of truth. Pure/testable.
 pub fn looks_like_email(s: &str) -> bool {
     let t = s.trim();
-    t.contains('@') && !t.starts_with('@') && !t.ends_with('@') && t.len() >= 3
+    let Some((local, domain)) = t.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !local.chars().any(char::is_whitespace)
+        && !domain.chars().any(char::is_whitespace)
+        && domain.split('.').all(|segment| {
+            !segment.is_empty() && !segment.starts_with('-') && !segment.ends_with('-')
+        })
+        && domain.contains('.')
 }
 
 /// Result of the workspace step's combined save: each leg is independent so a
@@ -116,6 +136,7 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
     // Counter for the in-flight invite batch (declared at the top level — hooks
     // must not be called inside event handlers). Reset to 0 before each batch.
     let mut invite_done = use_signal(|| 0usize);
+    let mut invite_failures = use_signal(|| 0usize);
 
     // --- Step 3: First course ---
     let mut course_title = use_signal(String::new);
@@ -125,6 +146,18 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
 
     let steps = wizard_steps();
     let current = current_step.read().clone();
+    let current_index = STEP_ORDER
+        .iter()
+        .position(|step| *step == current)
+        .unwrap_or(0);
+    let current_step_number = current_index + 1;
+    let progress_percent = (current_index + 1) * 25;
+    let time_hint = match current_index {
+        0 => "About 3 minutes left",
+        1 => "About 2 minutes left",
+        2 => "About 1 minute left",
+        _ => "Ready to launch",
+    };
 
     // ---- Step 1 body ----
     let save_workspace = props.save_workspace;
@@ -135,37 +168,72 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
         let busy = *ws_saving.read();
         rsx! {
             Card {
+                variant: CardVariant::Accent,
                 div { class: "onboarding-step onboarding-step--workspace",
-                    h2 { class: "onboarding-step-title", "Name your workspace" }
-                    p { class: "muted", "Set how your organization appears across AulaLite and pick a brand color." }
-                    Field { label: "Workspace name".to_string(),
+                    div { class: "onboarding-step-intro",
+                        span { class: "onboarding-step-number", "Step 1" }
+                        h2 { class: "onboarding-step-title", "Make the space feel like yours" }
+                        p { class: "muted", "Choose the academy name your members will see and set a recognizable brand accent." }
+                    }
+                    div { class: "onboarding-workspace-layout",
+                    div { class: "onboarding-step-fields",
+                    Field {
+                        label: "Workspace name".to_string(),
+                        for_id: "onboarding-workspace-name".to_string(),
+                        helper: "Use the name learners and teachers already know.".to_string(),
                         Input {
+                            id: "onboarding-workspace-name".to_string(),
+                            name: "workspace_name".to_string(),
                             value: name_v.clone(),
                             placeholder: "e.g. Northgate Academy".to_string(),
                             disabled: busy,
                             on_input: move |v: String| workspace_name.set(v),
                         }
                     }
-                    Field { label: "Primary brand color".to_string(),
+                    Field {
+                        label: "Primary brand color".to_string(),
+                        for_id: "onboarding-brand-color".to_string(),
+                        helper: "Enter a six-digit hex color, such as #244f43.".to_string(),
                         div { class: "onboarding-color-row",
                             input {
+                                id: "onboarding-color-picker",
                                 class: "onboarding-color-picker",
                                 r#type: "color",
                                 value: "{primary_picker}",
                                 disabled: busy,
+                                "aria-label": "Choose primary brand color",
                                 oninput: move |e| primary_color.set(e.value()),
                             }
                             Input {
+                                id: "onboarding-brand-color".to_string(),
+                                name: "brand_color".to_string(),
                                 value: primary_v.clone(),
                                 placeholder: DEFAULT_PRIMARY.to_string(),
                                 disabled: busy,
+                                error: !primary_v.trim().is_empty() && !is_valid_brand_color(&primary_v),
                                 on_input: move |v: String| primary_color.set(v),
                             }
                         }
                     }
+                    }
+                    aside { class: "onboarding-brand-preview", "aria-label": "Brand preview",
+                        div {
+                            class: "onboarding-brand-preview-mark",
+                            style: "--onboarding-preview-color: {primary_picker};",
+                            span { "A" }
+                        }
+                        div { class: "onboarding-brand-preview-copy",
+                            span { "Workspace preview" }
+                            strong {
+                                if name_v.trim().is_empty() { "Your academy" } else { "{name_v}" }
+                            }
+                            small { "Live learning, beautifully organized" }
+                        }
+                    }
+                    }
                     div { class: "onboarding-actions",
                         Button {
-                            label: if busy { "Saving…".to_string() } else { "Next".to_string() },
+                            label: if busy { "Saving workspace…".to_string() } else { "Save & continue".to_string() },
                             variant: ButtonVariant::Primary,
                             loading: busy,
                             disabled: busy,
@@ -183,28 +251,40 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                                     let v = primary_color.read().trim().to_string();
                                     if v.is_empty() { DEFAULT_PRIMARY.to_string() } else { v }
                                 };
+                                if !is_valid_brand_color(&primary) {
+                                    toast.push(
+                                        ToastLevel::Warning,
+                                        "Check the brand color",
+                                        "Use a six-digit hex color such as #244f43.",
+                                    );
+                                    return;
+                                }
                                 ws_saving.set(true);
                                 let mut toast = toast;
                                 let mut ws_saving = ws_saving;
                                 let mut current_step = current_step;
                                 let cb = EventHandler::new(move |out: WorkspaceSaveOutcome| {
                                     ws_saving.set(false);
-                                    if let Some(err) = out.error.clone() {
+                                    if !out.name_ok {
                                         toast.push(
                                             ToastLevel::Danger,
-                                            "Could not save everything",
-                                            err,
+                                            "Workspace was not saved",
+                                            out.error.unwrap_or_else(|| "Try again in a moment.".to_string()),
+                                        );
+                                        return;
+                                    } else if !out.branding_ok {
+                                        toast.push(
+                                            ToastLevel::Warning,
+                                            "Workspace saved",
+                                            "The name is ready, but the brand color needs another try in Settings.",
                                         );
                                     } else {
                                         toast.push(
                                             ToastLevel::Success,
                                             "Workspace saved",
-                                            "Name and brand color updated.",
+                                            "Your academy identity is ready.",
                                         );
                                     }
-                                    // Advance regardless: branding/name are
-                                    // best-effort and the admin can revisit
-                                    // them later from the admin console.
                                     current_step.set(STEP_INVITE.to_string());
                                 });
                                 save_workspace.call((name, primary, cb));
@@ -223,21 +303,37 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
     let inviting_now = *inviting.read();
     let invite_body = rsx! {
         Card {
+            variant: CardVariant::Accent,
             div { class: "onboarding-step onboarding-step--invite",
-                h2 { class: "onboarding-step-title", "Invite teachers" }
-                p { class: "muted", "Add the email addresses of teachers you'd like to invite. You can skip this and invite people later." }
+                div { class: "onboarding-step-intro",
+                    span { class: "onboarding-step-number", "Step 2" }
+                    h2 { class: "onboarding-step-title", "Bring in your teaching team" }
+                    p { class: "muted", "Invite teachers now, or skip this step and add the team later from Academy settings." }
+                }
                 div { class: "onboarding-invite-rows",
                     for (idx, email) in rows.iter().cloned().enumerate() {
                         div { class: "onboarding-invite-row", key: "{idx}",
-                            Input {
-                                value: email.clone(),
-                                input_type: "email".to_string(),
-                                placeholder: "teacher@example.com".to_string(),
-                                disabled: inviting_now,
-                                on_input: move |v: String| {
-                                    let mut r = invite_rows.read().clone();
-                                    if idx < r.len() { r[idx] = v; invite_rows.set(r); }
+                            Field {
+                                label: format!("Teacher email {}", idx + 1),
+                                for_id: format!("onboarding-teacher-email-{idx}"),
+                                error: if !email.trim().is_empty() && !looks_like_email(&email) {
+                                    Some("Enter a complete email address.".to_string())
+                                } else {
+                                    None
                                 },
+                                Input {
+                                    id: format!("onboarding-teacher-email-{idx}"),
+                                    name: format!("teacher_email_{idx}"),
+                                    value: email.clone(),
+                                    input_type: "email".to_string(),
+                                    placeholder: "teacher@example.com".to_string(),
+                                    disabled: inviting_now,
+                                    error: !email.trim().is_empty() && !looks_like_email(&email),
+                                    on_input: move |v: String| {
+                                        let mut r = invite_rows.read().clone();
+                                        if idx < r.len() { r[idx] = v; invite_rows.set(r); }
+                                    },
+                                }
                             }
                             if rows.len() > 1 {
                                 Button {
@@ -268,8 +364,8 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                     }
                 }
                 if !sent.is_empty() {
-                    div { class: "onboarding-invites-sent",
-                        p { class: "muted", "Invites sent:" }
+                    div { class: "onboarding-invites-sent", role: "status", "aria-live": "polite",
+                        p { class: "muted", "Ready to join" }
                         ul { class: "onboarding-invites-sent-list",
                             for e in sent.iter().cloned() {
                                 li { key: "{e}", "{e}" }
@@ -296,10 +392,22 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                         loading: inviting_now,
                         disabled: inviting_now,
                         on_click: move |_| {
+                            let entered = invite_rows.read().clone();
+                            let invalid_count = entered
+                                .iter()
+                                .filter(|email| !email.trim().is_empty() && !looks_like_email(email))
+                                .count();
+                            if invalid_count > 0 {
+                                toast.push(
+                                    ToastLevel::Warning,
+                                    "Check the email addresses",
+                                    format!("Fix {invalid_count} incomplete email address(es), or remove the row."),
+                                );
+                                return;
+                            }
                             // Collect valid, not-yet-sent emails.
                             let already: Vec<String> = sent_invites.read().clone();
-                            let pending: Vec<String> = invite_rows
-                                .read()
+                            let pending: Vec<String> = entered
                                 .iter()
                                 .map(|s| s.trim().to_string())
                                 .filter(|s| looks_like_email(s) && !already.contains(s))
@@ -313,14 +421,18 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                             // Fire each invite; advance once all have settled.
                             let total = pending.len();
                             invite_done.set(0);
+                            invite_failures.set(0);
                             for email in pending {
                                 let mut toast = toast;
                                 let mut inviting = inviting;
                                 let mut sent_invites = sent_invites;
                                 let mut done = invite_done;
+                                let mut failures = invite_failures;
                                 let mut current_step = current_step;
                                 let email_for_cb = email.clone();
                                 let cb = EventHandler::new(move |res: Result<(), String>| {
+                                    let failed_before = *failures.read();
+                                    let failed_now = res.is_err();
                                     match res {
                                         Ok(()) => {
                                             let mut s = sent_invites.read().clone();
@@ -335,6 +447,7 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                                             );
                                         }
                                         Err(msg) => {
+                                            failures.set(failed_before + 1);
                                             toast.push(
                                                 ToastLevel::Danger,
                                                 "Invite failed",
@@ -346,7 +459,16 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                                     done.set(n);
                                     if n >= total {
                                         inviting.set(false);
-                                        current_step.set(STEP_COURSE.to_string());
+                                        let failed_total = failed_before + failed_now as usize;
+                                        if failed_total == 0 {
+                                            current_step.set(STEP_COURSE.to_string());
+                                        } else {
+                                            toast.push(
+                                                ToastLevel::Warning,
+                                                "Some invites need attention",
+                                                "Review the failed addresses, then try again or continue with Skip.",
+                                            );
+                                        }
                                     }
                                 });
                                 invite_teacher.call((email, cb));
@@ -366,23 +488,43 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
         let busy = *creating.read();
         rsx! {
             Card {
+                variant: CardVariant::Accent,
                 div { class: "onboarding-step onboarding-step--course",
-                    h2 { class: "onboarding-step-title", "Create your first course" }
-                    p { class: "muted", "Give your course a title to get started. You can flesh it out with modules and lessons afterward." }
-                    Field { label: "Course title".to_string(),
+                    div { class: "onboarding-step-intro",
+                        span { class: "onboarding-step-number", "Step 3" }
+                        h2 { class: "onboarding-step-title", "Create the first destination" }
+                        p { class: "muted", "Start with a clear course shell. Modules, lessons, live sessions, and assignments come next." }
+                    }
+                    div { class: "onboarding-course-prompts", "aria-label": "Available course tools",
+                        span { "Structured lessons" }
+                        span { "Live sessions" }
+                        span { "Assignments" }
+                    }
+                    Field {
+                        label: "Course title".to_string(),
+                        for_id: "onboarding-course-title".to_string(),
+                        helper: "Keep it specific enough for learners to recognize instantly.".to_string(),
                         Input {
+                            id: "onboarding-course-title".to_string(),
+                            name: "course_title".to_string(),
                             value: title_v.clone(),
                             placeholder: "e.g. Intro to Calculus".to_string(),
                             disabled: busy,
                             on_input: move |v: String| course_title.set(v),
                         }
                     }
-                    Field { label: "Description (optional)".to_string(),
-                        Input {
-                            value: desc_v.clone(),
-                            placeholder: "What's the course about?".to_string(),
+                    Field {
+                        label: "Description (optional)".to_string(),
+                        for_id: "onboarding-course-description".to_string(),
+                        helper: "A one-sentence promise is enough for now.".to_string(),
+                        textarea {
+                            id: "onboarding-course-description",
+                            name: "course_description",
+                            rows: "4",
+                            value: "{desc_v}",
+                            placeholder: "What will learners be able to do after this course?",
                             disabled: busy,
-                            on_input: move |v: String| course_desc.set(v),
+                            oninput: move |e| course_desc.set(e.value()),
                         }
                     }
                     div { class: "onboarding-actions",
@@ -453,8 +595,12 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
     let ws_name = workspace_name.read().trim().to_string();
     let done_body = rsx! {
         Card {
+            variant: CardVariant::Premium,
             div { class: "onboarding-step onboarding-step--done",
-                h2 { class: "onboarding-step-title", "You're all set" }
+                div { class: "onboarding-complete-mark", "aria-hidden": "true", "✓" }
+                span { class: "onboarding-step-number", "Setup complete" }
+                h2 { class: "onboarding-step-title", "Your academy is ready to grow" }
+                p { class: "muted", "You have the foundation. Open your course to add content, or head to the dashboard for the full picture." }
                 ul { class: "onboarding-summary",
                     if !ws_name.is_empty() {
                         li { "Workspace named " strong { "{ws_name}" } "." }
@@ -464,6 +610,9 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
                     }
                     if let Some(slug) = slug_opt.clone() {
                         li { "Created your first course (" code { "{slug}" } ")." }
+                    }
+                    if ws_name.is_empty() && sent_count == 0 && slug_opt.is_none() {
+                        li { "Kept the starter workspace so you can configure it later." }
                     }
                 }
                 div { class: "onboarding-actions",
@@ -495,25 +644,47 @@ pub fn OnboardingWizard(props: OnboardingWizardProps) -> Element {
     rsx! {
         div { class: "onboarding-wizard page-stack motion-page",
             PageHeader {
-                kicker: "Get started".to_string(),
-                title: "Set up your workspace".to_string(),
-                subtitle: "A few quick steps to get your organization ready.".to_string(),
+                kicker: "Academy launch".to_string(),
+                title: "Build a workspace people remember".to_string(),
+                subtitle: "Four focused steps take you from a blank workspace to your first teachable course.".to_string(),
             }
-            Stepper {
-                steps: steps,
-                current: current.clone(),
-                on_select: move |id: String| {
-                    // Allow jumping back to earlier steps via the stepper, but
-                    // not skipping ahead past the current step.
-                    let order = [STEP_WORKSPACE, STEP_INVITE, STEP_COURSE, STEP_DONE];
-                    let cur_idx = order.iter().position(|s| *s == current).unwrap_or(0);
-                    let tgt_idx = order.iter().position(|s| *s == id).unwrap_or(0);
-                    if tgt_idx <= cur_idx {
-                        current_step.set(id);
-                    }
-                },
+            div { class: "onboarding-progress-card",
+                div { class: "onboarding-progress-copy",
+                    span { "Setup progress" }
+                    strong { "Step {current_step_number} of 4" }
+                }
+                span { class: "onboarding-progress-time", "{time_hint}" }
+                div {
+                    class: "onboarding-progress-track",
+                    role: "progressbar",
+                    "aria-label": "Onboarding progress",
+                    "aria-valuemin": "0",
+                    "aria-valuemax": "100",
+                    "aria-valuenow": "{progress_percent}",
+                    span { style: "width: {progress_percent}%;" }
+                }
             }
-            { step_body }
+            div { class: "onboarding-stepper-shell",
+                Stepper {
+                    steps: steps,
+                    current: current.clone(),
+                    on_select: move |id: String| {
+                        // Allow jumping back to earlier steps via the stepper, but
+                        // not skipping ahead past the current step.
+                        let cur_idx = STEP_ORDER.iter().position(|s| *s == current).unwrap_or(0);
+                        let tgt_idx = STEP_ORDER.iter().position(|s| *s == id).unwrap_or(0);
+                        if tgt_idx <= cur_idx {
+                            current_step.set(id);
+                        }
+                    },
+                }
+            }
+            section {
+                class: "onboarding-step-stage",
+                "aria-live": "polite",
+                "aria-label": "Setup step {current_step_number}",
+                {step_body}
+            }
         }
     }
 }
@@ -529,6 +700,10 @@ mod ssr_tests {
         assert_eq!(picker_value("", DEFAULT_PRIMARY), DEFAULT_PRIMARY);
         assert_eq!(picker_value("#abc", DEFAULT_PRIMARY), DEFAULT_PRIMARY);
         assert_eq!(picker_value("blue", DEFAULT_PRIMARY), DEFAULT_PRIMARY);
+        assert!(is_valid_brand_color("#244f43"));
+        assert!(is_valid_brand_color(" #AABBCC "));
+        assert!(!is_valid_brand_color("#abc"));
+        assert!(!is_valid_brand_color("green"));
     }
 
     #[test]
@@ -537,6 +712,8 @@ mod ssr_tests {
         assert!(looks_like_email(" teacher@example.com "));
         assert!(!looks_like_email(""));
         assert!(!looks_like_email("nope"));
+        assert!(!looks_like_email("a@b"));
+        assert!(!looks_like_email("a @example.com"));
         assert!(!looks_like_email("@x"));
         assert!(!looks_like_email("x@"));
     }
@@ -571,7 +748,7 @@ mod ssr_tests {
         let html = dioxus_ssr::render(&vdom);
         // Page header.
         assert!(
-            html.contains("Set up your workspace"),
+            html.contains("Build a workspace people remember"),
             "header missing: {html}"
         );
         // Stepper rendered with all four labels.
@@ -581,12 +758,15 @@ mod ssr_tests {
         assert!(html.contains("First course"));
         // First step (workspace) is the one shown initially.
         assert!(
-            html.contains("Name your workspace"),
+            html.contains("Make the space feel like yours"),
             "first step body missing: {html}"
         );
         assert!(
             html.contains("onboarding-color-picker"),
             "color picker missing: {html}"
         );
+        assert!(html.contains("role=\"progressbar\""));
+        assert!(html.contains("Step 1 of 4"));
+        assert!(html.contains("Workspace preview"));
     }
 }

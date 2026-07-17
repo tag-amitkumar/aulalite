@@ -85,19 +85,17 @@ pub fn expand(spec: &SeriesSpec) -> Result<Vec<NewOccurrence>, ExpandError> {
     };
 
     let mut out = Vec::new();
-    let mut idx = 0u32;
-    for ts in starts {
+    for (idx, ts) in starts.into_iter().enumerate() {
         if let Some(u) = until {
             if ts > u {
                 break;
             }
         }
         out.push(NewOccurrence {
-            occurrence_index: idx,
+            occurrence_index: idx as u32,
             starts_at: ts,
             duration_minutes: spec.duration_minutes,
         });
-        idx += 1;
         if out.len() >= cap {
             break;
         }
@@ -126,7 +124,7 @@ fn weekly_iter(
     let mut out = Vec::<DateTime<Utc>>::new();
     let mut week = 0u32;
     while out.len() < cap.saturating_add(1) && week < 1000 {
-        if week % interval_weeks == 0 {
+        if week.is_multiple_of(interval_weeks) {
             for wd in &sorted {
                 let day = week0 + Days::new((week as u64) * 7 + wd.num_days_from_monday() as u64);
                 let ts = Utc

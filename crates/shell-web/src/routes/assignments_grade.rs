@@ -21,7 +21,7 @@ pub fn AssignmentGrade(slug: String, id: String) -> Element {
             return rsx! { p { "Redirecting…" } };
         }
     };
-    if !user.is_teacher() {
+    if !user.can_grade() {
         nav.push(Route::AssignmentDetail {
             slug: slug.clone(),
             id: id.clone(),
@@ -55,7 +55,7 @@ pub fn AssignmentGrade(slug: String, id: String) -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

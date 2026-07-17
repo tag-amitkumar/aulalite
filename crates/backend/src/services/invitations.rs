@@ -4,6 +4,7 @@
 
 use async_trait::async_trait;
 use serde::Deserialize;
+use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
@@ -36,7 +37,12 @@ impl FirebaseEmailLinkSender {
     pub fn new(api_key: String) -> Self {
         Self {
             api_key,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(15))
+                .build()
+                .expect("static Firebase email HTTP client configuration must be valid"),
         }
     }
 }
@@ -64,7 +70,9 @@ impl EmailLinkSender for FirebaseEmailLinkSender {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::services::bounded_http::text(resp, 64 * 1024)
+                .await
+                .unwrap_or_else(|error| error.to_string());
             return Err(SendError::Firebase(format!("{status}: {text}")));
         }
 
@@ -74,8 +82,7 @@ impl EmailLinkSender for FirebaseEmailLinkSender {
         struct Ok200 {
             email: String,
         }
-        let _: Ok200 = resp
-            .json()
+        let _: Ok200 = crate::services::bounded_http::json(resp, 64 * 1024)
             .await
             .map_err(|e| SendError::BadResponse(e.to_string()))?;
         Ok(())

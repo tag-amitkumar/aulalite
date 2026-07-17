@@ -65,6 +65,7 @@ fn relative_time(created_at: &str, now: chrono::DateTime<chrono::Utc>) -> String
 const DROPDOWN_LIMIT: i64 = 20;
 
 #[component]
+#[allow(clippy::never_loop)]
 pub fn NotificationBell() -> Element {
     // Resolve ApiContext defensively: the bell is mounted in the AppShell
     // topbar which renders on every authed route (the signal is always
@@ -88,6 +89,12 @@ pub fn NotificationBell() -> Element {
         let api = api;
         async move {
             loop {
+                #[cfg(target_arch = "wasm32")]
+                if crate::browser_runtime::page_is_hidden() {
+                    gloo_timers::future::TimeoutFuture::new(30_000).await;
+                    continue;
+                }
+
                 let ctx = api.read().clone();
                 let delay_ms = match api::notifications_unread_count(&ctx).await {
                     Ok(count) => {

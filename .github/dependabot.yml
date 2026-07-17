@@ -24,8 +24,8 @@ updates:
           - minor
           - patch
     ignore:
-      # dioxus / dioxus-router are pinned with `=` in Cargo.toml on purpose
-      # (0.7.4 lockstep); bump them deliberately, not via Dependabot.
+      # Dioxus framework, router, SSR helpers, and CLI must move in lockstep.
+      # They are pinned at 0.7.9; bump them deliberately, not via Dependabot.
       - dependency-name: dioxus
       - dependency-name: dioxus-router
     # `kinetics` is a git dependency pinned by rev in Cargo.toml — Dependabot's

@@ -101,11 +101,13 @@ pub async fn finalize_open_for_session(
     session_id: Uuid,
     ended_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> sqlx::Result<u64> {
+    let mut system_tx = crate::db::begin_system_context(pool).await?;
     let tenant_id: Option<Uuid> =
         sqlx::query_scalar("SELECT tenant_id FROM live_sessions WHERE id = $1")
             .bind(session_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *system_tx)
             .await?;
+    system_tx.commit().await?;
     let Some(tenant_id) = tenant_id else {
         return Ok(0);
     };

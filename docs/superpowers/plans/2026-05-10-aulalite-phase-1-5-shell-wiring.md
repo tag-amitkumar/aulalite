@@ -1,5 +1,9 @@
 # Phase 1.5 — Shell Wiring Implementation Plan
 
+> **Historical plan:** its Dioxus 0.7.4 instructions describe the version in
+> use when this plan was written. They are superseded; active workspace, CLI,
+> Docker, CI, and release configuration use 0.7.9.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Connect the existing `features-courses` and `features-auth` components to the existing backend so every shell route actually fetches real data, replace `placeholder_user()` with real `/v1/me`, and migrate `shell-web` to `dioxus_router` with per-route files. Land 1b-γ polish (WhipPublisher leak fix, inline WebSocket error banner, redis broker smoke binary). Build out `shell-desktop` (thin wrapper) and `shell-mobile` (student subset).

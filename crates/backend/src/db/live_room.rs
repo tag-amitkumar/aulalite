@@ -97,13 +97,17 @@ pub async fn soft_delete(
 }
 
 pub async fn prune_older_than(pool: &PgPool, days: i64) -> sqlx::Result<u64> {
+    // Retention is a cross-tenant background concern. A bare pool is filtered
+    // to zero rows by FORCE RLS under the production app role.
+    let mut tx = crate::db::begin_system_context(pool).await?;
     let res = sqlx::query(
         "DELETE FROM live_room_messages
           WHERE created_at < now() - ($1::int || ' days')::interval",
     )
     .bind(days as i32)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(res.rows_affected())
 }
 
@@ -174,10 +178,14 @@ pub async fn consume_student_publish_nonce(
     student_user_id: Uuid,
     candidate_hash: &str,
 ) -> sqlx::Result<bool> {
+    // This is invoked by MediaMTX rather than an authenticated tenant request.
+    // Keep the read and one-time consume in one system-scoped transaction so
+    // production FORCE RLS does not silently turn promotion into a no-op.
+    let mut tx = crate::db::begin_system_context(pool).await?;
     let row: Option<(serde_json::Value,)> =
         sqlx::query_as("SELECT student_publish_nonces FROM live_sessions WHERE id = $1")
             .bind(session_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
     let nonces = match row {
         Some((v,)) => v,
@@ -211,8 +219,9 @@ pub async fn consume_student_publish_nonce(
     .bind(session_id)
     .bind(&key)
     .bind(candidate_hash)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(res.rows_affected() > 0)
 }
 

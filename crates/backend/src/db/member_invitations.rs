@@ -12,9 +12,13 @@
 //!     touched at once. It delegates to the `accept_tenant_invitations_for_email`
 //!     SECURITY DEFINER function (migration `20260529000025_tenant_invitations.sql`).
 //!
-//! SEAT NOTE: seat-cap enforcement is done at CREATION time by the handlers via
-//! `db::seats::seat_usage`; neither this module nor the acceptance fn does seat
-//! math, matching the parent-invitation pattern.
+//! SEAT NOTE: normal member invitations use
+//! [`create_invitation_with_seat_reservation`], which locks the tenant row and
+//! performs the capacity check plus pending-invitation insert in one
+//! transaction. Platform-created workspaces and their first administrator are
+//! provisioned by one database function, so no invitation path bypasses plan
+//! enforcement here. Acceptance does no seat math because it atomically converts an
+//! already-reserved pending invitation into an active membership.
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -32,65 +36,99 @@ pub struct InvitationRow {
     pub accepted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Result of atomically reserving a seat with a tenant invitation.
+#[derive(Debug)]
+pub enum SeatReservationOutcome {
+    /// A new invitation was inserted, or the existing pending invitation for
+    /// this email was returned (idempotent retry).
+    Reserved(InvitationRow),
+    /// The tenant uses blocking overages and has no unreserved seat left.
+    SeatLimitReached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevokeInvitationOutcome {
+    Revoked,
+    NotFound,
+    PrivilegedRole,
+}
+
 const INVITATION_SELECT: &str = "SELECT id, tenant_id, email::text AS email, role, status, \
      created_by, created_at, accepted_at FROM tenant_invitations";
 
 const INVITATION_RETURNING: &str = "id, tenant_id, email::text AS email, role, status, \
      created_by, created_at, accepted_at";
 
-/// Create (or return the existing) pending invitation for `(tenant_id, email)`.
-/// Idempotent against the pending partial-unique index: a second call with the
-/// same `(tenant, email)` while a pending row exists returns that row rather
-/// than erroring (mirrors parent + course invitations). Runs with the tenant
-/// GUC set so RLS applies.
-pub async fn create_invitation(
+/// Create a pending invitation only when the tenant has capacity for another
+/// reserved seat.
+///
+/// The tenant row lock is the shared serialization primitive also used by
+/// membership reactivation. Consequently, two admins inviting different
+/// emails cannot both observe and reserve the final seat. An existing pending
+/// invite is returned before the capacity check: retrying the same request is
+/// idempotent and does not reserve another seat.
+pub async fn create_invitation_with_seat_reservation(
     pool: &PgPool,
     tenant_id: Uuid,
     email: &str,
     role: &str,
     created_by: Uuid,
-) -> sqlx::Result<InvitationRow> {
+) -> sqlx::Result<SeatReservationOutcome> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(created_by.to_string())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
 
-    // Try to insert. The pending partial-unique can collide; DO NOTHING then
-    // re-select so a repeated invite is a no-op that still returns the row.
-    let inserted: Option<InvitationRow> =
-        sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO tenant_invitations (tenant_id, email, role, created_by)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT DO NOTHING
-         RETURNING {INVITATION_RETURNING}"
-        )))
-        .bind(tenant_id)
-        .bind(email)
-        .bind(role)
-        .bind(created_by)
-        .fetch_optional(&mut *tx)
-        .await?;
+    // Serialize all seat-consuming mutations for this tenant. This is a real
+    // row lock (rather than an in-process mutex), so it covers every backend
+    // replica and releases automatically with the transaction.
+    crate::db::seats::lock_tenant_for_seat_mutation(&mut tx, tenant_id).await?;
 
-    let row = match inserted {
-        Some(row) => row,
-        None => {
-            // Collided with the existing pending row — re-select it.
-            sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
-                "{INVITATION_SELECT}
-                  WHERE tenant_id = $1
-                    AND lower(email::text) = lower($2)
-                    AND status = 'pending'"
-            )))
-            .bind(tenant_id)
-            .bind(email)
-            .fetch_one(&mut *tx)
-            .await?
-        }
-    };
+    // A retry of an already-reserved email consumes no additional capacity.
+    // Return it before evaluating the cap, including when the first request
+    // filled the tenant's final seat.
+    if let Some(existing) = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
+        "{INVITATION_SELECT}
+          WHERE tenant_id = $1
+            AND lower(email::text) = lower($2)
+            AND status = 'pending'"
+    )))
+    .bind(tenant_id)
+    .bind(email)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        tx.commit().await?;
+        return Ok(SeatReservationOutcome::Reserved(existing));
+    }
+
+    let usage = crate::db::seats::seat_usage_in_tx(&mut tx, tenant_id).await?;
+    if usage.would_block() {
+        // No state changed, but an explicit rollback releases the row lock
+        // before returning rather than waiting for Transaction::drop.
+        tx.rollback().await?;
+        return Ok(SeatReservationOutcome::SeatLimitReached);
+    }
+
+    let invitation = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO tenant_invitations (tenant_id, email, role, created_by)
+         VALUES ($1, $2, $3, $4)
+         RETURNING {INVITATION_RETURNING}"
+    )))
+    .bind(tenant_id)
+    .bind(email)
+    .bind(role)
+    .bind(created_by)
+    .fetch_one(&mut *tx)
+    .await?;
 
     tx.commit().await?;
-    Ok(row)
+    Ok(SeatReservationOutcome::Reserved(invitation))
 }
 
 /// List a tenant's member invitations, newest first. Runs with the tenant GUC
@@ -113,17 +151,63 @@ pub async fn list_invitations(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Ve
     Ok(rows)
 }
 
-/// Revoke a pending invitation (set status='revoked'). Returns true if a pending
-/// row was flipped, false if it did not exist / was already non-pending. Scoped
-/// to the tenant via both the WHERE clause and RLS.
-pub async fn revoke_invitation(pool: &PgPool, tenant_id: Uuid, id: Uuid) -> sqlx::Result<bool> {
+/// Revoke a pending invitation with the actor identity present in transaction
+/// context for the database authorization trigger. Organization-owner invites
+/// cannot be revoked through this path, and organization-admin invites require
+/// an active organization owner. The row is scoped by both the WHERE clause and
+/// tenant RLS.
+pub async fn revoke_invitation(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    id: Uuid,
+    actor_user_id: Uuid,
+) -> sqlx::Result<RevokeInvitationOutcome> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(actor_user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
 
-    let res = sqlx::query(
+    let invitation: Option<(String,)> = sqlx::query_as(
+        "SELECT role FROM tenant_invitations
+          WHERE id = $1 AND tenant_id = $2 AND status = 'pending'
+          FOR UPDATE",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((role,)) = invitation else {
+        tx.rollback().await?;
+        return Ok(RevokeInvitationOutcome::NotFound);
+    };
+    if role == "org_owner" {
+        tx.rollback().await?;
+        return Ok(RevokeInvitationOutcome::PrivilegedRole);
+    }
+    if role == "org_admin" {
+        let actor_is_owner: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM tenant_memberships
+                 WHERE tenant_id = $1 AND user_id = $2
+                   AND role = 'org_owner' AND status = 'active'
+            )",
+        )
+        .bind(tenant_id)
+        .bind(actor_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !actor_is_owner {
+            tx.rollback().await?;
+            return Ok(RevokeInvitationOutcome::PrivilegedRole);
+        }
+    }
+
+    sqlx::query(
         "UPDATE tenant_invitations
             SET status = 'revoked'
           WHERE id = $1 AND tenant_id = $2 AND status = 'pending'",
@@ -134,14 +218,14 @@ pub async fn revoke_invitation(pool: &PgPool, tenant_id: Uuid, id: Uuid) -> sqlx
     .await?;
 
     tx.commit().await?;
-    Ok(res.rows_affected() > 0)
+    Ok(RevokeInvitationOutcome::Revoked)
 }
 
 /// Accept every pending tenant invitation matching `email`, ACROSS ALL TENANTS,
 /// for the just-provisioned `user_id`. Runs inside the caller's JIT-provisioning
-/// tx (no per-request tenant GUC). Delegates to the SECURITY DEFINER SQL
-/// function so the cross-tenant writes bypass the strict per-table RLS policy.
-/// Returns the number of invitations accepted.
+/// tx with `app.user_id` bound to `user_id` (there is intentionally no tenant
+/// GUC yet). Delegates to the SECURITY DEFINER SQL function so the cross-tenant
+/// writes bypass the strict per-table RLS policy. Returns the number accepted.
 pub async fn accept_pending_for_email(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,

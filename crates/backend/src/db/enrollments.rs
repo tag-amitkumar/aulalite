@@ -99,15 +99,23 @@ where
     .await
 }
 
-pub async fn revoke_code(tx: &mut Transaction<'_, Postgres>, code_id: Uuid) -> sqlx::Result<bool> {
-    Ok(
-        sqlx::query("UPDATE enrollment_codes SET expires_at = now() WHERE id = $1")
-            .bind(code_id)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected()
-            > 0,
+pub async fn revoke_code(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    code_id: Uuid,
+) -> sqlx::Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE enrollment_codes SET expires_at = now()
+          WHERE tenant_id = $1 AND course_id = $2 AND id = $3",
     )
+    .bind(tenant_id)
+    .bind(course_id)
+    .bind(code_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0)
 }
 
 pub async fn lock_code_for_redeem(
@@ -135,17 +143,8 @@ pub async fn ensure_tenant_membership_student(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     user_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
-         VALUES ($1, $2, 'student', 'active')
-         ON CONFLICT (tenant_id, user_id) DO NOTHING",
-    )
-    .bind(tenant_id)
-    .bind(user_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+) -> sqlx::Result<crate::db::seats::MembershipActivationOutcome> {
+    crate::db::seats::ensure_active_tenant_membership(tx, tenant_id, user_id, "student").await
 }
 
 pub async fn ensure_course_membership_student(
@@ -173,7 +172,7 @@ pub fn generate_invitation_token() -> String {
     use base64::Engine;
     let mut bytes = [0u8; 32];
     use rand::RngCore;
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -242,13 +241,18 @@ where
 
 pub async fn revoke_invitation(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
     invitation_id: Uuid,
 ) -> sqlx::Result<bool> {
     Ok(sqlx::query(
         "UPDATE course_invitations
             SET status = 'revoked'
-          WHERE id = $1 AND status = 'pending'",
+          WHERE tenant_id = $1 AND course_id = $2 AND id = $3
+            AND status = 'pending'",
     )
+    .bind(tenant_id)
+    .bind(course_id)
     .bind(invitation_id)
     .execute(&mut **tx)
     .await?

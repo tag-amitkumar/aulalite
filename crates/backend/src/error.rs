@@ -50,6 +50,10 @@ pub enum ApiError {
     MediaServerUnreachable,
     #[error("rate limited")]
     RateLimited,
+    #[error("monthly live-class minutes limit reached")]
+    ClassMinutesLimitReached,
+    #[error("recording storage limit reached")]
+    RecordingStorageLimitReached,
 
     // Phase 1c variants
     #[error("validation: {0}")]
@@ -85,6 +89,8 @@ impl ApiError {
             ApiError::PublishNonceInvalid => "publish credential invalid".into(),
             ApiError::MediaServerUnreachable => "media server unreachable".into(),
             ApiError::RateLimited => "rate limited".into(),
+            ApiError::ClassMinutesLimitReached => "class minutes limit reached".into(),
+            ApiError::RecordingStorageLimitReached => "recording storage limit reached".into(),
             ApiError::Validation(_) => "validation error".into(),
             ApiError::Conflict(_) => "conflict".into(),
         }
@@ -98,7 +104,14 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
             ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message.clone()),
-            ApiError::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, message.clone()),
+            ApiError::Internal(message) => {
+                // Keep the actionable provider/DB detail in server telemetry,
+                // but never serialize it into the public response. SQLx and
+                // upstream errors can contain schema names, query fragments,
+                // endpoints, and other operational details.
+                tracing::error!(error = %message, "request failed with an internal error");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+            }
             ApiError::CourseNotFound => (
                 StatusCode::NOT_FOUND,
                 "course not found or not accessible".into(),
@@ -148,6 +161,14 @@ impl IntoResponse for ApiError {
                 "media server unreachable".into(),
             ),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate limited".into()),
+            ApiError::ClassMinutesLimitReached => (
+                StatusCode::PAYMENT_REQUIRED,
+                "class_minutes_limit_reached".into(),
+            ),
+            ApiError::RecordingStorageLimitReached => (
+                StatusCode::PAYMENT_REQUIRED,
+                "recording_storage_limit_reached".into(),
+            ),
             ApiError::Validation(reason) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("validation: {reason}"),
@@ -156,5 +177,46 @@ impl IntoResponse for ApiError {
         };
 
         (status, axum::Json(json!({ "error": message }))).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+
+    use super::ApiError;
+
+    #[tokio::test]
+    async fn internal_error_response_is_stable_and_does_not_leak_detail() {
+        let sensitive = "db error: duplicate key violates users_email_key at 10.0.0.5";
+        let response = ApiError::Internal(sensitive.into()).into_response();
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, serde_json::json!({ "error": "internal error" }));
+        assert!(!String::from_utf8_lossy(&bytes).contains(sensitive));
+    }
+
+    #[tokio::test]
+    async fn usage_limit_errors_are_stable_payment_required_responses() {
+        for (error, code) in [
+            (
+                ApiError::ClassMinutesLimitReached,
+                "class_minutes_limit_reached",
+            ),
+            (
+                ApiError::RecordingStorageLimitReached,
+                "recording_storage_limit_reached",
+            ),
+        ] {
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::PAYMENT_REQUIRED);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body, serde_json::json!({ "error": code }));
+        }
     }
 }

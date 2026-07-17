@@ -97,7 +97,7 @@ struct TestState {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 /// Course-scoped staff gate (course owner / active teacher-ta member / org_admin
@@ -107,12 +107,18 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
-        return Ok(());
+    if !ctx.can_grade() {
+        return Err(ApiError::Forbidden);
     }
-    if !db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -121,13 +127,10 @@ async fn require_course_staff(
 
 async fn set_tenant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
     tenant: Uuid,
 ) -> sqlx::Result<()> {
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(tenant.to_string())
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+    db::set_request_guc(tx, user_id, Some(tenant)).await
 }
 
 /// Resolve the assignment (404 if missing) and its course id, then enforce
@@ -142,7 +145,7 @@ async fn staff_assignment_course(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let assn = db::assignments::fetch_by_id(&mut tx, aid)
@@ -188,6 +191,9 @@ async fn upsert_inner(
     aid: Uuid,
     body: UpsertRubric,
 ) -> Result<Json<RubricDto>, ApiError> {
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     let course_id = staff_assignment_course(pool, ctx, tenant, aid).await?;
 
@@ -253,6 +259,9 @@ async fn delete_inner(
     ctx: &RequestContext,
     aid: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     staff_assignment_course(pool, ctx, tenant, aid).await?;
     let deleted = db::rubrics::delete_for_assignment(pool, tenant, aid)

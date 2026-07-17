@@ -6,7 +6,6 @@
 // events oldest-bound by it. The cursor for the next page is the `occurred_at`
 // of the last (oldest) event currently loaded. "Load more" appends the next
 // page; when a page returns fewer than the requested limit we stop offering it.
-use core_types::TenantRole;
 use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -111,7 +110,7 @@ pub fn AdminAudit() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -230,7 +229,7 @@ pub fn AdminAudit() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

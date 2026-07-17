@@ -280,7 +280,12 @@ impl HttpMediaMtxClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("static MediaMTX HTTP client configuration must be valid"),
         }
     }
 }
@@ -330,8 +335,7 @@ impl MediaMtxClient for HttpMediaMtxClient {
                 resp.status()
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
+        let body: serde_json::Value = crate::services::bounded_http::json(resp, 1024 * 1024)
             .await
             .map_err(|e| MediaMtxError::Api(e.to_string()))?;
         let active = body.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);

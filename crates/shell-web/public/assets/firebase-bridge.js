@@ -16,7 +16,9 @@
         import("https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js"),
         import("https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js"),
       ]).then(([appModule, authModule]) => {
-        const app = appModule.initializeApp(firebaseConfig);
+        const app = appModule.getApps().length
+          ? appModule.getApp()
+          : appModule.initializeApp(firebaseConfig);
         const auth = authModule.getAuth(app);
         return { auth, authModule };
       });
@@ -36,7 +38,27 @@
     async signUp(email, password) {
       const { auth, authModule } = await loadAuth();
       const credential = await authModule.createUserWithEmailAndPassword(auth, email, password);
-      return credential.user.getIdToken();
+      await authModule.sendEmailVerification(credential.user, {
+        url: `${window.location.origin}/signup`,
+      });
+
+      // Invitation acceptance uses the verified email as an authorization
+      // boundary. Keep the signup promise pending while the user verifies in
+      // another tab, then force-refresh the token before the SPA calls /v1/me.
+      // This gives the signup screen one coherent success path instead of
+      // provisioning an unverified identity or navigating optimistically.
+      const deadline = Date.now() + 10 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        await authModule.reload(credential.user);
+        if (credential.user.emailVerified) {
+          return credential.user.getIdToken(true);
+        }
+      }
+
+      throw new Error(
+        "Verification link sent. Verify your email, then return and sign in."
+      );
     },
 
     async signOut() {
@@ -72,7 +94,6 @@
     },
   };
 
-  loadAuth().catch((error) => {
-    console.error("Firebase auth initialization failed", error);
-  });
+  // Deliberately do not preload Firebase here. Auth bootstrap, login or signup
+  // is the demand signal; local-token/SSO sessions avoid two remote SDK loads.
 })();

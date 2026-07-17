@@ -3,7 +3,6 @@
 // Admin notification delivery diagnostics. Restricted to org-admin /
 // platform-admin users. Shows recent delivery attempts without exposing raw
 // device tokens and lets admins inspect provider status/error details.
-use core_types::TenantRole;
 use design_system::{
     Badge, BadgeTone, Sheet, SheetBody, SheetClose, SheetHeader, SheetTitle, Table,
 };
@@ -65,7 +64,7 @@ fn deliveries_table(deliveries: &[DeliveryDto], on_select: EventHandler<String>)
                     {
                         let id = row.id.clone();
                         let target = target_label(row);
-                        let select = on_select.clone();
+                        let select = on_select;
                         rsx! {
                             tr { key: "{id}",
                                 td { "{row.created_at}" }
@@ -92,7 +91,7 @@ fn deliveries_table(deliveries: &[DeliveryDto], on_select: EventHandler<String>)
 
 fn delivery_detail(open: Signal<bool>, delivery: Option<DeliveryDto>) -> Element {
     rsx! {
-        Sheet { open, width: 520,
+        Sheet { open, width: 520, aria_label: "Notification delivery details",
             SheetHeader {
                 SheetTitle { "Delivery details" }
                 SheetClose { open }
@@ -135,7 +134,7 @@ pub fn AdminNotificationDeliveries() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -228,7 +227,7 @@ pub fn AdminNotificationDeliveries() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

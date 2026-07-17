@@ -6,7 +6,8 @@
 //! iterate the entries, and reduce the inbound/outbound RTP + candidate-pair
 //! samples into a coarse `Good | Fair | Poor` rating from packet loss, jitter,
 //! and round-trip-time. The reduction (`classify`) is a pure function so it is
-//! unit-tested on host; only the `getStats` plumbing is wasm-gated.
+//! unit-tested on host. Browser peers use typed `web_sys`; native peers are
+//! sampled inside the WebView by `live_room_native` and reduced here.
 //!
 //! The main stream owns the polling loop (e.g. a `gloo_timers` interval) and
 //! feeds the result into `NetworkQualityBadge`.
@@ -212,7 +213,9 @@ mod imp {
 mod imp {
     use super::{NetQuality, StatsSample};
 
-    /// Host stub — no peer connection to probe.
+    /// Compatibility shim for callers carrying a typed peer handle. Native
+    /// publisher quality is sampled by `live_room_native::publisher_quality`,
+    /// because the actual peer connection is owned inside the WebView.
     pub async fn sample_stats(_pc: &()) -> StatsSample {
         StatsSample::default()
     }

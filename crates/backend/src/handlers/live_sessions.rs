@@ -2,17 +2,17 @@
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing};
+use axum::{routing, Json, Router};
 use chrono::Weekday;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::context::RequestContext;
 use crate::db;
 use crate::error::ApiError;
 use crate::services::recurrence::{EndKind, ExpandError, Frequency, SeriesSpec};
+use crate::AppState;
 
 /// Internal trait so `start_now_inner` and `active_session_inner` can be
 /// called from both the production and test routers without duplicating
@@ -175,7 +175,7 @@ struct TestState {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 fn parse_freq(s: &str) -> Result<Frequency, ApiError> {
@@ -272,10 +272,15 @@ async fn create_series_inner(
     course_id: Uuid,
     b: CreateSeries,
 ) -> Result<Json<SeriesCreatedDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -449,10 +454,15 @@ async fn start_now_inner(
     // internally — one extra DB round-trip in the happy path, acceptable
     // because start-now is not a hot path.
     // 1. Auth: must be able to admin this course.
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -493,6 +503,36 @@ async fn start_now_inner(
             "duration_minutes must be between 5 and 480, got {duration_minutes}"
         )));
     }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    // Fast quota preflight prevents the routine over-limit case from creating
+    // a scheduled ad-hoc series that immediately needs cleanup. The second
+    // check at the transition remains authoritative for concurrent starts.
+    let mut preflight = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let recording_enabled = match body.recording_enabled {
+        Some(enabled) => enabled,
+        None => sqlx::query_scalar("SELECT recording_default FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_one(&mut *preflight)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
+    };
+    enforce_live_start_limits(
+        &mut preflight,
+        tenant_id,
+        Uuid::nil(),
+        duration_minutes,
+        recording_enabled,
+    )
+    .await?;
+    preflight
+        .commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // 4. Reuse the existing series-create handler with an ad-hoc preset.
     //    This commits its own transaction; on return we have a `scheduled`
@@ -517,9 +557,6 @@ async fn start_now_inner(
         })?;
     let series_dto = created.0.series;
 
-    let tenant_id = ctx
-        .tenant_id
-        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let main_path =
         crate::services::mediamtx::path_for_session(tenant_id, course_id, occurrence.id);
     let screen_path =
@@ -548,6 +585,37 @@ async fn start_now_inner(
     db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let recording_enabled: bool =
+        sqlx::query_scalar("SELECT recording_enabled FROM live_sessions WHERE id = $1")
+            .bind(occurrence.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Err(error) = enforce_live_start_limits(
+        &mut tx,
+        tenant_id,
+        occurrence.id,
+        duration_minutes,
+        recording_enabled,
+    )
+    .await
+    {
+        // Series creation commits before this transition. If a concurrent
+        // class consumed the final allowance, remove this ad-hoc scheduled
+        // series so a blocked Start now does not leave a ghost class behind.
+        drop(tx);
+        let mut cleanup = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        db::live_sessions::delete_series(&mut cleanup, series_dto.id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        cleanup
+            .commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        return Err(error);
+    }
     let live_row = match db::live_sessions::go_live(
         &mut tx,
         occurrence.id,
@@ -687,10 +755,15 @@ async fn active_session_inner(
 ) -> Result<Json<ActiveSessionResponse>, ApiError> {
     let pool = state.pool();
     // Any course member (teacher, co-teacher, or enrolled student) may read.
-    let allowed =
-        db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::NotFound);
     }
@@ -747,10 +820,15 @@ async fn get_series_inner(
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let allowed =
-        db::courses::caller_can_read_course(pool, series.course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        series.course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::NotFound);
     }
@@ -798,6 +876,7 @@ async fn delete_series_inner(
         pool,
         series.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -842,10 +921,15 @@ async fn patch_occurrence_inner(
             .map_err(|e| ApiError::Internal(e.to_string()))?;
         row.ok_or(ApiError::NotFound)?
     };
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -922,7 +1006,7 @@ pub struct GoLiveResponse {
 
 fn mint_publish_nonce() -> String {
     let mut buf = [0u8; 24];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf)
 }
@@ -932,12 +1016,53 @@ async fn require_admin_for_session_course(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
+/// Enforce media plan limits in the same transaction that transitions a
+/// scheduled session to live. The quota layer holds the tenant-row lock until
+/// this transaction commits, serializing concurrent teachers across replicas.
+async fn enforce_live_start_limits(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    duration_minutes: i32,
+    recording_enabled: bool,
+) -> Result<(), ApiError> {
+    if db::usage_limits::class_minutes_for_start(
+        tx,
+        tenant_id,
+        session_id,
+        i64::from(duration_minutes),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .is_limit_reached()
+    {
+        return Err(ApiError::ClassMinutesLimitReached);
+    }
+
+    // Exact bytes are reserved by the recording worker after remuxing. A
+    // one-byte sentinel prevents starting capture when storage is already full.
+    if recording_enabled
+        && db::usage_limits::recording_storage_capacity_in_tx(tx, tenant_id, 1)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .is_limit_reached()
+    {
+        return Err(ApiError::RecordingStorageLimitReached);
     }
     Ok(())
 }
@@ -997,6 +1122,18 @@ async fn go_live_inner(
     db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Re-POSTing go-live for an already-live room only rotates its publisher
+    // credential; do not consume its scheduled duration twice.
+    if session.status == "scheduled" {
+        enforce_live_start_limits(
+            &mut tx,
+            tenant_id,
+            session_id,
+            session.duration_minutes,
+            session.recording_enabled,
+        )
+        .await?;
+    }
     let _row = match db::live_sessions::go_live(
         &mut tx,
         session_id,
@@ -1577,6 +1714,7 @@ async fn join_inner(
         pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -1785,6 +1923,7 @@ async fn health_inner(
             pool,
             session.course_id,
             ctx.user_id,
+            ctx.tenant_id,
             is_org_admin(ctx),
         )
         .await
@@ -1903,6 +2042,7 @@ async fn refresh_token_inner(
         pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -2023,10 +2163,15 @@ async fn list_course_recordings_inner(
     course_id: Uuid,
 ) -> Result<Json<Vec<CourseRecordingListItem>>, ApiError> {
     // Enforce read-access. Same gate as recording_inner.
-    let allowed =
-        db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -2309,15 +2454,15 @@ async fn mediamtx_auth_publish_inner(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .and_then(|s| {
+                .map(|s| {
                     let has_bearer_prefix = s
                         .get(..7)
                         .map(|p| p.eq_ignore_ascii_case("bearer "))
                         .unwrap_or(false);
                     if has_bearer_prefix {
-                        Some(s[7..].trim().to_string())
+                        s[7..].trim().to_string()
                     } else {
-                        Some(s.to_string())
+                        s.to_string()
                     }
                 })
                 .or_else(|| extract_jwt_from_query(&body.query));
@@ -2513,6 +2658,7 @@ async fn messages_inner(
         pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -2534,10 +2680,15 @@ async fn messages_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let is_admin = is_org_admin(ctx);
-    let is_teacher =
-        db::courses::caller_can_admin_course(pool, session.course_id, ctx.user_id, is_admin)
-            .await
-            .unwrap_or(false);
+    let is_teacher = db::courses::caller_can_admin_course(
+        pool,
+        session.course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_admin,
+    )
+    .await
+    .unwrap_or(false);
 
     let messages: Vec<ChatMessageDto> = rows
         .iter()
@@ -2610,6 +2761,7 @@ async fn socket_gate(
         pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -3322,7 +3474,7 @@ async fn handle_client_envelope(
                 return;
             }
             let mut buf = [0u8; 24];
-            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut buf);
+            rand::rng().fill_bytes(&mut buf);
             use base64::Engine;
             let nonce_plain = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
             let nonce_hash = db::live_sessions::hash_nonce(&nonce_plain);
@@ -4277,6 +4429,7 @@ async fn socket(
         &s.pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(&ctx),
     )
     .await
@@ -4326,6 +4479,7 @@ async fn socket_t(
         &s.pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(&ctx),
     )
     .await
@@ -4408,6 +4562,7 @@ async fn recording_inner(
         pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -4520,11 +4675,12 @@ async fn attendance_inner(
 
     // Staff-only: platform admins bypass; otherwise the caller must be able to
     // staff the course (org_admin / owner / assigned teacher|ta).
-    if !ctx.is_platform_admin {
+    if !ctx.can_manage_organization() {
         let allowed = db::courses::caller_can_staff_course(
             pool,
             session.course_id,
             ctx.user_id,
+            ctx.tenant_id,
             is_org_admin(ctx),
         )
         .await
@@ -4614,6 +4770,7 @@ async fn recording_chat_inner(
         pool,
         session.course_id,
         ctx.user_id,
+        ctx.tenant_id,
         is_org_admin(ctx),
     )
     .await
@@ -4649,10 +4806,15 @@ async fn recording_chat_inner(
     };
 
     let is_admin = is_org_admin(ctx);
-    let is_teacher =
-        db::courses::caller_can_admin_course(pool, session.course_id, ctx.user_id, is_admin)
-            .await
-            .unwrap_or(false);
+    let is_teacher = db::courses::caller_can_admin_course(
+        pool,
+        session.course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_admin,
+    )
+    .await
+    .unwrap_or(false);
 
     let rows = {
         let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
@@ -4785,6 +4947,13 @@ async fn recording_retry_inner(
         db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if db::usage_limits::recording_storage_capacity_in_tx(&mut tx, tenant_id, 1)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .is_limit_reached()
+        {
+            return Err(ApiError::RecordingStorageLimitReached);
+        }
         let r = db::recordings::set_status(&mut tx, row.id, "pending", None)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;

@@ -12,7 +12,8 @@ pub struct AssignmentDetailProps {
     pub assignment_id: String,
     pub course_slug: String,
     pub current_user_id: String,
-    pub is_teacher: bool,
+    pub can_author: bool,
+    pub can_grade: bool,
 }
 
 /// Build a short, single-line subtitle from the assignment's markdown
@@ -47,7 +48,9 @@ pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
                         "/courses/{}/assignments/{}/grade",
                         props.course_slug, props.assignment_id,
                     );
-                    let header_actions: Option<Element> = if a.status == "draft" && props.is_teacher {
+                    let header_actions: Option<Element> = if a.status == "draft"
+                        && (props.can_author || props.can_grade)
+                    {
                         Some(rsx! { Badge { label: "draft".to_string(), tone: BadgeTone::Neutral } })
                     } else {
                         None
@@ -65,7 +68,7 @@ pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
                         div { class: "assignment-detail__instructions",
                             p { class: "instructions", "{a.instructions_md}" }
                         }
-                        if props.is_teacher {
+                        if props.can_grade {
                             div { class: "assignment-detail__actions",
                                 a {
                                     href: "{grade_href}",
@@ -81,7 +84,7 @@ pub fn AssignmentDetail(props: AssignmentDetailProps) -> Element {
                         }
                         crate::peer_review::PeerReview {
                             assignment_id: props.assignment_id.clone(),
-                            is_teacher: props.is_teacher,
+                            is_teacher: props.can_grade,
                         }
                     }
                 },

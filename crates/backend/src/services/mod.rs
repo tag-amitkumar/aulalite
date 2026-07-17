@@ -1,5 +1,6 @@
 // crates/backend/src/services/mod.rs
 pub mod billing;
+pub mod bounded_http;
 pub mod dkim;
 pub mod file_assets;
 pub mod ice;
@@ -16,6 +17,7 @@ pub mod rate_limit;
 pub mod recording;
 pub mod recurrence;
 pub mod sanitize;
+pub mod secret_box;
 pub mod slugger;
 pub mod totp;
 pub mod validate;

@@ -1,6 +1,6 @@
 // crates/features-courses/src/app_shell.rs
 use crate::a11y::{SkipToContent, MAIN_CONTENT_ID};
-use crate::api::{self, ApiContext, BrandingDto};
+use crate::api::{self, ApiContext, BrandingDto, WorkspaceDto};
 use crate::command_palette::CommandPalette;
 use crate::locale_switcher::LocaleSwitcher;
 use crate::notification_bell::NotificationBell;
@@ -123,37 +123,143 @@ pub struct AppShellProps {
     pub children: Element,
 }
 
+/// Shell-level sign-out supplied by the root route layout. It clears the
+/// renderer's credential store and live API/user contexts before navigating,
+/// preventing individual routes from accidentally implementing web-only
+/// logout. `AppShellProps::on_signout` remains a fallback for isolated SSR
+/// component tests that intentionally mount no application layout.
+#[derive(Clone, Copy)]
+pub struct AppShellSignOut(pub EventHandler<()>);
+
+/// Root-level workspace transition supplied by the application shell. Native
+/// renderers cannot refresh a browser document, so the root uses this event to
+/// refresh the authenticated user context and remount workspace-scoped routes.
+#[derive(Clone, Copy)]
+pub struct AppShellWorkspaceSwitch(pub EventHandler<String>);
+
+fn workspace_role_label(role: &str) -> &'static str {
+    match role {
+        "org_owner" => "Organization owner",
+        "org_admin" => "Organization admin",
+        "teacher" => "Teacher",
+        "ta" => "Teaching assistant",
+        "student" => "Student",
+        "parent" => "Parent",
+        _ => "Member",
+    }
+}
+
+#[component]
+fn WorkspaceSwitcher(workspaces: Vec<WorkspaceDto>) -> Element {
+    if workspaces.is_empty() {
+        return rsx! {};
+    }
+
+    if workspaces.len() == 1 {
+        let workspace = &workspaces[0];
+        return rsx! {
+            div {
+                class: "workspace-context workspace-context--single",
+                title: "Current workspace",
+                span { class: "workspace-context__mark", aria_hidden: "true", "W" }
+                span { class: "workspace-context__copy",
+                    span { class: "workspace-context__name", "{workspace.name}" }
+                    span { class: "workspace-context__role", "{workspace_role_label(&workspace.role)}" }
+                }
+            }
+        };
+    }
+
+    let selected = workspaces
+        .iter()
+        .find(|workspace| workspace.current)
+        .map(|workspace| workspace.tenant_id.clone())
+        .unwrap_or_else(|| workspaces[0].tenant_id.clone());
+    let contextual_switch = try_consume_context::<AppShellWorkspaceSwitch>();
+
+    rsx! {
+        div { class: "workspace-switcher",
+            span { class: "workspace-context__mark", aria_hidden: "true", "W" }
+            label { class: "workspace-switcher__label", r#for: "workspace-switcher-select", "Workspace" }
+            select {
+                id: "workspace-switcher-select",
+                class: "workspace-switcher__select",
+                value: "{selected}",
+                "aria-label": "Switch workspace",
+                onchange: move |event| {
+                    let tenant_id = event.value();
+                    if tenant_id != selected {
+                        match contextual_switch {
+                            Some(handler) => handler.0.call(tenant_id),
+                            None => {
+                                api::set_selected_workspace_id(Some(&tenant_id));
+                                reload_current_page();
+                            }
+                        }
+                    }
+                },
+                for workspace in &workspaces {
+                    option {
+                        value: "{workspace.tenant_id}",
+                        selected: workspace.current,
+                        "{workspace.name} · {workspace_role_label(&workspace.role)}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn AppShell(props: AppShellProps) -> Element {
-    let role = props.user.tenant_role.clone();
-    let on_signout = props.on_signout.clone();
+    let router = dioxus_router::try_router();
+    let role = props.user.tenant_role;
+    let contextual_signout = try_consume_context::<AppShellSignOut>();
+    let fallback_signout = props.on_signout;
+    let on_signout = move || match contextual_signout {
+        Some(handler) => handler.0.call(()),
+        None => fallback_signout.call(()),
+    };
+    let has_tenant_context = role.is_some();
+    let show_workspace_tools = has_tenant_context || !props.user.is_platform_admin;
 
-    let mut menu = match role.clone() {
-        Some(core_types::TenantRole::OrgAdmin) => vec![
-            ("Dashboard", "/", UiIcon::Dashboard),
-            ("My Courses", "/courses", UiIcon::Courses),
-            ("All Tenant Courses", "/courses?scope=all", UiIcon::Settings),
-        ],
-        Some(core_types::TenantRole::Teacher) => vec![
-            ("Dashboard", "/", UiIcon::Dashboard),
-            ("My Courses", "/courses", UiIcon::Courses),
-        ],
-        Some(core_types::TenantRole::Ta) => vec![
-            ("Dashboard", "/", UiIcon::Dashboard),
-            ("My Courses", "/courses", UiIcon::Courses),
-        ],
-        Some(core_types::TenantRole::Student) | None => vec![
-            ("Dashboard", "/", UiIcon::Dashboard),
-            ("My Courses", "/courses", UiIcon::Courses),
-            ("My Schedule", "/schedule", UiIcon::Schedule),
-            ("My Certificates", "/certificates", UiIcon::File),
-            ("Redeem Code", "/redeem", UiIcon::Redeem),
-        ],
-        Some(core_types::TenantRole::Parent) => {
-            vec![
+    let mut primary_menu = if props.user.is_platform_admin && !has_tenant_context {
+        // Platform operators are global until they deliberately enter one of
+        // their own active workspace memberships. Do not advertise tenant or
+        // learner actions that the backend will correctly refuse without that
+        // context.
+        Vec::new()
+    } else {
+        match role {
+            Some(core_types::TenantRole::OrgOwner) => vec![
                 ("Dashboard", "/", UiIcon::Dashboard),
-                ("My Children", "/parent", UiIcon::People),
-            ]
+                ("My Courses", "/courses", UiIcon::Courses),
+            ],
+            Some(core_types::TenantRole::OrgAdmin) => vec![
+                ("Dashboard", "/", UiIcon::Dashboard),
+                ("My Courses", "/courses", UiIcon::Courses),
+            ],
+            Some(core_types::TenantRole::Teacher) => vec![
+                ("Dashboard", "/", UiIcon::Dashboard),
+                ("My Courses", "/courses", UiIcon::Courses),
+            ],
+            Some(core_types::TenantRole::Ta) => vec![
+                ("Dashboard", "/", UiIcon::Dashboard),
+                ("My Courses", "/courses", UiIcon::Courses),
+            ],
+            Some(core_types::TenantRole::Student) | None => vec![
+                ("Dashboard", "/", UiIcon::Dashboard),
+                ("My Courses", "/courses", UiIcon::Courses),
+                ("My Schedule", "/schedule", UiIcon::Schedule),
+                ("My Certificates", "/certificates", UiIcon::File),
+                ("Redeem Code", "/redeem", UiIcon::Redeem),
+            ],
+            Some(core_types::TenantRole::Parent) => {
+                vec![
+                    ("Dashboard", "/", UiIcon::Dashboard),
+                    ("My Children", "/parent", UiIcon::People),
+                ]
+            }
         }
     };
 
@@ -162,39 +268,79 @@ pub fn AppShell(props: AppShellProps) -> Element {
     // of the caller's sessions + assignment due dates (with an .ics feed). The
     // Notifications link is the discoverable entry point to the
     // notification-preferences settings page.
-    menu.push(("Calendar", "/calendar", UiIcon::Schedule));
-    menu.push(("Notifications", "/settings/notifications", UiIcon::Settings));
+    if show_workspace_tools {
+        primary_menu.push(("Calendar", "/calendar", UiIcon::Schedule));
+        primary_menu.push(("Notifications", "/settings/notifications", UiIcon::Settings));
+    }
 
-    // Admin section: shown only to platform admins or org admins. Appended so
-    // existing per-role links are preserved.
-    let is_admin = props.user.is_platform_admin || role == Some(core_types::TenantRole::OrgAdmin);
-    if is_admin {
-        menu.extend([
+    // Workspace administration is shared by owners and administrators. The
+    // billing destination remains owner-only because it can change the legal
+    // subscription and payment relationship for the organization.
+    let is_admin = matches!(
+        role,
+        Some(core_types::TenantRole::OrgOwner | core_types::TenantRole::OrgAdmin)
+    ) || (props.user.is_platform_admin && has_tenant_context);
+    let is_owner = role == Some(core_types::TenantRole::OrgOwner)
+        || (props.user.is_platform_admin && has_tenant_context);
+    let admin_menu = if is_admin {
+        let mut items = vec![
             ("Set up workspace", "/onboarding", UiIcon::Settings),
-            ("Admin", "/admin", UiIcon::Settings),
+            ("Admin home", "/admin", UiIcon::Settings),
+            ("Workspace courses", "/courses?scope=all", UiIcon::Courses),
             ("Analytics", "/admin/analytics", UiIcon::Dashboard),
-            ("Billing", "/admin/billing", UiIcon::Redeem),
             ("Branding", "/admin/branding", UiIcon::Settings),
-            ("Integrations", "/admin/integrations", UiIcon::Settings),
             ("Members", "/admin/tenant", UiIcon::People),
+        ];
+        if is_owner {
+            items.insert(4, ("Billing", "/admin/billing", UiIcon::Redeem));
+        }
+        items
+    } else {
+        Vec::new()
+    };
+    let operations_menu = if is_admin {
+        vec![
+            ("Integrations", "/admin/integrations", UiIcon::Settings),
             ("Audit log", "/admin/audit", UiIcon::File),
             ("Delivery log", "/admin/notifications", UiIcon::File),
             ("Files", "/admin/files", UiIcon::File),
-        ]);
-    }
+        ]
+    } else {
+        Vec::new()
+    };
 
     // Platform super-admin section: a single top-level entry, shown ONLY to
     // platform admins. Distinct from the per-tenant "Admin" section above (which
     // also admits org admins) — the platform console manages tenants across the
     // whole deployment, so org admins must NOT see this link.
-    if props.user.is_platform_admin {
-        menu.push(("Platform", "/platform", UiIcon::Settings));
-    }
+    let platform_menu = props.user.is_platform_admin.then_some((
+        "Platform owner console",
+        "/platform",
+        UiIcon::Settings,
+    ));
+
+    let current_path = current_browser_path(router);
+    let user_initials = display_initials(&props.user.display_name);
+    let operations_expanded = operations_menu
+        .iter()
+        .any(|(_, href, _)| nav_link_is_active(&current_path, href));
+    let current_section = primary_menu
+        .iter()
+        .chain(admin_menu.iter())
+        .chain(operations_menu.iter())
+        .find(|(_, href, _)| nav_link_is_active(&current_path, href))
+        .map(|(label, _, _)| *label)
+        .or_else(|| {
+            platform_menu.as_ref().and_then(|(label, href, _)| {
+                nav_link_is_active(&current_path, href).then_some(*label)
+            })
+        })
+        .unwrap_or("Workspace");
 
     // Role info handed to the global command palette so its Admin group is
     // gated exactly like the sidebar nav above.
-    let palette_role = role.clone();
-    let palette_is_platform_admin = props.user.is_platform_admin;
+    let palette_role = role;
+    let palette_is_platform_admin = props.user.is_platform_admin && has_tenant_context;
 
     // Global search box state. On submit we navigate to `/search?q=<encoded>`
     // by setting `window.location.href`, matching the AppShell `<a href>` nav
@@ -207,7 +353,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             return;
         }
         let href = format!("/search?q={}", urlencoding::encode(&q));
-        navigate_to(&href);
+        navigate_to(router, &href);
     };
 
     // --- Runtime tenant theming ---
@@ -231,6 +377,13 @@ pub fn AppShell(props: AppShellProps) -> Element {
             api::get_my_branding(&ctx).await
         }
     });
+    let workspace_directory = use_resource(move || {
+        let api = api;
+        async move {
+            let ctx = api.read().clone();
+            api::get_my_workspaces(&ctx).await
+        }
+    });
 
     // --- Theme / density preference ---
     // The boot script in index.html already painted the localStorage-mirrored
@@ -244,7 +397,8 @@ pub fn AppShell(props: AppShellProps) -> Element {
     let tour_eligible = props.user.is_platform_admin
         || matches!(
             role,
-            Some(core_types::TenantRole::OrgAdmin)
+            Some(core_types::TenantRole::OrgOwner)
+                | Some(core_types::TenantRole::OrgAdmin)
                 | Some(core_types::TenantRole::Teacher)
                 | Some(core_types::TenantRole::Ta)
         );
@@ -299,6 +453,13 @@ pub fn AppShell(props: AppShellProps) -> Element {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     });
+    let workspaces: Vec<WorkspaceDto> = {
+        let snap = workspace_directory.read_unchecked();
+        match snap.as_ref() {
+            Some(Ok(directory)) => directory.workspaces.clone(),
+            _ => Vec::new(),
+        }
+    };
 
     let brand_mark: Element = match logo_url {
         Some(url) => rsx! {
@@ -323,9 +484,11 @@ pub fn AppShell(props: AppShellProps) -> Element {
             }
             // Global command palette (Cmd-K / Ctrl-K). Mounted once here so the
             // shortcut and the palette are available on every authed screen.
-            CommandPalette {
-                tenant_role: palette_role,
-                is_platform_admin: palette_is_platform_admin,
+            if show_workspace_tools {
+                CommandPalette {
+                    tenant_role: palette_role,
+                    is_platform_admin: palette_is_platform_admin,
+                }
             }
             // First-run spotlight tour (teacher/admin). Controlled: dismissal
             // persists via PATCH /v1/me/preferences so it shows exactly once.
@@ -333,7 +496,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             // in components.css — its visuals are all position:fixed, but the
             // root would otherwise become a grid child of .app-shell-layout
             // and push the main column into a new row below the sidebar.
-            if *tour_open.read() {
+            if show_workspace_tools && *tour_open.read() {
                 Tour {
                     id: "first-run-tour".to_string(),
                     open: true,
@@ -348,50 +511,134 @@ pub fn AppShell(props: AppShellProps) -> Element {
                     {brand_mark}
                 }
                 nav { class: "app-nav", aria_label: "Primary navigation",
-                    for (label, href, icon) in &menu {
-                        a { class: "nav-link", id: "{nav_link_id(label)}", href: "{href}",
-                            UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
-                            span { "{label}" }
+                    div { class: "app-nav-section",
+                        p { class: "app-nav-section__label", "Your work" }
+                        for (label, href, icon) in &primary_menu {
+                            {
+                                let active = nav_link_is_active(&current_path, href);
+                                rsx! {
+                                    a {
+                                        class: if active { "nav-link is-active" } else { "nav-link" },
+                                        id: "{nav_link_id(label)}",
+                                        href: "{href}",
+                                        "aria-current": if active { "page" } else { "false" },
+                                        UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
+                                        span { "{label}" }
+                                    }
+                                }
+                            }
                         }
                     }
+                    if !admin_menu.is_empty() {
+                        div { class: "app-nav-section",
+                            p { class: "app-nav-section__label", "Manage" }
+                            for (label, href, icon) in &admin_menu {
+                                {
+                                    let active = nav_link_is_active(&current_path, href);
+                                    rsx! {
+                                        a {
+                                            class: if active { "nav-link is-active" } else { "nav-link" },
+                                            id: "{nav_link_id(label)}",
+                                            href: "{href}",
+                                            "aria-current": if active { "page" } else { "false" },
+                                            UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
+                                            span { "{label}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if !operations_menu.is_empty() {
+                                details { class: "app-nav-more", open: operations_expanded,
+                                    summary { "More tools" }
+                                    div { class: "app-nav-more__items",
+                                        for (label, href, icon) in &operations_menu {
+                                            {
+                                                let active = nav_link_is_active(&current_path, href);
+                                                rsx! {
+                                                    a {
+                                                        class: if active { "nav-link is-active" } else { "nav-link" },
+                                                        id: "{nav_link_id(label)}",
+                                                        href: "{href}",
+                                                        "aria-current": if active { "page" } else { "false" },
+                                                        UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
+                                                        span { "{label}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some((label, href, icon)) = &platform_menu {
+                        div { class: "app-nav-section app-nav-section--platform",
+                            p { class: "app-nav-section__label", "Elementors" }
+                            {
+                                let active = nav_link_is_active(&current_path, href);
+                                rsx! {
+                                    a {
+                                        class: if active { "nav-link is-active" } else { "nav-link" },
+                                        id: "{nav_link_id(label)}",
+                                        href: "{href}",
+                                        "aria-current": if active { "page" } else { "false" },
+                                        UiIconView { icon: icon.clone(), title: Some(label.to_string()) }
+                                        span { "{label}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "app-side-footer",
+                    span { class: "app-side-footer__dot", aria_hidden: "true" }
+                    a { href: "mailto:hello@elementors.guru", "Help & support" }
                 }
             }
             main { class: "app-main",
                 header { class: "app-topbar",
                     div { class: "app-topbar-title",
-                        span { class: "topbar-kicker", "Workspace" }
+                        span { class: "topbar-kicker", "{current_section}" }
                         // Discoverability hint for the global command palette.
-                        kbd { id: "topbar-cmdk", class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
+                        if show_workspace_tools {
+                            kbd { id: "topbar-cmdk", class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
+                        }
                     }
+                    WorkspaceSwitcher { workspaces }
                     // Global search box. Submitting (Enter or the button)
                     // navigates to /search?q=<encoded>. Shown to all authed roles.
-                    form {
-                        class: "topbar-search",
-                        role: "search",
-                        onsubmit: move |evt| {
-                            evt.prevent_default();
-                            submit_search();
-                        },
-                        input {
-                            class: "topbar-search-input",
-                            r#type: "search",
-                            name: "q",
-                            placeholder: "Search…",
-                            "aria-label": "Search",
-                            value: "{search_query}",
-                            oninput: move |evt| search_query.set(evt.value()),
+                    if show_workspace_tools {
+                        form {
+                            class: "topbar-search",
+                            role: "search",
+                            onsubmit: move |evt| {
+                                evt.prevent_default();
+                                submit_search();
+                            },
+                            input {
+                                class: "topbar-search-input",
+                                r#type: "search",
+                                name: "q",
+                                placeholder: "Search…",
+                                "aria-label": "Search",
+                                value: "{search_query}",
+                                oninput: move |evt| search_query.set(evt.value()),
+                            }
+                            button { class: "topbar-search-submit", r#type: "submit", "Search" }
                         }
-                        button { class: "topbar-search-submit", r#type: "submit", "Search" }
                     }
                     div { class: "user-menu",
                         LocaleSwitcher {}
                         ThemeToggle { value: theme_pref(), on_change: on_theme_change }
-                        NotificationBell {}
+                        if show_workspace_tools {
+                            NotificationBell {}
+                        }
+                        span { class: "user-avatar", aria_hidden: "true", "{user_initials}" }
                         div { class: "user-meta",
                             span { class: "user-name", "{props.user.display_name}" }
                             span { class: "user-email", "{props.user.email}" }
                         }
-                        button { class: "linkish", onclick: move |_| on_signout.call(()), "Sign out" }
+                        button { class: "linkish", onclick: move |_| on_signout(), "Sign out" }
                     }
                 }
                 section {
@@ -407,18 +654,109 @@ pub fn AppShell(props: AppShellProps) -> Element {
     }
 }
 
-/// Navigate to a same-origin path by setting `window.location.href`, matching
-/// the AppShell's `<a href>` navigation convention. No-op off-wasm.
-fn navigate_to(href: &str) {
+/// Navigate to a same-origin path. Browsers preserve the established full-page
+/// behavior; native WebViews use the Dioxus router because they have no web
+/// origin to reload.
+fn navigate_to(router: Option<dioxus_router::RouterContext>, href: &str) {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = router;
         if let Some(win) = web_sys::window() {
             let _ = win.location().set_href(href);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = href;
+        if let (Some(router), Some(path)) = (
+            router,
+            platform_bridge::navigation::internal_route_path(href),
+        ) {
+            let _ = router.push(path);
+        }
+    }
+}
+
+fn reload_current_page() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().reload();
+        }
+    }
+}
+
+/// Return the browser-visible route including its query string. AppShell links
+/// currently perform full same-origin navigations, so this value is stable for
+/// the lifetime of the mounted shell and does not need a router subscription.
+fn current_browser_path(_router: Option<dioxus_router::RouterContext>) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(window) = web_sys::window() else {
+            return String::new();
+        };
+        let location = window.location();
+        let pathname = location.pathname().unwrap_or_default();
+        let search = location.search().unwrap_or_default();
+        format!("{pathname}{search}")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        _router
+            .map(|router| router.full_route_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Navigation matching is deliberately conservative: only the course index
+/// owns course descendants; admin home does not light up alongside every
+/// specific admin tool, and the workspace-wide course query stays distinct
+/// from the caller's regular course list.
+pub fn nav_link_is_active(current: &str, href: &str) -> bool {
+    if current.is_empty() {
+        return false;
+    }
+    if href.contains('?') {
+        return current.trim_end_matches('/') == href.trim_end_matches('/');
+    }
+
+    let current_path = current.split('?').next().unwrap_or(current);
+    let current_path = if current_path.len() > 1 {
+        current_path.trim_end_matches('/')
+    } else {
+        current_path
+    };
+    match href {
+        "/" => current_path == "/",
+        "/courses" => {
+            !current.contains("scope=all")
+                && (current_path == "/courses" || current_path.starts_with("/courses/"))
+        }
+        _ => current_path == href.trim_end_matches('/'),
+    }
+}
+
+pub fn display_initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .filter(|word| !word.is_empty())
+        .collect();
+    let chars: Vec<char> = if words.len() > 1 {
+        words
+            .iter()
+            .take(2)
+            .filter_map(|word| word.chars().next())
+            .collect()
+    } else {
+        words
+            .first()
+            .map(|word| word.chars().take(2).collect())
+            .unwrap_or_default()
+    };
+    let initials: String = chars.into_iter().flat_map(char::to_uppercase).collect();
+    if initials.is_empty() {
+        "A".to_string()
+    } else {
+        initials
     }
 }
 
@@ -427,7 +765,13 @@ mod ssr_tests {
     use super::*;
 
     #[test]
-    fn app_shell_renders_admin_menu() {
+    fn workspace_role_labels_distinguish_owner_and_admin() {
+        assert_eq!(workspace_role_label("org_owner"), "Organization owner");
+        assert_eq!(workspace_role_label("org_admin"), "Organization admin");
+    }
+
+    #[test]
+    fn app_shell_renders_admin_menu_without_owner_only_billing() {
         fn app() -> Element {
             rsx! {
                 AppShell {
@@ -445,10 +789,10 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("All Tenant Courses"));
+        assert!(html.contains("Workspace courses"));
         assert!(html.contains("child"));
         // Admin section links are present for an org-admin.
-        assert!(html.contains(">Admin<"));
+        assert!(html.contains("Admin home"));
         assert!(html.contains("/admin\""));
         // The onboarding "Set up workspace" link is in the admin section.
         assert!(
@@ -460,9 +804,10 @@ mod ssr_tests {
         // Analytics link is in the admin section.
         assert!(html.contains("/admin/analytics\""));
         assert!(html.contains(">Analytics<"));
-        // Billing link is in the admin section.
-        assert!(html.contains("/admin/billing\""));
-        assert!(html.contains(">Billing<"));
+        // Billing changes the organization's commercial relationship and is
+        // intentionally not exposed to an ordinary workspace administrator.
+        assert!(!html.contains("/admin/billing\""));
+        assert!(!html.contains(">Billing<"));
         // Branding link is in the admin section.
         assert!(html.contains("/admin/branding\""));
         assert!(html.contains(">Branding<"));
@@ -474,7 +819,31 @@ mod ssr_tests {
             !html.contains("/platform\""),
             "org admin leaked platform link: {html}"
         );
-        assert!(!html.contains(">Platform<"));
+        assert!(!html.contains("Platform owner console"));
+    }
+
+    #[test]
+    fn app_shell_owner_sees_billing_and_owner_role() {
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Owner".into(),
+                        email: "owner@x".into(),
+                        tenant_role: Some(core_types::TenantRole::OrgOwner),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div { "owner dashboard" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("/admin/billing\""), "{html}");
+        assert!(html.contains(">Billing<"), "{html}");
+        assert!(html.contains("Admin home"), "{html}");
     }
 
     #[test]
@@ -497,11 +866,40 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains(">Admin<"));
+        assert!(html.contains("Admin home"));
         assert!(html.contains("Audit log"));
         // The platform super-admin link is shown to a platform admin.
-        assert!(html.contains(">Platform<"));
+        assert!(html.contains("Platform owner console"));
         assert!(html.contains("/platform\""));
+    }
+
+    #[test]
+    fn platform_operator_without_workspace_sees_only_global_navigation() {
+        fn app() -> Element {
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Platform Operator".into(),
+                        email: "operator@x".into(),
+                        tenant_role: None,
+                        is_platform_admin: true,
+                    },
+                    on_signout: |_| {},
+                    div {}
+                }
+            }
+        }
+
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Platform owner console"));
+        assert!(!html.contains("Admin home"));
+        assert!(!html.contains("My Courses"));
+        assert!(!html.contains("Redeem Code"));
+        assert!(!html.contains("href=\"/calendar\""));
+        assert!(!html.contains("topbar-search"));
+        assert!(!html.contains("topbar-cmdk"));
     }
 
     #[test]
@@ -552,7 +950,7 @@ mod ssr_tests {
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Redeem Code"));
-        assert!(!html.contains("All Tenant Courses"));
+        assert!(!html.contains("Workspace courses"));
         // A student must NOT see the Admin section.
         assert!(!html.contains("/admin\""));
         assert!(!html.contains("Audit log"));
@@ -712,6 +1110,83 @@ mod ssr_tests {
         assert_eq!(nav_link_id("My Courses"), "nav-my-courses");
         assert_eq!(nav_link_id("Members"), "nav-members");
         assert_eq!(nav_link_id("Audit log"), "nav-audit-log");
+    }
+
+    #[test]
+    fn nav_matching_prefers_meaningful_product_sections() {
+        assert!(nav_link_is_active("/", "/"));
+        assert!(nav_link_is_active("/courses/algebra/schedule", "/courses"));
+        assert!(!nav_link_is_active("/courses?scope=all", "/courses"));
+        assert!(nav_link_is_active(
+            "/courses?scope=all",
+            "/courses?scope=all"
+        ));
+        assert!(!nav_link_is_active("/admin/analytics", "/admin"));
+        assert!(nav_link_is_active("/admin/analytics", "/admin/analytics"));
+    }
+
+    #[test]
+    fn display_initials_are_compact_and_resilient() {
+        assert_eq!(display_initials("Aisha Malik"), "AM");
+        assert_eq!(display_initials("Aula"), "AU");
+        assert_eq!(display_initials("  "), "A");
+    }
+
+    #[test]
+    fn multi_workspace_switcher_is_labeled_and_role_aware() {
+        fn app() -> Element {
+            rsx! {
+                WorkspaceSwitcher {
+                    workspaces: vec![
+                        WorkspaceDto {
+                            tenant_id: "11111111-1111-1111-1111-111111111111".into(),
+                            name: "Malik Tutoring".into(),
+                            slug: "malik-tutoring".into(),
+                            role: "org_admin".into(),
+                            current: true,
+                        },
+                        WorkspaceDto {
+                            tenant_id: "22222222-2222-2222-2222-222222222222".into(),
+                            name: "Northview School".into(),
+                            slug: "northview".into(),
+                            role: "teacher".into(),
+                            current: false,
+                        },
+                    ]
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("aria-label=\"Switch workspace\""), "{html}");
+        assert!(
+            html.contains("Malik Tutoring · Organization admin"),
+            "{html}"
+        );
+        assert!(html.contains("Northview School · Teacher"), "{html}");
+    }
+
+    #[test]
+    fn single_workspace_renders_quiet_context_instead_of_a_control() {
+        fn app() -> Element {
+            rsx! {
+                WorkspaceSwitcher {
+                    workspaces: vec![WorkspaceDto {
+                        tenant_id: "11111111-1111-1111-1111-111111111111".into(),
+                        name: "My academy".into(),
+                        slug: "my-academy".into(),
+                        role: "org_admin".into(),
+                        current: true,
+                    }]
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("workspace-context--single"), "{html}");
+        assert!(!html.contains("<select"), "{html}");
     }
 
     #[test]

@@ -64,7 +64,7 @@ struct DeckListProps {
 fn DeckList(props: DeckListProps) -> Element {
     let cx = api::use_api();
     let course_id = props.course_id.clone();
-    let mut view = props.view;
+    let view = props.view;
     let decks = use_resource({
         let cx = cx.clone();
         let course_id = course_id.clone();
@@ -242,7 +242,7 @@ fn DeckEditor(props: DeckEditorProps) -> Element {
 
     let mut front = use_signal(String::new);
     let mut back = use_signal(String::new);
-    let mut error = use_signal(|| None::<String>);
+    let error = use_signal(|| None::<String>);
 
     let add_card = {
         let cx = cx.clone();
@@ -458,7 +458,7 @@ fn ReviewSession(props: ReviewSessionProps) -> Element {
     let mut loaded = use_signal(|| false);
     let mut load_error = use_signal(|| None::<String>);
     let mut flipped = use_signal(|| false);
-    let mut reviewed = use_signal(|| 0usize);
+    let reviewed = use_signal(|| 0usize);
 
     use_future({
         let cx = cx.clone();

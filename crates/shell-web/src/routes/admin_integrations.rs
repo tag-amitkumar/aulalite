@@ -2,7 +2,6 @@
 //
 // Admin integrations console. Tenant-scoped integration setup for API keys,
 // outbound webhooks, SSO, and LTI platforms.
-use core_types::TenantRole;
 use design_system::{
     use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Input, PageHeader, Sheet, SheetBody,
     SheetClose, SheetHeader, SheetTitle, SkeletonCard, Switch, Tab, Table, Tabs, TabsVariant,
@@ -164,7 +163,6 @@ fn api_key_table(keys: &[AdminApiKeyDto], on_revoke: EventHandler<String>) -> El
                         let last_used = blank(key.last_used_at.as_deref());
                         let created = format_ts(&key.created_at);
                         let scopes = scopes_text(&key.scopes);
-                        let on_revoke = on_revoke.clone();
                         rsx! {
                             tr { key: "{key.id}",
                                 td { "{key.name}" }
@@ -216,8 +214,6 @@ fn webhook_table(
                         let id = hook.id.clone();
                         let created = format_ts(&hook.created_at);
                         let events = hook.events.join(", ");
-                        let on_edit = on_edit.clone();
-                        let on_delete = on_delete.clone();
                         rsx! {
                             tr { key: "{hook.id}",
                                 td { code { "{hook.url}" } }
@@ -269,7 +265,6 @@ fn webhook_delivery_table(
                         let delivery = row.clone();
                         let created = format_ts(&row.created_at);
                         let response = row.response_code.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string());
-                        let on_select = on_select.clone();
                         rsx! {
                             tr { key: "{row.id}",
                                 td { "{created}" }
@@ -295,7 +290,7 @@ fn webhook_delivery_table(
 
 fn delivery_detail(open: Signal<bool>, delivery: Option<AdminWebhookDeliveryDto>) -> Element {
     rsx! {
-        Sheet { open, width: 560,
+        Sheet { open, width: 560, aria_label: "Webhook delivery details",
             SheetHeader {
                 SheetTitle { "Webhook delivery" }
                 SheetClose { open }
@@ -343,7 +338,6 @@ fn lti_table(platforms: &[AdminLtiPlatformDto], on_delete: EventHandler<String>)
                     {
                         let id = platform.id.clone();
                         let created = format_ts(&platform.created_at);
-                        let on_delete = on_delete.clone();
                         rsx! {
                             tr { key: "{platform.id}",
                                 td { "{platform.name}" }
@@ -441,7 +435,7 @@ pub fn AdminIntegrations() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_integrations();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -621,7 +615,6 @@ pub fn AdminIntegrations() -> Element {
                     rsx! { p { class: "muted", "No API keys match the current filter." } }
                 } else {
                     let api_ctx = api_ctx.clone();
-                    let toast = toast;
                     let mut api_keys = api_keys;
                     api_key_table(
                         &filtered,
@@ -746,7 +739,6 @@ pub fn AdminIntegrations() -> Element {
                     let api_ctx_for_delete = api_ctx.clone();
                     let mut webhooks = webhooks;
                     let mut deliveries = webhook_deliveries;
-                    let toast = toast;
                     webhook_table(
                         &filtered,
                         EventHandler::new(move |row: AdminWebhookSubscriptionDto| {
@@ -1082,7 +1074,6 @@ pub fn AdminIntegrations() -> Element {
                     rsx! { p { class: "muted", "No LTI platforms match the current filter." } }
                 } else {
                     let api_ctx = api_ctx.clone();
-                    let toast = toast;
                     let mut lti_platforms = lti_platforms;
                     lti_table(
                         &filtered,
@@ -1225,7 +1216,7 @@ pub fn AdminIntegrations() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

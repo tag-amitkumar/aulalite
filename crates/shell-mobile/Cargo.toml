@@ -11,13 +11,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 dioxus = { workspace = true, features = ["mobile"] }
-dioxus-router = { workspace = true }
-shell-web = { path = "../shell-web" }
-features-courses = { path = "../features-courses" }
-features-auth = { path = "../features-auth" }
+shell-web = { path = "../shell-web", default-features = false }
 platform-bridge = { path = "../platform-bridge" }
-core-types = { path = "../core-types" }
-design-system = { path = "../design-system" }
+dotenvy = { workspace = true }
 
 [dev-dependencies]
-dioxus-ssr = "=0.7.7"
+dioxus-ssr = "=0.7.9"

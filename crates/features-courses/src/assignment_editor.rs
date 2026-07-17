@@ -276,8 +276,12 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
 
             Field {
                 label: "Instructions (markdown)".to_string(),
+                for_id: "assignment-instructions".to_string(),
                 helper: "Use plain markdown for headings, lists, and links.".to_string(),
                 textarea {
+                    id: "assignment-instructions",
+                    name: "instructions",
+                    "aria-describedby": "assignment-instructions-description",
                     class: "ds-input",
                     rows: 6,
                     value: "{instructions}",
@@ -685,7 +689,7 @@ mod tests {
                 initial,
             },
         );
-        let _ = dom.rebuild_in_place();
+        dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
 

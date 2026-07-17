@@ -44,6 +44,45 @@ pub async fn insert_pending(
     .await
 }
 
+/// Atomically create-or-claim the pending recording for a session. Exactly one
+/// worker can transition `pending` to `remuxing`; concurrent sweep ticks return
+/// `None` after the winner changes the row state.
+pub async fn claim_for_processing(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    started_at: chrono::DateTime<chrono::Utc>,
+    ended_at: chrono::DateTime<chrono::Utc>,
+    duration_seconds: i32,
+) -> sqlx::Result<Option<RecordingRow>> {
+    sqlx::query(
+        "INSERT INTO recordings
+            (tenant_id, session_id, started_at, ended_at, duration_seconds)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (session_id) DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(session_id)
+    .bind(started_at)
+    .bind(ended_at)
+    .bind(duration_seconds)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query_as::<_, RecordingRow>(
+        "UPDATE recordings
+            SET processing_status = 'remuxing',
+                processing_error = NULL,
+                processing_updated_at = now()
+          WHERE session_id = $1 AND processing_status = 'pending'
+        RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
+                  duration_seconds, processing_status, processing_error, created_at",
+    )
+    .bind(session_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 pub async fn set_status(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -53,7 +92,8 @@ pub async fn set_status(
     sqlx::query_as::<_, RecordingRow>(
         "UPDATE recordings
             SET processing_status = $2,
-                processing_error = $3
+                processing_error = $3,
+                processing_updated_at = now()
           WHERE id = $1
         RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
                   duration_seconds, processing_status, processing_error, created_at",
@@ -76,7 +116,8 @@ pub async fn mark_available(
             SET processing_status = 'available',
                 file_asset_id = $2,
                 duration_seconds = $3,
-                processing_error = NULL
+                processing_error = NULL,
+                processing_updated_at = now()
           WHERE id = $1
         RETURNING id, tenant_id, session_id, file_asset_id, started_at, ended_at,
                   duration_seconds, processing_status, processing_error, created_at",
@@ -136,7 +177,11 @@ pub async fn list_ended_sessions_needing_recording(
             AND s.actual_started_at IS NOT NULL
             AND s.actual_ended_at IS NOT NULL
             AND s.actual_ended_at - s.actual_started_at >= interval '5 seconds'
-            AND NOT EXISTS (SELECT 1 FROM recordings r WHERE r.session_id = s.id)
+            AND NOT EXISTS (
+                SELECT 1 FROM recordings r
+                 WHERE r.session_id = s.id
+                   AND r.processing_status <> 'pending'
+            )
           ORDER BY s.actual_ended_at ASC
           LIMIT $1",
     )
@@ -158,8 +203,8 @@ pub async fn list_orphaned_in_progress(
                 duration_seconds, processing_status, processing_error, created_at
            FROM recordings
           WHERE processing_status IN ('remuxing','uploading')
-            AND created_at < now() - $1::interval
-          ORDER BY created_at ASC
+            AND processing_updated_at < now() - $1::interval
+          ORDER BY processing_updated_at ASC
           LIMIT $2",
     )
     .bind(format!("{} seconds", stuck_after.num_seconds()))

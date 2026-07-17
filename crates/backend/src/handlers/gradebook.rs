@@ -53,7 +53,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 /// Course-scoped staff gate. `platform_admin` always passes.
@@ -62,12 +62,18 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
-        return Ok(());
+    if !ctx.can_grade() {
+        return Err(ApiError::Forbidden);
     }
-    if !db::courses::caller_can_staff_course(&state.pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_staff_course(
+        &state.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -122,6 +128,9 @@ async fn create_category(
     Path(cid): Path<Uuid>,
     Json(body): Json<CreateCategory>,
 ) -> Result<Json<CategoryDto>, ApiError> {
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     require_course_staff(&s, &ctx, cid).await?;
 
@@ -147,6 +156,9 @@ async fn delete_category(
     Extension(ctx): Extension<RequestContext>,
     Path((cid, id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     require_course_staff(&s, &ctx, cid).await?;
     let deleted = db::gradebook::delete_category(&s.pool, tenant, cid, id)
@@ -174,6 +186,9 @@ async fn set_assignment_category(
     Path((cid, aid)): Path<(Uuid, Uuid)>,
     Json(body): Json<SetCategoryBody>,
 ) -> Result<StatusCode, ApiError> {
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     require_course_staff(&s, &ctx, cid).await?;
 

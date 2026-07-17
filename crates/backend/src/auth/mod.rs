@@ -1,3 +1,4 @@
+pub mod identity;
 pub mod jit_provision;
 pub mod jwks;
 pub mod local_login;

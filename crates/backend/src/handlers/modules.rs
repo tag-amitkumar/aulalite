@@ -75,7 +75,7 @@ struct TestState {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 // Production handlers
@@ -151,10 +151,15 @@ async fn create_inner(
     course_id: Uuid,
     body: CreateModule,
 ) -> Result<Json<ModuleDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -197,10 +202,15 @@ async fn reorder_inner(
     course_id: Uuid,
     body: ReorderRequest,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -227,13 +237,21 @@ async fn patch_inner(
     module_id: Uuid,
     body: PatchModule,
 ) -> Result<Json<ModuleDto>, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let title = body
         .title
         .ok_or_else(|| ApiError::BadRequest("nothing to update".into()))?;
@@ -241,10 +259,10 @@ async fn patch_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::modules::update_title(&mut tx, module_id, &title)
+    let row = db::modules::update_title(&mut tx, tenant_id, course_id, module_id, &title)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
@@ -260,21 +278,29 @@ async fn delete_inner(
     course_id: Uuid,
     module_id: Uuid,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let allowed =
-        db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::set_request_guc(&mut tx, ctx.user_id, ctx.tenant_id)
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let deleted = db::modules::delete_module(&mut tx, module_id)
+    let deleted = db::modules::delete_module(&mut tx, tenant_id, course_id, module_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()

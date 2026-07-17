@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::auth::identity::IdentityScope;
 use crate::auth::jwks::JwksCache;
 use crate::auth::verify::FirebaseClaims;
 
@@ -37,8 +39,10 @@ pub const SSO_SESSION_AUD: &str = "aulalite-sso-session";
 pub enum OidcError {
     #[error("http: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("token endpoint returned {0}: {1}")]
-    TokenEndpoint(u16, String),
+    #[error("response: {0}")]
+    Response(#[from] crate::services::bounded_http::BoundedJsonError),
+    #[error("token endpoint returned HTTP {0}")]
+    TokenEndpoint(u16),
     #[error("id_token missing from token response")]
     MissingIdToken,
     #[error("id_token invalid: {0}")]
@@ -51,6 +55,8 @@ pub enum OidcError {
     Jwks(#[from] crate::auth::jwks::JwksError),
     #[error("session token: {0}")]
     Session(String),
+    #[error("unsafe or invalid {0}")]
+    UnsafeEndpoint(&'static str),
 }
 
 /// The subset of OIDC id_token claims we rely on for provisioning.
@@ -76,6 +82,22 @@ pub struct OidcEndpoints {
     pub authorize_url: String,
     pub token_url: String,
     pub jwks_url: String,
+}
+
+/// Validate every tenant-configurable OIDC URL before it is persisted or used.
+/// HTTPS and a public host are mandatory. Network calls additionally re-resolve
+/// and pin DNS immediately before connecting (see `public_https_client`).
+pub fn validate_endpoints(ep: &OidcEndpoints) -> Result<(), OidcError> {
+    for (name, raw) in [
+        ("issuer", ep.issuer.as_str()),
+        ("authorize_url", ep.authorize_url.as_str()),
+        ("token_url", ep.token_url.as_str()),
+        ("jwks_url", ep.jwks_url.as_str()),
+    ] {
+        crate::services::webhook_delivery::validate_target_url(raw)
+            .map_err(|_| OidcError::UnsafeEndpoint(name))?;
+    }
+    Ok(())
 }
 
 /// Build the authorization-code redirect URL to the IdP. `redirect_uri` is our
@@ -142,7 +164,13 @@ pub async fn exchange_code(
     redirect_uri: &str,
     code_verifier: &str,
 ) -> Result<String, OidcError> {
-    let client = reqwest::Client::new();
+    validate_endpoints(ep)?;
+    let token_url = crate::services::webhook_delivery::validate_target_url(&ep.token_url)
+        .map_err(|_| OidcError::UnsafeEndpoint("token_url"))?;
+    let client =
+        crate::services::webhook_delivery::public_https_client(&token_url, Duration::from_secs(15))
+            .await
+            .map_err(|_| OidcError::UnsafeEndpoint("token_url"))?;
     let form = [
         ("grant_type", "authorization_code"),
         ("code", code),
@@ -150,7 +178,7 @@ pub async fn exchange_code(
         ("code_verifier", code_verifier),
     ];
     let resp = client
-        .post(&ep.token_url)
+        .post(token_url)
         .basic_auth(&ep.client_id, Some(&ep.client_secret))
         .header("accept", "application/json")
         .form(&form)
@@ -159,10 +187,9 @@ pub async fn exchange_code(
 
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(OidcError::TokenEndpoint(status.as_u16(), body));
+        return Err(OidcError::TokenEndpoint(status.as_u16()));
     }
-    let tokens: TokenResponse = resp.json().await?;
+    let tokens: TokenResponse = crate::services::bounded_http::json(resp, 64 * 1024).await?;
     tokens.id_token.ok_or(OidcError::MissingIdToken)
 }
 
@@ -174,13 +201,20 @@ pub async fn validate_id_token(
     id_token: &str,
     expected_nonce: &str,
 ) -> Result<IdTokenClaims, OidcError> {
+    validate_endpoints(ep)?;
     let header = jsonwebtoken::decode_header(id_token)
         .map_err(|e| OidcError::InvalidIdToken(e.to_string()))?;
     let kid = header
         .kid
         .ok_or_else(|| OidcError::InvalidIdToken("missing kid header".into()))?;
 
-    let jwks = JwksCache::new(ep.jwks_url.clone(), JWKS_TTL);
+    let jwks_url = crate::services::webhook_delivery::validate_target_url(&ep.jwks_url)
+        .map_err(|_| OidcError::UnsafeEndpoint("jwks_url"))?;
+    let http =
+        crate::services::webhook_delivery::public_https_client(&jwks_url, Duration::from_secs(10))
+            .await
+            .map_err(|_| OidcError::UnsafeEndpoint("jwks_url"))?;
+    let jwks = JwksCache::with_client(jwks_url.to_string(), JWKS_TTL, http);
     let key = jwks.key_for_kid(&kid).await?;
 
     let mut validation = Validation::new(Algorithm::RS256);
@@ -226,6 +260,15 @@ struct SessionClaims {
     iss: String,
     exp: i64,
     iat: i64,
+    identity_scope: IdentityScope,
+    mfa_verified: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedSession {
+    pub claims: FirebaseClaims,
+    pub identity_scope: IdentityScope,
+    pub mfa_verified: bool,
 }
 
 /// Read the HS256 signing secret for SSO session tokens from `SSO_SESSION_SECRET`.
@@ -246,6 +289,8 @@ pub fn mint_session_token(
     firebase_uid: &str,
     email: &str,
     name: Option<&str>,
+    identity_scope: IdentityScope,
+    mfa_verified: bool,
 ) -> Result<String, OidcError> {
     let now = chrono::Utc::now().timestamp();
     let claims = SessionClaims {
@@ -256,6 +301,8 @@ pub fn mint_session_token(
         iss: SSO_SESSION_ISS.to_string(),
         exp: now + SESSION_TTL_SECS,
         iat: now,
+        identity_scope,
+        mfa_verified,
     };
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
@@ -269,7 +316,7 @@ pub fn mint_session_token(
 /// middleware can consume exactly like a Firebase token. Returns `None` on any
 /// failure (wrong signature/issuer/audience/expiry) so the middleware can fall
 /// through to its other token paths. Called from the auth middleware wiring.
-pub fn verify_session_token(secret: &str, token: &str) -> Option<FirebaseClaims> {
+pub fn verify_session_token(secret: &str, token: &str) -> Option<VerifiedSession> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_issuer(&[SSO_SESSION_ISS]);
     validation.set_audience(&[SSO_SESSION_AUD]);
@@ -280,29 +327,47 @@ pub fn verify_session_token(secret: &str, token: &str) -> Option<FirebaseClaims>
     )
     .ok()?;
     let c = data.claims;
-    Some(FirebaseClaims {
-        sub: c.sub,
-        email: Some(c.email),
-        email_verified: Some(true),
-        name: c.name,
-        picture: None,
-        aud: c.aud,
-        iss: c.iss,
-        exp: c.exp,
-        iat: c.iat,
-        auth_time: Some(c.iat),
+    Some(VerifiedSession {
+        identity_scope: c.identity_scope,
+        mfa_verified: c.mfa_verified,
+        claims: FirebaseClaims {
+            sub: c.sub,
+            email: Some(c.email),
+            email_verified: Some(true),
+            name: c.name,
+            picture: None,
+            aud: c.aud,
+            iss: c.iss,
+            exp: c.exp,
+            iat: c.iat,
+            auth_time: Some(c.iat),
+        },
     })
 }
 
 /// Deterministic synthetic `firebase_uid` for an SSO user, namespaced by tenant
-/// slug + IdP subject so the same person in two tenants gets distinct accounts
-/// and re-login is idempotent. Mirrors the local-login uid-shaping convention.
-pub fn sso_firebase_uid(tenant_slug: &str, sub: &str) -> String {
-    let safe: String = format!("{tenant_slug}:{sub}")
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect();
-    format!("sso-{safe}")
+/// + issuer + exact IdP subject. A cryptographic digest avoids the collisions
+/// caused by lossy punctuation replacement while keeping the DB key compact.
+pub fn sso_firebase_uid(tenant_id: Uuid, issuer: &str, sub: &str) -> String {
+    format!(
+        "enterprise-sso-{}",
+        scoped_identity_hash(&[tenant_id.as_bytes(), issuer.as_bytes(), sub.as_bytes()])
+    )
+}
+
+pub(crate) fn scoped_identity_hash(parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part);
+    }
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Generate an opaque, URL-safe random token (used for `state` and `nonce`).
@@ -310,7 +375,7 @@ pub fn random_token() -> String {
     use base64::Engine;
     use rand::RngCore;
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -389,6 +454,32 @@ mod tests {
     }
 
     #[test]
+    fn oidc_endpoints_require_public_https_origins() {
+        assert!(validate_endpoints(&endpoints()).is_ok());
+
+        let mut insecure = endpoints();
+        insecure.token_url = "http://idp.example.com/token".into();
+        assert!(matches!(
+            validate_endpoints(&insecure),
+            Err(OidcError::UnsafeEndpoint("token_url"))
+        ));
+
+        let mut private = endpoints();
+        private.jwks_url = "https://127.0.0.1/jwks".into();
+        assert!(matches!(
+            validate_endpoints(&private),
+            Err(OidcError::UnsafeEndpoint("jwks_url"))
+        ));
+
+        let mut credentialed = endpoints();
+        credentialed.authorize_url = "https://user:pass@idp.example.com/authorize".into();
+        assert!(matches!(
+            validate_endpoints(&credentialed),
+            Err(OidcError::UnsafeEndpoint("authorize_url"))
+        ));
+    }
+
+    #[test]
     fn pkce_s256_challenge_matches_rfc7636_appendix_b() {
         // RFC 7636 Appendix B reference vector.
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -410,8 +501,17 @@ mod tests {
     #[test]
     fn session_token_roundtrips_to_firebase_claims() {
         let secret = "test-session-secret";
-        let token = mint_session_token(secret, "sso-acme-abc", "u@acme.test", Some("U")).unwrap();
-        let claims = verify_session_token(secret, &token).expect("verifies");
+        let token = mint_session_token(
+            secret,
+            "sso-acme-abc",
+            "u@acme.test",
+            Some("U"),
+            IdentityScope::Global,
+            true,
+        )
+        .unwrap();
+        let session = verify_session_token(secret, &token).expect("verifies");
+        let claims = session.claims;
         assert_eq!(claims.sub, "sso-acme-abc");
         assert_eq!(claims.email.as_deref(), Some("u@acme.test"));
         assert_eq!(claims.iss, SSO_SESSION_ISS);
@@ -420,15 +520,26 @@ mod tests {
 
     #[test]
     fn session_token_rejects_wrong_secret() {
-        let token = mint_session_token("right", "uid", "e@x.test", None).unwrap();
+        let token = mint_session_token(
+            "right",
+            "uid",
+            "e@x.test",
+            None,
+            IdentityScope::Global,
+            false,
+        )
+        .unwrap();
         assert!(verify_session_token("wrong", &token).is_none());
     }
 
     #[test]
-    fn sso_uid_is_namespaced_and_sanitized() {
-        let uid = sso_firebase_uid("acme", "auth0|abc.123");
-        assert!(uid.starts_with("sso-acme-auth0-abc-123"));
+    fn sso_uid_is_namespaced_and_collision_resistant() {
+        let tenant = Uuid::new_v4();
+        let uid = sso_firebase_uid(tenant, "https://idp.test", "auth0|abc.123");
+        let distinct = sso_firebase_uid(tenant, "https://idp.test", "auth0-abc.123");
+        assert!(uid.starts_with("enterprise-sso-"));
         assert!(uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        assert_ne!(uid, distinct);
     }
 
     #[test]

@@ -53,13 +53,61 @@ async fn enrolled_user() -> (
     attach_membership(&pool, tenant, user, "student").await;
     let secret = totp::generate_secret();
     let hashes = vec![backend::db::api_keys::hash_secret("abcde-23456")];
-    backend::db::mfa::start_enrollment(&pool, user, &secret)
-        .await
-        .unwrap();
-    assert!(backend::db::mfa::confirm_enrollment(&pool, user, &hashes)
+    assert!(backend::db::mfa::start_enrollment(&pool, user, &secret)
         .await
         .unwrap());
+    assert!(
+        backend::db::mfa::confirm_enrollment(&pool, user, &secret, &hashes)
+            .await
+            .unwrap()
+    );
     (pool, tenant, user, fb, email, secret)
+}
+
+#[tokio::test]
+async fn enabled_enrollment_cannot_be_replaced_by_a_stale_enroll_request() {
+    let (pool, _tenant, user, _fb, _email, original_secret) = enrolled_user().await;
+    let replacement_secret = totp::generate_secret();
+
+    assert!(
+        !backend::db::mfa::start_enrollment(&pool, user, &replacement_secret)
+            .await
+            .unwrap()
+    );
+
+    let stored = backend::db::mfa::get(&pool, user).await.unwrap().unwrap();
+    assert!(stored.enabled);
+    assert_eq!(stored.secret, original_secret);
+}
+
+#[tokio::test]
+async fn stale_verified_seed_cannot_enable_a_new_pending_enrollment() {
+    let pool = pool().await;
+    let (user, _fb, _email) = create_user(&pool).await;
+    let first_secret = totp::generate_secret();
+    let second_secret = totp::generate_secret();
+    assert!(
+        backend::db::mfa::start_enrollment(&pool, user, &first_secret)
+            .await
+            .unwrap()
+    );
+    assert!(
+        backend::db::mfa::start_enrollment(&pool, user, &second_secret)
+            .await
+            .unwrap()
+    );
+
+    assert!(!backend::db::mfa::confirm_enrollment(
+        &pool,
+        user,
+        &first_secret,
+        &[backend::db::api_keys::hash_secret("stale-code")],
+    )
+    .await
+    .unwrap());
+    let stored = backend::db::mfa::get(&pool, user).await.unwrap().unwrap();
+    assert!(!stored.enabled);
+    assert_eq!(stored.secret, second_secret);
 }
 
 async fn trusted_device_rows_for_token(
@@ -123,8 +171,9 @@ async fn audit_reset_events_for(
 
 fn assert_stepup_token(body: &serde_json::Value, firebase_uid: &str, email: &str) {
     let token = body["stepup_token"].as_str().expect("stepup token");
-    let claims = backend::services::oidc::verify_session_token(TEST_SESSION_SECRET, token)
+    let session = backend::services::oidc::verify_session_token(TEST_SESSION_SECRET, token)
         .expect("valid step-up token");
+    let claims = session.claims;
     assert_eq!(claims.sub, firebase_uid);
     assert_eq!(claims.email.as_deref(), Some(email));
     assert_eq!(claims.email_verified, Some(true));
@@ -253,12 +302,13 @@ async fn org_admin_can_reset_recovery_codes_without_disabling_mfa() {
     attach_membership(&pool, tenant, target, "student").await;
 
     let secret = totp::generate_secret();
-    backend::db::mfa::start_enrollment(&pool, target, &secret)
+    assert!(backend::db::mfa::start_enrollment(&pool, target, &secret)
         .await
-        .unwrap();
+        .unwrap());
     assert!(backend::db::mfa::confirm_enrollment(
         &pool,
         target,
+        &secret,
         &[backend::db::api_keys::hash_secret("old-code")]
     )
     .await
@@ -287,7 +337,7 @@ async fn org_admin_can_reset_recovery_codes_without_disabling_mfa() {
     let recovery_codes = body["recovery_codes"].as_array().unwrap();
     assert_eq!(recovery_codes.len(), 10);
     let replacement_code = recovery_codes[0].as_str().unwrap().to_string();
-    assert!(backend::db::mfa::is_enabled(&pool, target).await);
+    assert!(backend::db::mfa::is_enabled(&pool, target).await.unwrap());
 
     let target_app = app(pool.clone(), target, &target_fb, &target_email, tenant);
     let (status, body) = fire(
@@ -325,12 +375,13 @@ async fn student_cannot_reset_another_users_recovery_codes() {
     attach_membership(&pool, tenant, target, "student").await;
 
     let secret = totp::generate_secret();
-    backend::db::mfa::start_enrollment(&pool, target, &secret)
+    assert!(backend::db::mfa::start_enrollment(&pool, target, &secret)
         .await
-        .unwrap();
+        .unwrap());
     assert!(backend::db::mfa::confirm_enrollment(
         &pool,
         target,
+        &secret,
         &[backend::db::api_keys::hash_secret("old-code")]
     )
     .await

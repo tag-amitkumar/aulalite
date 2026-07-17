@@ -3,6 +3,37 @@ mod fixtures;
 use fixtures::*;
 use serde_json::json;
 
+async fn seed_blocking_seat_cap(pool: &sqlx::PgPool, tenant: uuid::Uuid, seats: i32) {
+    let plan_id = format!("plan-{}", uuid::Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO plans (id, name, monthly_price_cents, included_seats,
+                            included_class_minutes, included_recording_gb)
+         VALUES ($1, 'Seat test', 0, $2, 0, 0)",
+    )
+    .bind(&plan_id)
+    .bind(seats)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO subscriptions (tenant_id, plan_id, status, overage_behavior)
+         VALUES ($1, $2, 'active', 'block')",
+    )
+    .bind(tenant)
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 async fn course_for(pool: &sqlx::PgPool, tenant: uuid::Uuid, owner: uuid::Uuid) -> uuid::Uuid {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
@@ -107,6 +138,78 @@ async fn teacher_generates_code_then_student_redeems() {
     .await
     .unwrap();
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn redemption_respects_seat_cap_without_consuming_code_and_active_retry_is_idempotent() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb_t, em_t) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    seed_blocking_seat_cap(&pool, tenant, 1).await;
+    let course = course_for(&pool, tenant, teacher).await;
+
+    let teacher_app = build_test_app(
+        backend::handlers::enrollments::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb_t,
+            email: em_t,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (_, created) = fire(
+        &teacher_app,
+        "POST",
+        &format!("/v1/courses/{course}/codes"),
+        Some(json!({ "max_uses": 5 })),
+    )
+    .await;
+    let code = created["code"].as_str().unwrap().to_string();
+
+    let (student, fb_s, em_s) = create_user(&pool).await;
+    let student_app = build_test_app(
+        backend::handlers::enrollments::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: fb_s,
+            email: em_s,
+            tenant_id: None,
+            tenant_role: None,
+        },
+    );
+
+    let (status, body) = fire(
+        &student_app,
+        "POST",
+        "/v1/codes/redeem",
+        Some(json!({ "code": code.clone() })),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "conflict: seat_limit_reached");
+
+    let uses: i32 = sqlx::query_scalar("SELECT uses FROM enrollment_codes WHERE code = $1")
+        .bind(&code)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(uses, 0, "blocked redemption must not consume the code");
+
+    // Existing active members do not consume another seat, so a retry remains
+    // idempotently valid even while the tenant is at/over its configured cap.
+    attach_membership(&pool, tenant, student, "student").await;
+    let (status, body) = fire(
+        &student_app,
+        "POST",
+        "/v1/codes/redeem",
+        Some(json!({ "code": code })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
 }
 
 #[tokio::test]
@@ -258,4 +361,58 @@ async fn concurrent_redemption_only_one_wins() {
         "expected exactly one winner, got {:?}",
         statuses
     );
+}
+
+#[tokio::test]
+async fn revoke_code_rejects_an_id_from_a_sibling_course() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, firebase_uid, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let authorized_course = course_for(&pool, tenant, teacher).await;
+    let sibling_course = course_for(&pool, tenant, teacher).await;
+    let app = build_test_app(
+        backend::handlers::enrollments::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid,
+            email,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+
+    let (status, created) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{sibling_course}/codes"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    let code_id = created["id"].as_str().unwrap();
+    let (status, _) = fire(
+        &app,
+        "DELETE",
+        &format!("/v1/courses/{authorized_course}/codes/{code_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let expires_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT expires_at FROM enrollment_codes WHERE id = $1")
+            .bind(code_id.parse::<uuid::Uuid>().unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(expires_at.is_none());
 }

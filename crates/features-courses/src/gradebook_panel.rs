@@ -166,6 +166,7 @@ fn download_gradebook_csv(cx: &ApiContext, course_id: &str) {
                 .headers()
                 .set("authorization", &format!("Bearer {id_token}"));
         }
+        api::apply_workspace_header(&req.headers());
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -214,8 +215,14 @@ fn download_gradebook_csv(cx: &ApiContext, course_id: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn download_gradebook_csv(_cx: &ApiContext, _course_id: &str) {
-    // No DOM on native targets; browser-driven downloads are wasm-only.
+fn download_gradebook_csv(cx: &ApiContext, course_id: &str) {
+    let cx = cx.clone();
+    let course_id = course_id.to_string();
+    spawn(async move {
+        let path = format!("/v1/courses/{course_id}/gradebook.csv");
+        let filename = format!("gradebook-{course_id}.csv");
+        let _ = api::save_authenticated_download(&cx, &path, &filename, "text/csv").await;
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -271,6 +278,10 @@ pub struct GradebookPanelProps {
     /// (403 hides the panel); this is just a cheap early-out so students never
     /// fire the staff-only fetch.
     pub is_teacher: bool,
+    /// Only Teach-capable staff may change categories and grading policy.
+    /// TAs retain gradebook visibility/export without authoring controls.
+    #[props(default)]
+    pub can_configure: bool,
 }
 
 #[component]
@@ -320,6 +331,7 @@ pub fn GradebookPanel(props: GradebookPanelProps) -> Element {
                     api: api.clone(),
                     course_id: course_id.clone(),
                     gradebook: gb,
+                    can_configure: props.can_configure,
                     on_changed: move |_| gradebook.restart(),
                 }
             }
@@ -359,6 +371,7 @@ struct GradebookContentProps {
     api: ApiContext,
     course_id: String,
     gradebook: GradebookDto,
+    can_configure: bool,
     on_changed: EventHandler<()>,
 }
 
@@ -367,12 +380,14 @@ fn GradebookContent(props: GradebookContentProps) -> Element {
     let gb = props.gradebook.clone();
 
     rsx! {
-        CategoryManager {
-            api: props.api.clone(),
-            course_id: props.course_id.clone(),
-            categories: gb.categories.clone(),
-            assignments: gb.assignments.clone(),
-            on_changed: props.on_changed,
+        if props.can_configure {
+            CategoryManager {
+                api: props.api.clone(),
+                course_id: props.course_id.clone(),
+                categories: gb.categories.clone(),
+                assignments: gb.assignments.clone(),
+                on_changed: props.on_changed,
+            }
         }
         GradeGrid { gradebook: gb }
     }
@@ -678,7 +693,7 @@ mod tests {
             students: vec![student(Some("Ada Lovelace"), None, Some(80.0))],
         };
         let mut dom = VirtualDom::new_with_props(GradeGrid, GradeGridProps { gradebook: gb });
-        let _ = dom.rebuild_in_place();
+        dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(
             html.contains("Essay 1"),
@@ -702,7 +717,7 @@ mod tests {
             students: vec![],
         };
         let mut dom = VirtualDom::new_with_props(GradeGrid, GradeGridProps { gradebook: gb });
-        let _ = dom.rebuild_in_place();
+        dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(
             html.contains("No enrolled students yet"),

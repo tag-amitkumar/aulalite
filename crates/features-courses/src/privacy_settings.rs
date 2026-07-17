@@ -78,6 +78,7 @@ fn download_my_export(cx: &ApiContext) {
                 .headers()
                 .set("authorization", &format!("Bearer {id_token}"));
         }
+        crate::api::apply_workspace_header(&req.headers());
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -126,8 +127,17 @@ fn download_my_export(cx: &ApiContext) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn download_my_export(_cx: &ApiContext) {
-    // No DOM on native targets; browser-driven downloads are wasm-only.
+fn download_my_export(cx: &ApiContext) {
+    let cx = cx.clone();
+    spawn(async move {
+        let _ = api::save_authenticated_download(
+            &cx,
+            "/v1/me/export",
+            "aulalite-data-export.json",
+            "application/json",
+        )
+        .await;
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +153,7 @@ pub fn PrivacySettings(on_signed_out: EventHandler<()>) -> Element {
     let toast = use_toast_sender();
 
     let mut confirm_open = use_signal(|| false);
-    let mut deleting = use_signal(|| false);
+    let deleting = use_signal(|| false);
     let revoking = use_signal(|| false);
 
     // "Download my data"

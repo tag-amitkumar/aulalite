@@ -267,6 +267,15 @@ async fn teacher_sees_per_student_progress_and_students_do_not() {
             tenant_role: Some(core_types::TenantRole::Teacher),
         },
     );
+    let (s, _b) = fire(
+        &teacher_app,
+        "PUT",
+        &format!("/v1/courses/{course}/lessons/{}/completion", lessons[2]),
+        None,
+    )
+    .await;
+    assert_eq!(s, 403, "staff must not create learner progress");
+
     let (s, b) = fire(
         &teacher_app,
         "GET",

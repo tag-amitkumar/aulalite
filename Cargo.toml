@@ -22,6 +22,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+dotenvy = "0.15"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -34,10 +35,10 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres",
 axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.5", features = ["trace", "cors", "set-header"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 jsonwebtoken = "9"
-dioxus = "=0.7.4"
-dioxus-router = "=0.7.4"
+dioxus = "=0.7.9"
+dioxus-router = "=0.7.9"
 async-trait = "0.1"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 aws-config = { version = "1", default-features = false, features = ["rustls", "rt-tokio", "behavior-version-latest"] }
@@ -45,12 +46,13 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rustls", "r
 aws-credential-types = "1"
 serde_with = "3"
 base64 = "0.22"
-fred = { version = "10", default-features = false, features = ["subscriber-client", "i-pubsub", "i-keys", "i-hashes", "i-lists", "i-sets", "i-sorted-sets", "enable-rustls-ring"] }
+fred = { version = "10", default-features = false, features = ["subscriber-client", "i-pubsub", "i-keys", "i-hashes", "i-lists", "i-sets", "i-sorted-sets", "i-scripts", "enable-rustls-ring"] }
 rand = "0.9"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.11"
 sha1 = "0.10"
 hmac = "0.13"
+ring = "0.17"
 dioxus-free-icons = { version = "0.10", default-features = false, features = ["lucide"] }
 # dioxus-kinetics — semantic Dioxus UI library + glass materials + motion + AI surfaces.
 # Pinned by rev for reproducible builds. PUBLIC repo: the in-container build fetches

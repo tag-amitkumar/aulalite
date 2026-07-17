@@ -22,8 +22,18 @@ web-sys = { version = "0.3", features = ["Window", "Storage"] }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+base64 = { workspace = true }
 directories = "6"
 keyring-core = "1.0.0"
+uuid = { workspace = true }
+sha2 = { workspace = true }
+url = "2"
+webbrowser = "1.2.1"
+
+# Native desktop save dialogs. Mobile exports use the app-private export
+# directory and hand the path to the platform share hook instead.
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+rfd = "0.17.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3"
@@ -39,3 +49,5 @@ zbus-secret-service-keyring-store = { version = "1.0.0", features = ["rt-tokio-c
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "1.0.0"
+jni = "0.21"
+ndk-context = "0.1"

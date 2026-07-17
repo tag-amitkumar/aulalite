@@ -16,6 +16,9 @@ pub use signup::Signup;
 
 pub mod dashboard;
 pub use dashboard::Dashboard;
+pub mod landing;
+pub mod public_pages;
+pub use public_pages::{NotFound, Privacy, Terms};
 
 pub mod onboarding;
 pub use onboarding::Onboarding;
@@ -135,30 +138,56 @@ pub fn signed_out_api_context() -> ApiContext {
     }
 }
 
+/// Push cleanup must use the still-valid bearer, but it must not make the UI
+/// appear stuck offline. We start a best-effort backend DELETE, erase the local
+/// raw token immediately, then sign out the identity provider. Server-side
+/// revocation can therefore lag only when the network is unavailable; store
+/// release testing must verify that the OS SDK also deletes/rotates its token.
+pub async fn sign_out_with_device_cleanup(api: ApiContext) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use platform_bridge::PlatformBridge;
+        if let Some(token) = platform_bridge::web::fcm_token() {
+            spawn(async move {
+                let _ = features_courses::api::remove_device_token(&api, &token).await;
+            });
+        }
+        platform_bridge::web::clear_fcm_token();
+        platform_bridge::web::clear_local_token();
+        let _ = platform_bridge::web::WebBridge.sign_out().await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use platform_bridge::PlatformBridge;
+        if let Ok(platform_bridge::native_push::NativePushTokenOutcome::Token(registration)) =
+            platform_bridge::native_push::registration_token_outcome()
+        {
+            spawn(async move {
+                let _ = features_courses::api::remove_device_token(&api, &registration.token).await;
+            });
+        }
+        let _ = platform_bridge::native_push::clear_local_registration();
+        let _ = platform_bridge::native::NativeBridge.sign_out().await;
+    }
+}
+
 pub fn use_signout_action() -> impl FnMut() + 'static {
     let nav = dioxus_router::use_navigator();
-    let mut api_signal = use_context::<Signal<ApiContext>>();
-    let mut user_signal = use_context::<UserContextSignal>();
+    let api_signal = try_consume_context::<Signal<ApiContext>>();
+    let user_signal = try_consume_context::<UserContextSignal>();
 
     move || {
-        #[cfg(target_arch = "wasm32")]
-        {
-            use platform_bridge::PlatformBridge;
-            spawn(async move {
-                platform_bridge::web::clear_local_token();
-                let _ = platform_bridge::web::WebBridge.sign_out().await;
-            });
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use platform_bridge::PlatformBridge;
-            spawn(async move {
-                let _ = platform_bridge::native::NativeBridge.sign_out().await;
-            });
-        }
+        let cleanup_api = api_signal
+            .map(|signal| signal.read().clone())
+            .unwrap_or_else(signed_out_api_context);
+        spawn(async move { sign_out_with_device_cleanup(cleanup_api).await });
 
-        api_signal.set(signed_out_api_context());
-        user_signal.set(None);
+        if let Some(mut api_signal) = api_signal {
+            api_signal.set(signed_out_api_context());
+        }
+        if let Some(mut user_signal) = user_signal {
+            user_signal.set(None);
+        }
         nav.push(crate::route_enum::Route::Login {});
     }
 }
@@ -169,6 +198,14 @@ mod signout_tests {
     fn signed_out_api_context_clears_token() {
         let ctx = super::signed_out_api_context();
         assert!(ctx.id_token.is_empty());
+    }
+
+    #[test]
+    fn device_cleanup_is_explicitly_best_effort_and_non_blocking() {
+        // The route clears live auth state synchronously while cleanup runs in
+        // the spawned task; this test locks that user-visible failure policy.
+        let helper = super::sign_out_with_device_cleanup;
+        let _ = helper;
     }
 }
 

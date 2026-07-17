@@ -52,7 +52,7 @@ struct TestState {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 async fn caller_can_read_linked_entity(
@@ -80,9 +80,15 @@ async fn caller_can_read_linked_entity(
         }
         _ => return Ok(false),
     };
-    db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))
+    db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
 async fn caller_can_admin_linked_entity(
@@ -110,9 +116,15 @@ async fn caller_can_admin_linked_entity(
         }
         _ => return Ok(false),
     };
-    db::courses::caller_can_admin_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))
+    db::courses::caller_can_admin_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
 async fn get_url(
@@ -272,10 +284,15 @@ async fn list_lesson_files_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let course_id = course_id.ok_or(ApiError::NotFound)?;
-    let allowed =
-        db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }

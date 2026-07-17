@@ -2,12 +2,18 @@
 use async_trait::async_trait;
 use thiserror::Error;
 
+pub mod navigation;
+
 #[derive(Debug, Error)]
 pub enum BridgeError {
     #[error("permission denied")]
     PermissionDenied,
     #[error("not implemented on this platform")]
     NotImplemented,
+    #[error("native application configuration error: {0}")]
+    Configuration(String),
+    #[error("{0}")]
+    Authentication(String),
     #[error("io: {0}")]
     Io(String),
 }
@@ -56,6 +62,27 @@ pub mod native;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_store;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_paths;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_preferences;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod deep_links;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod external;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_files;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_push;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod offline;
 
 #[cfg(all(test, target_arch = "wasm32"))]
 mod tests {

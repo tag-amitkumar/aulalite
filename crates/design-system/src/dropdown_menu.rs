@@ -53,7 +53,6 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
                         if key == "Escape" {
                             evt.prevent_default();
                             open_signal.set(false);
-                            return;
                         }
                         #[cfg(target_arch = "wasm32")]
                         {

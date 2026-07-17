@@ -15,6 +15,13 @@ pub struct InputProps {
     pub name: Option<String>,
     #[props(default)]
     pub id: Option<String>,
+    /// Id(s) of helper or error text describing the input.
+    #[props(default)]
+    pub aria_describedby: Option<String>,
+    #[props(default)]
+    pub autocomplete: Option<String>,
+    #[props(default)]
+    pub required: bool,
     /// Icon rendered absolutely inside the input on the left edge.
     #[props(default)]
     pub leading_icon: Option<Element>,
@@ -32,6 +39,15 @@ pub struct InputProps {
 
 #[component]
 pub fn Input(props: InputProps) -> Element {
+    let field = try_consume_context::<crate::field::FieldContext>();
+    let input_id = props
+        .id
+        .clone()
+        .or_else(|| field.as_ref().map(|context| context.control_id.clone()));
+    let described_by = props
+        .aria_describedby
+        .clone()
+        .or_else(|| field.as_ref().map(|context| context.description_id.clone()));
     let has_leading = props.leading_icon.is_some();
     let has_trailing = props.trailing_icon.is_some();
     let has_addon_left = props.addon_left.is_some();
@@ -56,9 +72,12 @@ pub fn Input(props: InputProps) -> Element {
             value: "{props.value}",
             placeholder: "{props.placeholder}",
             disabled: props.disabled,
+            required: props.required,
             "aria-invalid": if props.error { "true" } else { "false" },
-            name: props.name.clone().unwrap_or_default(),
-            id: props.id.clone().unwrap_or_default(),
+            "aria-describedby": described_by,
+            autocomplete: props.autocomplete.clone(),
+            name: props.name.clone(),
+            id: input_id,
             oninput: move |event| props.on_input.call(event.value()),
         }
     };
@@ -111,6 +130,14 @@ mod tests {
 
         assert!(html.contains("placeholder=\"Email\""));
         assert!(html.contains("ds-input"));
+        assert!(
+            !html.contains("id=\"\""),
+            "empty id should be omitted: {html}"
+        );
+        assert!(
+            !html.contains("name=\"\""),
+            "empty name should be omitted: {html}"
+        );
     }
 
     #[test]

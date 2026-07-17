@@ -14,17 +14,16 @@
 
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
-use features_courses::api::{self, ApiContext};
+use features_courses::api;
+use features_courses::api::ApiContext;
 
 // `UserContext` + `Route` are referenced only inside the wasm-only branch.
 #[allow(unused_imports)]
 use crate::contexts::UserContext;
 use crate::contexts::UserContextSignal;
-#[allow(unused_imports)]
-use crate::route_enum::Route;
 // Reuse the pure URL helpers from sso_finish (wasm-only, like its callers).
 #[cfg(target_arch = "wasm32")]
-use crate::routes::sso_finish::{fragment_param_for, query_param_for};
+use crate::routes::sso_finish::{clear_url_fragment, fragment_param_for, query_param_for};
 
 #[component]
 pub fn LtiLanding() -> Element {
@@ -56,10 +55,14 @@ pub fn LtiLanding() -> Element {
                 }
             };
 
+            // Replace the callback entry before persisting/navigating so the
+            // browser Back button cannot reveal the bearer fragment.
+            clear_url_fragment();
+
             // Same-origin destination resolved server-side; default to the
             // course list. Guard against anything that isn't an in-app path.
             let next = query_param_for("next")
-                .filter(|p| p.starts_with('/'))
+                .filter(|p| safe_next_path(p))
                 .unwrap_or_else(|| "/courses".to_string());
 
             platform_bridge::web::persist_local_token(&token);
@@ -75,15 +78,11 @@ pub fn LtiLanding() -> Element {
                     if let Some(mut user_signal) = user_signal {
                         user_signal.set(Some(UserContext::from_dto(dto)));
                     }
-                    // `next` is an arbitrary same-origin path (e.g. /courses/<slug>),
-                    // not a typed Route, so navigate via the browser location. A
-                    // full load is acceptable here — the token is already persisted
-                    // and the bootstrap restores the session.
-                    if let Some(win) = web_sys::window() {
-                        let _ = win.location().set_href(&next);
-                    } else {
-                        nav.push(Route::CourseList {});
-                    }
+                    // Keep the launch inside this document. A full browser load
+                    // would receive the app's normal frame-deny CSP and break an
+                    // otherwise-valid LTI launch embedded by an LMS. Dioxus accepts
+                    // an arbitrary internal path as a navigation target.
+                    nav.replace(next);
                 }
                 Err(_) => {
                     platform_bridge::web::clear_local_token();
@@ -96,7 +95,56 @@ pub fn LtiLanding() -> Element {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (&api_signal, &user_signal, &nav);
+            use platform_bridge::PlatformBridge;
+
+            let callback = match platform_bridge::deep_links::take_pending_auth_callback() {
+                Some(callback)
+                    if callback.kind == platform_bridge::deep_links::CallbackKind::Lti =>
+                {
+                    callback
+                }
+                _ => {
+                    error.set(Some("No launch callback was returned.".into()));
+                    return;
+                }
+            };
+            if let Some(reason) = callback.error {
+                error.set(Some(format!("Launch failed: {reason}")));
+                return;
+            }
+            let Some(token) = callback.token else {
+                error.set(Some("No launch token was returned.".into()));
+                return;
+            };
+            if platform_bridge::native::NativeBridge::persist_backend_callback_token(&token)
+                .is_err()
+            {
+                error.set(Some(
+                    "The launch response was invalid. Please try again.".into(),
+                ));
+                return;
+            }
+            let ctx = ApiContext {
+                base_url: api::native_api_base_url(),
+                id_token: token,
+            };
+            if let Some(mut api_signal) = api_signal {
+                api_signal.set(ctx.clone());
+            }
+            match api::get_me(&ctx).await {
+                Ok(dto) => {
+                    if let Some(mut user_signal) = user_signal {
+                        user_signal.set(Some(UserContext::from_dto(dto)));
+                    }
+                    nav.replace(callback.next_path);
+                }
+                Err(_) => {
+                    let _ = platform_bridge::native::NativeBridge.sign_out().await;
+                    error.set(Some(
+                        "We couldn't complete the launch. Please try again.".into(),
+                    ));
+                }
+            }
         }
     });
 
@@ -117,5 +165,25 @@ pub fn LtiLanding() -> Element {
                 }
             }
         }
+    }
+}
+
+fn safe_next_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_next_path;
+
+    #[test]
+    fn next_path_rejects_scheme_relative_and_backslash_redirects() {
+        assert!(safe_next_path("/courses/algebra?tab=lessons"));
+        assert!(!safe_next_path("//evil.example/path"));
+        assert!(!safe_next_path("/\\evil.example/path"));
+        assert!(!safe_next_path("https://evil.example/path"));
     }
 }

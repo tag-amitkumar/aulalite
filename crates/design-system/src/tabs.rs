@@ -46,8 +46,8 @@ pub fn Tabs(props: TabsProps) -> Element {
                     let disabled = tab.disabled;
                     let active = props.active.clone();
                     let is_active = active == key_for_class;
-                    let handler = props.on_change.clone();
-                    let handler_for_keys = props.on_change.clone();
+                    let handler = props.on_change;
+                    let handler_for_keys = props.on_change;
                     let enabled = enabled_keys.clone();
                     let key_for_keys = tab.key.clone();
                     rsx! {

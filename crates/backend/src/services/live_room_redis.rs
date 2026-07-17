@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use fred::clients::SubscriberClient;
 use fred::interfaces::EventInterface;
 use fred::prelude::{
-    Builder, Client, ClientLike, Expiration, KeysInterface, ListInterface, PubsubInterface,
-    SetsInterface, SortedSetsInterface,
+    Builder, Client, ClientLike, Expiration, KeysInterface, ListInterface, LuaInterface,
+    PubsubInterface, SetOptions, SortedSetsInterface,
 };
 use fred::types::config::Config;
 use std::sync::Arc;
@@ -39,8 +39,21 @@ fn events_chan(session_id: Uuid) -> String {
     format!("aulalite:room:{}:events", simple(session_id))
 }
 
-fn presence_key(session_id: Uuid) -> String {
+fn legacy_presence_key(session_id: Uuid) -> String {
     format!("aulalite:room:{}:presence", simple(session_id))
+}
+
+/// Presence v2 stores stable user ids in the sorted set. The original format
+/// stored the full JSON entry (including a changing heartbeat timestamp) as the
+/// member, so every heartbeat inserted a duplicate and made later operations
+/// O(room_size × heartbeats). A versioned key avoids misreading pre-deploy data;
+/// active sockets reconnect after a backend rollout and populate v2.
+fn presence_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:presence:v2", simple(session_id))
+}
+
+fn presence_details_key(session_id: Uuid) -> String {
+    format!("aulalite:room:{}:presence:v2:details", simple(session_id))
 }
 
 fn queue_key(session_id: Uuid) -> String {
@@ -90,6 +103,91 @@ fn breakout_key(session_id: Uuid) -> String {
 /// TTL guard so an abandoned breakout layout evicts itself if the teacher never
 /// closes it (matches the poll TTL convention).
 const BREAKOUT_TTL_SECS: i64 = 6 * 3600;
+
+/// Longer than the maximum class duration, but finite so a process crash cannot
+/// strand room presence forever when the normal end-of-class cleanup is missed.
+const PRESENCE_TTL_SECS: i64 = 24 * 3600;
+
+const PRESENCE_JOIN_SCRIPT: &str = r#"
+redis.call('HSET', KEYS[2], ARGV[1], ARGV[3])
+redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[4])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+return 1
+"#;
+
+const PRESENCE_LEAVE_SCRIPT: &str = r#"
+local removed = redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+return removed
+"#;
+
+const PRESENCE_LIST_SCRIPT: &str = r#"
+local members = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
+local result = {}
+for i = 1, #members, 2 do
+    local detail = redis.call('HGET', KEYS[2], members[i])
+    if detail then
+        result[#result + 1] = detail
+        result[#result + 1] = members[i + 1]
+    end
+end
+return result
+"#;
+
+const PRESENCE_EVICT_SCRIPT: &str = r#"
+local members = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+if #members == 0 then
+    return 0
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+redis.call('HDEL', KEYS[2], unpack(members))
+return #members
+"#;
+
+const WHITEBOARD_APPEND_SCRIPT: &str = r#"
+redis.call('RPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], -tonumber(ARGV[2]), -1)
+return 1
+"#;
+
+/// Validate, deduplicate, and tally a poll vote in one Redis operation. The
+/// former GET/SADD/EXPIRE/SET sequence could lose increments when many students
+/// voted at once because each writer replaced the whole JSON count vector.
+const POLL_VOTE_SCRIPT: &str = r#"
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+    return {-1}
+end
+
+local decoded, state = pcall(cjson.decode, raw)
+local option = tonumber(ARGV[3])
+if not decoded
+    or state.poll_id ~= ARGV[1]
+    or not option
+    or option < 1
+    or option > tonumber(state.num_options) then
+    return {-1}
+end
+
+local added = redis.call('SADD', KEYS[2], ARGV[2])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+if added == 1 then
+    state.counts[option] = (tonumber(state.counts[option]) or 0) + 1
+    redis.call('SET', KEYS[1], cjson.encode(state), 'EX', ARGV[4])
+end
+
+return {added, cjson.encode(state.counts)}
+"#;
+
+fn decode_presence(detail: &str, last_seen_ms: i64) -> Result<PresenceEntry, BrokerError> {
+    let mut entry: PresenceEntry = serde_json::from_str(detail)
+        .map_err(|e| BrokerError::Payload(format!("presence decode: {e}")))?;
+    // The sorted-set score is authoritative and changes on every heartbeat;
+    // keeping the hash payload stable makes heartbeat a single O(log N) ZADD.
+    entry.last_seen_ms = last_seen_ms;
+    Ok(entry)
+}
 
 // ── broker struct ──────────────────────────────────────────────────────────────
 
@@ -151,6 +249,17 @@ impl RedisLiveRoomBroker {
 
 #[async_trait]
 impl LiveRoomBroker for RedisLiveRoomBroker {
+    async fn healthz(&self) -> Result<(), BrokerError> {
+        // A read of a dedicated nonexistent key is side-effect free while still
+        // exercising the multiplexed Redis connection end to end.
+        let _: Option<fred::prelude::Value> = self
+            .client
+            .get("aulalite:healthz")
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        Ok(())
+    }
+
     // ── publish / subscribe ──────────────────────────────────────────────────
 
     async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError> {
@@ -168,10 +277,11 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
 
     async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError> {
         let sub = self.new_subscriber()?;
-        let _: tokio::task::JoinHandle<_> = sub
-            .init()
-            .await
-            .map_err(|e| BrokerError::Transport(format!("subscriber init: {e}")))?;
+        drop(
+            sub.init()
+                .await
+                .map_err(|e| BrokerError::Transport(format!("subscriber init: {e}")))?,
+        );
         let chan = events_chan(session_id);
         let _: () = sub
             .subscribe(chan.clone())
@@ -185,23 +295,18 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         tokio::spawn(async move {
             // Keep the subscriber alive as long as the pump task runs
             let _sub = sub;
-            loop {
-                match msg_rx.recv().await {
-                    Ok(msg) => {
-                        let s: String = match msg.value.into_string() {
-                            Some(s) => s,
-                            None => continue,
-                        };
-                        match serde_json::from_str::<BrokerEvent>(&s) {
-                            Ok(evt) => {
-                                if tx.send(evt).await.is_err() {
-                                    break; // receiver dropped
-                                }
-                            }
-                            Err(_) => continue,
+            while let Ok(msg) = msg_rx.recv().await {
+                let s: String = match msg.value.into_string() {
+                    Some(s) => s,
+                    None => continue,
+                };
+                match serde_json::from_str::<BrokerEvent>(&s) {
+                    Ok(evt) => {
+                        if tx.send(evt).await.is_err() {
+                            break; // receiver dropped
                         }
                     }
-                    Err(_) => break, // broadcast lag or sender closed
+                    Err(_) => continue,
                 }
             }
         });
@@ -216,42 +321,54 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         session_id: Uuid,
         entry: PresenceEntry,
     ) -> Result<(), BrokerError> {
-        let key = presence_key(session_id);
-        let score = entry.last_seen_ms as f64;
+        let user_id = simple(entry.user_id);
+        let score = entry.last_seen_ms.to_string();
         let member =
             serde_json::to_string(&entry).map_err(|e| BrokerError::Payload(e.to_string()))?;
-        // zadd(key, options, ordering, changed, incr, values)
         let _: i64 = self
             .client
-            .zadd(key, None, None, false, false, (score, member))
+            .eval(
+                PRESENCE_JOIN_SCRIPT,
+                vec![presence_key(session_id), presence_details_key(session_id)],
+                vec![user_id, score, member, PRESENCE_TTL_SECS.to_string()],
+            )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())
     }
 
     async fn presence_heartbeat(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
-        // Re-fetch the list, find the matching entry, re-ZADD with fresh timestamp
-        let entries = self.presence_list(session_id).await?;
-        if let Some(mut entry) = entries.into_iter().find(|e| e.user_id == user_id) {
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            entry.last_seen_ms = now_ms;
-            self.presence_join(session_id, entry).await?;
-        }
+        // Stable user-id members let a heartbeat update one score in O(log N),
+        // instead of reading/deserializing the full room and appending a new
+        // timestamped JSON member on every heartbeat.
+        let _: i64 = self
+            .client
+            .zadd(
+                presence_key(session_id),
+                Some(SetOptions::XX),
+                None,
+                false,
+                false,
+                (
+                    chrono::Utc::now().timestamp_millis() as f64,
+                    simple(user_id),
+                ),
+            )
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())
     }
 
     async fn presence_leave(&self, session_id: Uuid, user_id: Uuid) -> Result<(), BrokerError> {
-        let entries = self.presence_list(session_id).await?;
-        let key = presence_key(session_id);
-        for entry in entries.into_iter().filter(|e| e.user_id == user_id) {
-            let member =
-                serde_json::to_string(&entry).map_err(|e| BrokerError::Payload(e.to_string()))?;
-            let _: i64 = self
-                .client
-                .zrem(key.clone(), member)
-                .await
-                .map_err(|e| BrokerError::Transport(e.to_string()))?;
-        }
+        let _: i64 = self
+            .client
+            .eval(
+                PRESENCE_LEAVE_SCRIPT,
+                vec![presence_key(session_id), presence_details_key(session_id)],
+                vec![simple(user_id)],
+            )
+            .await
+            .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())
     }
 
@@ -266,21 +383,32 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
     }
 
     async fn presence_list(&self, session_id: Uuid) -> Result<Vec<PresenceEntry>, BrokerError> {
-        let key = presence_key(session_id);
-        // zrange returns Vec<Value> for the range
+        // Fetch the consistent sorted-set/hash snapshot in one round trip.
         let raw: Vec<fred::prelude::Value> = self
             .client
-            .zrange(key, 0_i64, -1_i64, None, false, None, false)
+            .eval(
+                PRESENCE_LIST_SCRIPT,
+                vec![presence_key(session_id), presence_details_key(session_id)],
+                Vec::<String>::new(),
+            )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
-        let mut entries = Vec::with_capacity(raw.len());
-        for v in raw {
-            let s = v
+        if !raw.len().is_multiple_of(2) {
+            return Err(BrokerError::Payload(
+                "odd presence snapshot response".into(),
+            ));
+        }
+        let mut entries = Vec::with_capacity(raw.len() / 2);
+        let mut values = raw.into_iter();
+        while let Some(detail) = values.next() {
+            let detail = detail
                 .into_string()
-                .ok_or_else(|| BrokerError::Payload("non-string zrange member".into()))?;
-            let entry: PresenceEntry = serde_json::from_str(&s)
-                .map_err(|e| BrokerError::Payload(format!("presence decode: {e}")))?;
-            entries.push(entry);
+                .ok_or_else(|| BrokerError::Payload("non-string presence detail".into()))?;
+            let score = values
+                .next()
+                .and_then(|value| value.as_i64())
+                .ok_or_else(|| BrokerError::Payload("invalid presence score".into()))?;
+            entries.push(decode_presence(&detail, score)?);
         }
         Ok(entries)
     }
@@ -290,12 +418,13 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         session_id: Uuid,
         older_than_ms: i64,
     ) -> Result<u32, BrokerError> {
-        let key = presence_key(session_id);
-        // ZREMRANGEBYSCORE -inf older_than_ms  (exclusive upper bound via "(older_than_ms+1")
-        // Fred's zremrangebyscore min/max accept anything TryInto<ZRange>; we use string form
         let count: i64 = self
             .client
-            .zremrangebyscore(key, "-inf", older_than_ms)
+            .eval(
+                PRESENCE_EVICT_SCRIPT,
+                vec![presence_key(session_id), presence_details_key(session_id)],
+                vec![older_than_ms.to_string()],
+            )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(count as u32)
@@ -401,16 +530,13 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             serde_json::to_string(&stroke).map_err(|e| BrokerError::Payload(e.to_string()))?;
         let _: i64 = self
             .client
-            .rpush(key.clone(), payload)
-            .await
-            .map_err(|e| BrokerError::Transport(e.to_string()))?;
-        // Keep only the newest MAX_WHITEBOARD_STROKES entries.
-        let _: () = self
-            .client
-            .ltrim(
-                key,
-                -(crate::services::live_room::MAX_WHITEBOARD_STROKES as i64),
-                -1,
+            .eval(
+                WHITEBOARD_APPEND_SCRIPT,
+                vec![key],
+                vec![
+                    payload,
+                    crate::services::live_room::MAX_WHITEBOARD_STROKES.to_string(),
+                ],
             )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
@@ -588,6 +714,8 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         let keys = vec![
             whiteboard_key(session_id),
             presence_key(session_id),
+            presence_details_key(session_id),
+            legacy_presence_key(session_id),
             queue_key(session_id),
             draw_open_key(session_id),
             poll_state_key(session_id),
@@ -645,45 +773,36 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         user_id: Uuid,
         option_index: usize,
     ) -> Result<Option<PollVoteOutcome>, BrokerError> {
-        let Some(mut state) = self.read_poll_state(session_id).await? else {
-            return Ok(None);
-        };
-        if state.poll_id != poll_id || option_index >= state.num_options {
-            return Ok(None);
-        }
-        // Dedup atomically: SADD returns 1 only if the user was newly added.
-        let voters = poll_voters_key(session_id, poll_id);
-        let added: i64 = self
+        let raw: Vec<fred::prelude::Value> = self
             .client
-            .sadd(voters.clone(), simple(user_id))
-            .await
-            .map_err(|e| BrokerError::Transport(e.to_string()))?;
-        // Keep the voter set's lifetime bounded to the poll's.
-        let _: Result<bool, _> = self.client.expire(voters, POLL_TTL_SECS, None).await;
-        if added == 0 {
-            // Already voted — return the unchanged tally.
-            return Ok(Some(PollVoteOutcome {
-                counted: false,
-                counts: state.counts,
-            }));
-        }
-        state.counts[option_index] = state.counts[option_index].saturating_add(1);
-        let payload =
-            serde_json::to_string(&state).map_err(|e| BrokerError::Payload(e.to_string()))?;
-        let _: fred::prelude::Value = self
-            .client
-            .set(
-                poll_state_key(session_id),
-                payload,
-                Some(Expiration::EX(POLL_TTL_SECS)),
-                None,
-                false,
+            .eval(
+                POLL_VOTE_SCRIPT,
+                vec![
+                    poll_state_key(session_id),
+                    poll_voters_key(session_id, poll_id),
+                ],
+                vec![
+                    poll_id.to_string(),
+                    simple(user_id),
+                    (option_index + 1).to_string(),
+                    POLL_TTL_SECS.to_string(),
+                ],
             )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        let status = raw.first().and_then(|value| value.as_i64()).unwrap_or(-1);
+        if status < 0 {
+            return Ok(None);
+        }
+        let counts_json = raw
+            .get(1)
+            .and_then(|value| value.clone().into_string())
+            .ok_or_else(|| BrokerError::Payload("poll vote missing tally".into()))?;
+        let counts: Vec<u32> = serde_json::from_str(&counts_json)
+            .map_err(|e| BrokerError::Payload(format!("poll tally decode: {e}")))?;
         Ok(Some(PollVoteOutcome {
-            counted: true,
-            counts: state.counts,
+            counted: status == 1,
+            counts,
         }))
     }
 
@@ -745,5 +864,35 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_keys_are_versioned_away_from_legacy_json_members() {
+        let session = Uuid::nil();
+        assert_ne!(presence_key(session), legacy_presence_key(session));
+        assert!(presence_key(session).ends_with(":presence:v2"));
+        assert!(presence_details_key(session).ends_with(":presence:v2:details"));
+    }
+
+    #[test]
+    fn sorted_set_score_overrides_stale_presence_payload_timestamp() {
+        let user_id = Uuid::new_v4();
+        let detail = serde_json::to_string(&PresenceEntry {
+            user_id,
+            display_name: "Ada".into(),
+            role: "teacher".into(),
+            last_seen_ms: 10,
+        })
+        .unwrap();
+
+        let decoded = decode_presence(&detail, 42).unwrap();
+        assert_eq!(decoded.user_id, user_id);
+        assert_eq!(decoded.display_name, "Ada");
+        assert_eq!(decoded.last_seen_ms, 42);
     }
 }

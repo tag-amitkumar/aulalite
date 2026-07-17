@@ -67,25 +67,38 @@ pub async fn reorder(
 
 pub async fn update_title(
     tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
     id: Uuid,
     new_title: &str,
 ) -> sqlx::Result<Option<ModuleRow>> {
     sqlx::query_as::<_, ModuleRow>(
-        "UPDATE modules SET title = $2, updated_at = now()
-          WHERE id = $1
+        "UPDATE modules SET title = $4, updated_at = now()
+          WHERE id = $3 AND course_id = $2 AND tenant_id = $1
         RETURNING id, tenant_id, course_id, title, sort_order, created_at",
     )
+    .bind(tenant_id)
+    .bind(course_id)
     .bind(id)
     .bind(new_title)
     .fetch_optional(&mut **tx)
     .await
 }
 
-pub async fn delete_module(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<bool> {
-    Ok(sqlx::query("DELETE FROM modules WHERE id = $1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected()
-        > 0)
+pub async fn delete_module(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    Ok(
+        sqlx::query("DELETE FROM modules WHERE id = $3 AND course_id = $2 AND tenant_id = $1")
+            .bind(tenant_id)
+            .bind(course_id)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected()
+            > 0,
+    )
 }

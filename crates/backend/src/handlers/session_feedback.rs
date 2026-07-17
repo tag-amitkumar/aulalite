@@ -96,7 +96,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 /// Resolve the session's course, tenant-scoped under RLS. NotFound when the
@@ -116,12 +116,18 @@ async fn require_course_read(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if !db::courses::caller_can_read_course(&s.pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_read_course(
+        &s.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -134,12 +140,18 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if !db::courses::caller_can_staff_course(&s.pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_staff_course(
+        &s.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }

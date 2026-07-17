@@ -1,5 +1,9 @@
 # AulaLite — Phase 0 Foundations Implementation Plan
 
+> **Historical plan:** the temporary Dioxus 0.7.4 pin below was required when
+> later releases referenced an unpublished upstream package. It is superseded;
+> active workspace, CLI, Docker, CI, and release configuration use 0.7.9.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Stand up the AulaLite project skeleton end-to-end so a real Firebase user can sign in on web and mobile, the Rust API verifies the token, just-in-time-provisions a Postgres user row, resolves their tenant, and `/v1/me` returns their identity + role — with Postgres Row-Level Security in place from day one.

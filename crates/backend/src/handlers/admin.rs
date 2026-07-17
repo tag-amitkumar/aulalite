@@ -57,6 +57,10 @@ pub fn routes() -> Router<AppState> {
             routing::patch(patch_membership),
         )
         .route(
+            "/v1/admin/tenant/transfer-ownership",
+            routing::post(transfer_ownership),
+        )
+        .route(
             "/v1/admin/tenant/memberships/{user_id}/mfa/recovery-codes",
             routing::post(reset_member_mfa_recovery_codes),
         )
@@ -96,8 +100,30 @@ pub fn mfa_admin_router_for_tests(pool: PgPool) -> Router {
         .with_state(AdminMfaTestState { pool })
 }
 
+/// Test-only router for the membership mutation invariants. Keeping this
+/// wrapper state-light lets integration tests exercise the real transaction
+/// and locking path without constructing every production service.
+#[doc(hidden)]
+pub fn membership_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route(
+            "/v1/admin/tenant/memberships/{user_id}",
+            routing::patch(patch_membership_t),
+        )
+        .route(
+            "/v1/admin/tenant/transfer-ownership",
+            routing::post(transfer_ownership_t),
+        )
+        .with_state(MembershipTestState { pool })
+}
+
 #[derive(Clone)]
 struct AdminMfaTestState {
+    pool: PgPool,
+}
+
+#[derive(Clone)]
+struct MembershipTestState {
     pool: PgPool,
 }
 
@@ -179,7 +205,7 @@ fn normalize_clearable(
 }
 
 fn is_branding_admin(ctx: &RequestContext) -> bool {
-    ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 async fn get_branding_inner(
@@ -373,9 +399,7 @@ async fn patch_tenant(
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<PatchTenantBody>,
 ) -> Result<Json<TenantDto>, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -450,6 +474,26 @@ pub struct PatchMembershipBody {
     pub status: Option<String>,
 }
 
+const OWNERSHIP_TRANSFER_REQUIRED: &str = "ownership_transfer_required";
+const TARGET_MUST_BE_ACTIVE_ORG_ADMIN: &str = "target_must_be_active_org_admin";
+const TRANSFER_CONFIRMATION: &str = "TRANSFER OWNERSHIP";
+
+/// Membership rows use `invited` only while initial access is pending. Once a
+/// member has become active or suspended, moving them back to invited would
+/// create a misleading half-invitation without a real invitation token.
+fn valid_membership_status_transition(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        ("active", "active")
+            | ("active", "suspended")
+            | ("suspended", "suspended")
+            | ("suspended", "active")
+            | ("invited", "invited")
+            | ("invited", "active")
+            | ("invited", "suspended")
+    )
+}
+
 #[derive(Serialize)]
 pub struct ResetMfaRecoveryCodesResponse {
     pub recovery_codes: Vec<String>,
@@ -460,9 +504,11 @@ async fn reset_member_mfa_recovery_codes_inner(
     ctx: &RequestContext,
     target_user_id: Uuid,
 ) -> Result<Json<ResetMfaRecoveryCodesResponse>, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    // MFA belongs to the platform-global identity. A school administrator must
+    // never receive recovery credentials that work in the user's other
+    // workspaces; only the platform owner/support authority may perform this
+    // audited emergency operation.
+    if !ctx.can_manage_platform() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -475,7 +521,7 @@ async fn reset_member_mfa_recovery_codes_inner(
     let target_in_tenant: Option<i32> = sqlx::query_scalar(
         "SELECT 1
            FROM tenant_memberships
-          WHERE tenant_id = $1 AND user_id = $2",
+          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
     )
     .bind(tenant_id)
     .bind(target_user_id)
@@ -546,20 +592,44 @@ async fn patch_membership(
     axum::extract::Path(user_id): axum::extract::Path<Uuid>,
     Json(b): Json<PatchMembershipBody>,
 ) -> Result<Json<MembershipDto>, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    patch_membership_inner(&state.pool, &ctx, user_id, b).await
+}
+
+async fn patch_membership_t(
+    State(state): State<MembershipTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Path(user_id): axum::extract::Path<Uuid>,
+    Json(b): Json<PatchMembershipBody>,
+) -> Result<Json<MembershipDto>, ApiError> {
+    patch_membership_inner(&state.pool, &ctx, user_id, b).await
+}
+
+async fn patch_membership_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    user_id: Uuid,
+    b: PatchMembershipBody,
+) -> Result<Json<MembershipDto>, ApiError> {
+    if !ctx.can_manage_members() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
+    if b.role.is_none() && b.status.is_none() {
+        return Err(ApiError::Validation("no_membership_changes".into()));
+    }
+
     // Validate enums against the CHECK constraints on tenant_memberships
-    if let Some(role) = b.role.as_deref() {
-        if !matches!(role, "org_admin" | "teacher" | "ta" | "student" | "parent") {
-            return Err(ApiError::BadRequest(format!("invalid role: {role}")));
-        }
+    let requested_role = b
+        .role
+        .as_deref()
+        .map(str::parse::<core_types::TenantRole>)
+        .transpose()
+        .map_err(|_| ApiError::BadRequest("invalid role".into()))?;
+    if requested_role == Some(core_types::TenantRole::OrgOwner) {
+        return Err(ApiError::Conflict(OWNERSHIP_TRANSFER_REQUIRED.into()));
     }
     if let Some(status) = b.status.as_deref() {
         if !matches!(status, "active" | "invited" | "suspended") {
@@ -567,45 +637,71 @@ async fn patch_membership(
         }
     }
 
-    // SEAT CHECK: re-activating a membership (target status 'active' from a
-    // currently non-active state) CONSUMES a seat, so apply the same tenant-wide
-    // seat cap used by member-invitation creation. Role-only changes, or patches
-    // that leave the member already active, skip the check.
-    if b.status.as_deref() == Some("active") {
-        let current_status: Option<String> = {
-            let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let s: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM tenant_memberships
-                  WHERE tenant_id = $1 AND user_id = $2",
-            )
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Serialize every role/status mutation for this tenant. This makes seat
+    // checks and role-hierarchy changes correct across backend replicas.
+    let tenant_exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tenants WHERE id = $1 FOR UPDATE")
             .bind(tenant_id)
-            .bind(user_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-            tx.commit()
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            s
-        };
-        // Only consume a seat when transitioning FROM a non-active state.
-        if current_status.as_deref().is_some_and(|s| s != "active") {
-            let usage = db::seats::seat_usage(&state.pool, tenant_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            if usage.would_block() {
-                return Err(ApiError::Conflict(
-                    crate::handlers::member_invitations::SEAT_LIMIT_REACHED.into(),
-                ));
-            }
+    if tenant_exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    let current: Option<(String, String)> = sqlx::query_as(
+        "SELECT role, status
+           FROM tenant_memberships
+          WHERE tenant_id = $1 AND user_id = $2
+          FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let (current_role, current_status) = current.ok_or(ApiError::NotFound)?;
+    if current_role == "org_owner" {
+        // Ownership can only move through the dedicated, audited two-row
+        // transaction. This also prevents another admin (or a stale support
+        // context) from suspending the owner.
+        return Err(ApiError::Conflict(OWNERSHIP_TRANSFER_REQUIRED.into()));
+    }
+    let next_role = requested_role
+        .map(core_types::TenantRole::as_str)
+        .unwrap_or(current_role.as_str());
+    let next_status = b.status.as_deref().unwrap_or(current_status.as_str());
+
+    // Administrators may manage staff and learners, but only the owner may
+    // appoint, demote, suspend, or reactivate another administrator.
+    if (current_role == "org_admin" || next_role == "org_admin") && !ctx.owns_organization() {
+        return Err(ApiError::Forbidden);
+    }
+
+    if !valid_membership_status_transition(&current_status, next_status) {
+        return Err(ApiError::Conflict(
+            "invalid_membership_status_transition".into(),
+        ));
+    }
+
+    // Reactivation consumes a seat. Check it inside the same tenant-locked
+    // transaction as the update so concurrent membership changes cannot both
+    // observe the last available seat.
+    if current_status != "active" && next_status == "active" {
+        let usage = db::seats::seat_usage_in_tx(&mut tx, tenant_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if usage.would_block() {
+            return Err(ApiError::Conflict(
+                crate::handlers::member_invitations::SEAT_LIMIT_REACHED.into(),
+            ));
         }
     }
 
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row: Option<(
         Uuid,
         Option<String>,
@@ -641,7 +737,12 @@ async fn patch_membership(
         "tenant_membership.patch",
         "user",
         user_id,
-        None,
+        Some(serde_json::json!({
+            "previous_role": current_role,
+            "previous_status": current_status,
+            "role": role,
+            "status": status,
+        })),
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -657,6 +758,100 @@ async fn patch_membership(
         status,
         joined_at,
     }))
+}
+
+#[derive(Deserialize)]
+pub struct TransferOwnershipBody {
+    pub new_owner_user_id: Uuid,
+    pub confirmation: String,
+}
+
+#[derive(Serialize)]
+pub struct OwnershipTransferResponse {
+    pub previous_owner_user_id: Uuid,
+    pub new_owner_user_id: Uuid,
+    pub transferred_at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn transfer_ownership(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<TransferOwnershipBody>,
+) -> Result<Json<OwnershipTransferResponse>, ApiError> {
+    transfer_ownership_inner(&state.pool, &ctx, body).await
+}
+
+async fn transfer_ownership_t(
+    State(state): State<MembershipTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<TransferOwnershipBody>,
+) -> Result<Json<OwnershipTransferResponse>, ApiError> {
+    transfer_ownership_inner(&state.pool, &ctx, body).await
+}
+
+async fn transfer_ownership_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    body: TransferOwnershipBody,
+) -> Result<Json<OwnershipTransferResponse>, ApiError> {
+    // Platform support uses the separate break-glass recovery route. Requiring
+    // the exact tenant role here prevents an implicit support override from
+    // becoming an ordinary ownership transfer.
+    if !ctx.owns_organization() {
+        return Err(ApiError::Forbidden);
+    }
+    if body.confirmation.trim() != TRANSFER_CONFIRMATION {
+        return Err(ApiError::Validation(
+            "ownership_confirmation_required".into(),
+        ));
+    }
+    if body.new_owner_user_id == ctx.user_id {
+        return Err(ApiError::Validation(
+            "new_owner_must_be_another_admin".into(),
+        ));
+    }
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let transferred =
+        db::organization::transfer_ownership(&mut tx, tenant_id, body.new_owner_user_id)
+            .await
+            .map_err(map_ownership_db_error)?;
+    tx.commit().await.map_err(map_ownership_db_error)?;
+
+    Ok(Json(OwnershipTransferResponse {
+        previous_owner_user_id: transferred.previous_owner_user_id,
+        new_owner_user_id: transferred.new_owner_user_id,
+        transferred_at: transferred.transferred_at,
+    }))
+}
+
+fn map_ownership_db_error(error: sqlx::Error) -> ApiError {
+    if let sqlx::Error::Database(database_error) = &error {
+        if database_error.message().contains("tenant_not_found") {
+            return ApiError::NotFound;
+        }
+        if database_error
+            .message()
+            .contains(TARGET_MUST_BE_ACTIVE_ORG_ADMIN)
+        {
+            return ApiError::Conflict(TARGET_MUST_BE_ACTIVE_ORG_ADMIN.into());
+        }
+        if database_error
+            .message()
+            .contains("organization_owner_required")
+        {
+            return ApiError::Forbidden;
+        }
+        if database_error.constraint() == Some("tenant_memberships_active_org_owner_required") {
+            return ApiError::Conflict(OWNERSHIP_TRANSFER_REQUIRED.into());
+        }
+    }
+    ApiError::Internal(error.to_string())
 }
 
 #[derive(Serialize)]
@@ -679,9 +874,7 @@ async fn list_file_assets(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<FileAssetListResponse>, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -727,9 +920,7 @@ async fn get_tenant(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<TenantDto>, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -791,9 +982,7 @@ async fn list_memberships(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<MembershipListResponse>, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.can_manage_members() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -846,10 +1035,7 @@ async fn list_audit(
     Extension(ctx): Extension<RequestContext>,
     Query(q): Query<AuditQuery>,
 ) -> Result<Json<AuditListResponse>, ApiError> {
-    // Authorize: must be platform admin OR tenant org_admin.
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
     }
     let tenant_id = ctx
@@ -881,4 +1067,27 @@ async fn list_audit(
         })
         .collect();
     Ok(Json(AuditListResponse { events }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_membership_status_transition;
+
+    #[test]
+    fn membership_status_transitions_are_explicit() {
+        for (from, to) in [
+            ("active", "active"),
+            ("active", "suspended"),
+            ("suspended", "suspended"),
+            ("suspended", "active"),
+            ("invited", "invited"),
+            ("invited", "active"),
+            ("invited", "suspended"),
+        ] {
+            assert!(valid_membership_status_transition(from, to));
+        }
+        assert!(!valid_membership_status_transition("active", "invited"));
+        assert!(!valid_membership_status_transition("suspended", "invited"));
+        assert!(!valid_membership_status_transition("removed", "active"));
+    }
 }

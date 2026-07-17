@@ -31,7 +31,7 @@ pub struct SeriesSchedulerProps {
 #[component]
 pub fn SeriesScheduler(props: SeriesSchedulerProps) -> Element {
     let mut draft = use_signal(|| props.initial.clone());
-    let on_change = props.on_change.clone();
+    let on_change = props.on_change;
 
     let weekday_options = [
         ("mon", "Mon"),

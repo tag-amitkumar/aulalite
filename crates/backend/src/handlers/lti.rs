@@ -25,12 +25,13 @@ use axum::{routing, Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::auth::jit_provision::ensure_user;
+use crate::auth::identity::{EnterpriseProvider, IdentityScope};
+use crate::auth::jit_provision::ensure_enterprise_user;
 use crate::auth::verify::FirebaseClaims;
 use crate::context::RequestContext;
 use crate::db;
 use crate::error::ApiError;
-use crate::services::lti;
+use crate::services::{lti, oidc};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -92,6 +93,21 @@ async fn login_inner(s: &AppState, p: LoginParams) -> Result<Response, ApiError>
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::Unauthorized("unknown lti issuer".into()))?;
+
+    for endpoint in [
+        &platform.issuer,
+        &platform.auth_login_url,
+        &platform.jwks_url,
+    ] {
+        crate::services::webhook_delivery::validate_target_url(endpoint).map_err(|reason| {
+            tracing::warn!(
+                platform_id = %platform.id,
+                reason,
+                "rejected unsafe LTI platform configuration"
+            );
+            ApiError::Validation("lti_platform_configuration_invalid".into())
+        })?;
+    }
 
     // Mint single-use state + nonce and remember them for the launch leg.
     let state = lti::random_token(24);
@@ -173,7 +189,14 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
         &expected_nonce,
     )
     .await
-    .map_err(|e| ApiError::Unauthorized(format!("lti launch rejected: {e}")))?;
+    .map_err(|error| {
+        tracing::warn!(
+            %error,
+            platform_id = %platform.id,
+            "LTI launch verification failed"
+        );
+        ApiError::Unauthorized("lti_launch_rejected".into())
+    })?;
 
     // JIT-provision/resolve the platform user as an AulaLite user. We mint a
     // stable synthetic `firebase_uid` from (issuer, subject) so repeat launches
@@ -184,22 +207,29 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
         .clone()
         .ok_or_else(|| ApiError::BadRequest("lti launch missing email claim".into()))?;
     let synthetic = synthetic_claims(
+        platform.tenant_id,
         &platform.issuer,
         &claims.subject,
         &email,
         claims.name.clone(),
     );
-    let user = ensure_user(&s.pool, &synthetic)
-        .await
-        .map_err(|e| ApiError::Internal(format!("lti provisioning failed: {e}")))?;
+    let user = ensure_enterprise_user(
+        &s.pool,
+        &synthetic,
+        platform.tenant_id,
+        EnterpriseProvider::Lti,
+    )
+    .await
+    .map_err(crate::auth::middleware::map_provision_error)?;
 
     // Ensure the launched user is an ACTIVE member of the platform's tenant so
     // the SPA's `/v1/me` resolves a membership (mirrors the SSO callback). The
     // LTI registration is tenant-scoped, so `platform.tenant_id` is authoritative.
-    db::sso::ensure_tenant_membership(
+    let activation = db::sso::ensure_enterprise_tenant_membership(
         &s.pool,
         platform.tenant_id,
         user.user_id,
+        &email,
         if claims.is_staff {
             "teacher"
         } else {
@@ -208,6 +238,7 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    require_enterprise_activation(activation)?;
 
     // Mint an app session bearer for the launched user by reusing the SSO
     // session minter (iss == SSO_SESSION_ISS) so the auth middleware accepts it
@@ -221,6 +252,11 @@ async fn launch_inner(s: &AppState, form: LaunchForm) -> Result<Response, ApiErr
         &synthetic.sub,
         &email,
         claims.name.as_deref(),
+        IdentityScope::Enterprise {
+            tenant_id: platform.tenant_id,
+            provider: EnterpriseProvider::Lti,
+        },
+        false,
     )
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -281,9 +317,7 @@ fn resolve_next_path(
 // ---------------------------------------------------------------------------
 
 fn require_admin(ctx: &RequestContext) -> Result<Uuid, ApiError> {
-    let is_admin =
-        ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin));
-    if !is_admin {
+    if !ctx.has_capability(core_types::Capability::IntegrationsManage) {
         return Err(ApiError::Forbidden);
     }
     ctx.tenant_id
@@ -358,14 +392,14 @@ async fn register_platform(
     if name.is_empty() {
         return Err(ApiError::Validation("name_required".into()));
     }
-    if !is_https_url(issuer) && !issuer.starts_with("http://") {
-        return Err(ApiError::Validation("issuer_must_be_url".into()));
-    }
-    if !is_https_url(auth_login_url) {
-        return Err(ApiError::Validation("auth_login_url_must_be_https".into()));
-    }
-    if !is_https_url(jwks_url) {
-        return Err(ApiError::Validation("jwks_url_must_be_https".into()));
+    for (name, endpoint) in [
+        ("issuer", issuer),
+        ("auth_login_url", auth_login_url),
+        ("jwks_url", jwks_url),
+    ] {
+        if crate::services::webhook_delivery::validate_target_url(endpoint).is_err() {
+            return Err(ApiError::Validation(format!("{name}_must_be_public_https")));
+        }
     }
     if client_id.is_empty() {
         return Err(ApiError::Validation("client_id_required".into()));
@@ -412,13 +446,17 @@ async fn delete_platform(
 /// Synthetic Firebase-shaped claims for a JIT-provisioned LTI user. The
 /// `firebase_uid` (=`sub`) is stable across launches for the same platform user.
 fn synthetic_claims(
+    tenant_id: Uuid,
     issuer: &str,
     subject: &str,
     email: &str,
     name: Option<String>,
 ) -> FirebaseClaims {
     let now = chrono::Utc::now().timestamp();
-    let uid = format!("lti-{}-{}", short_hash(issuer), sanitize_subject(subject));
+    let uid = format!(
+        "enterprise-lti-{}",
+        oidc::scoped_identity_hash(&[tenant_id.as_bytes(), issuer.as_bytes(), subject.as_bytes(),])
+    );
     FirebaseClaims {
         sub: uid,
         email: Some(email.to_string()),
@@ -431,20 +469,6 @@ fn synthetic_claims(
         iat: now,
         auth_time: Some(now),
     }
-}
-
-/// Short stable hash of the issuer, for a compact, collision-resistant uid prefix.
-fn short_hash(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(s.as_bytes());
-    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-fn sanitize_subject(subject: &str) -> String {
-    subject
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
 }
 
 /// Pull `iss` + `aud` from an UNVERIFIED JWT payload (base64url middle segment).
@@ -466,21 +490,37 @@ fn peek_iss_aud(token: &str) -> Option<(String, Option<String>)> {
     Some((iss, aud))
 }
 
-fn is_https_url(s: &str) -> bool {
-    s.starts_with("https://") && s.len() > "https://".len()
-}
-
 /// If `candidate` is an absolute URL under `origin`, return its path+query;
 /// otherwise None. Avoids open-redirects: we only ever honor same-origin targets.
 fn same_origin_path(origin: &str, candidate: &str) -> Option<String> {
-    let rest = candidate.strip_prefix(origin)?;
-    if rest.is_empty() {
-        Some("/".to_string())
-    } else if rest.starts_with('/') {
-        Some(rest.to_string())
-    } else {
-        None
+    let expected = reqwest::Url::parse(origin).ok()?;
+    let candidate = reqwest::Url::parse(candidate).ok()?;
+    if expected.scheme() != candidate.scheme()
+        || expected.host_str() != candidate.host_str()
+        || expected.port_or_known_default() != candidate.port_or_known_default()
+        || !candidate.username().is_empty()
+        || candidate.password().is_some()
+    {
+        return None;
     }
+
+    let path = candidate.path();
+    if !safe_in_app_path(path) {
+        return None;
+    }
+    let mut destination = path.to_string();
+    if let Some(query) = candidate.query() {
+        destination.push('?');
+        destination.push_str(query);
+    }
+    Some(destination)
+}
+
+fn safe_in_app_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
 }
 
 fn url_with_query(base: &str, params: &[(&str, &str)]) -> String {
@@ -501,6 +541,19 @@ fn append_query(url: &str, key: &str, value: &str) -> String {
     format!("{url}{sep}{key}={}", urlencode(value))
 }
 
+fn require_enterprise_activation(
+    outcome: db::seats::MembershipActivationOutcome,
+) -> Result<(), ApiError> {
+    match outcome {
+        db::seats::MembershipActivationOutcome::SeatLimitReached => {
+            Err(ApiError::Conflict(db::seats::SEAT_LIMIT_REACHED.into()))
+        }
+        db::seats::MembershipActivationOutcome::Suspended => Err(ApiError::Forbidden),
+        db::seats::MembershipActivationOutcome::AlreadyActive
+        | db::seats::MembershipActivationOutcome::Activated => Ok(()),
+    }
+}
+
 /// Percent-encode for a query value. Mirrors `handlers`/`api.rs` urlencode.
 fn urlencode(s: &str) -> String {
     s.bytes()
@@ -519,17 +572,35 @@ mod tests {
 
     #[test]
     fn synthetic_uid_is_stable_and_safe() {
-        let a = synthetic_claims("https://canvas.test", "user|42", "u@e.edu", None);
-        let b = synthetic_claims("https://canvas.test", "user|42", "u@e.edu", None);
+        let tenant = Uuid::new_v4();
+        let a = synthetic_claims(tenant, "https://canvas.test", "user|42", "u@e.edu", None);
+        let b = synthetic_claims(tenant, "https://canvas.test", "user|42", "u@e.edu", None);
         assert_eq!(a.sub, b.sub);
-        assert!(a.sub.starts_with("lti-"));
+        assert!(a.sub.starts_with("enterprise-lti-"));
         assert!(!a.sub.contains('|'));
     }
 
     #[test]
+    fn suspended_membership_is_forbidden_on_lti_launch() {
+        assert!(matches!(
+            require_enterprise_activation(db::seats::MembershipActivationOutcome::Suspended),
+            Err(ApiError::Forbidden)
+        ));
+    }
+
+    #[test]
     fn different_issuers_yield_different_uids() {
-        let a = synthetic_claims("https://canvas.test", "u", "u@e.edu", None);
-        let b = synthetic_claims("https://moodle.test", "u", "u@e.edu", None);
+        let tenant = Uuid::new_v4();
+        let a = synthetic_claims(tenant, "https://canvas.test", "u", "u@e.edu", None);
+        let b = synthetic_claims(tenant, "https://moodle.test", "u", "u@e.edu", None);
+        assert_ne!(a.sub, b.sub);
+    }
+
+    #[test]
+    fn lossy_subject_spellings_do_not_collide() {
+        let tenant = Uuid::new_v4();
+        let a = synthetic_claims(tenant, "https://canvas.test", "user|42", "u@e.edu", None);
+        let b = synthetic_claims(tenant, "https://canvas.test", "user-42", "u@e.edu", None);
         assert_ne!(a.sub, b.sub);
     }
 
@@ -613,6 +684,14 @@ mod tests {
         );
         assert_eq!(same_origin_path(origin, "https://evil.test/x"), None);
         assert_eq!(same_origin_path(origin, origin), Some("/".to_string()));
+        assert_eq!(
+            same_origin_path(origin, "https://app.aulalite.test//evil.example/path"),
+            None
+        );
+        assert_eq!(
+            same_origin_path(origin, "https://app.aulalite.test/\\evil.example/path"),
+            None
+        );
     }
 
     #[test]
@@ -646,9 +725,12 @@ mod tests {
     }
 
     #[test]
-    fn https_validation() {
-        assert!(is_https_url("https://x.test/jwks"));
-        assert!(!is_https_url("http://x.test"));
-        assert!(!is_https_url("https://"));
+    fn platform_endpoint_validation_rejects_unsafe_hosts() {
+        use crate::services::webhook_delivery::validate_target_url;
+
+        assert!(validate_target_url("https://x.test/jwks").is_ok());
+        assert!(validate_target_url("http://x.test").is_err());
+        assert!(validate_target_url("https://127.0.0.1/jwks").is_err());
+        assert!(validate_target_url("https://").is_err());
     }
 }

@@ -3,7 +3,6 @@
 // Admin file-assets browser. Lists the most-recent 200 available files in
 // the tenant. Mutation actions (delete) are deferred to a follow-up; this
 // page is a read-only inventory.
-use core_types::TenantRole;
 use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
 use design_system::{EmptyState, PageHeader, SkeletonCard};
 use dioxus::prelude::*;
@@ -82,7 +81,7 @@ pub fn AdminFiles() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -133,7 +132,7 @@ pub fn AdminFiles() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

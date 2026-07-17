@@ -1,5 +1,12 @@
 //! Phase 1a feature crate: courses, modules, lessons, enrollment, schedule.
 //! Real screens added in subsequent tasks.
+#![allow(
+    dead_code,
+    non_snake_case,
+    clippy::doc_lazy_continuation,
+    clippy::redundant_locals,
+    clippy::type_complexity
+)]
 
 pub mod a11y;
 pub use a11y::{use_focus_trap, FocusTrap, SkipToContent, MAIN_CONTENT_ID};
@@ -30,6 +37,7 @@ pub mod schedule_view;
 pub mod series_scheduler;
 pub use file_asset_image::FileAssetImage;
 pub mod analytics_panel;
+pub mod browser_runtime;
 pub mod bulk_import;
 pub mod calendar_view;
 pub use calendar_view::{CalendarEventDto, CalendarView};
@@ -69,11 +77,14 @@ pub mod live_now_banner;
 pub mod live_room_broadcast;
 pub mod live_room_health;
 pub mod live_room_lobby;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod live_room_native;
 pub mod live_room_session;
 pub mod live_room_shell;
 pub mod live_room_socket;
 pub mod live_room_view;
 pub mod live_room_whiteboard;
+pub mod markdown;
 pub mod notification_bell;
 pub use live_room_shell::{CallerRole, LiveRoomShell, SessionStatus};
 pub mod assignment_list;

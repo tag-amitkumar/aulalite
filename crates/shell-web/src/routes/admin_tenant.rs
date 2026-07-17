@@ -5,13 +5,12 @@
 // `DataTable` (read view) with an editor section below where role/status can be
 // changed per-member via `Select` controls that call `patch_tenant_membership`
 // and refresh the list.
-use core_types::TenantRole;
 use design_system::kinetics_ui::{
     DataTable, DataTableColumn, DataTableRow, MetricCard, MetricTone,
 };
 use design_system::{
-    use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Input, Select, SelectOption,
-    ToastLevel,
+    use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Card, Input, Modal, Select,
+    SelectOption, ToastLevel,
 };
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
@@ -19,6 +18,7 @@ use features_courses::api;
 use features_courses::api::{BillingDto, InvitationDto, MembershipDto, ParentInvitationDto};
 use features_courses::app_shell::{AppShell, ShellUser};
 
+use crate::contexts::UserContext;
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
 
@@ -41,10 +41,11 @@ fn humanize_value(raw: &str) -> String {
     }
 }
 
-/// Human label for a membership role enum ("org_admin" → "Org admin").
+/// Human label for a membership role enum.
 fn role_label(role: &str) -> String {
     match role {
-        "org_admin" => "Org admin".to_string(),
+        "org_owner" => "Organization owner".to_string(),
+        "org_admin" => "Organization admin".to_string(),
         "teacher" => "Teacher".to_string(),
         "ta" => "TA".to_string(),
         "student" => "Student".to_string(),
@@ -63,13 +64,13 @@ fn status_label(status: &str) -> String {
     }
 }
 
-/// Chip tone for a role: org admins get the brand-primary chip, everyone else
-/// stays neutral so the table doesn't turn into a rainbow.
+/// Ownership is the highest-trust workspace role and receives the premium
+/// treatment; administrators remain visually distinct from ordinary members.
 fn role_tone(role: &str) -> BadgeTone {
-    if role == "org_admin" {
-        BadgeTone::Primary
-    } else {
-        BadgeTone::Neutral
+    match role {
+        "org_owner" => BadgeTone::Premium,
+        "org_admin" => BadgeTone::Primary,
+        _ => BadgeTone::Neutral,
     }
 }
 
@@ -84,8 +85,16 @@ fn status_tone(status: &str) -> BadgeTone {
     }
 }
 
-fn role_options() -> Vec<SelectOption> {
-    ["org_admin", "teacher", "ta", "student", "parent"]
+/// Ownership is never assigned through a role dropdown. It has a dedicated,
+/// explicit transfer ceremony below. Only the owner may grant/revoke the
+/// administrator role.
+fn role_options(can_assign_admin: bool) -> Vec<SelectOption> {
+    let roles: &[&str] = if can_assign_admin {
+        &["org_admin", "teacher", "ta", "student", "parent"]
+    } else {
+        &["teacher", "ta", "student", "parent"]
+    };
+    roles
         .iter()
         .map(|v| SelectOption {
             value: v.to_string(),
@@ -94,12 +103,44 @@ fn role_options() -> Vec<SelectOption> {
         .collect()
 }
 
-fn status_options() -> Vec<SelectOption> {
-    ["active", "invited", "suspended"]
+fn status_options(current: &str) -> Vec<SelectOption> {
+    let values: &[&str] = if current == "invited" {
+        &["invited", "active", "suspended"]
+    } else {
+        // The backend intentionally forbids active/suspended -> invited. New
+        // invitations use the dedicated invitation flow and its audit trail.
+        &["active", "suspended"]
+    };
+    values
         .iter()
         .map(|v| SelectOption {
             value: v.to_string(),
             label: status_label(v),
+        })
+        .collect()
+}
+
+fn can_edit_membership(member: &MembershipDto, viewer_is_owner: bool) -> bool {
+    member.role != "org_owner" && (viewer_is_owner || member.role != "org_admin")
+}
+
+fn member_role_options(member: &MembershipDto, viewer_is_owner: bool) -> Vec<SelectOption> {
+    if can_edit_membership(member, viewer_is_owner) {
+        role_options(viewer_is_owner)
+    } else {
+        vec![SelectOption {
+            value: member.role.clone(),
+            label: role_label(&member.role),
+        }]
+    }
+}
+
+fn transfer_target_options(mems: &[MembershipDto]) -> Vec<SelectOption> {
+    mems.iter()
+        .filter(|member| member.role == "org_admin" && member.status == "active")
+        .map(|member| SelectOption {
+            value: member.user_id.clone(),
+            label: member_label(member),
         })
         .collect()
 }
@@ -210,8 +251,8 @@ fn invitations_table(
 /// Role options for the member-invite Select. Same set as `role_options` but
 /// kept separate so the two surfaces can diverge later (e.g. inviting a parent
 /// without a student link is allowed here).
-fn invite_role_options() -> Vec<SelectOption> {
-    role_options()
+fn invite_role_options(viewer_is_owner: bool) -> Vec<SelectOption> {
+    role_options(viewer_is_owner)
 }
 
 /// Seat availability derived from the billing usage + plan caps. Pure so the
@@ -356,15 +397,17 @@ pub fn AdminTenant() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_members();
     if !is_admin {
         return rsx! {
             div { class: "container",
                 h1 { "Forbidden" }
-                p { "You don't have permission to view tenant settings." }
+                p { "You don't have permission to manage workspace members or settings." }
             }
         };
     }
+    let viewer_is_owner = user.can_own_organization();
+    let viewer_can_manage_billing = user.can_manage_billing();
 
     let mut tenant = use_resource({
         let api = api.clone();
@@ -403,9 +446,16 @@ pub fn AdminTenant() -> Element {
     // fails (e.g. no subscription) we fall back to a no-cap display.
     let mut billing = use_resource({
         let api = api.clone();
+        let can_read_billing = viewer_can_manage_billing;
         move || {
             let api = api.clone();
-            async move { api::get_billing(&api).await }
+            async move {
+                if can_read_billing {
+                    api::get_billing(&api).await.ok()
+                } else {
+                    None
+                }
+            }
         }
     });
 
@@ -419,6 +469,14 @@ pub fn AdminTenant() -> Element {
     let mut member_invite_email = use_signal(String::new);
     let mut member_invite_role = use_signal(|| "teacher".to_string());
     let mut member_inviting = use_signal(|| false);
+
+    // Ownership transfer is intentionally a separate ceremony from ordinary
+    // role editing: select an existing active administrator, review the
+    // consequences, then type an exact confirmation phrase.
+    let mut transfer_open = use_signal(|| false);
+    let mut transfer_target = use_signal(String::new);
+    let mut transfer_confirmation = use_signal(String::new);
+    let mut transferring = use_signal(|| false);
 
     let mut reset_codes_for = use_signal(|| None::<String>);
     let mut reset_codes = use_signal(Vec::<String>::new);
@@ -460,6 +518,13 @@ pub fn AdminTenant() -> Element {
                     {table}
 
                     h3 { "Edit roles & status" }
+                    div { class: "membership-role-guide", aria_label: "Role capability guide",
+                        p { strong { "Organization owner" } " · Billing, ownership, administrators, and all workspace controls" }
+                        p { strong { "Organization admin" } " · Members, branding, integrations, courses, and daily operations" }
+                        p { strong { "Teacher" } " · Course authoring, live classes, and grading" }
+                        p { strong { "TA" } " · Assigned-course assistance and grading" }
+                        p { strong { "Student / Parent" } " · Learning or linked-child read-only access" }
+                    }
                     div { class: "membership-editor",
                         for m in mems.iter() {
                             {
@@ -479,14 +544,28 @@ pub fn AdminTenant() -> Element {
                                 let uid_status = user_id.clone();
                                 let uid_reset = user_id.clone();
                                 let reset_name = name.clone();
+                                let editable = can_edit_membership(m, viewer_is_owner);
+                                let access_note = if m.role == "org_owner" {
+                                    Some("Owner · use the transfer control below")
+                                } else if m.role == "org_admin" && !viewer_is_owner {
+                                    Some("Administrator role · owner managed")
+                                } else {
+                                    None
+                                };
                                 rsx! {
                                     div { class: "membership-editor-row", key: "{user_id}",
-                                        span { class: "membership-editor-name", "{name}" }
+                                        span { class: "membership-editor-name",
+                                            "{name}"
+                                            if let Some(note) = access_note {
+                                                small { "{note}" }
+                                            }
+                                        }
                                         label { class: "membership-editor-field",
                                             span { class: "membership-editor-field-label", "Role" }
                                             Select {
                                                 value: role,
-                                                options: role_options(),
+                                                options: member_role_options(m, viewer_is_owner),
+                                                disabled: !editable,
                                                 on_change: move |new_role: String| {
                                                     let api = api_role.clone();
                                                     let uid = uid_role.clone();
@@ -520,8 +599,9 @@ pub fn AdminTenant() -> Element {
                                         label { class: "membership-editor-field",
                                             span { class: "membership-editor-field-label", "Status" }
                                             Select {
-                                                value: status,
-                                                options: status_options(),
+                                                value: status.clone(),
+                                                options: status_options(&status),
+                                                disabled: !editable,
                                                 on_change: move |new_status: String| {
                                                     let api = api_status.clone();
                                                     let uid = uid_status.clone();
@@ -555,6 +635,7 @@ pub fn AdminTenant() -> Element {
                                         Button {
                                             label: "Reset recovery codes".to_string(),
                                             variant: ButtonVariant::Secondary,
+                                            disabled: !user.can_manage_platform(),
                                             on_click: {
                                                 let api = api_reset.clone();
                                                 let uid = uid_reset.clone();
@@ -646,6 +727,189 @@ pub fn AdminTenant() -> Element {
         Some(Ok(m)) => m.memberships.clone(),
         _ => Vec::new(),
     };
+
+    let transfer_targets = transfer_target_options(&all_members);
+    let transfer_target_valid = transfer_targets
+        .iter()
+        .any(|option| option.value == *transfer_target.read());
+    if !transfer_target_valid {
+        transfer_target.set(
+            transfer_targets
+                .first()
+                .map(|option| option.value.clone())
+                .unwrap_or_default(),
+        );
+    }
+    let selected_transfer_name = transfer_targets
+        .iter()
+        .find(|option| option.value == *transfer_target.read())
+        .map(|option| option.label.clone())
+        .unwrap_or_else(|| "the selected administrator".to_string());
+    let transfer_ready = !transfer_target.read().is_empty()
+        && transfer_confirmation.read().trim() == api::OWNERSHIP_TRANSFER_CONFIRMATION;
+    let transfer_phrase = api::OWNERSHIP_TRANSFER_CONFIRMATION;
+    let ownership_section: Element = if viewer_is_owner {
+        let api_for_transfer = api.clone();
+        let transfer_actor = user.clone();
+        rsx! {
+            section { class: "ownership-section", aria_label: "Organization ownership",
+                Card {
+                    div { class: "ownership-section__header",
+                        div {
+                            p { class: "eyebrow", "Highest-trust role" }
+                            h2 { "Organization ownership" }
+                        }
+                        Badge { label: "You are the owner".to_string(), tone: BadgeTone::Premium }
+                    }
+                    p { class: "muted",
+                        "The owner controls billing, appoints administrators, and is the final authority for this workspace. There is exactly one owner."
+                    }
+                    if transfer_targets.is_empty() {
+                        div { class: "ownership-section__notice",
+                            strong { "No eligible administrator yet" }
+                            p { class: "muted",
+                                "Promote a trusted active member to Organization admin first. Only an active administrator can receive ownership."
+                            }
+                        }
+                    } else {
+                        Button {
+                            label: "Transfer ownership".to_string(),
+                            variant: ButtonVariant::Secondary,
+                            on_click: move |_| {
+                                transfer_confirmation.set(String::new());
+                                transfer_open.set(true);
+                            },
+                        }
+                    }
+                }
+            }
+            Modal {
+                open: *transfer_open.read(),
+                title: "Transfer organization ownership".to_string(),
+                on_close: move |_| {
+                    if !*transferring.read() {
+                        transfer_open.set(false);
+                        transfer_confirmation.set(String::new());
+                    }
+                },
+                div { class: "ownership-transfer-dialog",
+                    div { class: "ownership-transfer-dialog__warning", role: "alert",
+                        strong { "This changes who controls the organization." }
+                        p {
+                            "The new owner will control billing and administrators. You will immediately become an Organization admin."
+                        }
+                    }
+                    label { r#for: "ownership-transfer-target", "New owner" }
+                    Select {
+                        id: "ownership-transfer-target".to_string(),
+                        name: "new_owner_user_id".to_string(),
+                        value: transfer_target.read().clone(),
+                        options: transfer_targets.clone(),
+                        disabled: *transferring.read(),
+                        on_change: move |value: String| {
+                            transfer_target.set(value);
+                            transfer_confirmation.set(String::new());
+                        },
+                    }
+                    p { class: "muted",
+                        "To transfer ownership to {selected_transfer_name}, type "
+                        code { "{transfer_phrase}" }
+                        "."
+                    }
+                    label { r#for: "ownership-transfer-confirmation", "Confirmation phrase" }
+                    Input {
+                        id: "ownership-transfer-confirmation".to_string(),
+                        name: "ownership_confirmation".to_string(),
+                        value: transfer_confirmation.read().clone(),
+                        placeholder: api::OWNERSHIP_TRANSFER_CONFIRMATION.to_string(),
+                        autocomplete: "off".to_string(),
+                        disabled: *transferring.read(),
+                        on_input: move |value: String| transfer_confirmation.set(value),
+                    }
+                    div { class: "actions ownership-transfer-dialog__actions",
+                        Button {
+                            label: "Cancel".to_string(),
+                            variant: ButtonVariant::Ghost,
+                            disabled: *transferring.read(),
+                            on_click: move |_| {
+                                transfer_open.set(false);
+                                transfer_confirmation.set(String::new());
+                            },
+                        }
+                        Button {
+                            label: if *transferring.read() {
+                                "Transferring…".to_string()
+                            } else {
+                                "Transfer ownership".to_string()
+                            },
+                            variant: ButtonVariant::Destructive,
+                            disabled: !transfer_ready || *transferring.read(),
+                            on_click: move |_| {
+                                let new_owner_user_id = transfer_target.read().clone();
+                                let confirmation = transfer_confirmation.read().clone();
+                                if new_owner_user_id.is_empty()
+                                    || confirmation.trim() != api::OWNERSHIP_TRANSFER_CONFIRMATION
+                                {
+                                    return;
+                                }
+                                let api = api_for_transfer.clone();
+                                let mut refreshed_user_ctx = user_ctx;
+                                let mut demoted_user = transfer_actor.clone();
+                                demoted_user.tenant_role = Some(core_types::TenantRole::OrgAdmin);
+                                let nav_after_transfer = nav;
+                                let mut toast = toast;
+                                transferring.set(true);
+                                spawn(async move {
+                                    match api::transfer_tenant_ownership(
+                                        &api,
+                                        &new_owner_user_id,
+                                        confirmation.trim(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(_) => {
+                                            // Apply the guaranteed postcondition immediately on
+                                            // every client, then replace it with the authoritative
+                                            // `/v1/me` payload when available. Native shells do not
+                                            // have a browser reload to repair stale permissions.
+                                            refreshed_user_ctx.set(Some(demoted_user));
+                                            if let Ok(dto) = api::get_me(&api).await {
+                                                refreshed_user_ctx.set(Some(UserContext::from_dto(dto)));
+                                            }
+                                            toast.push(
+                                                ToastLevel::Success,
+                                                "Ownership transferred",
+                                                "You are now an Organization admin. Reloading your workspace permissions…",
+                                            );
+                                            transfer_open.set(false);
+                                            transfer_confirmation.set(String::new());
+                                            memberships.restart();
+                                            nav_after_transfer.push(Route::AdminHome {});
+                                            #[cfg(target_arch = "wasm32")]
+                                            if let Some(window) = web_sys::window() {
+                                                let _ = window.location().reload();
+                                            }
+                                        }
+                                        Err(err) => {
+                                            toast.push(
+                                                ToastLevel::Danger,
+                                                "Transfer failed",
+                                                format!("{err}"),
+                                            );
+                                        }
+                                    }
+                                    transferring.set(false);
+                                });
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
     let student_opts = student_options(&all_members);
     // Seed the picker with the first student once options are available.
     if invite_student.read().is_empty() {
@@ -772,23 +1036,31 @@ pub fn AdminTenant() -> Element {
                             inviting.set(false);
                         });
                     },
-                    label { "Parent email" }
+                    label { r#for: "parent-invite-email", "Parent email" }
                     Input {
+                        id: "parent-invite-email".to_string(),
+                        name: "parent_email".to_string(),
                         value: invite_email.read().clone(),
                         input_type: "email".to_string(),
                         placeholder: "parent@example.com".to_string(),
+                        autocomplete: "email".to_string(),
+                        required: true,
                         disabled: *inviting.read(),
                         on_input: move |v: String| invite_email.set(v),
                     }
-                    label { "Student" }
+                    label { r#for: "parent-invite-student", "Student" }
                     Select {
+                        id: "parent-invite-student".to_string(),
+                        name: "student_id".to_string(),
                         value: invite_student.read().clone(),
                         options: student_opts.clone(),
                         disabled: *inviting.read(),
                         on_change: move |v: String| invite_student.set(v),
                     }
-                    label { "Relationship (optional)" }
+                    label { r#for: "parent-invite-relationship", "Relationship (optional)" }
                     Input {
+                        id: "parent-invite-relationship".to_string(),
+                        name: "relationship".to_string(),
                         value: invite_relationship.read().clone(),
                         placeholder: "e.g. mother, guardian".to_string(),
                         disabled: *inviting.read(),
@@ -815,7 +1087,7 @@ pub fn AdminTenant() -> Element {
     // to a never-blocked "no cap" indicator showing just the active count.
     let billing_snap = billing.read_unchecked();
     let seat_state: SeatState = match billing_snap.as_ref() {
-        Some(Ok(b)) => SeatState::from_billing(b),
+        Some(Some(b)) => SeatState::from_billing(b),
         _ => SeatState {
             active: 0,
             included: None,
@@ -824,8 +1096,16 @@ pub fn AdminTenant() -> Element {
         },
     };
     drop(billing_snap);
-    let seat_blocked = seat_state.blocked;
-    let seat_indicator_el = seat_indicator(&seat_state);
+    let seat_blocked = viewer_can_manage_billing && seat_state.blocked;
+    let seat_indicator_el = if viewer_can_manage_billing {
+        seat_indicator(&seat_state)
+    } else {
+        rsx! {
+            p { class: "member-invite-help muted",
+                "Your organization owner manages seat limits and billing. Invitations are still validated against the active plan when sent."
+            }
+        }
+    };
 
     let member_invites_snap = member_invites.read_unchecked();
     let member_invites_list: Element = match member_invites_snap.as_ref() {
@@ -842,6 +1122,7 @@ pub fn AdminTenant() -> Element {
                         {
                             let id = inv.id.clone();
                             let email = inv.email.clone();
+                            let can_revoke = viewer_is_owner || inv.role != "org_admin";
                             let api_rev = api_for_revoke.clone();
                             rsx! {
                                 div { class: "member-invite-revoke-row", key: "{id}",
@@ -849,6 +1130,7 @@ pub fn AdminTenant() -> Element {
                                     Button {
                                         label: "Revoke".to_string(),
                                         variant: ButtonVariant::Destructive,
+                                        disabled: !can_revoke,
                                         on_click: move |_| {
                                             let api = api_rev.clone();
                                             let id = id.clone();
@@ -889,12 +1171,16 @@ pub fn AdminTenant() -> Element {
     drop(member_invites_snap);
 
     let api_for_member_invite = api.clone();
-    let member_role_opts = invite_role_options();
+    let member_role_opts = invite_role_options(viewer_is_owner);
     let member_invites_section: Element = rsx! {
         section { class: "member-invitations-section",
             h2 { "Invite members" }
             p { class: "muted",
-                "Invite a teacher, TA, student, parent, or org admin to this workspace. They join automatically the first time they sign in with the invited email."
+                if viewer_is_owner {
+                    "Invite an organization admin, teacher, TA, student, or parent. They join automatically the first time they sign in with the invited email."
+                } else {
+                    "Invite a teacher, TA, student, or parent. Organization administrators are appointed by the owner."
+                }
             }
             {seat_indicator_el}
             if seat_blocked {
@@ -949,16 +1235,22 @@ pub fn AdminTenant() -> Element {
                         member_inviting.set(false);
                     });
                 },
-                label { "Email" }
+                label { r#for: "member-invite-email", "Email" }
                 Input {
+                    id: "member-invite-email".to_string(),
+                    name: "member_email".to_string(),
                     value: member_invite_email.read().clone(),
                     input_type: "email".to_string(),
                     placeholder: "member@example.com".to_string(),
+                    autocomplete: "email".to_string(),
+                    required: true,
                     disabled: *member_inviting.read() || seat_blocked,
                     on_input: move |v: String| member_invite_email.set(v),
                 }
-                label { "Role" }
+                label { r#for: "member-invite-role", "Role" }
                 Select {
+                    id: "member-invite-role".to_string(),
+                    name: "member_role".to_string(),
                     value: member_invite_role.read().clone(),
                     options: member_role_opts,
                     disabled: *member_inviting.read() || seat_blocked,
@@ -990,7 +1282,7 @@ pub fn AdminTenant() -> Element {
             let t_created = format_ts(&t.created_at);
             rsx! {
                 div { class: "admin-tenant-page",
-                    h1 { "Tenant settings" }
+                    h1 { "Members & workspace settings" }
                     form {
                         class: "tenant-settings-form",
                         onsubmit: move |e: FormEvent| {
@@ -1073,6 +1365,8 @@ pub fn AdminTenant() -> Element {
 
                     {members_section}
 
+                    {ownership_section}
+
                     {reset_panel}
 
                     {member_invites_section}
@@ -1090,7 +1384,7 @@ pub fn AdminTenant() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -1151,7 +1445,8 @@ mod ssr_tests {
 
     #[test]
     fn role_and_status_labels_humanize_known_and_unknown_values() {
-        assert_eq!(role_label("org_admin"), "Org admin");
+        assert_eq!(role_label("org_owner"), "Organization owner");
+        assert_eq!(role_label("org_admin"), "Organization admin");
         assert_eq!(role_label("teacher"), "Teacher");
         assert_eq!(role_label("ta"), "TA");
         assert_eq!(role_label("student"), "Student");
@@ -1161,6 +1456,75 @@ mod ssr_tests {
         assert_eq!(status_label("invited"), "Invited");
         assert_eq!(status_label("suspended"), "Suspended");
         assert_eq!(status_label("pending"), "Pending");
+    }
+
+    #[test]
+    fn ownership_is_never_a_dropdown_role_and_admin_assignment_is_owner_only() {
+        let owner_options = role_options(true);
+        assert!(owner_options
+            .iter()
+            .any(|option| option.value == "org_admin"));
+        assert!(!owner_options
+            .iter()
+            .any(|option| option.value == "org_owner"));
+
+        let admin_options = role_options(false);
+        assert!(!admin_options
+            .iter()
+            .any(|option| option.value == "org_admin"));
+        assert!(!admin_options
+            .iter()
+            .any(|option| option.value == "org_owner"));
+    }
+
+    #[test]
+    fn transfer_targets_only_active_organization_admins() {
+        let member = |id: &str, role: &str, status: &str| MembershipDto {
+            user_id: id.into(),
+            email: Some(format!("{id}@x.test")),
+            display_name: Some(id.into()),
+            role: role.into(),
+            status: status.into(),
+            joined_at: "2026-01-01T09:00:00Z".into(),
+        };
+        let members = vec![
+            member("owner", "org_owner", "active"),
+            member("ready", "org_admin", "active"),
+            member("suspended", "org_admin", "suspended"),
+            member("teacher", "teacher", "active"),
+        ];
+        let options = transfer_target_options(&members);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].value, "ready");
+    }
+
+    #[test]
+    fn administrators_cannot_edit_privileged_members() {
+        let member = |role: &str| MembershipDto {
+            user_id: role.into(),
+            email: None,
+            display_name: None,
+            role: role.into(),
+            status: "active".into(),
+            joined_at: "2026-01-01T09:00:00Z".into(),
+        };
+        assert!(!can_edit_membership(&member("org_owner"), true));
+        assert!(!can_edit_membership(&member("org_owner"), false));
+        let locked_owner_options = member_role_options(&member("org_owner"), true);
+        assert_eq!(locked_owner_options.len(), 1);
+        assert_eq!(locked_owner_options[0].value, "org_owner");
+        assert!(can_edit_membership(&member("org_admin"), true));
+        assert!(!can_edit_membership(&member("org_admin"), false));
+        assert!(can_edit_membership(&member("teacher"), false));
+    }
+
+    #[test]
+    fn active_members_cannot_be_moved_back_to_invited() {
+        let active = status_options("active");
+        assert!(!active.iter().any(|option| option.value == "invited"));
+        assert!(status_options("invited")
+            .iter()
+            .any(|option| option.value == "invited"));
     }
 
     #[test]
@@ -1345,7 +1709,7 @@ mod ssr_tests {
         fn app_inner() -> Element {
             recovery_reset_panel(
                 "Ada",
-                &vec!["abcde-23456".to_string(), "fghjk-789pq".to_string()],
+                &["abcde-23456".to_string(), "fghjk-789pq".to_string()],
                 false,
             )
         }

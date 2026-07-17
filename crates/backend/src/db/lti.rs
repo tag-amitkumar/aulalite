@@ -145,8 +145,13 @@ pub async fn find_by_issuer(
     let row = match client_id {
         Some(cid) => {
             sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
-                "SELECT {SELECT_COLS} FROM lti_platforms
+                "SELECT {SELECT_COLS} FROM lti_platforms lp
                   WHERE issuer = $1 AND client_id = $2
+                    AND EXISTS (
+                        SELECT 1 FROM tenants t
+                         WHERE t.id = lp.tenant_id
+                           AND tenant_access_allowed(t.id)
+                    )
                   ORDER BY created_at DESC LIMIT 1"
             )))
             .bind(issuer)
@@ -156,8 +161,13 @@ pub async fn find_by_issuer(
         }
         None => {
             sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
-                "SELECT {SELECT_COLS} FROM lti_platforms
+                "SELECT {SELECT_COLS} FROM lti_platforms lp
                   WHERE issuer = $1
+                    AND EXISTS (
+                        SELECT 1 FROM tenants t
+                         WHERE t.id = lp.tenant_id
+                           AND tenant_access_allowed(t.id)
+                    )
                   ORDER BY created_at DESC LIMIT 1"
             )))
             .bind(issuer)
@@ -179,6 +189,12 @@ pub async fn insert_login_state(
     target_link_uri: Option<&str>,
 ) -> sqlx::Result<()> {
     let mut tx = begin_system_context(pool).await?;
+    // Abandoned browser redirects never reach `take_login_state`; clean their
+    // expired rows on every new flow so this public endpoint cannot grow the
+    // state table without bound.
+    sqlx::query("DELETE FROM lti_login_states WHERE created_at <= now() - interval '15 minutes'")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO lti_login_states (state, nonce, target_link_uri)
          VALUES ($1, $2, $3)",

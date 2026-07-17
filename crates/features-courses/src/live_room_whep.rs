@@ -26,7 +26,7 @@ mod imp {
     /// Build an `RtcConfiguration` populated with the public STUN servers in
     /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
     fn rtc_config_with_stun() -> RtcConfiguration {
-        let mut cfg = RtcConfiguration::new();
+        let cfg = RtcConfiguration::new();
         let servers = js_sys::Array::new();
 
         let installed = crate::live_room_whip::current_ice_servers();
@@ -35,8 +35,8 @@ mod imp {
             for u in STUN_URLS {
                 urls.push(&wasm_bindgen::JsValue::from_str(u));
             }
-            let mut ice_server = RtcIceServer::new();
-            ice_server.urls(&urls);
+            let ice_server = RtcIceServer::new();
+            ice_server.set_urls(&urls);
             servers.push(&ice_server);
         } else {
             for entry in &installed {
@@ -44,18 +44,18 @@ mod imp {
                 for u in &entry.urls {
                     urls.push(&wasm_bindgen::JsValue::from_str(u));
                 }
-                let mut ice_server = RtcIceServer::new();
-                ice_server.urls(&urls);
+                let ice_server = RtcIceServer::new();
+                ice_server.set_urls(&urls);
                 if let Some(user) = &entry.username {
-                    ice_server.username(user);
+                    ice_server.set_username(user);
                 }
                 if let Some(cred) = &entry.credential {
-                    ice_server.credential(cred);
+                    ice_server.set_credential(cred);
                 }
                 servers.push(&ice_server);
             }
         }
-        cfg.ice_servers(&servers);
+        cfg.set_ice_servers(&servers);
         cfg
     }
 
@@ -73,11 +73,11 @@ mod imp {
 
         let remote_stream = MediaStream::new().map_err(|e| format!("MediaStream::new: {e:?}"))?;
 
-        let mut t_init_video = web_sys::RtcRtpTransceiverInit::new();
-        t_init_video.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+        let t_init_video = web_sys::RtcRtpTransceiverInit::new();
+        t_init_video.set_direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
         let _ = pc.add_transceiver_with_str_and_init("video", &t_init_video);
-        let mut t_init_audio = web_sys::RtcRtpTransceiverInit::new();
-        t_init_audio.direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+        let t_init_audio = web_sys::RtcRtpTransceiverInit::new();
+        t_init_audio.set_direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
         let _ = pc.add_transceiver_with_str_and_init("audio", &t_init_audio);
 
         let remote_stream_clone = remote_stream.clone();
@@ -106,9 +106,9 @@ mod imp {
             .ok_or_else(|| "no local SDP".to_string())?
             .sdp();
 
-        let mut init = web_sys::RequestInit::new();
-        init.method("POST");
-        init.body(Some(&wasm_bindgen::JsValue::from_str(&local_sdp)));
+        let init = web_sys::RequestInit::new();
+        init.set_method("POST");
+        init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
         let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
         headers
             .set("Content-Type", "application/sdp")
@@ -123,7 +123,7 @@ mod imp {
         headers
             .set("Authorization", &format!("Basic {basic}"))
             .map_err(|e| format!("set authz: {e:?}"))?;
-        init.headers(&headers);
+        init.set_headers(&headers);
         let req = web_sys::Request::new_with_str_and_init(whep_url, &init)
             .map_err(|e| format!("Request: {e:?}"))?;
         let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
@@ -144,8 +144,8 @@ mod imp {
         let answer_sdp = answer_value
             .as_string()
             .ok_or_else(|| "non-string SDP".to_string())?;
-        let mut answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-        answer_init.sdp(&answer_sdp);
+        let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+        answer_init.set_sdp(&answer_sdp);
         JsFuture::from(pc.set_remote_description(&answer_init))
             .await
             .map_err(|e| format!("set_remote_description: {e:?}"))?;
@@ -183,8 +183,8 @@ mod imp {
 
             // 3. Best-effort DELETE on the WHEP resource URL.
             if let Some(url) = self.resource_url.take() {
-                let mut init = web_sys::RequestInit::new();
-                init.method("DELETE");
+                let init = web_sys::RequestInit::new();
+                init.set_method("DELETE");
                 if let Some(win) = web_sys::window() {
                     if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                         let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -214,8 +214,8 @@ mod imp {
 
             if let Some(url) = self.resource_url.take() {
                 wasm_bindgen_futures::spawn_local(async move {
-                    let mut init = web_sys::RequestInit::new();
-                    init.method("DELETE");
+                    let init = web_sys::RequestInit::new();
+                    init.set_method("DELETE");
                     if let Some(win) = web_sys::window() {
                         if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                             let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -229,18 +229,41 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    pub struct WhepViewer;
-    pub async fn view(_url: &str, _jwt: &str) -> Result<WhepViewer, String> {
-        Err("WHEP only available on wasm32".into())
+    pub struct WhepViewer {
+        key: String,
+        element_id: String,
+        closed: bool,
     }
+
+    pub async fn view(url: &str, jwt: &str) -> Result<WhepViewer, String> {
+        let key = format!("viewer-{}", uuid::Uuid::new_v4());
+        let element_id = "live-room-main-video".to_string();
+        crate::live_room_native::view(crate::live_room_native::ViewRequest {
+            key: key.clone(),
+            url: url.to_string(),
+            password: jwt.to_string(),
+            element_id: element_id.clone(),
+            ice_servers: Vec::new(),
+        })
+        .await?;
+        Ok(WhepViewer {
+            key,
+            element_id,
+            closed: false,
+        })
+    }
+
     impl WhepViewer {
         pub async fn close(&mut self) -> Result<(), String> {
-            Ok(())
+            if self.closed {
+                return Ok(());
+            }
+            self.closed = true;
+            crate::live_room_native::stop_viewer(&self.key, Some(&self.element_id)).await
         }
     }
-    impl Drop for WhepViewer {
-        fn drop(&mut self) {}
-    }
+    // Native route/session lifecycle performs async close explicitly. The
+    // shared WebView runtime's `close_all` is the route-drop safety net.
 }
 
 pub use imp::*;

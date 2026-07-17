@@ -36,7 +36,8 @@ pub use kinetics::prelude::{
 // they're just not part of AulaLite's component surface.
 
 // ── Command palette (Cmd-K) ────────────────────────────────────────────────
-pub use kinetics::prelude::{CommandFinder, CommandGroup, CommandItem, CommandMenu};
+pub use crate::{CommandGroup, CommandItem, CommandMenu};
+pub use kinetics::prelude::CommandFinder;
 
 // ── Motion / cinematic system ──────────────────────────────────────────────
 pub use kinetics::prelude::{
@@ -76,7 +77,7 @@ pub use kinetics::prelude::{
 };
 
 // ── Guided tour / spotlight onboarding ─────────────────────────────────────
-pub use kinetics::prelude::{Tour, TourPlacement, TourStep};
+pub use crate::{Tour, TourPlacement, TourStep};
 
 // ── Learning surfaces (ui-learn) ───────────────────────────────────────────
 // Course structure & progress, quizzes, flashcards (SM-2), gamification, and

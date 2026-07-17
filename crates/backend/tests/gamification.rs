@@ -204,11 +204,17 @@ async fn parent_sees_linked_child_gamification_and_403s_on_unlinked() {
         .unwrap();
     {
         let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('app.user_id', $1, true)")
+            .bind(parent.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         let n = backend::db::parent::accept_pending_for_email(&mut tx, parent, &parent_email)
             .await
             .unwrap();
         tx.commit().await.unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(n.accepted, 1);
+        assert_eq!(n.blocked_tenants, 0);
     }
 
     let parent_app = build_test_app(

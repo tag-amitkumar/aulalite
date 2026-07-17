@@ -304,8 +304,11 @@ pub struct ErasureStatus {
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Anonymize the caller's `users` row (right-to-erasure) WITHOUT cascading to
-/// FK-referenced rows, preserving gradebook/authorship/attendance integrity.
+/// Anonymize and disable the caller without cascading FK-referenced learning
+/// records. The privileged DB function locks all affected organizations,
+/// refuses to erase an active organization owner, deactivates every other
+/// tenant membership, and tombstones the identity in one transaction. The
+/// transaction-local actor GUC is bound to `user_id` before invoking it.
 ///
 /// Overwrites `display_name` + `email` with a per-user tombstone, nulls
 /// `avatar_url`/`locale`, stamps `deleted_at`/`anonymized_at`, and bumps
@@ -320,39 +323,19 @@ pub async fn anonymize_user(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Erasur
     let label = tombstone_label(user_id);
     let tombstone_email = format!("{}+{}@deleted.invalid", label, user_id.simple());
 
-    // No RLS GUC needed: `users` is a global table (no tenant_isolation policy)
-    // and we pin `id = $1`. We never connect as superuser-bypass for this path.
+    let mut tx = db::begin_with_context(pool, user_id, None).await?;
     let row = sqlx::query_as::<_, ErasureStatus>(
-        "UPDATE users
-            SET display_name = $2,
-                email = $3,
-                avatar_url = NULL,
-                locale = NULL,
-                deleted_at = COALESCE(deleted_at, now()),
-                anonymized_at = COALESCE(anonymized_at, now()),
-                tokens_valid_after = now()
-          WHERE id = $1 AND anonymized_at IS NULL
-          RETURNING anonymized_at, deleted_at",
+        "SELECT anonymized_at, deleted_at
+           FROM anonymize_user_account($1, $2, $3)",
     )
     .bind(user_id)
     .bind(&label)
     .bind(&tombstone_email)
-    .fetch_optional(pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
-    match row {
-        Some(status) => Ok(status),
-        // Already anonymized — fetch the existing stamps so the handler can
-        // report success idempotently.
-        None => {
-            sqlx::query_as::<_, ErasureStatus>(
-                "SELECT anonymized_at, deleted_at FROM users WHERE id = $1",
-            )
-            .bind(user_id)
-            .fetch_one(pool)
-            .await
-        }
-    }
+    Ok(row)
 }
 
 // ─── Token revocation ────────────────────────────────────────────────────────

@@ -22,7 +22,7 @@ pub fn CourseList() -> Element {
             return rsx! { p { "Redirecting…" } };
         }
     };
-    let can_create = user.is_teacher();
+    let can_create = user.can_teach();
 
     let courses = use_resource({
         let api = api.clone();
@@ -54,7 +54,7 @@ pub fn CourseList() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -64,7 +64,7 @@ pub fn CourseList() -> Element {
                 courses: items,
                 can_create: can_create,
                 on_create_clicked: move |_| { nav.push(Route::CourseNew {}); },
-                is_teacher: user.is_teacher(),
+                is_teacher: user.is_course_staff(),
             }
         },
         Err(Some(e)) => rsx! { p { class: "error", "Could not load courses: {e}" } },

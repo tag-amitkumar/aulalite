@@ -19,7 +19,8 @@ fn assignment_list_renders() {
             api: fake_api(),
             course_slug: "math".into(),
             course_id: "00000000-0000-0000-0000-000000000002".into(),
-            is_teacher: true,
+            can_author: true,
+            can_view_drafts: true,
         },
     );
     vdom.rebuild_in_place();
@@ -63,7 +64,8 @@ fn assignment_detail_renders_loading() {
             assignment_id: "00000000-0000-0000-0000-000000000001".into(),
             course_slug: "math".into(),
             current_user_id: "00000000-0000-0000-0000-000000000003".into(),
-            is_teacher: false,
+            can_author: false,
+            can_grade: false,
         },
     );
     vdom.rebuild_in_place();

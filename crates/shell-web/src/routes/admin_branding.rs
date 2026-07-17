@@ -11,7 +11,6 @@
 //
 // Follows the project-wide four-state UX: loading, error, empty (handled as the
 // "all defaults" loaded state), and loaded.
-use core_types::TenantRole;
 use design_system::{
     use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Card, Input, PageHeader,
     SkeletonCard, ToastLevel,
@@ -106,7 +105,7 @@ pub fn AdminBranding() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -293,7 +292,7 @@ pub fn AdminBranding() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

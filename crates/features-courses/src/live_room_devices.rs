@@ -3,9 +3,9 @@
 //!
 //! Wraps `navigator.mediaDevices.enumerateDevices()` into a plain
 //! `Vec<MediaDevice>` so the prejoin / in-call device pickers can populate
-//! `<select>` dropdowns without touching `web_sys` directly. The wasm impl
-//! lives behind `cfg(target_arch = "wasm32")`; the host stub returns an empty
-//! list so SSR / unit builds compile.
+//! `<select>` dropdowns without touching `web_sys` directly. Browser builds use
+//! typed `web_sys`; native desktop/mobile builds ask the WebView media bridge
+//! so device handles stay in the engine that owns the peer connection.
 //!
 //! Browsers withhold device *labels* until the page has been granted a
 //! media permission at least once. The prejoin flow always calls
@@ -336,28 +336,50 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use super::{Facing, MediaDevice};
+    use super::{DeviceKind, Facing, MediaDevice};
 
-    /// Host stub: no devices off the browser.
+    /// Enumerate devices through the native renderer's WebView. Dioxus desktop
+    /// and mobile both host the shared UI in a browser engine; keeping the
+    /// device handles in that engine lets WebRTC consume them without moving
+    /// platform media objects through Rust.
     pub async fn enumerate() -> Vec<MediaDevice> {
-        Vec::new()
+        let Ok(result) = crate::live_room_native::enumerate().await else {
+            return Vec::new();
+        };
+        result
+            .devices
+            .into_iter()
+            .filter_map(|device| {
+                let kind = match device.kind.as_str() {
+                    "audioinput" => DeviceKind::AudioInput,
+                    "audiooutput" => DeviceKind::AudioOutput,
+                    "videoinput" => DeviceKind::VideoInput,
+                    _ => return None,
+                };
+                Some(MediaDevice {
+                    device_id: device.device_id,
+                    label: device.label,
+                    kind,
+                })
+            })
+            .collect()
     }
 
-    /// Host stub: Picture-in-Picture is a browser-only API.
-    pub async fn request_picture_in_picture(_element_id: &str) -> Result<(), String> {
-        Err("Picture-in-Picture only available on wasm32".into())
+    pub async fn request_picture_in_picture(element_id: &str) -> Result<(), String> {
+        crate::live_room_native::request_picture_in_picture(element_id).await
     }
 
-    /// Host stub: no mobile heuristics off the browser.
+    /// Native builds know their target without user-agent sniffing.
     pub fn is_mobile() -> bool {
-        false
+        cfg!(any(target_os = "android", target_os = "ios"))
     }
 
-    /// Host stub: front/back camera capture is a browser-only API. Returns the
-    /// unit type so the cross-target signature stays usable from SSR/tests; the
-    /// wasm impl returns a real `MediaStream`.
-    pub async fn open_camera_facing(_facing: Facing, _with_audio: bool) -> Result<(), String> {
-        Err("camera capture only available on wasm32".into())
+    /// Ask the WebView-owned publisher to replace its camera by facing mode.
+    /// The unit return type reflects that native media objects remain inside
+    /// the WebView rather than crossing into Rust.
+    pub async fn open_camera_facing(facing: Facing, _with_audio: bool) -> Result<(), String> {
+        crate::live_room_native::switch_camera("", Some(facing.as_wire()), "broadcast-self-video")
+            .await
     }
 }
 

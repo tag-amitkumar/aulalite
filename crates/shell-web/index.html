@@ -3,45 +3,41 @@
     <head>
         <title>{app_title}</title>
         <meta content="text/html;charset=utf-8" http-equiv="Content-Type">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <meta charset="UTF-8">
         <meta name="theme-color" content="#10251f">
+        <meta name="color-scheme" content="light dark">
+        <meta name="application-name" content="AulaLite">
+        <meta name="mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-title" content="AulaLite">
+        <meta name="apple-mobile-web-app-status-bar-style" content="default">
         <link rel="preload" as="font" type="font/woff2" crossorigin="anonymous"
               href="/assets/fonts/Inter-Variable.woff2">
         <link rel="preload" as="font" type="font/woff2" crossorigin="anonymous"
               href="/assets/fonts/SourceSerif4-Variable.woff2">
         <meta name="description" content="AulaLite is a premium live learning workspace for modern academies.">
+        <meta name="robots" content="index,follow,max-image-preview:large">
+        <meta property="og:type" content="website">
+        <meta property="og:site_name" content="AulaLite">
+        <meta property="og:title" content="AulaLite — Live learning, beautifully operated">
+        <meta property="og:description" content="Live classes, courses, assignments, attendance, and academy operations in one calm workspace.">
+        <meta name="twitter:card" content="summary">
+        <meta name="twitter:title" content="AulaLite — Live learning, beautifully operated">
+        <meta name="twitter:description" content="Run live learning and academy operations from one calm workspace.">
+        <link rel="icon" type="image/png" sizes="32x32" href="/assets/brand/app-icon-32.png">
         <link rel="icon" type="image/svg+xml" href="/assets/brand/aulalite-mark.svg">
-        <link rel="apple-touch-icon" href="/assets/brand/aulalite-mark.svg">
+        <link rel="apple-touch-icon" sizes="256x256" href="/assets/brand/app-icon-256.png">
         <link rel="manifest" href="/manifest.webmanifest">
-        <script>
-            // Paint the right theme before the stylesheets/WASM load (no flash
-            // of the wrong theme). `aula-theme` mirrors the backend preference;
-            // the app shell re-applies the authoritative value after sign-in.
-            (function () {
-                var pref = "system";
-                try { pref = localStorage.getItem("aula-theme") || "system"; } catch (e) {}
-                var dark = pref === "dark" || (pref !== "light" && window.matchMedia
-                    && matchMedia("(prefers-color-scheme: dark)").matches);
-                document.documentElement.setAttribute("data-ui-theme", dark ? "dark" : "light");
-            })();
-        </script>
+        <script src="/assets/app-bootstrap.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"></script>
         <link rel="stylesheet" href="/assets/tokens.css">
         <link rel="stylesheet" href="/assets/components.css">
-        <script>
-            // Firebase browser config is publishable client configuration.
-            // Server-side secrets remain in .env / Docker Compose.
-            window.__AULALITE_FIREBASE_API_KEY__ = "AIzaSyCGA-RCeTZMbPcd3-OSdhVz3ejGa1jfLHQ";
-            window.__AULALITE_FIREBASE_AUTH_DOMAIN__ = "elementors-206db.firebaseapp.com";
-            window.__AULALITE_FIREBASE_PROJECT_ID__ = "elementors-206db";
-
-            // FCM Web Push VAPID key (the "Web Push certificate" key pair from
-            // Firebase Console → Project settings → Cloud Messaging). Publishable.
-            // Leave EMPTY to disable browser push: the "Enable browser
-            // notifications" affordance then degrades gracefully (no token,
-            // friendly "Push isn't configured yet" message). Set this to enable.
-            window.__AULALITE_FCM_VAPID_KEY__ = "";
-        </script>
+        <!-- Publishable Firebase/FCM settings are generated from container
+             environment variables at startup. The source placeholder remains
+             empty for direct `dx serve`, where local-login degrades gracefully.
+             The production entrypoint replaces the version token so the PWA's
+             cache-first asset worker cannot retain config from an old deploy. -->
+        <script src="/runtime-config.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"></script>
         <script src="/assets/firebase-bridge.js"></script>
         <script src="/assets/fcm-bridge.js"></script>
         <!-- Background blur / virtual backgrounds for the live room. Sets
@@ -55,54 +51,17 @@
              and round-trips CMI through the backend. Configured by ScormPlayer via
              window.__SCORM__ before the SCO iframe loads. -->
         <script src="/assets/scorm-bridge.js"></script>
-        <script type="module">
-            import Hls from "/vendor/hls.js";
-            window.Hls = Hls;
-        </script>
-        <script>
-            // Intercept same-origin anchor clicks so they navigate via the SPA
-            // router instead of triggering a full page reload (which would drop
-            // the in-memory ApiContext token and bounce the user to /login).
-            document.addEventListener("click", function (e) {
-                if (e.defaultPrevented) return;
-                if (e.button !== 0) return;
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                var a = e.target && e.target.closest && e.target.closest("a");
-                if (!a) return;
-                if (a.target && a.target !== "" && a.target !== "_self") return;
-                if (a.hasAttribute("download")) return;
-                var rel = a.getAttribute("rel") || "";
-                if (rel.split(/\s+/).indexOf("external") !== -1) return;
-                var href = a.getAttribute("href");
-                if (!href || href[0] === "#") return;
-                var url;
-                try { url = new URL(href, location.href); } catch (_) { return; }
-                if (url.origin !== location.origin) return;
-                e.preventDefault();
-                var path = url.pathname + url.search + url.hash;
-                if (path !== location.pathname + location.search + location.hash) {
-                    history.pushState({}, "", path);
-                }
-                window.dispatchEvent(new PopStateEvent("popstate"));
-            });
-        </script>
-        <script>
-            // Register the PWA app-shell service worker (offline navigations +
-            // static-asset cache). Scope "/" controls the whole app. This is
-            // separate from the on-demand FCM worker (/firebase-messaging-sw.js,
-            // registered by fcm-bridge.js); the app-shell SW bypasses that URL.
-            if ("serviceWorker" in navigator) {
-                window.addEventListener("load", function () {
-                    navigator.serviceWorker
-                        .register("/service-worker.js")
-                        .catch(function (err) {
-                            console.warn("SW registration failed", err);
-                        });
-                });
-            }
-        </script>
+        <!-- Tiny facade for specialist browser features. The 413 KB HLS player
+             is imported only when an HLS fallback surface actually mounts. -->
+        <script src="/assets/feature-loader.js"></script>
     </head>
     <body>
         <div id="main"></div>
+        <noscript>
+            <main>
+                <h1>AulaLite needs JavaScript</h1>
+                <p>Enable JavaScript in this browser, then reload to sign in and continue learning.</p>
+            </main>
+        </noscript>
     </body>
 </html>

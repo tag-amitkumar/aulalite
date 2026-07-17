@@ -17,8 +17,8 @@ pub fn CourseCreate(props: CourseCreateProps) -> Element {
     let mut description = use_signal(String::new);
     let mut error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
-    let on_created = props.on_created.clone();
-    let create_fn = props.create_fn.clone();
+    let on_created = props.on_created;
+    let create_fn = props.create_fn;
 
     let mut do_submit = move || {
         let t = title.read().clone();
@@ -28,7 +28,7 @@ pub fn CourseCreate(props: CourseCreateProps) -> Element {
         }
         submitting.set(true);
         error.set(None);
-        let oc = on_created.clone();
+        let oc = on_created;
         let mut error = error;
         let mut submitting = submitting;
         let inner: EventHandler<Result<String, String>> =
@@ -44,7 +44,7 @@ pub fn CourseCreate(props: CourseCreateProps) -> Element {
             });
         create_fn.call((t, description.read().clone(), inner));
     };
-    let mut do_submit_btn = do_submit.clone();
+    let mut do_submit_btn = do_submit;
 
     rsx! {
         div { class: "course-create-page motion-page",

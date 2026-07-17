@@ -122,7 +122,7 @@ fn clamp_limit(limit: Option<u32>) -> i64 {
 /// (who can act across the tenant). Mirrors `handlers::courses::is_org_admin`
 /// plus the platform-admin bypass used in `handlers::assignments`.
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 async fn search_inner(

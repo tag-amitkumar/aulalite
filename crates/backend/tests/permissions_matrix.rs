@@ -98,4 +98,47 @@ async fn course_create_module_permissions_matrix() {
             "role={role} should produce {expected_create_module}"
         );
     }
+
+    // A teacher explicitly assigned to someone else's course is an author for
+    // that course. Tenant role alone is insufficient (covered by the 403
+    // above); the active course membership is the second half of the grant.
+    let (assigned_teacher, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, assigned_teacher, "teacher").await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
+         VALUES ($1, $2, $3, 'teacher', 'active')",
+    )
+    .bind(course)
+    .bind(assigned_teacher)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let app = build_test_app(
+        backend::handlers::modules::router_for_tests(pool.clone()),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: assigned_teacher,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    let (status, _) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/modules"),
+        Some(json!({ "title": "Assigned teacher module" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
 }

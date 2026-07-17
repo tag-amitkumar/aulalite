@@ -1,5 +1,4 @@
 // crates/shell-web/src/routes/course_detail.rs
-use core_types::TenantRole;
 use design_system::kinetics_ui::{
     BarChart, Breadcrumb, BreadcrumbItem, ChartSeries, ChartTone, DataTable, DataTableColumn,
     DataTableRow, DonutGauge, MetricCard, MetricTone,
@@ -40,9 +39,10 @@ fn default_quick_session_title() -> String {
 }
 
 fn can_admin_course(user: &UserContext, course: &api::CourseDto) -> bool {
-    user.is_platform_admin
-        || matches!(user.tenant_role, Some(TenantRole::OrgAdmin))
-        || course.owner_user_id == user.user_id
+    user.can_manage_organization()
+        || (user.can_teach()
+            && (course.owner_user_id == user.user_id
+                || course.caller_course_role.as_deref() == Some("teacher")))
 }
 
 fn derive_start_now_state(poll: &PollState, submitting: bool) -> StartNowState {
@@ -341,7 +341,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -425,7 +425,9 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "quizzes" => rsx! {
                     features_courses::quiz_list::QuizList {
                         course_id: course_id.clone(),
-                        is_teacher: user.is_teacher(),
+                        can_author: can_admin,
+                        can_take: user.can_learn(),
+                        is_staff: user.is_course_staff(),
                         on_open: {
                             let slug = slug.clone();
                             move |quiz_id: String| {
@@ -445,7 +447,8 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                         api: api.clone(),
                         course_slug: slug.clone(),
                         course_id: course_id.clone(),
-                        is_teacher: user.is_teacher(),
+                        can_author: can_admin,
+                        can_view_drafts: user.is_course_staff(),
                     }
                 },
                 "recordings" => rsx! {
@@ -473,19 +476,19 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "announcements" => rsx! {
                     features_courses::announcements::Announcements {
                         course_id: course_id.clone(),
-                        is_teacher: user.is_teacher(),
+                        is_teacher: user.is_course_staff(),
                     }
                 },
                 "discussions" => rsx! {
                     features_courses::discussions::Discussions {
                         course_id: course_id.clone(),
-                        is_teacher: user.is_teacher(),
+                        is_teacher: user.is_course_staff(),
                     }
                 },
                 "scorm" => rsx! {
                     features_courses::scorm_player::ScormTab {
                         course_id: course_id.clone(),
-                        is_teacher: user.is_teacher(),
+                        is_teacher: can_admin,
                     }
                 },
                 "syllabus" => rsx! {
@@ -496,7 +499,8 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
                 "gradebook" => rsx! {
                     features_courses::gradebook_panel::GradebookPanel {
                         course_id: course_id.clone(),
-                        is_teacher: user.is_teacher(),
+                        is_teacher: user.can_grade(),
+                        can_configure: can_admin,
                     }
                 },
                 _ => rsx! { p { "Unknown course tab." } },
@@ -666,8 +670,12 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
 
             Field {
                 label: "Description".to_string(),
+                for_id: "course-description".to_string(),
                 helper: "Plain text. Markdown rendering lands in a follow-up.".to_string(),
                 textarea {
+                    id: "course-description",
+                    name: "description",
+                    "aria-describedby": "course-description-description",
                     class: "ds-input",
                     rows: 5,
                     value: "{description}",
@@ -1929,6 +1937,7 @@ pub fn CourseFlashcardsPage(slug: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_types::TenantRole;
 
     fn course(owner_user_id: &str) -> api::CourseDto {
         api::CourseDto {
@@ -1939,6 +1948,7 @@ mod tests {
             status: "draft".to_string(),
             cover_asset_id: None,
             owner_user_id: owner_user_id.to_string(),
+            caller_course_role: Some("teacher".to_string()),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             syllabus_md: None,
             grading_policy_md: None,
@@ -1954,6 +1964,7 @@ mod tests {
             user_id: user_id.to_string(),
             display_name: "Test User".to_string(),
             email: "test@example.test".to_string(),
+            tenant_id: Some("00000000-0000-0000-0000-000000000010".to_string()),
             tenant_role,
             is_platform_admin,
         }
@@ -1978,15 +1989,23 @@ mod tests {
     }
 
     #[test]
-    fn tenant_teacher_without_ownership_is_not_course_admin() {
+    fn assigned_tenant_teacher_is_course_admin_for_a_visible_course() {
         let user = user("teacher-1", Some(TenantRole::Teacher), false);
-        assert!(!can_admin_course(&user, &course("teacher-2")));
+        assert!(can_admin_course(&user, &course("teacher-2")));
+
+        let mut assistant_assignment = course("teacher-2");
+        assistant_assignment.caller_course_role = Some("ta".to_string());
+        assert!(!can_admin_course(&user, &assistant_assignment));
     }
 
     #[test]
-    fn owner_org_admin_and_platform_admin_are_course_admins() {
+    fn active_teacher_org_owner_org_admin_and_contextual_platform_admin_are_course_admins() {
         assert!(can_admin_course(
-            &user("owner-1", Some(TenantRole::Student), false),
+            &user("owner-1", Some(TenantRole::Teacher), false),
+            &course("owner-1")
+        ));
+        assert!(can_admin_course(
+            &user("org-owner-1", Some(TenantRole::OrgOwner), false),
             &course("owner-1")
         ));
         assert!(can_admin_course(
@@ -1995,6 +2014,14 @@ mod tests {
         ));
         assert!(can_admin_course(
             &user("platform-1", Some(TenantRole::Student), true),
+            &course("owner-1")
+        ));
+    }
+
+    #[test]
+    fn historical_owner_loses_admin_ui_after_demotion() {
+        assert!(!can_admin_course(
+            &user("owner-1", Some(TenantRole::Student), false),
             &course("owner-1")
         ));
     }
@@ -2016,7 +2043,7 @@ mod tests {
                 },
             },
         );
-        let _ = dom.rebuild_in_place();
+        dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
 
         assert!(
@@ -2058,7 +2085,7 @@ mod tests {
             }],
         }];
         let mut dom = VirtualDom::new_with_props(ReadOnlyOutline, ReadOnlyOutlineProps { modules });
-        let _ = dom.rebuild_in_place();
+        dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
 
         assert!(html.contains("Week 1"), "html missing module: {html}");
@@ -2086,7 +2113,7 @@ mod tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("ds-page-header-actions"),
@@ -2225,7 +2252,7 @@ mod tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             !html.contains(">Edit</button>"),

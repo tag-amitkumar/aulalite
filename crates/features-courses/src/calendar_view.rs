@@ -174,7 +174,15 @@ pub fn CalendarView(props: CalendarViewProps) -> Element {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = api;
+            spawn(async move {
+                let _ = crate::api::save_authenticated_download(
+                    &api,
+                    "/v1/me/calendar.ics",
+                    "aulalite.ics",
+                    "text/calendar",
+                )
+                .await;
+            });
         }
     };
 
@@ -281,6 +289,7 @@ async fn download_ics(ctx: &ApiContext) {
             .headers()
             .set("authorization", &format!("Bearer {}", ctx.id_token));
     }
+    crate::api::apply_workspace_header(&req.headers());
     let Some(window) = web_sys::window() else {
         return;
     };

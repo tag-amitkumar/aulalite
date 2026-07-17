@@ -411,11 +411,11 @@ pub fn LiveRoomDiagnosticsSheet(props: LiveRoomDiagnosticsSheetProps) -> Element
         .checked_at
         .clone()
         .unwrap_or_else(|| "not checked yet".to_string());
-    let refresh = props.on_refresh.clone();
-    let recheck_devices = props.on_recheck_devices.clone();
-    let retry_publish = props.on_retry_publish.clone();
-    let restart_screen = props.on_restart_screen_share.clone();
-    let retry_recording = props.on_retry_recording.clone();
+    let refresh = props.on_refresh;
+    let recheck_devices = props.on_recheck_devices;
+    let retry_publish = props.on_retry_publish;
+    let restart_screen = props.on_restart_screen_share;
+    let retry_recording = props.on_retry_recording;
 
     rsx! {
         section { class: "live-room-diagnostics-sheet", "aria-label": "Live room diagnostics",
@@ -503,7 +503,7 @@ pub fn HealthCheckRow(props: HealthCheckRowProps) -> Element {
     let item = props.item;
     let checked_at = props.checked_at.clone();
     let action_label = props.action_label.clone();
-    let on_action = props.on_action.clone();
+    let on_action = props.on_action;
     let row_class = format!("health-check-row health-status--{}", item.status.class());
 
     rsx! {
@@ -566,7 +566,7 @@ pub fn StreamStateNotice(props: StreamStateNoticeProps) -> Element {
         props.state,
         StreamNoticeState::Retrying | StreamNoticeState::Failed
     );
-    let on_retry = props.on_retry.clone();
+    let on_retry = props.on_retry;
 
     rsx! {
         section { class: "{class}", role: "status",

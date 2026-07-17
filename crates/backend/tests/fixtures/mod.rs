@@ -26,11 +26,17 @@ pub async fn pool() -> PgPool {
 
 pub async fn create_tenant(pool: &PgPool) -> Uuid {
     let slug = format!("t-{}", Uuid::new_v4());
-    sqlx::query_scalar("INSERT INTO tenants (slug, name) VALUES ($1, $1) RETURNING id")
-        .bind(slug)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    // Integration fixtures intentionally model a pre-ownership legacy shell;
+    // individual tests attach the roles they need. Production inserts use the
+    // ownership default and must commit with an owner or pending owner invite.
+    sqlx::query_scalar(
+        "INSERT INTO tenants (slug, name, ownership_initialized_at)
+         VALUES ($1, $1, NULL) RETURNING id",
+    )
+    .bind(slug)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 pub async fn create_user(pool: &PgPool) -> (Uuid, String, String) {
@@ -50,7 +56,7 @@ pub async fn attach_membership(
     pool: &PgPool,
     tenant_id: Uuid,
     user_id: Uuid,
-    role: &str, // 'org_admin' | 'teacher' | 'ta' | 'student' | 'parent'
+    role: &str, // 'org_owner' | 'org_admin' | 'teacher' | 'ta' | 'student' | 'parent'
 ) {
     sqlx::query(
         "INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
@@ -116,6 +122,7 @@ pub async fn stub_middleware(
             tenant_id: state.tenant_id,
             tenant_role: state.tenant_role,
             is_platform_admin,
+            identity_scope: backend::auth::identity::IdentityScope::Global,
         });
 
     Ok(next.run(req).await)

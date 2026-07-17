@@ -85,13 +85,32 @@ async fn delete_me(
 ) -> Result<Json<DeleteAccountResponse>, ApiError> {
     let status = db::privacy::anonymize_user(&s.pool, ctx.user_id)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(map_erasure_error)?;
 
     Ok(Json(DeleteAccountResponse {
         anonymized: status.anonymized_at.is_some(),
         anonymized_at: status.anonymized_at,
         deleted_at: status.deleted_at,
     }))
+}
+
+fn map_erasure_error(error: sqlx::Error) -> ApiError {
+    if let sqlx::Error::Database(database_error) = &error {
+        match database_error.constraint() {
+            Some("tenant_memberships_active_org_owner_required") => {
+                return ApiError::Conflict(
+                    "transfer organization ownership before deleting this account".into(),
+                );
+            }
+            Some("users_last_platform_admin") => {
+                return ApiError::Conflict(
+                    "assign another platform owner before deleting this account".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    ApiError::Internal(error.to_string())
 }
 
 #[derive(Serialize)]

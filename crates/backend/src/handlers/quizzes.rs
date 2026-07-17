@@ -96,7 +96,7 @@ pub fn router_for_tests(pool: PgPool) -> Router {
 // --- auth helpers (same model as progress.rs) ---
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
@@ -104,14 +104,44 @@ fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
         .ok_or_else(|| ApiError::BadRequest("no active tenant".into()))
 }
 
+fn require_learner(ctx: &RequestContext) -> Result<(), ApiError> {
+    ctx.has_capability(core_types::Capability::Learn)
+        .then_some(())
+        .ok_or(ApiError::Forbidden)
+}
+
+/// Quiz attempts are learner records, not a generic course-read feature.
+/// Require both active student roles so staff/parents cannot create synthetic
+/// attempts and a stale course membership cannot survive a tenant demotion.
+async fn require_active_student_course_membership(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), ApiError> {
+    db::courses::has_active_course_membership_roles(
+        tx, tenant_id, course_id, user_id, "student", "student",
+    )
+    .await
+    .map_err(internal)?
+    .then_some(())
+    .ok_or(ApiError::Forbidden)
+}
+
 async fn require_course_read(
     pool: &PgPool,
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         Ok(())
     } else {
@@ -124,12 +154,29 @@ async fn course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<bool, ApiError> {
-    if ctx.is_platform_admin {
-        return Ok(true);
+    if !ctx.can_assist() {
+        return Ok(false);
     }
-    db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))
+    db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+async fn require_course_author(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
+    require_course_staff(pool, ctx, course_id).await
 }
 
 async fn require_course_staff(
@@ -292,7 +339,7 @@ async fn create_inner(
     body: CreateQuizBody,
 ) -> Result<Json<QuizDto>, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    require_course_staff(pool, ctx, course_id).await?;
+    require_course_author(pool, ctx, course_id).await?;
     validate_mode(&body.mode)?;
     if body.title.trim().is_empty() {
         return Err(ApiError::BadRequest("title must not be empty".into()));
@@ -326,7 +373,7 @@ async fn patch_inner(
     quiz_id: Uuid,
     body: PatchQuizBody,
 ) -> Result<Json<QuizDto>, ApiError> {
-    require_course_staff(pool, ctx, course_id).await?;
+    require_course_author(pool, ctx, course_id).await?;
     if let Some(mode) = &body.mode {
         validate_mode(mode)?;
     }
@@ -377,7 +424,7 @@ async fn delete_inner(
     course_id: Uuid,
     quiz_id: Uuid,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_course_staff(pool, ctx, course_id).await?;
+    require_course_author(pool, ctx, course_id).await?;
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
@@ -513,7 +560,7 @@ async fn replace_questions_inner(
     body: Vec<AuthoringQuestion>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    require_course_staff(pool, ctx, course_id).await?;
+    require_course_author(pool, ctx, course_id).await?;
     if body.len() > 100 {
         return Err(ApiError::BadRequest("too many questions (max 100)".into()));
     }
@@ -587,12 +634,14 @@ async fn start_attempt_inner(
     course_id: Uuid,
     quiz_id: Uuid,
 ) -> Result<Json<AttemptDto>, ApiError> {
+    require_learner(ctx)?;
     let tenant_id = require_tenant(ctx)?;
     require_course_read(pool, ctx, course_id).await?;
 
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
+    require_active_student_course_membership(&mut tx, tenant_id, course_id, ctx.user_id).await?;
     let quiz = db::quizzes::get_quiz(&mut tx, quiz_id)
         .await
         .map_err(internal)?
@@ -666,11 +715,14 @@ async fn submit_attempt_inner(
     attempt_id: Uuid,
     body: SubmitBody,
 ) -> Result<Json<SubmitResult>, ApiError> {
+    require_learner(ctx)?;
     require_course_read(pool, ctx, course_id).await?;
+    let tenant_id = require_tenant(ctx)?;
 
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
+    require_active_student_course_membership(&mut tx, tenant_id, course_id, ctx.user_id).await?;
     let quiz = db::quizzes::get_quiz(&mut tx, quiz_id)
         .await
         .map_err(internal)?
@@ -801,10 +853,13 @@ async fn my_attempts_inner(
     course_id: Uuid,
     quiz_id: Uuid,
 ) -> Result<Json<Vec<MyAttemptDto>>, ApiError> {
+    require_learner(ctx)?;
     require_course_read(pool, ctx, course_id).await?;
+    let tenant_id = require_tenant(ctx)?;
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
+    require_active_student_course_membership(&mut tx, tenant_id, course_id, ctx.user_id).await?;
     let quiz = db::quizzes::get_quiz(&mut tx, quiz_id)
         .await
         .map_err(internal)?

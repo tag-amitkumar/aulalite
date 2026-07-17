@@ -1,28 +1,5 @@
 // crates/shell-mobile/src/route_enum.rs
-use dioxus::prelude::*;
-use dioxus_router::Routable;
-
-// Reuse shell-web's route components for the routes mobile shares.
-#[allow(unused_imports)]
-use shell_web::routes::{
-    AssignmentDetail, AssignmentList, CourseDetail, Dashboard, LiveSession, Login, MySchedule,
-};
-
-#[rustfmt::skip]
-#[derive(Routable, Clone, PartialEq, Eq)]
-pub enum MobileRoute {
-    #[route("/login")]
-    Login {},
-    #[route("/")]
-    Dashboard {},
-    #[route("/courses/:slug")]
-    CourseDetail { slug: String },
-    #[route("/courses/:slug/sessions/:session_id")]
-    LiveSession { slug: String, session_id: String },
-    #[route("/courses/:slug/assignments")]
-    AssignmentList { slug: String },
-    #[route("/courses/:slug/assignments/:id")]
-    AssignmentDetail { slug: String, id: String },
-    #[route("/schedule")]
-    MySchedule {},
-}
+/// Mobile and desktop use the same type-safe route graph as web. Keeping this
+/// alias in the mobile crate provides a stable native-facing name without
+/// duplicating (and eventually drifting from) dozens of route declarations.
+pub use shell_web::route_enum::Route as MobileRoute;

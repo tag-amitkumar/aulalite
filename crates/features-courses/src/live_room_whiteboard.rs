@@ -212,7 +212,7 @@ pub fn cursor_color_for(user_id: &str) -> &'static str {
 /// base64url-encoded without `=` padding. Returns `None` on any invalid
 /// character or a malformed trailing group. Self-contained (no `base64` crate)
 /// so the call is identical and unit-testable on the host target — `base64`
-/// is only a wasm32 dependency in this crate.
+/// is shared by browser JWT parsing and native PNG export in this crate.
 fn b64url_decode(input: &str) -> Option<Vec<u8>> {
     fn val(c: u8) -> Option<u8> {
         match c {
@@ -568,9 +568,8 @@ pub fn image_stroke(asset_id: String, bounds: [WhiteboardPoint; 2]) -> Whiteboar
 /// from spamming the socket; the server caps it again as a backstop.
 pub const CURSOR_THROTTLE_MS: f64 = 60.0;
 
-/// Current wall-clock time in ms since the epoch (wasm: `Date.now()`). On the
-/// host target there is no DOM clock, so this returns a monotonically-unhelpful
-/// constant; the cursor path is wasm-only in practice (pointer events), and the
+/// Current wall-clock time in ms since the epoch (`Date.now()` in a browser,
+/// `SystemTime` in native Rust). Both renderers emit pointer/cursor events; the
 /// throttle logic is unit-tested via [`should_emit_cursor`].
 #[cfg(target_arch = "wasm32")]
 fn now_ms() -> f64 {
@@ -578,7 +577,10 @@ fn now_ms() -> f64 {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn now_ms() -> f64 {
-    0.0
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64() * 1000.0)
+        .unwrap_or_default()
 }
 
 /// Pure throttle predicate: emit if at least [`CURSOR_THROTTLE_MS`] elapsed
@@ -907,8 +909,9 @@ pub struct LiveRoomWhiteboardProps {
     /// The live session id this board belongs to. Used as the `linked_entity_id`
     /// when uploading a pasted/dropped image via the presigned-upload path
     /// (`linked_entity_type = "live_session"`, `purpose = "whiteboard"`).
-    /// Defaulted to empty so SSR/test call sites compile; image paste/drop is a
-    /// no-op when empty (and on the host target).
+    /// Defaulted to empty so SSR/test call sites compile. Clipboard/drop image
+    /// ingestion currently requires browser `DataTransfer` and is unavailable
+    /// in native builds; drawing, text, shapes and PNG export remain active.
     #[props(default)]
     pub session_id: String,
 }
@@ -1013,6 +1016,42 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut canvas_size = canvas_size;
+        use_future(move || async move {
+            let mut observer = document::eval(
+                r#"
+const element = document.getElementById("live-room-whiteboard-canvas");
+if (!element || typeof ResizeObserver !== "function") return false;
+const sendSize = () => {
+  const rect = element.getBoundingClientRect();
+  if (rect.width > 1 && rect.height > 1) dioxus.send([rect.width, rect.height]);
+};
+const resizeObserver = new ResizeObserver(sendSize);
+resizeObserver.observe(element);
+// Capture in the WebView's own event turn. Calling through an async Rust eval
+// after `pointerdown` is too late for fast stylus/touch drags.
+const capturePointer = (event) => {
+  try { element.setPointerCapture(event.pointerId); } catch (_) {}
+};
+element.addEventListener("pointerdown", capturePointer, true);
+sendSize();
+try { await new Promise(() => {}); }
+finally {
+  element.removeEventListener("pointerdown", capturePointer, true);
+  resizeObserver.disconnect();
+}
+"#,
+            );
+            while let Ok((width, height)) = observer.recv::<(f64, f64)>().await {
+                if width > 1.0 && height > 1.0 {
+                    canvas_size.set((width, height));
+                }
+            }
+        });
+    }
+
     let on_clear = props.on_clear;
     let clear = move |_| {
         board.with_mut(clear_board);
@@ -1062,11 +1101,9 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         }
     };
 
-    // Client-only PNG export: serialize the live SVG surface to a canvas and
-    // trigger a download. Delegated to the `window.aula.exportWhiteboardPng`
-    // JS bridge (same Reflect-call pattern as `render_hls` / the blur binding)
-    // so no extra web-sys canvas/serializer features are pulled into the wasm
-    // bundle. A no-op on the host target.
+    // Renderer-specific PNG export: web delegates to the bundled `window.aula`
+    // helper; native rasterizes in the WebView and sends bounded bytes through
+    // the installed-app save/share path.
     let export_png = move |_| {
         imp::export_whiteboard_png(WHITEBOARD_CANVAS_ID);
     };
@@ -1121,7 +1158,41 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            let _ = point;
+            {
+                let mut board = board;
+                let mut redo_stack = redo_stack;
+                let color = color.read().clone();
+                let stroke_width = *width.read();
+                let on_emit_stroke = on_emit_stroke;
+                spawn(async move {
+                    let Ok(Some(body)) = crate::live_room_native::prompt_text("Text:").await else {
+                        return;
+                    };
+                    let mut text: String =
+                        body.trim().chars().take(MAX_WHITEBOARD_TEXT_LEN).collect();
+                    text = text.trim().to_string();
+                    if text.is_empty() {
+                        return;
+                    }
+                    let stroke = WhiteboardStroke {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        points: vec![point],
+                        color,
+                        width: stroke_width,
+                        tool: WhiteboardTool::Pen,
+                        kind: WhiteboardKind::Text,
+                        text: Some(text),
+                        asset_id: None,
+                        author: None,
+                    };
+                    let appended =
+                        board.with_mut(|state| append_stroke(state, stroke.clone()).is_ok());
+                    if appended {
+                        redo_stack.with_mut(Vec::clear);
+                        on_emit_stroke.call(stroke);
+                    }
+                });
+            }
             return;
         }
 
@@ -1223,6 +1294,11 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     };
 
     let cancel_stroke = move |_| {
+        // Native installs immediate WebView pointer capture above, so crossing
+        // the SVG edge must not discard the active touch/stylus stroke. Browser
+        // capture is synchronous in `start_stroke`; retaining its historical
+        // leave cancellation also handles engines that reject capture.
+        #[cfg(target_arch = "wasm32")]
         if can_draw {
             board.with_mut(|state| state.active_stroke = None);
         }
@@ -1293,7 +1369,6 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            use wasm_bindgen::JsCast;
             let file = _evt
                 .data()
                 .downcast::<web_sys::ClipboardEvent>()
@@ -1325,7 +1400,6 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            use wasm_bindgen::JsCast;
             _evt.stop_propagation();
             let file = _evt
                 .data()
@@ -1551,11 +1625,11 @@ fn render_cursor(cursor: &RemoteCursor) -> Element {
     }
 }
 
-// PNG-export bridge. Mirrors `live_room_video_fx`'s `window.aula.*` Reflect
-// pattern: the real impl marshals to `window.aula.exportWhiteboardPng(svgId)`
-// (defined in shell-web's bridge assets, alongside blur-bridge.js), which
-// serializes the SVG to a canvas and triggers a download. The host build is a
-// no-op so SSR compiles.
+// PNG-export bridge. Web delegates to the bundled `window.aula` helper. Native
+// asks the WebView to rasterize the SVG, then passes the bounded PNG bytes to
+// `platform_bridge::native_files` for a desktop save dialog or mobile private
+// export/share-sheet adapter. Native export is therefore an installed-app path,
+// not a synthetic WebView download.
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use wasm_bindgen::{JsCast, JsValue};
@@ -1589,7 +1663,14 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    pub fn export_whiteboard_png(_svg_id: &str) {}
+    pub fn export_whiteboard_png(svg_id: &str) {
+        let element_id = svg_id.to_string();
+        dioxus::prelude::spawn(async move {
+            if let Err(error) = crate::live_room_native::export_whiteboard(&element_id).await {
+                tracing::warn!(%error, "native whiteboard export failed");
+            }
+        });
+    }
 }
 
 // Image paste/drop upload bridge (wasm only). Extracts an image `File` from a
@@ -1601,7 +1682,6 @@ mod imp {
 #[cfg(target_arch = "wasm32")]
 mod imp_img {
     use super::*;
-    use dioxus::prelude::*;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
 

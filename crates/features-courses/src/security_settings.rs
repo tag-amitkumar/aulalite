@@ -128,7 +128,17 @@ fn download_recovery_codes(codes: &[String]) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn download_recovery_codes(_codes: &[String]) {}
+fn download_recovery_codes(codes: &[String]) {
+    let bytes = codes.join("\n").into_bytes();
+    spawn(async move {
+        let _ = platform_bridge::native_files::save_bytes(
+            "aulalite-recovery-codes.txt",
+            "text/plain",
+            &bytes,
+        )
+        .await;
+    });
+}
 
 // ---------------------------------------------------------------------------
 // Component

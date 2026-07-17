@@ -87,7 +87,7 @@ pub fn Login(props: LoginProps) -> Element {
     let mut mfa_code = use_signal(String::new);
     let mut remember_device = use_signal(|| true);
     let mfa_required = use_signal(|| false);
-    let form_success = props.on_success.clone();
+    let form_success = props.on_success;
     let toast = use_toast_sender();
 
     // Read the ApiContext from the Signal at component-render time.
@@ -108,9 +108,12 @@ pub fn Login(props: LoginProps) -> Element {
                     for_id: Some("login-mfa-code".to_string()),
                     Input {
                         id: Some("login-mfa-code".to_string()),
+                        name: Some("one-time-code".to_string()),
                         value: mfa_code.read().clone(),
                         placeholder: "123456 or recovery code".to_string(),
                         input_type: "text".to_string(),
+                        autocomplete: Some("one-time-code".to_string()),
+                        required: true,
                         disabled: *submitting.read(),
                         error: error.read().is_some(),
                         on_input: move |value| mfa_code.set(value),
@@ -132,7 +135,7 @@ pub fn Login(props: LoginProps) -> Element {
                     disabled: *submitting.read(),
                     on_click: {
                         let api_ctx = api_ctx.clone();
-                        let form_success = form_success.clone();
+                        let form_success = form_success;
                         move |_| {
                             submit_mfa_challenge(
                                 email,
@@ -142,7 +145,7 @@ pub fn Login(props: LoginProps) -> Element {
                                 primary_token_is_local,
                                 error,
                                 submitting,
-                                form_success.clone(),
+                                form_success,
                                 api_ctx.clone(),
                                 toast,
                             );
@@ -166,6 +169,7 @@ pub fn Login(props: LoginProps) -> Element {
                 }
                 form {
                     class: "auth-form",
+                    "aria-busy": if *submitting.read() { "true" } else { "false" },
                     onsubmit: {
                         let api_ctx = api_ctx.clone();
                         move |event| {
@@ -179,7 +183,7 @@ pub fn Login(props: LoginProps) -> Element {
                                     primary_token_is_local,
                                     error,
                                     submitting,
-                                    form_success.clone(),
+                                    form_success,
                                     api_ctx.clone(),
                                     toast,
                                 );
@@ -192,7 +196,7 @@ pub fn Login(props: LoginProps) -> Element {
                                     mfa_required,
                                     error,
                                     submitting,
-                                    form_success.clone(),
+                                    form_success,
                                     api_ctx.clone(),
                                     toast,
                                 );
@@ -204,9 +208,12 @@ pub fn Login(props: LoginProps) -> Element {
                         for_id: Some("login-email".to_string()),
                         Input {
                             id: Some("login-email".to_string()),
+                            name: Some("email".to_string()),
                             value: email.read().clone(),
                             placeholder: "you@example.com".to_string(),
                             input_type: "email".to_string(),
+                            autocomplete: Some("email".to_string()),
+                            required: true,
                             disabled: *submitting.read(),
                             error: error.read().is_some(),
                             on_input: move |value| email.set(value),
@@ -217,9 +224,12 @@ pub fn Login(props: LoginProps) -> Element {
                         for_id: Some("login-password".to_string()),
                         Input {
                             id: Some("login-password".to_string()),
+                            name: Some("password".to_string()),
                             value: password.read().clone(),
                             placeholder: "Your password".to_string(),
                             input_type: "password".to_string(),
+                            autocomplete: Some("current-password".to_string()),
+                            required: true,
                             disabled: *submitting.read(),
                             error: error.read().is_some(),
                             on_input: move |value| password.set(value),
@@ -459,6 +469,15 @@ fn finish_accepted_login(
     {
         if persist_local_token {
             platform_bridge::web::persist_local_token(&token);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if persist_local_token {
+            // Local/dev credentials have no provider refresh token. Keep the
+            // session in the same OS-protected store as Firebase credentials
+            // so native development does not log out on every app restart.
+            let _ = platform_bridge::native::NativeBridge::persist_local_development_token(&token);
         }
     }
     let _ = persist_local_token;

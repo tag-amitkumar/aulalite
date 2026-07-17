@@ -1,13 +1,21 @@
-name: aulalite
+name: ${COMPOSE_PROJECT_NAME:-aulalite}
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # The custom image bakes the fresh-cluster runtime-role bootstrap into the
+    # image. Repository bind mounts are deliberately avoided because Dokploy
+    # replaces its Git checkout on every push deployment.
+    build:
+      context: .
+      dockerfile: ops/postgres/Dockerfile
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      # Used only by docker-entrypoint-initdb.d on a brand-new pg_data volume.
+      # Production requires an explicit value in docker-compose.dokploy.yml.
+      POSTGRES_RUNTIME_PASSWORD: ${POSTGRES_RUNTIME_PASSWORD:-local-runtime-change-me}
     ports:
       - "55432:5432"
     volumes:
@@ -19,7 +27,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
@@ -62,7 +70,7 @@ services:
       # `service_started` and retries `ensure_bucket` in-process (see
       # crates/backend/src/main.rs), so even if curl/wget is absent from the
       # image this healthcheck can never deadlock backend startup.
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/health || wget -qO- http://localhost:9000/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health || wget -qO- http://127.0.0.1:9000/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -86,19 +94,30 @@ services:
         condition: service_started
     environment:
       DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: ${REDIS_URL}
-      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://rustfs:9000}
-      S3_REGION: ${S3_REGION}
-      S3_BUCKET: ${S3_BUCKET}
+      # Schema changes use an owner-level connection; request traffic uses the
+      # least-privileged DATABASE_URL role. Production requires both.
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-}
+      DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-20}
+      DB_MIN_CONNECTIONS: ${DB_MIN_CONNECTIONS:-0}
+      DB_ACQUIRE_TIMEOUT_SECS: ${DB_ACQUIRE_TIMEOUT_SECS:-10}
+      DB_IDLE_TIMEOUT_SECS: ${DB_IDLE_TIMEOUT_SECS:-600}
+      DB_MAX_LIFETIME_SECS: ${DB_MAX_LIFETIME_SECS:-1800}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      # Public host used in browser-facing presigned URLs, plus an in-cluster
+      # endpoint for bucket bootstrap and server-side object operations.
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://localhost:9000}
+      S3_INTERNAL_ENDPOINT_URL: ${S3_INTERNAL_ENDPOINT_URL:-http://rustfs:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-aulalite}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
-      APP_ENV: ${APP_ENV}
+      APP_ENV: ${APP_ENV:-local}
+      SELF_SERVICE_SIGNUP_ENABLED: ${SELF_SERVICE_SIGNUP_ENABLED:-true}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID}
       FIREBASE_JWKS_URL: ${FIREBASE_JWKS_URL}
       FIREBASE_TOKEN_ISSUER: ${FIREBASE_TOKEN_ISSUER}
       FIREBASE_WEB_API_KEY: ${FIREBASE_WEB_API_KEY}
       FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN}
-      FIREBASE_SERVICE_ACCOUNT_JSON_B64: ${FIREBASE_SERVICE_ACCOUNT_JSON_B64:-}
       APP_ORIGIN: ${APP_ORIGIN}
       LOCAL_LOGIN_BYPASS_ENABLED: ${LOCAL_LOGIN_BYPASS_ENABLED:-false}
       LOCAL_LOGIN_TOKEN: ${LOCAL_LOGIN_TOKEN:-}
@@ -122,19 +141,48 @@ services:
       # `X-MediaMTX-Auth-Shared` header or `?shared=` query parameter. Set
       # to anything other than the well-known default in production.
       MEDIAMTX_AUTH_SHARED_HEADER: ${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
+      AULALITE_TURN_URL: ${AULALITE_TURN_URL:-}
+      AULALITE_TURN_USERNAME: ${AULALITE_TURN_USERNAME:-}
+      AULALITE_TURN_CREDENTIAL: ${AULALITE_TURN_CREDENTIAL:-}
       RECORDINGS_DIR: ${RECORDINGS_DIR:-/recordings}
       LIVE_ROOM_CHAT_RETENTION_DAYS: ${LIVE_ROOM_CHAT_RETENTION_DAYS:-90}
       LIVE_ROOM_RECORDING_RETENTION_DAYS: ${LIVE_ROOM_RECORDING_RETENTION_DAYS:-365}
-      BIND_ADDR: ${BIND_ADDR}
-      RUST_LOG: ${RUST_LOG}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_SUCCESS_URL: "${STRIPE_SUCCESS_URL:-${APP_ORIGIN:-http://localhost:3000}/admin/billing?status=success}"
+      STRIPE_CANCEL_URL: "${STRIPE_CANCEL_URL:-${APP_ORIGIN:-http://localhost:3000}/admin/billing?status=cancel}"
+      STRIPE_PRICE_ID_STARTER: ${STRIPE_PRICE_ID_STARTER:-}
+      STRIPE_PRICE_ID_PRO: ${STRIPE_PRICE_ID_PRO:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: "${RESEND_FROM:-AulaLite <notifications@aulalite.app>}"
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+      FCM_SERVICE_ACCOUNT_JSON_PATH: ${FCM_SERVICE_ACCOUNT_JSON_PATH:-}
+      FCM_TOKEN_URI: ${FCM_TOKEN_URI:-https://oauth2.googleapis.com/token}
+      FCM_BASE_URL: ${FCM_BASE_URL:-https://fcm.googleapis.com}
+      SSO_SESSION_SECRET: ${SSO_SESSION_SECRET:-}
+      AULALITE_DATA_ENCRYPTION_KEY: ${AULALITE_DATA_ENCRYPTION_KEY:-}
+      AULALITE_DATA_ENCRYPTION_KEY_PREVIOUS: ${AULALITE_DATA_ENCRYPTION_KEY_PREVIOUS:-}
+      AULALITE_MFA_ENFORCE: ${AULALITE_MFA_ENFORCE:-false}
+      AULALITE_RATE_LIMIT: ${AULALITE_RATE_LIMIT:-false}
+      AULALITE_RATE_LIMIT_WINDOW_SECS: ${AULALITE_RATE_LIMIT_WINDOW_SECS:-60}
+      AULALITE_RATE_LIMIT_AUTH: ${AULALITE_RATE_LIMIT_AUTH:-120}
+      AULALITE_RATE_LIMIT_ANON: ${AULALITE_RATE_LIMIT_ANON:-30}
+      AULALITE_RATE_LIMIT_EDGE: ${AULALITE_RATE_LIMIT_EDGE:-600}
+      AULALITE_RATE_LIMIT_MFA: ${AULALITE_RATE_LIMIT_MFA:-10}
+      AULALITE_DKIM_SELECTOR: ${AULALITE_DKIM_SELECTOR:-}
+      AULALITE_DKIM_DOMAIN: ${AULALITE_DKIM_DOMAIN:-}
+      AULALITE_DKIM_PRIVATE_KEY: ${AULALITE_DKIM_PRIVATE_KEY:-}
+      BIND_ADDR: ${BIND_ADDR:-0.0.0.0:8080}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
     ports:
       - "8080:8080"
     volumes:
       - mediamtx_recordings:/recordings:ro
     healthcheck:
-      # `/healthz` is the documented liveness probe (handlers/health.rs). curl is
-      # installed in the runtime image (crates/backend/Dockerfile) for this.
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/healthz || exit 1"]
+      # Compose/deployment startup uses dependency-aware readiness. The image's
+      # own HEALTHCHECK retains `/healthz` as the process-only liveness probe.
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/readyz || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -145,6 +193,18 @@ services:
       context: .
       dockerfile: crates/shell-web/Dockerfile
     restart: unless-stopped
+    # Publishable browser configuration only. Never put service-account,
+    # signing, provider, or database secrets in the frontend environment.
+    environment:
+      FIREBASE_WEB_API_KEY: ${FIREBASE_WEB_API_KEY:-}
+      FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_STORAGE_BUCKET: ${FIREBASE_STORAGE_BUCKET:-}
+      FIREBASE_MESSAGING_SENDER_ID: ${FIREBASE_MESSAGING_SENDER_ID:-}
+      FIREBASE_APP_ID: ${FIREBASE_APP_ID:-}
+      FIREBASE_MEASUREMENT_ID: ${FIREBASE_MEASUREMENT_ID:-}
+      FCM_VAPID_KEY: ${FCM_VAPID_KEY:-}
+      AULALITE_REQUIRE_FIREBASE_CONFIG: ${AULALITE_REQUIRE_FIREBASE_CONFIG:-true}
     depends_on:
       backend:
         condition: service_healthy
@@ -163,13 +223,15 @@ services:
       start_period: 10s
 
   mediamtx:
-    # Pinned by digest (was floating on :latest): the MTX_AUTHHTTPADDRESS auth
-    # coupling below and the version-sensitive mediamtx.yml config keys make a
-    # silent upstream bump risky. Bump deliberately.
-    image: bluenviron/mediamtx:latest@sha256:f8628851106cc053f9175b248050bb5f362a6e65abd72297c167a1cb5a9a3be2
+    # Bake the version-sensitive config into the pinned image. This remains
+    # stable when Dokploy replaces the repository checkout during auto-deploy.
+    build:
+      context: .
+      dockerfile: ops/mediamtx/Dockerfile
     restart: unless-stopped
-    # Local dev uses explicit ports because this workspace runs on Docker Desktop.
-    # Production Dokploy should use network_mode: host for WebRTC UDP/TCP.
+    # Local dev publishes the signalling/HLS surfaces for direct inspection.
+    # Production routes those HTTP ports through Traefik and publishes only the
+    # ICE UDP listener; host networking is not required.
     environment:
       MEDIAMTX_AUTH_SHARED_HEADER: ${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
       # MediaMTX honours MTX_<UPPER> env-vars as overrides for config keys.
@@ -178,6 +240,14 @@ services:
       # only mechanism that survives MediaMTX's HTTP-auth design (custom
       # headers are not forwarded from yaml to the auth callback).
       MTX_AUTHHTTPADDRESS: http://backend:8080/v1/mediamtx/auth/publish?shared=${MEDIAMTX_AUTH_SHARED_HEADER:-changeme-mediamtx-auth-shared-secret}
+      # MediaMTX list-valued env overrides are comma-separated. Local Docker
+      # advertises loopback; production must advertise the deploy node's public
+      # IP or media DNS name so remote clients receive a routable ICE candidate.
+      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_ADDITIONAL_HOSTS:-127.0.0.1}
+      # Do not leave MediaMTX's default wildcard CORS policy in an application
+      # stack. List-valued overrides accept comma-separated origins.
+      MTX_WEBRTCALLOWORIGINS: ${APP_ORIGIN:-http://localhost:3000}
+      MTX_HLSALLOWORIGINS: ${APP_ORIGIN:-http://localhost:3000}
     ports:
       - "8888:8888"
       - "8889:8889/tcp"
@@ -189,7 +259,6 @@ services:
       - "9997:9997"
       - "9998:9998"
     volumes:
-      - ./ops/mediamtx/mediamtx.yml:/mediamtx.yml:ro
       - mediamtx_recordings:/recordings
 
 volumes:

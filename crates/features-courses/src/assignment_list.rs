@@ -11,18 +11,21 @@ pub struct AssignmentListProps {
     pub api: ApiContext,
     pub course_slug: String,
     pub course_id: String,
-    pub is_teacher: bool,
+    /// Teachers/admins may create coursework; TAs cannot.
+    pub can_author: bool,
+    /// Assigned teachers, TAs, and admins may see drafts.
+    pub can_view_drafts: bool,
 }
 
 pub fn AssignmentList(props: AssignmentListProps) -> Element {
     let course_id = props.course_id.clone();
     let api = props.api.clone();
-    let is_teacher = props.is_teacher;
+    let can_view_drafts = props.can_view_drafts;
 
     let assignments = use_resource(move || {
         let api = api.clone();
         let course_id = course_id.clone();
-        async move { api::list_course_assignments(&api, &course_id, is_teacher).await }
+        async move { api::list_course_assignments(&api, &course_id, can_view_drafts).await }
     });
 
     let new_href = format!("/courses/{}/assignments/new", props.course_slug);
@@ -32,7 +35,7 @@ pub fn AssignmentList(props: AssignmentListProps) -> Element {
         div { class: "assignment-list assignment-shell motion-page",
             div { class: "assignment-list__header",
                 h2 { "Assignments" }
-                if props.is_teacher {
+                if props.can_author {
                     a {
                         href: "{new_href}",
                         class: "ds-button ds-button--primary",
@@ -45,7 +48,7 @@ pub fn AssignmentList(props: AssignmentListProps) -> Element {
                     EmptyState {
                         title: "No assignments yet".to_string(),
                         description: "Published work, drafts, and grading activity will appear here.".to_string(),
-                        cta: if props.is_teacher {
+                        cta: if props.can_author {
                             Some(rsx! {
                                 a {
                                     href: "{new_href_for_empty_cta}",

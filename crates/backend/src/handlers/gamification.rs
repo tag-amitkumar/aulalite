@@ -64,7 +64,7 @@ fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 #[derive(serde::Serialize)]
@@ -191,9 +191,15 @@ async fn course_leaderboard_inner(
     course_id: Uuid,
 ) -> Result<Json<Vec<LeaderboardRow>>, ApiError> {
     let tenant_id = require_tenant(ctx)?;
-    if !db::courses::caller_can_read_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(internal)?
+    if !db::courses::caller_can_read_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(internal)?
     {
         return Err(ApiError::Forbidden);
     }

@@ -326,6 +326,7 @@ pub struct LiveSessionForJoin {
     pub main_path: Option<String>,
     pub screen_path: Option<String>,
     pub transport_mode: String,
+    pub recording_enabled: bool,
     pub primary_teacher_id: Option<Uuid>,
     pub title: String,
     // course fields (for the lobby UI)
@@ -356,7 +357,7 @@ where
         "SELECT s.id, s.tenant_id, s.course_id, s.status, s.starts_at,
                 s.duration_minutes, s.actual_started_at, s.actual_ended_at,
                 s.main_path, s.screen_path, s.transport_mode,
-                s.primary_teacher_id, s.title,
+                s.recording_enabled, s.primary_teacher_id, s.title,
                 c.slug AS course_slug, c.title AS course_title
            FROM live_sessions s
            JOIN courses c ON c.id = s.course_id
@@ -464,7 +465,12 @@ pub async fn consume_publish_nonce(
     session_id: Uuid,
     candidate_hash: &str,
 ) -> sqlx::Result<Option<LiveSessionRow>> {
-    sqlx::query_as::<_, LiveSessionRow>(
+    // MediaMTX calls this server-to-server, outside a user request, so there is
+    // no tenant GUC to satisfy `live_sessions` RLS. Elevate only this
+    // transaction through the tightly-scoped system UPDATE policy; possession
+    // of the one-time nonce remains the authorization boundary.
+    let mut tx = crate::db::begin_system_context(pool).await?;
+    let row = sqlx::query_as::<_, LiveSessionRow>(
         "UPDATE live_sessions
             SET publish_nonce = NULL
           WHERE id = $1
@@ -481,6 +487,8 @@ pub async fn consume_publish_nonce(
     )
     .bind(session_id)
     .bind(candidate_hash)
-    .fetch_optional(pool)
-    .await
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }

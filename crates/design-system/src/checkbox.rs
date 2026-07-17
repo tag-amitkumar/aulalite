@@ -16,7 +16,7 @@ pub struct CheckboxProps {
 
 #[component]
 pub fn Checkbox(props: CheckboxProps) -> Element {
-    let on_change = props.on_change.clone();
+    let on_change = props.on_change;
     let class = if props.error {
         "ds-checkbox ds-checkbox--error"
     } else {

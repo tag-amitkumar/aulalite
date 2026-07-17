@@ -113,6 +113,23 @@ async fn set_tenant_customer(pool: &sqlx::PgPool, tenant: uuid::Uuid, customer_i
     tx.commit().await.unwrap();
 }
 
+async fn create_checkout_plan(pool: &sqlx::PgPool, label: &str) -> String {
+    let plan_id = format!("{label}-{}", uuid::Uuid::new_v4().simple());
+    let price_id = format!("price_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO plans
+            (id, name, monthly_price_cents, included_seats,
+             included_class_minutes, included_recording_gb, stripe_price_id)
+         VALUES ($1, $1, 1000, 10, 100, 10, $2)",
+    )
+    .bind(&plan_id)
+    .bind(price_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    plan_id
+}
+
 /// Build a `customer.subscription.updated` event JSON for the given tenant,
 /// plan, and status, resolving the tenant via metadata.tenant_id.
 fn subscription_updated_event(
@@ -125,6 +142,7 @@ fn subscription_updated_event(
     json!({
         "id": event_id,
         "type": "customer.subscription.updated",
+        "created": now,
         "data": {
             "object": {
                 "id": "sub_test_123",
@@ -200,6 +218,72 @@ async fn subscription_updated_event_writes_subscription_row() {
 }
 
 #[tokio::test]
+async fn portal_plan_change_uses_current_price_instead_of_checkout_metadata() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    set_tenant_customer(&pool, tenant, "cus_test_123").await;
+
+    let app = build_test_app_no_auth(backend::handlers::billing::webhook_router_for_tests(
+        billing_state(&pool),
+    ));
+
+    // Stripe retains the metadata stamped during the original Starter
+    // checkout, while Customer Portal has changed the current item to Pro.
+    let event_id = format!("evt_portal_plan_{}", uuid::Uuid::new_v4());
+    let mut event = subscription_updated_event(&event_id, tenant, "pro", "active");
+    event["data"]["object"]["metadata"]["plan_id"] = json!("starter");
+    let raw = serde_json::to_string(&event).unwrap();
+    let t = chrono::Utc::now().timestamp();
+    let sig = stripe_sign(TEST_WEBHOOK_SECRET, t, raw.as_bytes());
+    let header = format!("t={t},v1={sig}");
+
+    assert_eq!(fire_webhook(&app, &raw, Some(&header)).await, 200);
+    assert_eq!(
+        read_subscription(&pool, tenant).await,
+        Some(("active".to_string(), "pro".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn older_subscription_event_cannot_overwrite_newer_state() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    set_tenant_customer(&pool, tenant, "cus_test_123").await;
+    let app = build_test_app_no_auth(backend::handlers::billing::webhook_router_for_tests(
+        billing_state(&pool),
+    ));
+
+    let now = chrono::Utc::now().timestamp();
+    let mut newer = subscription_updated_event(
+        &format!("evt_newer_{}", uuid::Uuid::new_v4()),
+        tenant,
+        "pro",
+        "active",
+    );
+    newer["created"] = json!(now);
+    let mut older = subscription_updated_event(
+        &format!("evt_older_{}", uuid::Uuid::new_v4()),
+        tenant,
+        "starter",
+        "past_due",
+    );
+    older["created"] = json!(now - 60);
+
+    for event in [newer, older] {
+        let raw = serde_json::to_string(&event).unwrap();
+        let signed_at = chrono::Utc::now().timestamp();
+        let sig = stripe_sign(TEST_WEBHOOK_SECRET, signed_at, raw.as_bytes());
+        let header = format!("t={signed_at},v1={sig}");
+        assert_eq!(fire_webhook(&app, &raw, Some(&header)).await, 200);
+    }
+
+    assert_eq!(
+        read_subscription(&pool, tenant).await,
+        Some(("active".to_string(), "pro".to_string()))
+    );
+}
+
+#[tokio::test]
 async fn webhook_rejects_bad_signature_with_400() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
@@ -237,7 +321,7 @@ async fn get_admin_billing_returns_plan_subscription_and_usage() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (admin, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, admin, "org_admin").await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
 
     // Seed a subscription row on the 'pro' plan via the db layer (tenant GUC).
     backend::db::billing::upsert_subscription(
@@ -261,7 +345,7 @@ async fn get_admin_billing_returns_plan_subscription_and_usage() {
             firebase_uid: fb,
             email: em,
             tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
         },
     );
 
@@ -305,8 +389,9 @@ async fn get_admin_billing_is_403_for_student() {
 async fn checkout_session_returns_url_for_admin() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
+    let plan_id = create_checkout_plan(&pool, "checkout").await;
     let (admin, fb, em) = create_user(&pool).await;
-    attach_membership(&pool, tenant, admin, "org_admin").await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
 
     let app = build_test_app(
         backend::handlers::billing::router_for_tests(billing_state(&pool)),
@@ -316,7 +401,7 @@ async fn checkout_session_returns_url_for_admin() {
             firebase_uid: fb,
             email: em,
             tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
         },
     );
 
@@ -324,7 +409,7 @@ async fn checkout_session_returns_url_for_admin() {
         &app,
         "POST",
         "/v1/admin/billing/checkout-session",
-        Some(json!({ "plan_id": "pro" })),
+        Some(json!({ "plan_id": plan_id })),
     )
     .await;
     assert_eq!(s, 200, "{body}");
@@ -336,11 +421,307 @@ async fn checkout_session_returns_url_for_admin() {
 }
 
 #[tokio::test]
-async fn patch_overage_updates_behavior_for_admin() {
+async fn checkout_refuses_a_second_provider_subscription() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (admin, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
+    backend::db::billing::upsert_subscription(
+        &pool,
+        tenant,
+        "starter",
+        "active",
+        None,
+        None,
+        None,
+        Some("sub_existing"),
+    )
+    .await
+    .unwrap();
+
+    let app = build_test_app(
+        backend::handlers::billing::router_for_tests(billing_state(&pool)),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
+        },
+    );
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/admin/billing/checkout-session",
+        Some(json!({ "plan_id": "pro" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("billing portal"));
+}
+
+#[tokio::test]
+async fn concurrent_checkout_requests_reuse_one_tenant_intent() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let plan_id = create_checkout_plan(&pool, "concurrent-checkout").await;
+    let other_plan_id = create_checkout_plan(&pool, "other-checkout").await;
+    let (admin, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
+
+    let app = build_test_app(
+        backend::handlers::billing::router_for_tests(billing_state(&pool)),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
+        },
+    );
+
+    let request_body = json!({ "plan_id": plan_id });
+    let (first, second) = tokio::join!(
+        fire(
+            &app,
+            "POST",
+            "/v1/admin/billing/checkout-session",
+            Some(request_body.clone())
+        ),
+        fire(
+            &app,
+            "POST",
+            "/v1/admin/billing/checkout-session",
+            Some(request_body)
+        )
+    );
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    assert_eq!(first.1["url"], second.1["url"]);
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let intent: (i64, String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT COUNT(*) OVER (), idempotency_key, stripe_session_id, checkout_url
+           FROM stripe_checkout_intents
+          WHERE tenant_id = $1",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(intent.0, 1);
+    assert!(intent.1.starts_with("aulalite-checkout-"));
+    assert!(intent.2.is_some());
+    assert_eq!(intent.3.as_deref(), first.1["url"].as_str());
+
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/admin/billing/checkout-session",
+        Some(json!({ "plan_id": other_plan_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("already active"));
+}
+
+#[tokio::test]
+async fn invoice_for_another_subscription_cannot_change_billing_status() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let customer_id = format!("cus_invoice_{}", uuid::Uuid::new_v4().simple());
+    set_tenant_customer(&pool, tenant, &customer_id).await;
+    backend::db::billing::upsert_subscription(
+        &pool,
+        tenant,
+        "starter",
+        "active",
+        None,
+        None,
+        None,
+        Some("sub_expected"),
+    )
+    .await
+    .unwrap();
+    let app = build_test_app_no_auth(backend::handlers::billing::webhook_router_for_tests(
+        billing_state(&pool),
+    ));
+
+    let now = chrono::Utc::now().timestamp();
+    let event_id = format!("evt_wrong_invoice_{}", uuid::Uuid::new_v4());
+    let event = json!({
+        "id": event_id,
+        "type": "invoice.payment_failed",
+        "created": now,
+        "data": { "object": {
+            "customer": customer_id.clone(),
+            "subscription": "sub_different"
+        }}
+    });
+    let raw = serde_json::to_string(&event).unwrap();
+    let sig = stripe_sign(TEST_WEBHOOK_SECRET, now, raw.as_bytes());
+    let header = format!("t={now},v1={sig}");
+    assert_eq!(
+        fire_webhook(&app, &raw, Some(&header)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        read_subscription(&pool, tenant).await,
+        Some(("active".to_string(), "starter".to_string()))
+    );
+
+    let matching_event_id = format!("evt_matching_invoice_{}", uuid::Uuid::new_v4());
+    let matching_event = json!({
+        "id": matching_event_id,
+        "type": "invoice.payment_failed",
+        "created": now + 1,
+        "data": { "object": {
+            "customer": customer_id,
+            "subscription": { "id": "sub_expected" }
+        }}
+    });
+    let matching_raw = serde_json::to_string(&matching_event).unwrap();
+    let signed_at = chrono::Utc::now().timestamp();
+    let matching_sig = stripe_sign(TEST_WEBHOOK_SECRET, signed_at, matching_raw.as_bytes());
+    let matching_header = format!("t={signed_at},v1={matching_sig}");
+    assert_eq!(
+        fire_webhook(&app, &matching_raw, Some(&matching_header)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        read_subscription(&pool, tenant).await,
+        Some(("past_due".to_string(), "starter".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn portal_session_returns_url_and_audits_for_admin() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
+    set_tenant_customer(&pool, tenant, "cus_portal_test").await;
+
+    let app = build_test_app(
+        backend::handlers::billing::router_for_tests(billing_state(&pool)),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
+        },
+    );
+
+    let (s, body) = fire(&app, "POST", "/v1/admin/billing/portal-session", None).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["url"], "https://mock.stripe/portal/cus_portal_test");
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_events
+         WHERE tenant_id = $1 AND actor_user_id = $2
+           AND action = 'billing.portal_session_created'",
+    )
+    .bind(tenant)
+    .bind(admin)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn portal_session_requires_billing_capability() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (student, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, student, "student").await;
+    set_tenant_customer(&pool, tenant, "cus_forbidden_test").await;
+
+    let app = build_test_app(
+        backend::handlers::billing::router_for_tests(billing_state(&pool)),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: student,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Student),
+        },
+    );
+
+    let (s, _) = fire(&app, "POST", "/v1/admin/billing/portal-session", None).await;
+    assert_eq!(s, 403);
+
+    // Organization administrators operate the workspace but do not control
+    // its commercial contract; that remains owner-only.
+    let (admin, fb, em) = create_user(&pool).await;
     attach_membership(&pool, tenant, admin, "org_admin").await;
+    let admin_app = build_test_app(
+        backend::handlers::billing::router_for_tests(billing_state(&pool)),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+    let (s, _) = fire(&admin_app, "POST", "/v1/admin/billing/portal-session", None).await;
+    assert_eq!(s, 403);
+}
+
+#[tokio::test]
+async fn portal_session_requires_existing_stripe_customer() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
+
+    let app = build_test_app(
+        backend::handlers::billing::router_for_tests(billing_state(&pool)),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: fb,
+            email: em,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
+        },
+    );
+
+    let (s, body) = fire(&app, "POST", "/v1/admin/billing/portal-session", None).await;
+    assert_eq!(s, 409, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("complete subscription checkout first"));
+}
+
+#[tokio::test]
+async fn metered_overage_is_rejected_until_usage_billing_exists() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, fb, em) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_owner").await;
 
     // Need an existing subscription row for the overage UPDATE to affect a row.
     backend::db::billing::upsert_subscription(
@@ -357,7 +738,7 @@ async fn patch_overage_updates_behavior_for_admin() {
             firebase_uid: fb,
             email: em,
             tenant_id: Some(tenant),
-            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+            tenant_role: Some(core_types::TenantRole::OrgOwner),
         },
     );
 
@@ -368,7 +749,7 @@ async fn patch_overage_updates_behavior_for_admin() {
         Some(json!({ "overage_behavior": "metered" })),
     )
     .await;
-    assert_eq!(s, 200);
+    assert_eq!(s, 400);
 
     // Verify the row changed.
     let mut tx = pool.begin().await.unwrap();
@@ -384,5 +765,5 @@ async fn patch_overage_updates_behavior_for_admin() {
             .await
             .unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(behavior, "metered");
+    assert_eq!(behavior, "block");
 }

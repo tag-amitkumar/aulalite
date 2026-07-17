@@ -107,7 +107,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
 }
 
 /// Course-scoped staff gate (course owner / active teacher-ta member / org_admin
@@ -118,12 +118,18 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if !db::courses::caller_can_staff_course(&state.pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_staff_course(
+        &state.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -268,6 +274,9 @@ async fn enroll_inner(
     csv: &str,
 ) -> Result<Json<BulkSummary>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    if !ctx.can_teach() {
+        return Err(ApiError::Forbidden);
+    }
     require_course_staff(s, ctx, course_id).await?;
 
     let rows = strip_header(parse_csv(csv), &["email", "e-mail"]);
@@ -352,6 +361,17 @@ async fn enroll_one(
     let resolved = db::bulk::resolve_user_by_email(&mut tx, tenant, email)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let resolved = match resolved {
+        db::bulk::UserResolution::Ambiguous(_) => {
+            tx.rollback().await.ok();
+            return Err(ApiError::Conflict(
+                "multiple workspace members use this email; import by user id".into(),
+            ));
+        }
+        db::bulk::UserResolution::One(user) => Some(user),
+        db::bulk::UserResolution::None => None,
+    };
 
     if let Some(user) = resolved.filter(|u| u.is_active_tenant_member) {
         // Existing seat-holder: enroll directly, mirroring the single-invite
@@ -470,6 +490,9 @@ async fn grades_inner(
     csv: &str,
 ) -> Result<Json<BulkSummary>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    if !ctx.can_grade() {
+        return Err(ApiError::Forbidden);
+    }
     require_course_staff(s, ctx, course_id).await?;
 
     let rows = strip_header(parse_csv(csv), &["student", "student_email", "email"]);
@@ -555,14 +578,23 @@ async fn grade_one(
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             match resolved {
-                Some(u) => u.user_id,
-                None => {
+                db::bulk::UserResolution::One(u) if u.is_active_tenant_member => u.user_id,
+                db::bulk::UserResolution::Ambiguous(_) => {
                     tx.rollback().await.ok();
                     return Ok(RowResult {
                         row: 0,
                         outcome: "error".into(),
                         subject: student.to_string(),
-                        detail: "no user with that email".into(),
+                        detail: "multiple active members use that email; use a user id".into(),
+                    });
+                }
+                _ => {
+                    tx.rollback().await.ok();
+                    return Ok(RowResult {
+                        row: 0,
+                        outcome: "error".into(),
+                        subject: student.to_string(),
+                        detail: "no active workspace member with that email".into(),
                     });
                 }
             }

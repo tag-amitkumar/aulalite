@@ -52,7 +52,11 @@ pub fn routes() -> Router<AppState> {
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
+}
+
+fn can_author_scorm(ctx: &RequestContext) -> bool {
+    ctx.can_teach()
 }
 
 async fn require_course_staff(
@@ -60,12 +64,23 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    // Package registration/deletion is course authoring. A TA may assist and
+    // grade, but does not hold the Teach capability needed to alter content.
+    if !can_author_scorm(ctx) {
+        return Err(ApiError::Forbidden);
+    }
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if !db::courses::caller_can_staff_course(&s.pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_staff_course(
+        &s.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -77,12 +92,18 @@ async fn require_course_read(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if !db::courses::caller_can_read_course(&s.pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_read_course(
+        &s.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -472,6 +493,19 @@ fn join_key(base: &str, href: &str) -> String {
 mod tests {
     use super::*;
 
+    fn role_context(role: core_types::TenantRole) -> RequestContext {
+        RequestContext {
+            user_id: Uuid::nil(),
+            firebase_uid: "test".into(),
+            email: "test@example.test".into(),
+            display_name: None,
+            tenant_id: Some(Uuid::nil()),
+            tenant_role: Some(role),
+            is_platform_admin: false,
+            identity_scope: crate::auth::identity::IdentityScope::Global,
+        }
+    }
+
     const SCORM_12: &str = r#"<?xml version="1.0"?>
         <manifest identifier="M1">
           <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
@@ -558,5 +592,13 @@ mod tests {
         assert_eq!(key, format!("tenant/2026/06/asset/scorm-{}", id.simple()));
         let rootless = extracted_base_key("pkg.zip", id);
         assert_eq!(rootless, format!("scorm-{}", id.simple()));
+    }
+
+    #[test]
+    fn scorm_authoring_requires_teach_not_assist() {
+        assert!(can_author_scorm(&role_context(
+            core_types::TenantRole::Teacher
+        )));
+        assert!(!can_author_scorm(&role_context(core_types::TenantRole::Ta)));
     }
 }

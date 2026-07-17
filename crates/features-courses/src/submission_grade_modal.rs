@@ -86,7 +86,7 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
             .unwrap_or(0.0)
     };
 
-    let on_close_save = props.on_close.clone();
+    let on_close_save = props.on_close;
     let api_save = api.clone();
     let sid_save = sid.clone();
     let mode_save = mode.clone();
@@ -96,7 +96,7 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
         let sid = sid_save.clone();
         let mode = mode_save.clone();
         let rubric = rubric_save.clone();
-        let on_close = on_close_save.clone();
+        let on_close = on_close_save;
         spawn(async move {
             // Rubric path (numeric + rubric present): send per-criterion scores;
             // the backend sums them into the numeric grade.
@@ -158,13 +158,13 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
         });
     };
 
-    let on_close_release = props.on_close.clone();
+    let on_close_release = props.on_close;
     let api_release = api.clone();
     let sid_release = sid.clone();
     let on_save_release = move |_| {
         let api = api_release.clone();
         let sid = sid_release.clone();
-        let on_close = on_close_release.clone();
+        let on_close = on_close_release;
         spawn(async move {
             if let Err(e) = api::release_submission(&api, &sid).await {
                 error.set(Some(format!("{e}")));
@@ -174,13 +174,13 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
         });
     };
 
-    let on_close_return = props.on_close.clone();
+    let on_close_return = props.on_close;
     let api_return = api.clone();
     let sid_return = sid.clone();
     let on_return = move |_| {
         let api = api_return.clone();
         let sid = sid_return.clone();
-        let on_close = on_close_return.clone();
+        let on_close = on_close_return;
         spawn(async move {
             if let Err(e) = api::return_submission(&api, &sid).await {
                 error.set(Some(format!("{e}")));
@@ -190,8 +190,8 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
         });
     };
 
-    let on_close_cancel = props.on_close.clone();
-    let on_close_modal = props.on_close.clone();
+    let on_close_cancel = props.on_close;
+    let on_close_modal = props.on_close;
 
     rsx! {
         Modal {
@@ -289,7 +289,11 @@ pub fn SubmissionGradeModal(props: SubmissionGradeModalProps) -> Element {
             }
             Field {
                 label: "Feedback (visible to student after release)".to_string(),
+                for_id: "submission-feedback".to_string(),
                 textarea {
+                    id: "submission-feedback",
+                    name: "feedback",
+                    "aria-describedby": "submission-feedback-description",
                     class: "ds-input",
                     rows: 4,
                     value: "{feedback}",

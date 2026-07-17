@@ -85,7 +85,7 @@ mod tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("Start session now"),
@@ -107,7 +107,7 @@ mod tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("Join active session"),
@@ -133,7 +133,7 @@ mod tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("Starting…"),

@@ -1,4 +1,4 @@
-//! Span scrubber that redacts auth tokens from logged URIs.
+//! Span scrubber that drops query strings from logged URIs.
 
 use axum::http::{Request, Uri};
 use tower_http::trace::MakeSpan;
@@ -14,28 +14,20 @@ impl<B> MakeSpan<B> for ScrubbingMakeSpan {
             "http_request",
             method = %request.method(),
             uri = %scrubbed,
+            request_id = %request
+                .headers()
+                .get(crate::request_trace::REQUEST_ID_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("missing"),
         )
     }
 }
 
 pub fn scrub_uri(uri: &Uri) -> String {
-    let path = uri.path();
-    let Some(query) = uri.query() else {
-        return path.to_string();
-    };
-    let parts: Vec<String> = query
-        .split('&')
-        .map(|pair| {
-            let (key, _value) = pair.split_once('=').unwrap_or((pair, ""));
-            let key_lc = key.to_ascii_lowercase();
-            if matches!(key_lc.as_str(), "access_token" | "jwt" | "token" | "shared") {
-                format!("{key}=[REDACTED]")
-            } else {
-                pair.to_string()
-            }
-        })
-        .collect();
-    format!("{path}?{}", parts.join("&"))
+    // Query values routinely contain bearer tokens, email addresses, search
+    // text, and provider callback state. Keeping an allow/deny list is brittle;
+    // the path plus request id is sufficient for operational correlation.
+    uri.path().to_string()
 }
 
 #[cfg(test)]
@@ -43,32 +35,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scrubs_access_token_jwt_token_from_uri() {
+    fn drops_the_entire_query_string() {
         let uri = Uri::from_static("/v1/sessions/abc/join?access_token=secret&foo=1&jwt=AAA");
-        assert_eq!(
-            scrub_uri(&uri),
-            "/v1/sessions/abc/join?access_token=[REDACTED]&foo=1&jwt=[REDACTED]"
-        );
-    }
-
-    #[test]
-    fn scrubs_shared_secret_from_uri() {
-        let uri = Uri::from_static("/v1/mediamtx/auth/publish?shared=topsecret&path=x");
-        assert_eq!(
-            scrub_uri(&uri),
-            "/v1/mediamtx/auth/publish?shared=[REDACTED]&path=x"
-        );
+        assert_eq!(scrub_uri(&uri), "/v1/sessions/abc/join");
     }
 
     #[test]
     fn preserves_path_when_no_query() {
         let uri = Uri::from_static("/v1/me");
         assert_eq!(scrub_uri(&uri), "/v1/me");
-    }
-
-    #[test]
-    fn case_insensitive_key_match() {
-        let uri = Uri::from_static("/x?Access_Token=foo");
-        assert_eq!(scrub_uri(&uri), "/x?Access_Token=[REDACTED]");
     }
 }

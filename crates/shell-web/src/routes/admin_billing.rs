@@ -1,15 +1,16 @@
 // crates/shell-web/src/routes/admin_billing.rs
 //
-// Billing admin surface. Restricted to org-admin / platform-admin users (the
+// Billing admin surface. Restricted to organization owners / contextual
+// platform operators (the
 // backend `/v1/admin/billing` family 403s everyone else). Renders the current
 // plan + subscription status, a row of usage `MetricCard` tiles (Seats, Class
-// minutes, Recording GB) with soft-cap tones (Warning >= ~80% of cap, Danger
+// monthly class minutes, total recording storage) with protected-limit tones
+// (Warning >= ~80% of cap, Danger
 // over cap), an upgrade section that starts a Stripe Checkout session and
 // redirects the browser to the returned URL, and an overage-behavior toggle.
 //
 // Follows the project-wide four-state UX: loading, error, empty (no plans to
 // upgrade to), and loaded.
-use core_types::TenantRole;
 use design_system::kinetics_ui::{MetricCard, MetricTone};
 use design_system::{
     use_toast_sender, Button, ButtonVariant, Card, PageHeader, SkeletonCard, ToastLevel,
@@ -104,13 +105,13 @@ fn usage_grid(u: &UsageDto) -> Element {
                 tone: usage_tone(seats_used, seats_inc.unwrap_or(0.0)),
             }
             MetricCard {
-                label: "Class minutes".to_string(),
+                label: "Monthly class minutes".to_string(),
                 value: usage_value(u.class_minutes_used.to_string(), mins_inc),
                 delta: usage_delta(mins_used, mins_inc.unwrap_or(0.0), "min"),
                 tone: usage_tone(mins_used, mins_inc.unwrap_or(0.0)),
             }
             MetricCard {
-                label: "Recording GB".to_string(),
+                label: "Recording storage".to_string(),
                 value: usage_value(fmt_num(gb_used), gb_inc),
                 delta: usage_delta(gb_used, gb_inc.unwrap_or(0.0), "GB"),
                 tone: usage_tone(gb_used, gb_inc.unwrap_or(0.0)),
@@ -170,14 +171,37 @@ fn plan_summary(
     }
 }
 
-/// Plans the tenant can move to (everything that isn't the current plan).
-/// Pure so it's unit-testable.
-fn upgrade_targets(plans: &[PlanDto], current_plan_id: Option<&str>) -> Vec<PlanDto> {
+/// Checkout targets for a workspace that does not yet have a provider-managed
+/// subscription. Existing plans only move upward by price; provider-backed
+/// subscriptions change plans in Stripe's portal instead.
+fn upgrade_targets(plans: &[PlanDto], current_plan: Option<&PlanDto>) -> Vec<PlanDto> {
     plans
         .iter()
-        .filter(|p| Some(p.id.as_str()) != current_plan_id)
+        .filter(|candidate| {
+            current_plan.is_none_or(|current| {
+                candidate.id != current.id
+                    && candidate.monthly_price_cents > current.monthly_price_cents
+            })
+        })
         .cloned()
         .collect()
+}
+
+fn plan_quota(value: i64, unit: &str) -> String {
+    if value < 0 {
+        format!("Unlimited {unit}")
+    } else {
+        format!("{value} {unit}")
+    }
+}
+
+/// Only offer the Customer Portal after Stripe has acknowledged a concrete
+/// subscription. Fresh/self-hosted rows without a provider id keep the plan
+/// picker instead of leading administrators to a guaranteed error.
+fn can_manage_subscription(subscription: Option<&SubscriptionDto>) -> bool {
+    subscription
+        .and_then(|sub| sub.stripe_subscription_id.as_deref())
+        .is_some_and(|id| !id.trim().is_empty())
 }
 
 /// Format integer cents as "$X.YY / mo". Pure so it's unit-testable.
@@ -211,17 +235,18 @@ pub fn AdminBilling() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
-    if !is_admin {
+    let can_manage_billing = user.can_manage_billing();
+    if !can_manage_billing {
         return rsx! {
             div { class: "container",
-                h1 { "Forbidden" }
-                p { "You don't have permission to view billing." }
+                h1 { "Owner access required" }
+                p { "Billing and subscription changes are reserved for the organization owner." }
+                a { href: "/admin", "Return to admin console" }
             }
         };
     }
 
-    let mut billing = use_resource({
+    let billing = use_resource({
         let api = api.clone();
         move || {
             let api = api.clone();
@@ -232,7 +257,7 @@ pub fn AdminBilling() -> Element {
     // Pending flags so the upgrade buttons / overage toggle can show progress
     // and avoid double-submits.
     let starting_checkout = use_signal(|| false);
-    let setting_overage = use_signal(|| false);
+    let starting_portal = use_signal(|| false);
 
     let snap = billing.read_unchecked();
     let content: Element = match snap.as_ref() {
@@ -240,12 +265,71 @@ pub fn AdminBilling() -> Element {
             let plan = b.plan.clone();
             let sub = b.subscription.clone();
             let usage = b.usage.clone();
-            let targets = upgrade_targets(&b.plans, plan.as_ref().map(|p| p.id.as_str()));
+            let provider_managed = can_manage_subscription(sub.as_ref());
+            let targets = upgrade_targets(&b.plans, plan.as_ref());
             let current_overage = b.overage_behavior.clone();
+
+            // Stripe's portal is available once the subscription has a
+            // provider id. The backend independently verifies the billing
+            // capability and persisted customer before creating a session.
+            let portal_action: Element = if provider_managed {
+                let api_for_portal = api.clone();
+                let mut starting = starting_portal;
+                let mut toast = toast;
+                rsx! {
+                    div { class: "billing-plan-actions",
+                        div {
+                            strong { "Need to make an account change?" }
+                            p { class: "muted",
+                                "Update payment details, view invoices, change your plan, or cancel securely in Stripe."
+                            }
+                        }
+                        Button {
+                            label: "Manage subscription".to_string(),
+                            variant: ButtonVariant::Secondary,
+                            loading: *starting.read(),
+                            on_click: move |_| {
+                                let api = api_for_portal.clone();
+                                starting.set(true);
+                                spawn(async move {
+                                    match api::start_billing_portal(&api).await {
+                                        Ok(session) => {
+                                            if let Err(error) = api::redirect_to(&session.url) {
+                                                toast.push(
+                                                    ToastLevel::Danger,
+                                                    "Billing portal unavailable",
+                                                    error,
+                                                );
+                                                starting.set(false);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            toast.push(
+                                                ToastLevel::Danger,
+                                                "Billing portal unavailable",
+                                                format!("{err}"),
+                                            );
+                                            starting.set(false);
+                                        }
+                                    }
+                                });
+                            },
+                        }
+                    }
+                }
+            } else {
+                rsx! {}
+            };
 
             // --- Upgrade section ---
             let api_for_checkout = api.clone();
-            let upgrade_section: Element = if targets.is_empty() {
+            let upgrade_section: Element = if provider_managed {
+                rsx! {
+                    p { class: "muted",
+                        "Use Manage subscription above to change or cancel this Stripe-managed plan."
+                    }
+                }
+            } else if targets.is_empty() {
                 rsx! {
                     p { class: "muted", "You're on the highest available plan." }
                 }
@@ -257,6 +341,10 @@ pub fn AdminBilling() -> Element {
                                 let plan_id = plan.id.clone();
                                 let plan_name = plan.name.clone();
                                 let price = fmt_price(plan.monthly_price_cents);
+                                let class_quota =
+                                    plan_quota(plan.included_class_minutes, "monthly min");
+                                let recording_quota =
+                                    plan_quota(plan.included_recording_gb, "recording GB");
                                 let api_ck = api_for_checkout.clone();
                                 let mut starting = starting_checkout;
                                 let mut toast = toast;
@@ -266,7 +354,7 @@ pub fn AdminBilling() -> Element {
                                             h3 { class: "admin-billing-plan-card-name", "{plan_name}" }
                                             p { class: "admin-billing-plan-card-price", "{price}" }
                                             p { class: "muted",
-                                                "{plan.included_seats} seats · {plan.included_class_minutes} min · {plan.included_recording_gb} GB"
+                                                "{plan.included_seats} seats · {class_quota} · {recording_quota}"
                                             }
                                             Button {
                                                 label: format!("Upgrade to {plan_name}"),
@@ -281,7 +369,14 @@ pub fn AdminBilling() -> Element {
                                                             Ok(session) => {
                                                                 // Redirect the browser to the hosted
                                                                 // Stripe Checkout URL.
-                                                                api::redirect_to(&session.url);
+                                                                if let Err(error) = api::redirect_to(&session.url) {
+                                                                    toast.push(
+                                                                        ToastLevel::Danger,
+                                                                        "Checkout failed",
+                                                                        error,
+                                                                    );
+                                                                    starting.set(false);
+                                                                }
                                                             }
                                                             Err(err) => {
                                                                 toast.push(
@@ -304,88 +399,12 @@ pub fn AdminBilling() -> Element {
                 }
             };
 
-            // --- Overage-behavior toggle ---
-            let api_for_block = api.clone();
-            let api_for_metered = api.clone();
-            let is_block = current_overage == "block";
-            let is_metered = current_overage == "metered";
+            // Metered overage stays unavailable until provider usage events
+            // and invoice reconciliation are implemented end to end.
             let overage_section: Element = rsx! {
                 div { class: "admin-billing-overage",
-                    p { class: "muted",
-                        "Choose what happens when usage exceeds your plan's soft caps."
-                    }
-                    div { class: "admin-billing-overage-buttons",
-                        Button {
-                            label: "Block over cap".to_string(),
-                            variant: if is_block { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                            disabled: is_block,
-                            loading: *setting_overage.read(),
-                            on_click: {
-                                let api = api_for_block.clone();
-                                let mut setting = setting_overage;
-                                let mut toast = toast;
-                                move |_| {
-                                    let api = api.clone();
-                                    setting.set(true);
-                                    spawn(async move {
-                                        match api::set_overage_behavior(&api, "block").await {
-                                            Ok(_) => {
-                                                toast.push(
-                                                    ToastLevel::Success,
-                                                    "Overage updated",
-                                                    "Usage over cap will be blocked.",
-                                                );
-                                                billing.restart();
-                                            }
-                                            Err(err) => {
-                                                toast.push(
-                                                    ToastLevel::Danger,
-                                                    "Update failed",
-                                                    format!("{err}"),
-                                                );
-                                            }
-                                        }
-                                        setting.set(false);
-                                    });
-                                }
-                            },
-                        }
-                        Button {
-                            label: "Allow metered overage".to_string(),
-                            variant: if is_metered { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                            disabled: is_metered,
-                            loading: *setting_overage.read(),
-                            on_click: {
-                                let api = api_for_metered.clone();
-                                let mut setting = setting_overage;
-                                let mut toast = toast;
-                                move |_| {
-                                    let api = api.clone();
-                                    setting.set(true);
-                                    spawn(async move {
-                                        match api::set_overage_behavior(&api, "metered").await {
-                                            Ok(_) => {
-                                                toast.push(
-                                                    ToastLevel::Success,
-                                                    "Overage updated",
-                                                    "Usage over cap will be billed as metered overage.",
-                                                );
-                                                billing.restart();
-                                            }
-                                            Err(err) => {
-                                                toast.push(
-                                                    ToastLevel::Danger,
-                                                    "Update failed",
-                                                    format!("{err}"),
-                                                );
-                                            }
-                                        }
-                                        setting.set(false);
-                                    });
-                                }
-                            },
-                        }
-                    }
+                    strong { "Plan limits are protected" }
+                    p { class: "muted", "New usage is blocked at your cap. Contact support to raise limits or change plans." }
                 }
             };
 
@@ -393,9 +412,10 @@ pub fn AdminBilling() -> Element {
                 section { class: "admin-billing-section",
                     h2 { class: "admin-billing-section-title", "Current plan" }
                     {plan_summary(plan.as_ref(), sub.as_ref(), &current_overage)}
+                    {portal_action}
                 }
                 section { class: "admin-billing-section",
-                    h2 { class: "admin-billing-section-title", "Usage this period" }
+                    h2 { class: "admin-billing-section-title", "Usage and limits" }
                     {usage_grid(&usage)}
                 }
                 section { class: "admin-billing-section",
@@ -424,7 +444,7 @@ pub fn AdminBilling() -> Element {
             PageHeader {
                 title: "Billing".to_string(),
                 kicker: "Workspace administration".to_string(),
-                subtitle: "Review your plan, usage against soft caps, and manage upgrades.".to_string(),
+                subtitle: "Review monthly class usage, total recording storage, and protected plan limits.".to_string(),
             }
             { content }
         }
@@ -433,7 +453,7 @@ pub fn AdminBilling() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 
@@ -456,6 +476,12 @@ pub fn AdminBilling() -> Element {
 #[cfg(test)]
 mod ssr_tests {
     use super::*;
+
+    #[test]
+    fn unlimited_plan_quota_has_marketable_copy() {
+        assert_eq!(plan_quota(-1, "recording GB"), "Unlimited recording GB");
+        assert_eq!(plan_quota(50, "recording GB"), "50 recording GB");
+    }
 
     fn sample_usage() -> UsageDto {
         UsageDto {
@@ -517,11 +543,24 @@ mod ssr_tests {
             sample_plan("plan_starter", "Starter", 0),
             sample_plan("plan_pro", "Pro", 9900),
         ];
-        let targets = upgrade_targets(&plans, Some("plan_starter"));
+        let targets = upgrade_targets(&plans, Some(&plans[0]));
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].id, "plan_pro");
         // Plan-less tenant can move to anything.
         assert_eq!(upgrade_targets(&plans, None).len(), 2);
+        // A Pro workspace must never be offered Starter as an "upgrade".
+        assert!(upgrade_targets(&plans, Some(&plans[1])).is_empty());
+    }
+
+    #[test]
+    fn portal_action_requires_provider_subscription_id() {
+        let mut sub = sample_sub();
+        assert!(!can_manage_subscription(Some(&sub)));
+        sub.stripe_subscription_id = Some("sub_123".into());
+        assert!(can_manage_subscription(Some(&sub)));
+        sub.stripe_subscription_id = Some("  ".into());
+        assert!(!can_manage_subscription(Some(&sub)));
+        assert!(!can_manage_subscription(None));
     }
 
     #[test]
@@ -542,13 +581,13 @@ mod ssr_tests {
         assert!(html.contains("ui-metric-card"), "got: {html}");
         assert!(html.contains("Seats"));
         assert!(html.contains("12 / 25"));
-        assert!(html.contains("Class minutes"));
+        assert!(html.contains("Monthly class minutes"));
         assert!(html.contains("950 / 1000"));
-        assert!(html.contains("Recording GB"));
+        assert!(html.contains("Recording storage"));
         assert!(html.contains("12.5 / 10"));
         // Class minutes at 95% → Warning tone.
         assert!(html.contains("ui-metric-card--warning"), "got: {html}");
-        // Recording GB over cap → Danger tone.
+        // Recording storage over cap → Danger tone.
         assert!(html.contains("ui-metric-card--danger"), "got: {html}");
     }
 

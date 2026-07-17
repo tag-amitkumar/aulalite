@@ -38,8 +38,8 @@ pub struct CoursePeopleProps {
 
 #[component]
 pub fn CoursePeople(props: CoursePeopleProps) -> Element {
-    let on_invite_clicked = props.on_invite_clicked.clone();
-    let on_code_clicked = props.on_code_clicked.clone();
+    let on_invite_clicked = props.on_invite_clicked;
+    let on_code_clicked = props.on_code_clicked;
 
     rsx! {
         div { class: "course-people",
@@ -85,7 +85,7 @@ pub fn CoursePeople(props: CoursePeopleProps) -> Element {
                         for inv in &props.pending_invites {
                             {
                                 let id = inv.id.clone();
-                                let revoke = props.on_revoke_invite.clone();
+                                let revoke = props.on_revoke_invite;
                                 rsx! {
                                     li {
                                         "{inv.email} ({inv.role}) — expires {inv.expires_at}"
@@ -109,7 +109,7 @@ pub fn CoursePeople(props: CoursePeopleProps) -> Element {
                         for code in &props.active_codes {
                             {
                                 let id = code.id.clone();
-                                let revoke = props.on_revoke_code.clone();
+                                let revoke = props.on_revoke_code;
                                 let max_part = match code.max_uses {
                                     Some(m) => format!(" of {}", m),
                                     None => " (unlimited)".to_string(),

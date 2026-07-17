@@ -15,7 +15,7 @@ pub fn Signup(props: SignupProps) -> Element {
     let mut confirm = use_signal(String::new);
     let error = use_signal(|| None::<String>);
     let submitting = use_signal(|| false);
-    let form_success = props.on_success.clone();
+    let form_success = props.on_success;
 
     rsx! {
         div { class: "auth-screen auth-signup-card motion-page",
@@ -28,6 +28,7 @@ pub fn Signup(props: SignupProps) -> Element {
                 }
                 form {
                     class: "auth-form",
+                    "aria-busy": if *submitting.read() { "true" } else { "false" },
                     onsubmit: move |event| {
                         event.prevent_default();
                         submit_signup(
@@ -36,35 +37,51 @@ pub fn Signup(props: SignupProps) -> Element {
                             confirm,
                             error,
                             submitting,
-                            form_success.clone(),
+                            form_success,
                         );
                     },
                     Field {
                         label: "Email".to_string(),
+                        for_id: "signup-email".to_string(),
                         Input {
+                            id: "signup-email".to_string(),
+                            name: "email".to_string(),
                             value: email.read().clone(),
                             placeholder: "you@example.com".to_string(),
                             input_type: "email".to_string(),
+                            autocomplete: "email".to_string(),
+                            required: true,
                             disabled: *submitting.read(),
                             on_input: move |value| email.set(value),
                         }
                     }
                     Field {
                         label: "Password".to_string(),
+                        for_id: "signup-password".to_string(),
+                        helper: "Use at least 8 characters.".to_string(),
                         Input {
+                            id: "signup-password".to_string(),
+                            name: "password".to_string(),
                             value: password.read().clone(),
                             placeholder: "At least 8 characters".to_string(),
                             input_type: "password".to_string(),
+                            autocomplete: "new-password".to_string(),
+                            required: true,
                             disabled: *submitting.read(),
                             on_input: move |value| password.set(value),
                         }
                     }
                     Field {
                         label: "Confirm password".to_string(),
+                        for_id: "signup-password-confirmation".to_string(),
                         Input {
+                            id: "signup-password-confirmation".to_string(),
+                            name: "password_confirmation".to_string(),
                             value: confirm.read().clone(),
                             placeholder: "Repeat your password".to_string(),
                             input_type: "password".to_string(),
+                            autocomplete: "new-password".to_string(),
+                            required: true,
                             disabled: *submitting.read(),
                             on_input: move |value| confirm.set(value),
                         }
@@ -72,9 +89,16 @@ pub fn Signup(props: SignupProps) -> Element {
                     FormError {
                         message: error.read().clone(),
                     }
+                    p { class: "auth-legal-note",
+                        "By creating an account, you agree to the "
+                        a { href: "/terms", "Terms of Service" }
+                        " and acknowledge the "
+                        a { href: "/privacy", "Privacy Policy" }
+                        "."
+                    }
                     div { class: "actions",
                         if *submitting.read() {
-                            Loading { message: "Creating account…".to_string() }
+                            Loading { message: "Check your email to verify your account, then keep this page open…".to_string() }
                         } else {
                             Button {
                                 label: "Create account".to_string(),
@@ -151,5 +175,34 @@ fn submit_signup(
             }
             submitting.set(false);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signup_fields_are_labelled_and_discloses_legal_terms() {
+        fn app() -> Element {
+            rsx! { Signup { on_success: |_| {} } }
+        }
+
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        for id in [
+            "signup-email",
+            "signup-password",
+            "signup-password-confirmation",
+        ] {
+            assert!(html.contains(&format!("for=\"{id}\"")), "{html}");
+            assert!(html.contains(&format!("id=\"{id}\"")), "{html}");
+        }
+        assert!(html.contains("href=\"/terms\""), "{html}");
+        assert!(html.contains("href=\"/privacy\""), "{html}");
+        assert!(html.contains("aria-busy=\"false\""), "{html}");
+        assert!(html.contains("autocomplete=\"email\""), "{html}");
+        assert!(html.contains("autocomplete=\"new-password\""), "{html}");
     }
 }

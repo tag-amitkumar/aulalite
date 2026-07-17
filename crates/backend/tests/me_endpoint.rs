@@ -63,6 +63,7 @@ async fn stub_middleware(
             tenant_id: None,
             tenant_role: None,
             is_platform_admin,
+            identity_scope: backend::auth::identity::IdentityScope::Global,
         });
 
     Ok(next.run(req).await)

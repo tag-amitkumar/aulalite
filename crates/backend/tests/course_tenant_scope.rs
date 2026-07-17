@@ -91,6 +91,51 @@ async fn org_admin_lists_only_courses_in_active_tenant() {
 }
 
 #[tokio::test]
+async fn multi_workspace_admin_lists_courses_from_selected_workspace() {
+    let pool = fixtures::pool().await;
+    let tenant_a = create_tenant(&pool).await;
+    let tenant_b = create_tenant(&pool).await;
+    let (admin_id, admin_uid, admin_email) = create_user(&pool).await;
+    let (owner_id, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant_a, admin_id, "org_admin").await;
+    attach_membership(&pool, tenant_b, admin_id, "org_admin").await;
+
+    // Keep tenant A as the oldest membership. Authorization must still honor
+    // the explicitly selected tenant B instead of silently falling back to A.
+    sqlx::query(
+        "UPDATE tenant_memberships
+            SET joined_at = CASE WHEN tenant_id = $1
+                                 THEN now() - interval '1 day'
+                                 ELSE now() END
+          WHERE user_id = $2 AND tenant_id IN ($1, $3)",
+    )
+    .bind(tenant_a)
+    .bind(admin_id)
+    .bind(tenant_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    insert_course(&pool, tenant_a, owner_id, "old-workspace", "Old Workspace").await;
+    insert_course(
+        &pool,
+        tenant_b,
+        owner_id,
+        "selected-workspace",
+        "Selected Workspace",
+    )
+    .await;
+
+    let app = org_admin_app(pool, admin_id, admin_uid, admin_email, tenant_b);
+    let (status, body) = fire(&app, "GET", "/v1/courses", None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let courses = body.as_array().unwrap();
+    assert_eq!(courses.len(), 1);
+    assert_eq!(courses[0]["slug"], "selected-workspace");
+}
+
+#[tokio::test]
 async fn org_admin_cannot_read_course_from_another_tenant() {
     let pool = fixtures::pool().await;
     let tenant_a = create_tenant(&pool).await;

@@ -20,10 +20,21 @@ pub struct SelectProps {
     pub name: Option<String>,
     #[props(default)]
     pub id: Option<String>,
+    #[props(default)]
+    pub aria_describedby: Option<String>,
 }
 
 #[component]
 pub fn Select(props: SelectProps) -> Element {
+    let field = try_consume_context::<crate::field::FieldContext>();
+    let select_id = props
+        .id
+        .clone()
+        .or_else(|| field.as_ref().map(|context| context.control_id.clone()));
+    let described_by = props
+        .aria_describedby
+        .clone()
+        .or_else(|| field.as_ref().map(|context| context.description_id.clone()));
     let class = if props.error {
         "ds-select ds-select--error"
     } else {
@@ -34,8 +45,10 @@ pub fn Select(props: SelectProps) -> Element {
             class,
             value: "{props.value}",
             disabled: props.disabled,
+            "aria-invalid": if props.error { "true" } else { "false" },
+            "aria-describedby": described_by,
             name: props.name.clone(),
-            id: props.id.clone(),
+            id: select_id,
             onchange: move |evt| props.on_change.call(evt.value()),
             for opt in &props.options {
                 option { value: "{opt.value}", "{opt.label}" }

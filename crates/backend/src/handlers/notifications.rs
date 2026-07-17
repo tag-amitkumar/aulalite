@@ -203,7 +203,7 @@ fn valid_platform(p: &str) -> bool {
 }
 
 fn is_admin(ctx: &RequestContext) -> bool {
-    ctx.is_platform_admin || matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 // ===========================================================================

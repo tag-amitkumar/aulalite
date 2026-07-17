@@ -11,6 +11,7 @@
 //! against a locally-computed HMAC.
 
 use async_trait::async_trait;
+use std::time::Duration;
 
 use crate::db::billing::PlanRow;
 
@@ -35,6 +36,16 @@ pub enum BillingError {
 /// client redirects the buyer to.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct CheckoutSession {
+    pub id: String,
+    pub url: String,
+    pub expires_at: i64,
+}
+
+/// The result of creating a Stripe Customer Portal Session. Portal sessions
+/// are deliberately short-lived and the URL must be handed directly to the
+/// authenticated workspace administrator rather than persisted.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct BillingPortalSession {
     pub url: String,
 }
 
@@ -52,6 +63,8 @@ pub trait StripeClient: Send + Sync {
         customer_id: Option<&str>,
         success_url: &str,
         cancel_url: &str,
+        idempotency_key: &str,
+        expires_at: i64,
     ) -> Result<CheckoutSession, BillingError>;
 
     /// Best-effort: ensure a Stripe customer exists for `tenant_id`, returning
@@ -61,7 +74,17 @@ pub trait StripeClient: Send + Sync {
         &self,
         tenant_id: uuid::Uuid,
         email: &str,
+        idempotency_key: &str,
     ) -> Result<String, BillingError>;
+
+    /// Create a hosted Stripe Customer Portal Session for an existing
+    /// customer. `return_url` is supplied by the server from `APP_ORIGIN`; it
+    /// must never come from an untrusted browser parameter.
+    async fn create_billing_portal_session(
+        &self,
+        customer_id: &str,
+        return_url: &str,
+    ) -> Result<BillingPortalSession, BillingError>;
 }
 
 /// Production `StripeClient` backed by the Stripe REST API over reqwest.
@@ -88,7 +111,12 @@ impl HttpStripeClient {
         Self {
             secret_key: secret_key.into(),
             base_url: base_url.into(),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(20))
+                .build()
+                .expect("static Stripe HTTP client configuration must be valid"),
         }
     }
 }
@@ -102,16 +130,20 @@ impl StripeClient for HttpStripeClient {
         customer_id: Option<&str>,
         success_url: &str,
         cancel_url: &str,
+        idempotency_key: &str,
+        expires_at: i64,
     ) -> Result<CheckoutSession, BillingError> {
         let price_id = plan.stripe_price_id.as_deref().ok_or_else(|| {
             BillingError::Api(format!("plan '{}' has no stripe_price_id", plan.id))
         })?;
         let tenant_str = tenant_id.to_string();
+        let plan_id = plan.id.clone();
         // Stripe expects form-urlencoded, with array/object keys flattened.
         let mut form: Vec<(String, String)> = vec![
             ("mode".into(), "subscription".into()),
             ("success_url".into(), success_url.into()),
             ("cancel_url".into(), cancel_url.into()),
+            ("expires_at".into(), expires_at.to_string()),
             ("line_items[0][price]".into(), price_id.into()),
             ("line_items[0][quantity]".into(), "1".into()),
             ("client_reference_id".into(), tenant_str.clone()),
@@ -119,7 +151,12 @@ impl StripeClient for HttpStripeClient {
                 "subscription_data[metadata][tenant_id]".into(),
                 tenant_str.clone(),
             ),
+            (
+                "subscription_data[metadata][plan_id]".into(),
+                plan_id.clone(),
+            ),
             ("metadata[tenant_id]".into(), tenant_str),
+            ("metadata[plan_id]".into(), plan_id),
         ];
         if let Some(cid) = customer_id {
             form.push(("customer".into(), cid.into()));
@@ -129,33 +166,51 @@ impl StripeClient for HttpStripeClient {
             .http
             .post(format!("{}/v1/checkout/sessions", self.base_url))
             .bearer_auth(&self.secret_key)
+            .header("Idempotency-Key", idempotency_key)
             .form(&form)
             .send()
             .await
             .map_err(|e| BillingError::Transport(e.to_string()))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::services::bounded_http::text(resp, 64 * 1024)
+                .await
+                .unwrap_or_else(|error| error.to_string());
             return Err(BillingError::Api(format!(
                 "checkout session create {status}: {body}"
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
+        let body: serde_json::Value = crate::services::bounded_http::json(resp, 64 * 1024)
             .await
             .map_err(|e| BillingError::Api(e.to_string()))?;
+        let id = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| BillingError::Api("checkout session response missing id".into()))?
+            .to_string();
         let url = body
             .get("url")
             .and_then(|v| v.as_str())
             .ok_or_else(|| BillingError::Api("checkout session response missing url".into()))?
             .to_string();
-        Ok(CheckoutSession { url })
+        let expires_at = body
+            .get("expires_at")
+            .and_then(|value| value.as_i64())
+            .ok_or_else(|| {
+                BillingError::Api("checkout session response missing expires_at".into())
+            })?;
+        Ok(CheckoutSession {
+            id,
+            url,
+            expires_at,
+        })
     }
 
     async fn ensure_customer(
         &self,
         tenant_id: uuid::Uuid,
         email: &str,
+        idempotency_key: &str,
     ) -> Result<String, BillingError> {
         let form: Vec<(String, String)> = vec![
             ("email".into(), email.into()),
@@ -165,19 +220,21 @@ impl StripeClient for HttpStripeClient {
             .http
             .post(format!("{}/v1/customers", self.base_url))
             .bearer_auth(&self.secret_key)
+            .header("Idempotency-Key", idempotency_key)
             .form(&form)
             .send()
             .await
             .map_err(|e| BillingError::Transport(e.to_string()))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::services::bounded_http::text(resp, 64 * 1024)
+                .await
+                .unwrap_or_else(|error| error.to_string());
             return Err(BillingError::Api(format!(
                 "customer create {status}: {body}"
             )));
         }
-        let body: serde_json::Value = resp
-            .json()
+        let body: serde_json::Value = crate::services::bounded_http::json(resp, 64 * 1024)
             .await
             .map_err(|e| BillingError::Api(e.to_string()))?;
         let id = body
@@ -186,6 +243,40 @@ impl StripeClient for HttpStripeClient {
             .ok_or_else(|| BillingError::Api("customer response missing id".into()))?
             .to_string();
         Ok(id)
+    }
+
+    async fn create_billing_portal_session(
+        &self,
+        customer_id: &str,
+        return_url: &str,
+    ) -> Result<BillingPortalSession, BillingError> {
+        let form = [("customer", customer_id), ("return_url", return_url)];
+        let resp = self
+            .http
+            .post(format!("{}/v1/billing_portal/sessions", self.base_url))
+            .bearer_auth(&self.secret_key)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| BillingError::Transport(e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = crate::services::bounded_http::text(resp, 64 * 1024)
+                .await
+                .unwrap_or_else(|error| error.to_string());
+            return Err(BillingError::Api(format!(
+                "billing portal session create {status}: {body}"
+            )));
+        }
+        let body: serde_json::Value = crate::services::bounded_http::json(resp, 64 * 1024)
+            .await
+            .map_err(|e| BillingError::Api(e.to_string()))?;
+        let url = body
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| BillingError::Api("billing portal session response missing url".into()))?
+            .to_string();
+        Ok(BillingPortalSession { url })
     }
 }
 
@@ -212,13 +303,17 @@ impl StripeClient for MockStripeClient {
         _customer_id: Option<&str>,
         _success_url: &str,
         _cancel_url: &str,
+        _idempotency_key: &str,
+        expires_at: i64,
     ) -> Result<CheckoutSession, BillingError> {
         Ok(CheckoutSession {
+            id: format!("cs_mock_{}_{}", tenant_id.simple(), plan.id),
             url: format!(
                 "https://mock.stripe/checkout/{}/{}",
                 tenant_id.simple(),
                 plan.id
             ),
+            expires_at,
         })
     }
 
@@ -226,8 +321,19 @@ impl StripeClient for MockStripeClient {
         &self,
         tenant_id: uuid::Uuid,
         _email: &str,
+        _idempotency_key: &str,
     ) -> Result<String, BillingError> {
         Ok(format!("cus_mock_{}", tenant_id.simple()))
+    }
+
+    async fn create_billing_portal_session(
+        &self,
+        customer_id: &str,
+        _return_url: &str,
+    ) -> Result<BillingPortalSession, BillingError> {
+        Ok(BillingPortalSession {
+            url: format!("https://mock.stripe/portal/{customer_id}"),
+        })
     }
 }
 
@@ -300,7 +406,7 @@ pub fn verify_webhook_signature(
 /// Decode a lowercase/uppercase hex string to bytes; `None` on any non-hex
 /// nibble or odd length.
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let bytes = s.as_bytes();
@@ -349,6 +455,9 @@ mod subtle_bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderMap;
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
     use uuid::Uuid;
 
     fn tenant() -> Uuid {
@@ -455,7 +564,15 @@ mod tests {
     async fn mock_returns_deterministic_checkout_url() {
         let client = MockStripeClient::new();
         let session = client
-            .create_checkout_session(tenant(), &plan(), None, "https://ok", "https://no")
+            .create_checkout_session(
+                tenant(),
+                &plan(),
+                None,
+                "https://ok",
+                "https://no",
+                "checkout-key",
+                1_700_003_600,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -468,9 +585,89 @@ mod tests {
     async fn mock_returns_deterministic_customer_id() {
         let client = MockStripeClient::new();
         let id = client
-            .ensure_customer(tenant(), "owner@example.test")
+            .ensure_customer(tenant(), "owner@example.test", "customer-key")
             .await
             .unwrap();
         assert_eq!(id, "cus_mock_9c2f4a8e7b134f7c91d2b6a8e5c0d3e1");
+    }
+
+    #[tokio::test]
+    async fn mock_returns_deterministic_portal_url() {
+        let client = MockStripeClient::new();
+        let session = client
+            .create_billing_portal_session("cus_123", "https://app.test/admin/billing")
+            .await
+            .unwrap();
+        assert_eq!(session.url, "https://mock.stripe/portal/cus_123");
+    }
+
+    #[tokio::test]
+    async fn http_client_sends_idempotency_keys_for_customer_and_checkout() {
+        let customer_key = Arc::new(Mutex::new(None::<String>));
+        let checkout_key = Arc::new(Mutex::new(None::<String>));
+        let customer_seen = Arc::clone(&customer_key);
+        let checkout_seen = Arc::clone(&checkout_key);
+        let app = Router::new()
+            .route(
+                "/v1/customers",
+                post(move |headers: HeaderMap| {
+                    let seen = Arc::clone(&customer_seen);
+                    async move {
+                        *seen.lock().unwrap() = headers
+                            .get("idempotency-key")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string);
+                        Json(serde_json::json!({ "id": "cus_test" }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/checkout/sessions",
+                post(move |headers: HeaderMap| {
+                    let seen = Arc::clone(&checkout_seen);
+                    async move {
+                        *seen.lock().unwrap() = headers
+                            .get("idempotency-key")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string);
+                        Json(serde_json::json!({
+                            "id": "cs_test",
+                            "url": "https://checkout.stripe.test/cs_test",
+                            "expires_at": 1_900_000_000_i64
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpStripeClient::with_base_url("sk_test", format!("http://{addr}"));
+
+        client
+            .ensure_customer(tenant(), "owner@example.test", "customer-idem")
+            .await
+            .unwrap();
+        client
+            .create_checkout_session(
+                tenant(),
+                &plan(),
+                Some("cus_test"),
+                "https://app.test/success",
+                "https://app.test/cancel",
+                "checkout-idem",
+                1_900_000_000,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            customer_key.lock().unwrap().as_deref(),
+            Some("customer-idem")
+        );
+        assert_eq!(
+            checkout_key.lock().unwrap().as_deref(),
+            Some("checkout-idem")
+        );
+        server.abort();
     }
 }

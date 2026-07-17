@@ -27,6 +27,7 @@ pub mod mfa;
 pub mod modules;
 pub mod notes;
 pub mod notifications;
+pub mod organization;
 pub mod parent;
 pub mod peer_review;
 pub mod plagiarism;
@@ -39,22 +40,59 @@ pub mod rubrics;
 pub mod scorm;
 pub mod search;
 pub mod seats;
+pub mod secret_migration;
 pub mod session_feedback;
 pub mod sso;
 pub mod submissions;
+pub mod usage_limits;
 pub mod webhooks;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Postgres, Transaction};
+use std::time::Duration;
 use uuid::Uuid;
 
 pub async fn pool_from_env() -> anyhow::Result<PgPool> {
     let url = std::env::var("DATABASE_URL")?;
+    pool_from_url(&url).await
+}
+
+/// Build a Postgres pool for an explicit connection URL.
+///
+/// Production uses this to keep the owner-level migration connection separate
+/// from the least-privileged runtime pool (`DATABASE_URL`).
+pub async fn pool_from_url(url: &str) -> anyhow::Result<PgPool> {
+    let max_connections = pool_env_u32("DB_MAX_CONNECTIONS", 20, 1, 200);
+    let min_connections = pool_env_u32("DB_MIN_CONNECTIONS", 0, 0, max_connections);
+    let acquire_timeout = pool_env_u64("DB_ACQUIRE_TIMEOUT_SECS", 10, 1, 120);
+    let idle_timeout = pool_env_u64("DB_IDLE_TIMEOUT_SECS", 600, 30, 86_400);
+    let max_lifetime = pool_env_u64("DB_MAX_LIFETIME_SECS", 1_800, 60, 86_400);
     let pool = PgPoolOptions::new()
-        .max_connections(20)
-        .connect(&url)
+        .max_connections(max_connections)
+        .min_connections(min_connections)
+        .acquire_timeout(Duration::from_secs(acquire_timeout))
+        .idle_timeout(Some(Duration::from_secs(idle_timeout)))
+        .max_lifetime(Some(Duration::from_secs(max_lifetime)))
+        .test_before_acquire(true)
+        .connect(url)
         .await?;
     Ok(pool)
+}
+
+fn pool_env_u32(name: &str, default: u32, min: u32, max: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .map(|value| value.clamp(min, max))
+        .unwrap_or(default.clamp(min, max))
+}
+
+fn pool_env_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|value| value.clamp(min, max))
+        .unwrap_or(default.clamp(min, max))
 }
 
 pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {

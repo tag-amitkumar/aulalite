@@ -114,8 +114,10 @@ pub async fn list_subscriptions(
     let rows = sqlx::query_as::<_, SubscriptionRow>(
         "SELECT id, url, events, active, created_at
            FROM webhook_subscriptions
+          WHERE tenant_id = $1
           ORDER BY created_at DESC, id DESC",
     )
+    .bind(tenant_id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -178,18 +180,38 @@ pub async fn list_deliveries(
 ) -> sqlx::Result<Vec<DeliveryRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let rows = sqlx::query_as::<_, DeliveryRow>(
-        "SELECT id, subscription_id, event, payload_json, status, attempts,
-                last_attempt_at, response_code, created_at
-           FROM webhook_deliveries
-          WHERE ($1::uuid IS NULL OR subscription_id = $1)
-          ORDER BY created_at DESC, id DESC
-          LIMIT $2",
-    )
-    .bind(subscription_id)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
+    // Separate query shapes keep the hot log reads sargable. The previous
+    // `($1 IS NULL OR subscription_id = $1)` predicate prevented a reliable
+    // index plan, and relying only on the RLS cast hid tenant_id from the index.
+    let rows = if let Some(subscription_id) = subscription_id {
+        sqlx::query_as::<_, DeliveryRow>(
+            "SELECT id, subscription_id, event, payload_json, status, attempts,
+                    last_attempt_at, response_code, created_at
+               FROM webhook_deliveries
+              WHERE tenant_id = $1
+                AND subscription_id = $2
+              ORDER BY created_at DESC, id DESC
+              LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(subscription_id)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as::<_, DeliveryRow>(
+            "SELECT id, subscription_id, event, payload_json, status, attempts,
+                    last_attempt_at, response_code, created_at
+               FROM webhook_deliveries
+              WHERE tenant_id = $1
+              ORDER BY created_at DESC, id DESC
+              LIMIT $2",
+        )
+        .bind(tenant_id)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?
+    };
     tx.commit().await?;
     Ok(rows)
 }
@@ -251,6 +273,11 @@ pub async fn claim_due_deliveries(pool: &PgPool, limit: i64) -> sqlx::Result<Vec
                 AND (
                     d.status = 'pending'
                     OR (
+                        d.status = 'sending'
+                        AND d.last_attempt_at IS NOT NULL
+                        AND d.last_attempt_at < now() - interval '5 minutes'
+                    )
+                    OR (
                         d.status = 'retrying'
                         AND d.last_attempt_at IS NOT NULL
                         AND now() >= d.last_attempt_at + (
@@ -269,7 +296,8 @@ pub async fn claim_due_deliveries(pool: &PgPool, limit: i64) -> sqlx::Result<Vec
               FOR UPDATE OF d SKIP LOCKED
          )
          UPDATE webhook_deliveries d
-            SET status = 'sending'
+            SET status = 'sending',
+                last_attempt_at = now()
            FROM due, webhook_subscriptions s
           WHERE d.id = due.id
             AND s.id = d.subscription_id

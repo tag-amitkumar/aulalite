@@ -111,9 +111,9 @@ mod tests {
 
     #[test]
     fn dedup_appends_2_then_3() {
-        assert_eq!(dedup("intro", &vec!["intro".into()]), "intro-2");
+        assert_eq!(dedup("intro", &["intro".into()]), "intro-2");
         assert_eq!(
-            dedup("intro", &vec!["intro".into(), "intro-2".into()]),
+            dedup("intro", &["intro".into(), "intro-2".into()]),
             "intro-3"
         );
     }

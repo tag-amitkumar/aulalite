@@ -547,7 +547,7 @@ mod tests {
         let folded = fold_line(&long);
         // Every physical line must be <= 75 octets.
         for (i, l) in folded.split("\r\n").enumerate() {
-            let octets = if i == 0 { l.len() } else { l.len() }; // continuation already includes leading space
+            let octets = l.len();
             assert!(octets <= 75, "physical line {i} too long: {octets}");
         }
         // Unfolding (drop CRLF + the single leading space) restores the original.

@@ -155,13 +155,32 @@ pub async fn search_assignments(
     let draft_ok = if is_org_admin {
         "TRUE"
     } else {
-        "(c.owner_user_id = $2 OR EXISTS (
-             SELECT 1 FROM course_memberships sm
-              WHERE sm.course_id = c.id
-                AND sm.user_id = $2
-                AND sm.tenant_id = $1
-                AND sm.status = 'active'
-                AND sm.role IN ('teacher','ta')))"
+        "EXISTS (
+             SELECT 1 FROM tenant_memberships tm
+              WHERE tm.tenant_id = $1
+                AND tm.user_id = $2
+                AND tm.status = 'active'
+                AND (
+                    (tm.role = 'teacher' AND (
+                        c.owner_user_id = $2 OR EXISTS (
+                            SELECT 1 FROM course_memberships sm
+                             WHERE sm.course_id = c.id
+                               AND sm.user_id = $2
+                               AND sm.tenant_id = $1
+                               AND sm.status = 'active'
+                               AND sm.role IN ('teacher','ta')
+                        )
+                    ))
+                    OR (tm.role = 'ta' AND EXISTS (
+                        SELECT 1 FROM course_memberships sm
+                         WHERE sm.course_id = c.id
+                           AND sm.user_id = $2
+                           AND sm.tenant_id = $1
+                           AND sm.status = 'active'
+                           AND sm.role = 'ta'
+                    ))
+                )
+        )"
     };
 
     let sql = format!(

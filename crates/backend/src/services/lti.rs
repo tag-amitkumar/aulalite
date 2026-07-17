@@ -64,6 +64,8 @@ pub enum LtiError {
     Claim(String),
     #[error("nonce/state invalid or expired")]
     StateInvalid,
+    #[error("unsafe or invalid platform endpoint")]
+    UnsafeEndpoint,
 }
 
 /// The validated, decoded LTI launch we hand to the handler.
@@ -92,7 +94,7 @@ pub fn random_token(n: usize) -> String {
     use base64::Engine;
     use rand::RngCore;
     let mut bytes = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -111,14 +113,22 @@ pub async fn jwks_key_for_kid(jwks_url: &str, kid: &str) -> Result<DecodingKey, 
         e: Option<String>,
     }
 
-    let set: JwkSet = reqwest::Client::new()
-        .get(jwks_url)
+    let target = crate::services::webhook_delivery::validate_target_url(jwks_url)
+        .map_err(|_| LtiError::UnsafeEndpoint)?;
+    let http = crate::services::webhook_delivery::public_https_client(
+        &target,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .map_err(|_| LtiError::UnsafeEndpoint)?;
+    let response = http
+        .get(target)
         .send()
         .await
         .map_err(|e| LtiError::Http(e.to_string()))?
         .error_for_status()
-        .map_err(|e| LtiError::Http(e.to_string()))?
-        .json()
+        .map_err(|e| LtiError::Http(e.to_string()))?;
+    let set: JwkSet = crate::services::bounded_http::json(response, 1024 * 1024)
         .await
         .map_err(|e| LtiError::Http(e.to_string()))?;
 

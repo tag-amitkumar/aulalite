@@ -5,7 +5,6 @@
 // PageHeader plus a responsive grid of kinetics `MetricCard` tiles summarizing
 // the tenant. Follows the project-wide four-state UX: loading skeletons,
 // error, (no empty state — the overview always returns numbers), and loaded.
-use core_types::TenantRole;
 use design_system::kinetics_ui::{
     ChartSeries, ChartTone, DataTable, DataTableColumn, DataTableRow, DonutGauge, LineChart,
     MetricCard, MetricTone,
@@ -205,7 +204,7 @@ pub fn AdminAnalytics() -> Element {
         }
     };
 
-    let is_admin = user.is_platform_admin || matches!(user.tenant_role, Some(TenantRole::OrgAdmin));
+    let is_admin = user.can_manage_organization();
     if !is_admin {
         return rsx! {
             div { class: "container",
@@ -278,7 +277,7 @@ pub fn AdminAnalytics() -> Element {
     let shell_user = ShellUser {
         display_name: user.display_name.clone(),
         email: user.email.clone(),
-        tenant_role: user.tenant_role.clone(),
+        tenant_role: user.tenant_role,
         is_platform_admin: user.is_platform_admin,
     };
 

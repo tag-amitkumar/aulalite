@@ -18,15 +18,18 @@
 //!   path. Requests with no credential fall back to the client IP.
 //!
 //! * **Window** — a true sliding window implemented with a Redis sorted set per
-//!   key: each request ZADDs a unique member scored by the arrival timestamp
-//!   (ms), stale members older than `window` are trimmed with
-//!   ZREMRANGEBYSCORE, and ZCARD gives the current count. The key is given a
-//!   TTL of `window` so idle clients are reclaimed automatically. This uses
-//!   only `i-sorted-sets` + `i-keys`, both already enabled on the fred dep.
+//!   key. A small Lua script trims, counts, conditionally inserts, and refreshes
+//!   expiry atomically in one Redis round trip. This avoids both the race and
+//!   the 3–5 network calls of a client-side command sequence.
 //!
-//! * **Ceilings** — two limits selected by key class:
+//! * **Ceilings** — limits selected by key class:
 //!     - authenticated principal: `DEFAULT_AUTH_LIMIT` (~300) / 60s
 //!     - anonymous (IP):          `DEFAULT_ANON_LIMIT` (~60)  / 60s
+//!     - credential edge (IP):    `DEFAULT_EDGE_LIMIT` (~600) / 60s
+//!   Credential-bearing requests must pass both their opaque-token bucket and
+//!   the higher edge-IP bucket. This prevents an attacker from rotating fake
+//!   bearer strings to manufacture unlimited "authenticated" buckets without
+//!   penalising a normal school network as aggressively as the anonymous cap.
 //!
 //! * **Whitelist** — `/healthz` and the MediaMTX auth callback path are never
 //!   limited (health probes and the media server's auth hook must not be
@@ -48,7 +51,7 @@ use axum::http::header::{AUTHORIZATION, CONNECTION, UPGRADE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use fred::prelude::{Builder, Client, ClientLike, KeysInterface, SortedSetsInterface};
+use fred::prelude::{Builder, Client, ClientLike, LuaInterface};
 use fred::types::config::Config;
 use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
@@ -61,6 +64,39 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
 pub const DEFAULT_AUTH_LIMIT: u32 = 300;
 /// Requests allowed per window for an anonymous client (keyed by IP).
 pub const DEFAULT_ANON_LIMIT: u32 = 60;
+/// Aggregate credential-bearing requests allowed per client IP and window.
+pub const DEFAULT_EDGE_LIMIT: u32 = 600;
+/// MFA verification attempts per credential+IP and window.
+pub const DEFAULT_MFA_LIMIT: u32 = 10;
+
+/// Atomic sliding-window decision. Returns
+/// `[inserted, count_before_insert, oldest_score_or_minus_one]`.
+///
+/// Keep all keys in `KEYS` (rather than ARGV) so the script remains compatible
+/// with a future Redis Cluster deployment.
+const RATE_LIMIT_SCRIPT: &str = r#"
+local key = KEYS[1]
+local cutoff = tonumber(ARGV[1])
+local now = tonumber(ARGV[2])
+local member = ARGV[3]
+local ttl = tonumber(ARGV[4])
+local limit = tonumber(ARGV[5])
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+local count = redis.call('ZCARD', key)
+if count < limit then
+    redis.call('ZADD', key, now, member)
+    redis.call('EXPIRE', key, ttl)
+    return {1, count, -1}
+end
+
+local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+local oldest_score = -1
+if oldest[2] then
+    oldest_score = tonumber(oldest[2])
+end
+return {0, count, oldest_score}
+"#;
 
 /// Paths that are never rate limited.
 ///
@@ -68,7 +104,7 @@ pub const DEFAULT_ANON_LIMIT: u32 = 60;
 /// `/v1/mediamtx/auth/publish` — the MediaMTX → backend auth callback fires on
 /// every publish/read and must not be throttled or live streaming breaks.
 fn is_whitelisted(path: &str) -> bool {
-    path == "/healthz" || path == "/v1/mediamtx/auth/publish"
+    matches!(path, "/healthz" | "/readyz") || path == "/v1/mediamtx/auth/publish"
 }
 
 // ── config / state ─────────────────────────────────────────────────────────────
@@ -79,6 +115,8 @@ pub struct RateLimitConfig {
     pub window: Duration,
     pub auth_limit: u32,
     pub anon_limit: u32,
+    pub edge_limit: u32,
+    pub mfa_limit: u32,
 }
 
 impl Default for RateLimitConfig {
@@ -87,6 +125,8 @@ impl Default for RateLimitConfig {
             window: DEFAULT_WINDOW,
             auth_limit: DEFAULT_AUTH_LIMIT,
             anon_limit: DEFAULT_ANON_LIMIT,
+            edge_limit: DEFAULT_EDGE_LIMIT,
+            mfa_limit: DEFAULT_MFA_LIMIT,
         }
     }
 }
@@ -94,7 +134,8 @@ impl Default for RateLimitConfig {
 impl RateLimitConfig {
     /// `Some(cfg)` iff `AULALITE_RATE_LIMIT` is truthy (`1|true|yes|on`).
     /// Optional overrides: `AULALITE_RATE_LIMIT_WINDOW_SECS`,
-    /// `AULALITE_RATE_LIMIT_AUTH`, `AULALITE_RATE_LIMIT_ANON`.
+    /// `AULALITE_RATE_LIMIT_AUTH`, `AULALITE_RATE_LIMIT_ANON`, and
+    /// `AULALITE_RATE_LIMIT_EDGE`.
     pub fn from_env() -> Option<Self> {
         let enabled = std::env::var("AULALITE_RATE_LIMIT")
             .map(|v| {
@@ -117,6 +158,12 @@ impl RateLimitConfig {
         if let Some(n) = env_u64("AULALITE_RATE_LIMIT_ANON").filter(|n| *n > 0) {
             cfg.anon_limit = n as u32;
         }
+        if let Some(n) = env_u64("AULALITE_RATE_LIMIT_EDGE").filter(|n| *n > 0) {
+            cfg.edge_limit = n as u32;
+        }
+        if let Some(n) = env_u64("AULALITE_RATE_LIMIT_MFA").filter(|n| *n > 0) {
+            cfg.mfa_limit = n as u32;
+        }
         Some(cfg)
     }
 }
@@ -132,6 +179,7 @@ fn env_u64(name: &str) -> Option<u64> {
 pub struct RateLimitState {
     client: Arc<Client>,
     config: RateLimitConfig,
+    script_hash: Arc<String>,
 }
 
 impl RateLimitState {
@@ -148,9 +196,14 @@ impl RateLimitState {
             .init()
             .await
             .map_err(|e| anyhow::anyhow!("rate_limit redis connect: {e}"))?;
+        let script_hash: String = client
+            .script_load(RATE_LIMIT_SCRIPT)
+            .await
+            .map_err(|e| anyhow::anyhow!("rate_limit redis script load: {e}"))?;
         Ok(Self {
             client: Arc::new(client),
             config,
+            script_hash: Arc::new(script_hash),
         })
     }
 }
@@ -164,6 +217,10 @@ pub enum ClientKey {
     Auth(String),
     /// Anonymous: client IP (or the literal `"unknown"` when undeterminable).
     Anon(String),
+    /// Aggregate safety ceiling for all credential-bearing traffic from an IP.
+    Edge(String),
+    /// MFA challenge attempts keyed by both credential and normalized IP.
+    Mfa(String),
 }
 
 impl ClientKey {
@@ -172,6 +229,8 @@ impl ClientKey {
         match self {
             ClientKey::Auth(_) => cfg.auth_limit,
             ClientKey::Anon(_) => cfg.anon_limit,
+            ClientKey::Edge(_) => cfg.edge_limit,
+            ClientKey::Mfa(_) => cfg.mfa_limit,
         }
     }
 
@@ -180,6 +239,8 @@ impl ClientKey {
         match self {
             ClientKey::Auth(h) => format!("aulalite:rl:u:{h}"),
             ClientKey::Anon(ip) => format!("aulalite:rl:ip:{ip}"),
+            ClientKey::Edge(ip) => format!("aulalite:rl:edge:{ip}"),
+            ClientKey::Mfa(hash) => format!("aulalite:rl:mfa:{hash}"),
         }
     }
 }
@@ -215,7 +276,7 @@ pub fn evaluate_window(
 ) -> WindowDecision {
     let window_ms = window.as_millis() as i64;
     // Admitting this request makes the total `count_in_window + 1`.
-    let allowed = count_in_window + 1 <= limit;
+    let allowed = count_in_window < limit;
     if allowed {
         return WindowDecision {
             allowed: true,
@@ -350,30 +411,46 @@ async fn check_and_record(state: &RateLimitState, key: &ClientKey) -> WindowDeci
     let now_ms = chrono::Utc::now().timestamp_millis();
     let cutoff = now_ms - window_ms;
 
-    // 1) Trim entries that have aged out of the window. Mirrors the
-    //    `RedisLiveRoomBroker` style: annotate the result via the binding and
-    //    let fred infer the argument generics. `"-inf"` and an `i64` upper
-    //    bound are the same forms `presence_evict_stale` uses.
-    let trim_res: Result<i64, _> = state
+    let member = format!("{now_ms}-{}", uuid::Uuid::new_v4().simple());
+    let args = vec![
+        cutoff.to_string(),
+        now_ms.to_string(),
+        member,
+        cfg.window.as_secs().max(1).to_string(),
+        limit.to_string(),
+    ];
+    let keys = vec![redis_key];
+
+    // Prefer EVALSHA so every API request sends only the digest. Redis flushes
+    // its script cache on restart, so transparently reload and retry once on
+    // NOSCRIPT while preserving the limiter's fail-open contract.
+    let mut result: Result<(i64, i64, i64), _> = state
         .client
-        .zremrangebyscore(&redis_key, "-inf", cutoff)
+        .evalsha(state.script_hash.as_str(), keys.clone(), args.clone())
         .await;
-    if let Err(e) = trim_res {
-        tracing::warn!(?e, "rate_limit: zremrangebyscore failed; failing open");
-        return WindowDecision {
-            allowed: true,
-            retry_after_secs: 0,
+    if result
+        .as_ref()
+        .is_err_and(|e| e.details().starts_with("NOSCRIPT"))
+    {
+        let reload: Result<String, _> = state.client.script_load(RATE_LIMIT_SCRIPT).await;
+        result = match reload {
+            Ok(_) => {
+                state
+                    .client
+                    .evalsha(state.script_hash.as_str(), keys, args)
+                    .await
+            }
+            Err(error) => Err(error),
         };
     }
 
-    // 2) Count the entries currently in the window (before inserting ours).
-    //    Annotate the result via the binding (fred infers the arg generics),
-    //    matching the `RedisLiveRoomBroker` style.
-    let count_res: Result<i64, _> = state.client.zcard(&redis_key).await;
-    let count_in_window: u32 = match count_res {
-        Ok(c) => c.max(0) as u32,
-        Err(e) => {
-            tracing::warn!(?e, "rate_limit: zcard failed; failing open");
+    let (inserted, count, oldest_score) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                "rate_limit: atomic window check failed; failing open"
+            );
             return WindowDecision {
                 allowed: true,
                 retry_after_secs: 0,
@@ -381,63 +458,20 @@ async fn check_and_record(state: &RateLimitState, key: &ClientKey) -> WindowDeci
         }
     };
 
-    // 3) Oldest remaining timestamp, for an accurate Retry-After — only fetched
-    //    when we are at/over the ceiling. ZRANGE 0 0 WITHSCORES returns the
-    //    lowest-scored (oldest) entry as `[member, score]`; we read the score
-    //    (index 1) defensively and fall back to a full-window backoff if the
-    //    shape is unexpected or the call fails.
-    let oldest_ts_ms: Option<i64> = if count_in_window + 1 > limit {
-        let range_res: Result<Vec<fred::prelude::Value>, _> = state
-            .client
-            .zrange(&redis_key, 0_i64, 0_i64, None, false, None, true)
-            .await;
-        match range_res {
-            Ok(raw) => raw.get(1).and_then(|v| v.as_i64()),
-            Err(e) => {
-                tracing::warn!(?e, "rate_limit: zrange oldest failed; using full window");
-                None
-            }
+    if inserted == 1 {
+        WindowDecision {
+            allowed: true,
+            retry_after_secs: 0,
         }
     } else {
-        None
-    };
-
-    let decision = evaluate_window(count_in_window, limit, now_ms, oldest_ts_ms, cfg.window);
-
-    if decision.allowed {
-        // 4) Record this request. Member is unique per request (ts + nonce) so
-        //    bursts within the same millisecond all count. Same zadd arg shape
-        //    as `RedisLiveRoomBroker::presence_join`.
-        let member = format!("{now_ms}-{}", uuid::Uuid::new_v4().simple());
-        let zadd_res: Result<i64, _> = state
-            .client
-            .zadd(
-                &redis_key,
-                None,
-                None,
-                false,
-                false,
-                (now_ms as f64, member),
-            )
-            .await;
-        if let Err(e) = zadd_res {
-            tracing::warn!(?e, "rate_limit: zadd failed; failing open (not recorded)");
-            return WindowDecision {
-                allowed: true,
-                retry_after_secs: 0,
-            };
-        }
-        // 5) Keep the key around exactly one window past the last request.
-        let expire_res: Result<i64, _> = state
-            .client
-            .expire(&redis_key, cfg.window.as_secs().max(1) as i64, None)
-            .await;
-        if let Err(e) = expire_res {
-            tracing::trace!(?e, "rate_limit: expire failed (non-fatal)");
-        }
+        evaluate_window(
+            count.max(0) as u32,
+            limit,
+            now_ms,
+            (oldest_score >= 0).then_some(oldest_score),
+            cfg.window,
+        )
     }
-
-    decision
 }
 
 // ── axum middleware ──────────────────────────────────────────────────────────
@@ -453,8 +487,35 @@ pub async fn rate_limit(State(state): State<RateLimitState>, req: Request, next:
         return next.run(req).await;
     }
 
-    let key = classify(req.headers(), req.uri().query());
-    let decision = check_and_record(&state, &key).await;
+    let key = if path == "/v1/auth/mfa/challenge" {
+        match resolve_credential(req.headers(), req.uri().query()) {
+            Some(token) => ClientKey::Mfa(hash_credential(&format!(
+                "{token}:{}",
+                client_ip(req.headers())
+            ))),
+            None => classify(req.headers(), req.uri().query()),
+        }
+    } else {
+        classify(req.headers(), req.uri().query())
+    };
+    let decision = match &key {
+        ClientKey::Auth(_) | ClientKey::Mfa(_) => {
+            // The raw token is intentionally only an opaque fairness key; it
+            // has not been verified yet. Pair it with an aggregate IP ceiling
+            // so rotating made-up tokens cannot create unbounded allowance.
+            let edge_key = ClientKey::Edge(client_ip(req.headers()));
+            let (principal, edge) = tokio::join!(
+                check_and_record(&state, &key),
+                check_and_record(&state, &edge_key)
+            );
+            WindowDecision {
+                allowed: principal.allowed && edge.allowed,
+                retry_after_secs: principal.retry_after_secs.max(edge.retry_after_secs),
+            }
+        }
+        ClientKey::Anon(_) => check_and_record(&state, &key).await,
+        ClientKey::Edge(_) => unreachable!("edge keys are secondary-only"),
+    };
 
     if decision.allowed {
         return next.run(req).await;
@@ -571,7 +632,13 @@ mod tests {
             ClientKey::Anon("1.2.3.4".into()).limit(&cfg),
             DEFAULT_ANON_LIMIT
         );
-        assert!(DEFAULT_AUTH_LIMIT > DEFAULT_ANON_LIMIT);
+        assert_eq!(
+            ClientKey::Edge("1.2.3.4".into()).limit(&cfg),
+            DEFAULT_EDGE_LIMIT
+        );
+        assert_eq!(ClientKey::Mfa("abc".into()).limit(&cfg), DEFAULT_MFA_LIMIT);
+        assert!(cfg.auth_limit > cfg.anon_limit);
+        assert!(cfg.edge_limit > cfg.auth_limit);
     }
 
     #[test]
@@ -584,6 +651,14 @@ mod tests {
             ClientKey::Anon("1.2.3.4".into()).redis_key(),
             "aulalite:rl:ip:1.2.3.4"
         );
+        assert_eq!(
+            ClientKey::Edge("1.2.3.4".into()).redis_key(),
+            "aulalite:rl:edge:1.2.3.4"
+        );
+        assert_eq!(
+            ClientKey::Mfa("deadbeef".into()).redis_key(),
+            "aulalite:rl:mfa:deadbeef"
+        );
     }
 
     // ── whitelist ─────────────────────────────────────────────────────────────
@@ -591,6 +666,7 @@ mod tests {
     #[test]
     fn whitelist_covers_healthz_and_mediamtx_auth() {
         assert!(is_whitelisted("/healthz"));
+        assert!(is_whitelisted("/readyz"));
         assert!(is_whitelisted("/v1/mediamtx/auth/publish"));
         assert!(!is_whitelisted("/v1/me"));
         assert!(!is_whitelisted("/healthz/extra"));
@@ -685,6 +761,8 @@ mod tests {
         let cfg = RateLimitConfig::default();
         assert_eq!(cfg.auth_limit, 300);
         assert_eq!(cfg.anon_limit, 60);
+        assert_eq!(cfg.edge_limit, 600);
+        assert_eq!(cfg.mfa_limit, 10);
         assert_eq!(cfg.window, Duration::from_secs(60));
     }
 }

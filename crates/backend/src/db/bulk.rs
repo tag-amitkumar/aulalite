@@ -34,6 +34,15 @@ pub struct ResolvedUser {
     pub is_active_tenant_member: bool,
 }
 
+#[derive(Debug, Clone)]
+pub enum UserResolution {
+    None,
+    One(ResolvedUser),
+    /// More than one active identity in this tenant uses the supplied email.
+    /// The caller must require an explicit user id instead of guessing.
+    Ambiguous(usize),
+}
+
 /// Resolve an email to a platform user and report whether they are an active
 /// member of `tenant_id`. The `users` table is global (not tenant-scoped), so
 /// the email lookup itself is not gated by RLS; the membership probe is scoped
@@ -46,28 +55,56 @@ pub async fn resolve_user_by_email(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     email: &str,
-) -> sqlx::Result<Option<ResolvedUser>> {
+) -> sqlx::Result<UserResolution> {
     set_tenant(tx, tenant_id).await?;
-    let user_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM users WHERE lower(email::text) = lower($1) LIMIT 1")
-            .bind(email)
-            .fetch_optional(&mut **tx)
-            .await?;
-    let Some(user_id) = user_id else {
-        return Ok(None);
-    };
-    let active_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tenant_memberships
-          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+    let active_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT u.id
+           FROM tenant_memberships tm
+           JOIN users u ON u.id = tm.user_id
+          WHERE tm.tenant_id = $1
+            AND tm.status = 'active'
+            AND lower(u.email::text) = lower($2)
+          ORDER BY u.id
+          LIMIT 2",
     )
     .bind(tenant_id)
-    .bind(user_id)
-    .fetch_one(&mut **tx)
+    .bind(email)
+    .fetch_all(&mut **tx)
     .await?;
-    Ok(Some(ResolvedUser {
-        user_id,
-        is_active_tenant_member: active_count > 0,
-    }))
+    match active_ids.as_slice() {
+        [user_id] => {
+            return Ok(UserResolution::One(ResolvedUser {
+                user_id: *user_id,
+                is_active_tenant_member: true,
+            }));
+        }
+        ids if ids.len() > 1 => return Ok(UserResolution::Ambiguous(ids.len())),
+        _ => {}
+    }
+
+    // Only the platform-verified/global identity may be selected before it has
+    // a tenant membership. Tenant-controlled identities from another workspace
+    // are never candidates, even when they assert the same address.
+    let global_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id
+           FROM users
+          WHERE identity_tenant_id IS NULL
+            AND deleted_at IS NULL
+            AND lower(email::text) = lower($1)
+          ORDER BY id
+          LIMIT 2",
+    )
+    .bind(email)
+    .fetch_all(&mut **tx)
+    .await?;
+    match global_ids.as_slice() {
+        [] => Ok(UserResolution::None),
+        [user_id] => Ok(UserResolution::One(ResolvedUser {
+            user_id: *user_id,
+            is_active_tenant_member: false,
+        })),
+        ids => Ok(UserResolution::Ambiguous(ids.len())),
+    }
 }
 
 /// The status of an existing course membership for `(course_id, user_id)`, or

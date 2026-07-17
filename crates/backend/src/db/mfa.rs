@@ -17,7 +17,8 @@
 //! cross-context (it runs before tenant resolution). All writes flow through the
 //! owner-scoped path.
 //!
-//! Recovery codes are stored as lowercase-hex SHA-256 hashes (reusing
+//! TOTP seeds are authenticated-encrypted with an environment-held key. Recovery
+//! codes are stored as lowercase-hex SHA-256 hashes (reusing
 //! `db::api_keys::hash_secret`); the plaintext is shown exactly once at verify
 //! time and never persisted.
 //!
@@ -52,8 +53,15 @@ const LOOKUP_TRUSTED_DEVICE_STATUS_SQL: &str = "SELECT revoked_at, expires_at <=
            FROM user_mfa_trusted_devices
           WHERE user_id = $1 AND token_hash = $2";
 
+pub(crate) fn secret_context(user_id: Uuid) -> String {
+    format!("user-mfa:{user_id}:totp-secret")
+}
+
+fn secret_error(error: crate::services::secret_box::SecretBoxError) -> sqlx::Error {
+    sqlx::Error::Protocol(format!("MFA secret unavailable: {error}"))
+}
+
 /// MFA enrollment state for a user, as surfaced to the owner / middleware.
-#[derive(Debug, Clone)]
 pub struct UserMfa {
     pub user_id: Uuid,
     pub secret: Vec<u8>,
@@ -166,53 +174,68 @@ pub async fn get(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<UserMfa>> 
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(row.map(
-        |(user_id, secret, enabled, verified_at, recovery_codes)| UserMfa {
+    row.map(|(user_id, secret, enabled, verified_at, recovery_codes)| {
+        let secret =
+            crate::services::secret_box::open_bytes(&secret, secret_context(user_id).as_bytes())
+                .map_err(secret_error)?;
+        Ok(UserMfa {
             user_id,
             secret,
             enabled,
             verified_at,
             recovery_codes,
-        },
-    ))
+        })
+    })
+    .transpose()
+}
+
+/// Owner-scoped status lookup that deliberately does not load/decrypt the TOTP
+/// seed. UI status and enrollment guards need only this bit.
+pub async fn enrollment_status(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<bool>> {
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let enabled: Option<bool> =
+        sqlx::query_scalar("SELECT enabled FROM user_mfa WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(enabled)
 }
 
 /// Whether `user_id` has a verified+enabled MFA enrollment. Runs WITHOUT an
 /// owner GUC (the auth middleware calls this before tenant resolution), so it
 /// elevates to `app.system='on'` for the read — guarded by the
-/// `system_context_select` policy. FAIL-OPEN: any error (including the table
-/// being absent before the migration runs) returns `Ok(false)` so a partial
-/// deploy never locks everyone out.
-pub async fn is_enabled(pool: &PgPool, user_id: Uuid) -> bool {
-    async fn inner(pool: &PgPool, user_id: Uuid) -> sqlx::Result<bool> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT set_config('app.system', 'on', true)")
-            .execute(&mut *tx)
+/// `system_context_select` policy. Callers enforcing MFA must fail closed on a
+/// lookup error; otherwise a transient database fault would become an MFA
+/// bypass.
+pub async fn is_enabled(pool: &PgPool, user_id: Uuid) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.system', 'on', true)")
+        .execute(&mut *tx)
+        .await?;
+    let enabled: Option<bool> =
+        sqlx::query_scalar("SELECT enabled FROM user_mfa WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
             .await?;
-        let enabled: Option<bool> =
-            sqlx::query_scalar("SELECT enabled FROM user_mfa WHERE user_id = $1")
-                .bind(user_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        tx.commit().await?;
-        Ok(enabled.unwrap_or(false))
-    }
-    match inner(pool, user_id).await {
-        Ok(v) => v,
-        Err(err) => {
-            tracing::debug!(error = %err, "mfa::is_enabled failed; failing open (not enrolled)");
-            false
-        }
-    }
+    tx.commit().await?;
+    Ok(enabled.unwrap_or(false))
 }
 
 /// Start (or restart) enrollment: upsert the row with a fresh `secret`, set
 /// `enabled = false`, and clear any prior recovery codes. Idempotent — re-enroll
-/// before verifying simply rotates the pending secret. Owner-scoped.
-pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sqlx::Result<()> {
+/// before verifying simply rotates the pending secret. An enabled enrollment is
+/// never replaced: that guard lives in this statement (rather than only in the
+/// handler) so a concurrent verification cannot be undone by a stale request.
+/// Returns false when MFA was already enabled. Owner-scoped.
+pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sqlx::Result<bool> {
+    let encrypted_secret =
+        crate::services::secret_box::seal_bytes(secret, secret_context(user_id).as_bytes())
+            .map_err(secret_error)?;
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO user_mfa (user_id, secret, enabled, verified_at, recovery_codes)
          VALUES ($1, $2, false, NULL, '{}')
          ON CONFLICT (user_id) DO UPDATE
@@ -220,38 +243,66 @@ pub async fn start_enrollment(pool: &PgPool, user_id: Uuid, secret: &[u8]) -> sq
                  enabled = false,
                  verified_at = NULL,
                  recovery_codes = '{}',
-                 updated_at = now()",
+                 updated_at = now()
+           WHERE user_mfa.enabled = false",
     )
     .bind(user_id)
-    .bind(secret)
+    .bind(encrypted_secret)
     .execute(&mut *tx)
     .await?;
-    revoke_active_trusted_devices(&mut tx, user_id).await?;
+    let changed = result.rows_affected() > 0;
+    if changed {
+        revoke_active_trusted_devices(&mut tx, user_id).await?;
+    }
     tx.commit().await?;
-    Ok(())
+    Ok(changed)
 }
 
 /// Confirm enrollment: flip `enabled = true`, stamp `verified_at`, and store the
-/// hashed recovery codes. Only acts on a still-pending (`enabled = false`) row
-/// to avoid clobbering an already-active enrollment. Returns true if a row was
-/// activated. Owner-scoped.
+/// hashed recovery codes. The pending row is locked and its decrypted seed must
+/// still equal the seed the handler actually verified. This prevents a stale
+/// valid code for enrollment A from enabling concurrently-created enrollment B.
+/// Returns true if that exact pending enrollment was activated. Owner-scoped.
 pub async fn confirm_enrollment(
     pool: &PgPool,
     user_id: Uuid,
+    verified_secret: &[u8],
     recovery_code_hashes: &[String],
 ) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     set_user(&mut tx, user_id).await?;
+    let stored_secret: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT secret
+           FROM user_mfa
+          WHERE user_id = $1 AND enabled = false
+          FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(stored_secret) = stored_secret else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    let current_secret =
+        crate::services::secret_box::open_bytes(&stored_secret, secret_context(user_id).as_bytes())
+            .map_err(secret_error)?;
+    if current_secret.as_slice() != verified_secret {
+        tx.commit().await?;
+        return Ok(false);
+    }
+
     let res = sqlx::query(
         "UPDATE user_mfa
             SET enabled = true,
                 verified_at = now(),
                 recovery_codes = $2,
                 updated_at = now()
-          WHERE user_id = $1 AND enabled = false",
+          WHERE user_id = $1 AND enabled = false AND secret = $3",
     )
     .bind(user_id)
     .bind(recovery_code_hashes)
+    .bind(stored_secret)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

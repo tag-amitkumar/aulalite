@@ -54,7 +54,9 @@ pub mod validation {
 use design_system::{ProgressBar, Spinner};
 use dioxus::prelude::*;
 
-use crate::api::{self, ApiError};
+use crate::api;
+#[cfg(target_arch = "wasm32")]
+use crate::api::ApiError;
 
 #[derive(Props, Clone, PartialEq)]
 pub struct FilePickerProps {
@@ -89,7 +91,7 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
         let entity_id = props.linked_entity_id.clone();
         let allowed = props.allowed_types.clone();
         let max_size = props.max_size_bytes;
-        let on_uploaded = props.on_uploaded.clone();
+        let on_uploaded = props.on_uploaded;
         let cx = cx.clone();
 
         move |evt: FormEvent| {
@@ -137,7 +139,7 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                 let purpose = purpose.clone();
                 let entity_type = entity_type.clone();
                 let entity_id = entity_id.clone();
-                let on_uploaded = on_uploaded.clone();
+                let on_uploaded = on_uploaded;
                 let mut state_for_async = state;
 
                 wasm_bindgen_futures::spawn_local(async move {
@@ -163,6 +165,11 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                     };
 
                     state_for_async.set(PickerState::Uploading(0.0));
+                    if let Err(message) = validate_presigned_put_url(&begin_resp.presigned_put_url)
+                    {
+                        state_for_async.set(PickerState::Error(message));
+                        return;
+                    }
                     if let Err(msg) = upload_via_xhr(
                         &begin_resp.presigned_put_url,
                         &content_type,
@@ -187,19 +194,130 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let _ = (
-                    evt,
-                    &allowed,
-                    max_size,
-                    &on_uploaded,
-                    &cx,
+                use futures_util::StreamExt;
+
+                let Some(file) = evt.files().into_iter().next() else {
+                    return;
+                };
+                let filename = file.name();
+                let content_type = content_type_or_guess(file.content_type().as_deref(), &filename);
+                let Ok(size_bytes) = i64::try_from(file.size()) else {
+                    state.set(PickerState::Error("The selected file is too large.".into()));
+                    return;
+                };
+                let allowed_refs: Vec<&str> = allowed.iter().map(String::as_str).collect();
+                state.set(PickerState::Validating);
+                if let Err(error) = validation::client_side_check(
                     &purpose,
-                    &entity_type,
-                    &entity_id,
-                );
-                state.set(PickerState::Error(
-                    "file picker only available on web".into(),
-                ));
+                    &content_type,
+                    size_bytes,
+                    &allowed_refs,
+                    max_size,
+                ) {
+                    state.set(PickerState::Error(error));
+                    return;
+                }
+
+                let cx = cx.clone();
+                let purpose = purpose.clone();
+                let entity_type = entity_type.clone();
+                let entity_id = entity_id.clone();
+                let on_uploaded = on_uploaded;
+                let mut state_for_async = state;
+                spawn(async move {
+                    state_for_async.set(PickerState::Beginning);
+                    let begin_body = api::UploadBeginBody {
+                        filename: &filename,
+                        content_type: &content_type,
+                        size_bytes,
+                        linked_entity_type: &entity_type,
+                        linked_entity_id: entity_id,
+                        purpose: &purpose,
+                    };
+                    let begin_resp = match api::upload_begin(&cx, &begin_body).await {
+                        Ok(response) => response,
+                        Err(error) => {
+                            state_for_async.set(PickerState::Error(error.to_string()));
+                            return;
+                        }
+                    };
+
+                    state_for_async.set(PickerState::Uploading(0.0));
+                    if let Err(message) = validate_presigned_put_url(&begin_resp.presigned_put_url)
+                    {
+                        state_for_async.set(PickerState::Error(message));
+                        return;
+                    }
+                    let total = file.size().max(1);
+                    let uploaded = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let uploaded_for_stream = uploaded.clone();
+                    let body_stream = file.byte_stream().map(move |chunk| {
+                        chunk
+                            .inspect(|bytes| {
+                                uploaded_for_stream.fetch_add(
+                                    bytes.len() as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                            })
+                            .map_err(|error| std::io::Error::other(error.to_string()))
+                    });
+                    let client = match reqwest::Client::builder()
+                        .connect_timeout(std::time::Duration::from_secs(15))
+                        .timeout(std::time::Duration::from_secs(30 * 60))
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                    {
+                        Ok(client) => client,
+                        Err(_) => {
+                            state_for_async.set(PickerState::Error(
+                                "The upload service could not be started.".into(),
+                            ));
+                            return;
+                        }
+                    };
+                    let upload_request = client
+                        .put(&begin_resp.presigned_put_url)
+                        .header("content-type", &content_type)
+                        .header("content-length", file.size())
+                        .body(reqwest::Body::wrap_stream(body_stream))
+                        .send();
+                    tokio::pin!(upload_request);
+                    let upload = loop {
+                        tokio::select! {
+                            response = &mut upload_request => break response,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(120)) => {
+                                let sent = uploaded.load(std::sync::atomic::Ordering::Relaxed);
+                                state_for_async.set(PickerState::Uploading(
+                                    (sent as f32 / total as f32).clamp(0.0, 1.0),
+                                ));
+                            }
+                        }
+                    };
+                    match upload {
+                        Ok(response) if response.status().is_success() => {}
+                        Ok(_) => {
+                            state_for_async.set(PickerState::Error(
+                                "The storage service rejected the upload.".into(),
+                            ));
+                            return;
+                        }
+                        Err(_) => {
+                            state_for_async.set(PickerState::Error(
+                                "The file could not be uploaded. Check your connection and try again."
+                                    .into(),
+                            ));
+                            return;
+                        }
+                    }
+
+                    state_for_async.set(PickerState::Completing);
+                    if let Err(error) = api::upload_complete(&cx, &begin_resp.asset_id).await {
+                        state_for_async.set(PickerState::Error(error.to_string()));
+                        return;
+                    }
+                    on_uploaded.call(begin_resp.asset_id);
+                    state_for_async.set(PickerState::Idle);
+                });
             }
         }
     };
@@ -223,6 +341,67 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                 },
             }
         }
+    }
+}
+
+fn validate_presigned_put_url(raw: &str) -> Result<(), String> {
+    let parsed =
+        url::Url::parse(raw).map_err(|_| "The upload destination is invalid.".to_string())?;
+    let debug_loopback_http = cfg!(debug_assertions)
+        && parsed.scheme() == "http"
+        && matches!(
+            parsed.host_str(),
+            Some("localhost" | "127.0.0.1" | "10.0.2.2")
+        );
+    if (parsed.scheme() != "https" && !debug_loopback_http)
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("The upload destination must use HTTPS and cannot contain credentials.".into());
+    }
+    Ok(())
+}
+
+fn content_type_or_guess(reported: Option<&str>, filename: &str) -> String {
+    if let Some(reported) = reported.map(str::trim).filter(|value| !value.is_empty()) {
+        return reported.to_ascii_lowercase();
+    }
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("zip") => "application/zip",
+        Some("txt") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+mod native_upload_tests {
+    use super::validate_presigned_put_url;
+
+    #[test]
+    fn presigned_upload_destination_rejects_downgrades_and_credentials() {
+        assert!(validate_presigned_put_url(
+            "https://storage.elementors.guru/bucket/object?X-Amz-Signature=abc"
+        )
+        .is_ok());
+        assert!(validate_presigned_put_url("ftp://storage.example/object").is_err());
+        assert!(validate_presigned_put_url("https://user:secret@storage.example/object").is_err());
     }
 }
 

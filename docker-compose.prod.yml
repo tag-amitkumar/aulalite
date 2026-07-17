@@ -10,8 +10,8 @@
 #     interfaces;
 #   * disables the RustFS web console;
 #   * caps per-container memory and rotates container logs (bounds node disk);
-#   * provides a MediaMTX host-networking template (WebRTC media needs it on the
-#     node; Traefik does not proxy media UDP/TCP).
+#   * publishes only MediaMTX's ICE UDP listener; signalling and HLS stay behind
+#     Traefik, while a public additional host makes ICE candidates routable.
 #
 # Provide real secrets (POSTGRES_PASSWORD, AWS_*, MEDIAMTX_AUTH_SHARED_HEADER,
 # JWT_RS256_PRIVATE_KEY_PEM, STRIPE_*, …) via the environment / Dokploy UI; never
@@ -29,6 +29,8 @@ services:
   postgres:
     # Not host-published in prod; the backend connects via `postgres:5432`.
     ports: !reset []
+    environment:
+      POSTGRES_RUNTIME_PASSWORD: ${POSTGRES_RUNTIME_PASSWORD:?set the password used by the aulalite_app DATABASE_URL role}
     logging: *default-logging
     deploy:
       resources:
@@ -48,6 +50,8 @@ services:
     # `rustfs:9000` in-cluster. For browser-direct presigned uploads, front the
     # store with a TLS hostname via the reverse proxy (see ops/README.md).
     ports: !reset []
+    expose:
+      - "9000"
     environment:
       # No browser-facing object-store console in production.
       RUSTFS_CONSOLE_ENABLE: "false"
@@ -58,7 +62,30 @@ services:
           memory: 1g
 
   backend:
-    # 8080 stays published as the reverse-proxy (Traefik/Dokploy) upstream.
+    # The browser enters through frontend:3000; nginx proxies /v1 internally to
+    # backend:8080. Do not expose the API directly on the node, which would also
+    # let callers bypass nginx's trusted forwarding boundary.
+    ports: !reset []
+    environment:
+      # Never inherit the local template's APP_ENV or development bypasses in
+      # the production overlay. Security-sensitive startup checks must run.
+      APP_ENV: production
+      APP_ORIGIN: ${APP_ORIGIN:?set the canonical public https origin, e.g. https://app.example.com}
+      SELF_SERVICE_SIGNUP_ENABLED: ${SELF_SERVICE_SIGNUP_ENABLED:?set true for public signup or false for invite-only}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?set an owner-level migration URL}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:?set the public HTTPS object-store origin, e.g. https://storage.elementors.guru}
+      S3_INTERNAL_ENDPOINT_URL: http://rustfs:9000
+      AULALITE_RATE_LIMIT: "true"
+      AULALITE_MFA_ENFORCE: "true"
+      SSO_SESSION_SECRET: ${SSO_SESSION_SECRET:?set SSO_SESSION_SECRET (at least 32 characters)}
+      AULALITE_DATA_ENCRYPTION_KEY: ${AULALITE_DATA_ENCRYPTION_KEY:?set a base64-encoded 32-byte data encryption key}
+      AULALITE_DATA_ENCRYPTION_KEY_PREVIOUS: ${AULALITE_DATA_ENCRYPTION_KEY_PREVIOUS:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:?set the transactional email provider key}
+      RESEND_FROM: ${RESEND_FROM:?set a verified transactional sender identity}
+      MEDIAMTX_PUBLIC_WEBRTC_URL: ${MEDIAMTX_PUBLIC_WEBRTC_URL:?set the public HTTPS WebRTC signaling URL}
+      MEDIAMTX_PUBLIC_HLS_URL: ${MEDIAMTX_PUBLIC_HLS_URL:?set the public HTTPS HLS URL}
+      LOCAL_LOGIN_BYPASS_ENABLED: "false"
+      LOCAL_AUDIT_SEED_ENABLED: "false"
     logging: *default-logging
     deploy:
       resources:
@@ -66,7 +93,13 @@ services:
           memory: 1g
 
   frontend:
-    # 3000 stays published as the reverse-proxy upstream.
+    # Dokploy attaches Traefik to this container. Keep the port discoverable
+    # without binding a fixed node port or allowing direct HTTP/TLS bypass.
+    ports: !reset []
+    expose:
+      - "3000"
+    environment:
+      AULALITE_REQUIRE_FIREBASE_CONFIG: "true"
     logging: *default-logging
     deploy:
       resources:
@@ -74,33 +107,18 @@ services:
           memory: 256m
 
   mediamtx:
-    # Publish ONLY the media listeners in prod. The admin/metrics API (9997/9998)
-    # is dropped from the host surface — the backend reaches it in-cluster via
-    # `mediamtx:9997`, and MEDIAMTX_AUTH_SHARED_HEADER is recoverable from 9997's
-    # unauthenticated /v3/config, so it must not be node-reachable. (`!override`
-    # replaces the base list rather than appending to it.)
+    # Traefik reaches signalling/HLS on 8889/8888. Publish only the UDP ICE
+    # listener on the node. The admin/metrics API (9997/9998) remains private;
+    # MEDIAMTX_AUTH_SHARED_HEADER is visible through the admin config API.
     ports: !override
-      - "8888:8888"
-      - "8889:8889/tcp"
-      - "8889:8889/udp"
       - "8189:8189/udp"
+    expose:
+      - "8888"
+      - "8889"
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_ADDITIONAL_HOSTS:?set the public deploy-node IP or media DNS hostname used in ICE candidates}
     logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 512m
-    # -------------------------------------------------------------------------
-    # WebRTC media needs host networking on the deploy node. This is
-    # environment-specific, so it ships commented — UNCOMMENT and complete it
-    # for your node:
-    #
-    # network_mode: host
-    # ports: !reset []
-    # environment:
-    #   # With host networking MediaMTX can no longer resolve the `backend`
-    #   # service name, so point the auth callback at the backend's
-    #   # node-reachable address (the published 8080, or an internal LB).
-    #   MTX_AUTHHTTPADDRESS: http://127.0.0.1:8080/v1/mediamtx/auth/publish?shared=${MEDIAMTX_AUTH_SHARED_HEADER}
-    # Also set MEDIAMTX_PUBLIC_WEBRTC_URL / MEDIAMTX_PUBLIC_HLS_URL (backend env)
-    # to the public media hostnames; their defaults point at localhost.
-    # -------------------------------------------------------------------------

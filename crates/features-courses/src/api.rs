@@ -11,6 +11,62 @@ pub struct ApiContext {
     pub id_token: String,
 }
 
+pub const TENANT_HEADER: &str = "x-aulalite-tenant";
+pub const WORKSPACE_STORAGE_KEY: &str = "aulalite.selected_workspace_id";
+
+fn normalized_workspace_id(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.len() > 64 {
+        return None;
+    }
+    uuid::Uuid::parse_str(value)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn selected_workspace_id() -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(WORKSPACE_STORAGE_KEY).ok().flatten())
+        .and_then(|value| normalized_workspace_id(&value))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_selected_workspace_id(tenant_id: Option<&str>) {
+    let Some(storage) = web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    else {
+        return;
+    };
+    match tenant_id.and_then(normalized_workspace_id) {
+        Some(value) => {
+            let _ = storage.set_item(WORKSPACE_STORAGE_KEY, &value);
+        }
+        None => {
+            let _ = storage.remove_item(WORKSPACE_STORAGE_KEY);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn selected_workspace_id() -> Option<String> {
+    platform_bridge::native_preferences::selected_workspace_id()
+        .ok()
+        .flatten()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_selected_workspace_id(tenant_id: Option<&str>) {
+    let _ = platform_bridge::native_preferences::set_selected_workspace_id(tenant_id);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn apply_workspace_header(headers: &web_sys::Headers) {
+    if let Some(tenant_id) = selected_workspace_id() {
+        let _ = headers.set(TENANT_HEADER, &tenant_id);
+    }
+}
+
 #[derive(Debug)]
 pub enum ApiError {
     Network(String),
@@ -63,14 +119,12 @@ pub async fn refresh_access_token() -> Option<String> {
 }
 
 /// Base URL for the backend on native (desktop/mobile) targets. The web build
-/// uses `""` (same-origin), but native shells must hit an absolute URL. Reads
-/// `AULALITE_API_BASE_URL` and falls back to `http://localhost:8080`.
+/// uses `""` (same-origin), but native shells must hit an absolute URL. Runtime
+/// environment wins over release-build configuration; debug Android defaults
+/// to the emulator host alias while other debug targets use localhost.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_api_base_url() -> String {
-    std::env::var("AULALITE_API_BASE_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "http://localhost:8080".to_string())
+    platform_bridge::native::api_base_url()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -99,6 +153,7 @@ mod web_impl {
         if !cx.id_token.is_empty() {
             let _ = headers.set("authorization", &format!("Bearer {}", cx.id_token));
         }
+        apply_workspace_header(&headers);
         let resp_value = JsFuture::from(window.fetch_with_request(&req))
             .await
             .map_err(|e| ApiError::Network(format!("{e:?}")))?;
@@ -160,6 +215,26 @@ mod web_impl {
 #[cfg(not(target_arch = "wasm32"))]
 mod native_impl {
     use super::*;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+    fn api_client() -> Result<&'static reqwest::Client, ApiError> {
+        static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(8))
+                    .timeout(Duration::from_secs(30))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .user_agent(concat!("AulaLite/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .map_err(|_| "native HTTP client could not be initialized".to_string())
+            })
+            .as_ref()
+            .map_err(|message| ApiError::Network(message.clone()))
+    }
 
     fn method_for(method: &str) -> reqwest::Method {
         match method {
@@ -172,41 +247,120 @@ mod native_impl {
         }
     }
 
+    fn cache_descriptor(method: &str, path: &str) -> Option<(String, u64, u64)> {
+        let platform_bridge::offline::SyncPolicy::ReadThrough {
+            fresh_for_secs,
+            stale_if_offline_secs,
+        } = platform_bridge::offline::sync_policy(method, path)
+        else {
+            return None;
+        };
+        let principal = platform_bridge::offline::current_principal_partition()?;
+        let key = platform_bridge::offline::cache_key(
+            selected_workspace_id().as_deref(),
+            &principal,
+            path,
+        );
+        Some((key, fresh_for_secs, stale_if_offline_secs))
+    }
+
+    fn decode_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+        if body.is_empty() {
+            serde_json::from_str("null").map_err(|e| ApiError::Decode(e.to_string()))
+        } else {
+            serde_json::from_slice(body).map_err(|e| ApiError::Decode(e.to_string()))
+        }
+    }
+
+    async fn bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>, ApiError> {
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_API_RESPONSE_BYTES as u64)
+        {
+            return Err(ApiError::Network(
+                "response exceeded the safe size limit".into(),
+            ));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| ApiError::Network("response could not be read".into()))?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_API_RESPONSE_BYTES {
+                return Err(ApiError::Network(
+                    "response exceeded the safe size limit".into(),
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
     async fn do_fetch<T: DeserializeOwned>(
         cx: &ApiContext,
         method: &str,
         path: &str,
         body_str: Option<String>,
     ) -> Result<T, ApiError> {
+        let cache = cache_descriptor(method, path);
+        if let Some((key, _, _)) = cache.as_ref() {
+            if let Ok(Some(hit)) = platform_bridge::offline::get(key) {
+                if hit.freshness == platform_bridge::offline::CacheFreshness::Fresh {
+                    if let Ok(value) = decode_body(&hit.bytes) {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
         let url = format!("{}{}", cx.base_url, path);
-        let mut req = reqwest::Client::new()
+        let mut req = api_client()?
             .request(method_for(method), &url)
             .header("content-type", "application/json");
         if !cx.id_token.is_empty() {
             req = req.header("authorization", format!("Bearer {}", cx.id_token));
         }
+        if let Some(tenant_id) = selected_workspace_id() {
+            req = req.header(TENANT_HEADER, tenant_id);
+        }
         if let Some(b) = body_str {
             req = req.body(b);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let resp = match req.send().await {
+            Ok(response) => response,
+            Err(_) => {
+                if let Some((key, _, _)) = cache.as_ref() {
+                    if let Ok(Some(hit)) = platform_bridge::offline::get(key) {
+                        return decode_body(&hit.bytes);
+                    }
+                }
+                return Err(ApiError::Network(
+                    "The service could not be reached. Check your connection and try again.".into(),
+                ));
+            }
+        };
         let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| ApiError::Network(e.to_string()))?;
+        let body = bounded_body(resp).await?;
 
         if !(200..300).contains(&status) {
-            return Err(ApiError::Status(status, text));
+            if status >= 500 {
+                if let Some((key, _, _)) = cache.as_ref() {
+                    if let Ok(Some(hit)) = platform_bridge::offline::get(key) {
+                        return decode_body(&hit.bytes);
+                    }
+                }
+            }
+            return Err(ApiError::Status(
+                status,
+                String::from_utf8_lossy(&body).into_owned(),
+            ));
         }
-        if text.is_empty() {
-            serde_json::from_str("null").map_err(|e| ApiError::Decode(e.to_string()))
-        } else {
-            serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))
+        if let Some((key, fresh_for_secs, stale_if_offline_secs)) = cache {
+            let _ =
+                platform_bridge::offline::put(&key, &body, fresh_for_secs, stale_if_offline_secs);
         }
+        decode_body(&body)
     }
 
     pub async fn fetch_json<T: DeserializeOwned>(
@@ -594,7 +748,38 @@ pub struct UserDto {
 }
 
 pub async fn get_me(ctx: &ApiContext) -> Result<UserDto, ApiError> {
-    fetch_json(ctx, "GET", "/v1/me", None::<&()>).await
+    let mut result: Result<UserDto, ApiError> = fetch_json(ctx, "GET", "/v1/me", None::<&()>).await;
+    if selected_workspace_id().is_some() && matches!(&result, Err(ApiError::Status(400 | 403, _))) {
+        // Memberships can be suspended or removed while a device still has
+        // the old choice. Recover through the deterministic server default
+        // instead of locking the account out during bootstrap.
+        set_selected_workspace_id(None);
+        result = fetch_json(ctx, "GET", "/v1/me", None::<&()>).await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(user) = &result {
+        let _ = platform_bridge::offline::set_authenticated_principal(&user.user_id);
+    }
+    result
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct WorkspaceDto {
+    pub tenant_id: String,
+    pub name: String,
+    pub slug: String,
+    pub role: String,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct WorkspacesDto {
+    pub current_tenant_id: Option<String>,
+    pub workspaces: Vec<WorkspaceDto>,
+}
+
+pub async fn get_my_workspaces(ctx: &ApiContext) -> Result<WorkspacesDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/workspaces", None::<&()>).await
 }
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Default)]
@@ -794,6 +979,8 @@ pub struct CourseDto {
     pub status: String,
     pub cover_asset_id: Option<String>,
     pub owner_user_id: String,
+    #[serde(default)]
+    pub caller_course_role: Option<String>,
     // Default so existing struct-literal construction sites (and older API
     // responses) keep working; the backend now always returns these.
     #[serde(default)]
@@ -1513,6 +1700,44 @@ pub async fn list_tenant_memberships(
     fetch_json(ctx, "GET", "/v1/admin/tenant/memberships", None::<&()>).await
 }
 
+/// Deliberately verbose confirmation required by the ownership-transfer API.
+/// Keeping the phrase shared with the UI prevents a visually valid dialog
+/// from sending a subtly different value to the server.
+pub const OWNERSHIP_TRANSFER_CONFIRMATION: &str = "TRANSFER OWNERSHIP";
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct TransferOwnershipBody {
+    pub new_owner_user_id: String,
+    pub confirmation: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+pub struct TransferOwnershipResponseDto {
+    pub previous_owner_user_id: String,
+    pub new_owner_user_id: String,
+    pub transferred_at: String,
+}
+
+/// Atomically promote an active member to organization owner and demote the
+/// caller to organization admin. The backend remains authoritative for owner
+/// identity, target status, and the exact confirmation phrase.
+pub async fn transfer_tenant_ownership(
+    ctx: &ApiContext,
+    new_owner_user_id: &str,
+    confirmation: &str,
+) -> Result<TransferOwnershipResponseDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/admin/tenant/transfer-ownership",
+        Some(&TransferOwnershipBody {
+            new_owner_user_id: new_owner_user_id.to_string(),
+            confirmation: confirmation.to_string(),
+        }),
+    )
+    .await
+}
+
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
 pub struct FileAssetSummaryDto {
     pub asset_id: String,
@@ -2196,7 +2421,7 @@ pub async fn revoke_member_invitation(ctx: &ApiContext, id: &str) -> Result<(), 
 // JSON numbers decoded as `i64`; any monetary value is integer cents (`i64`).
 
 /// A single subscribable plan. `monthly_price_cents` is the monthly price in
-/// integer cents; the `included_*` fields are the plan's soft caps.
+/// integer cents; the `included_*` fields are enforced plan limits.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct PlanDto {
     pub id: String,
@@ -2221,8 +2446,8 @@ pub struct SubscriptionDto {
     pub overage_behavior: String,
 }
 
-/// Measured usage for the current period. The `included_*` caps are `None`
-/// when the tenant has no plan yet.
+/// Measured usage. Class minutes cover the current month; seats and recording
+/// storage are point-in-time. Caps are `None` for no-cap/unlimited resources.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct UsageDto {
     pub active_seats: i64,
@@ -2254,6 +2479,14 @@ pub struct CheckoutSessionDto {
     pub url: String,
 }
 
+/// Response of `POST /v1/admin/billing/portal-session`. The URL points to a
+/// short-lived Stripe-hosted Customer Portal session and must be used directly
+/// rather than stored in application state.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct BillingPortalSessionDto {
+    pub url: String,
+}
+
 /// `GET /v1/admin/billing` — current subscription, usage, and available plans.
 /// Org-admin / platform-admin only (403 otherwise).
 pub async fn get_billing(ctx: &ApiContext) -> Result<BillingDto, ApiError> {
@@ -2280,12 +2513,20 @@ pub async fn start_checkout(
     .await
 }
 
-#[derive(serde::Serialize)]
-struct OverageBody<'a> {
-    behavior: &'a str,
+/// `POST /v1/admin/billing/portal-session` — open Stripe's self-service
+/// subscription management portal. The return destination is selected by the
+/// backend from APP_ORIGIN; the browser cannot supply an arbitrary URL.
+pub async fn start_billing_portal(ctx: &ApiContext) -> Result<BillingPortalSessionDto, ApiError> {
+    fetch_json(ctx, "POST", "/v1/admin/billing/portal-session", None::<&()>).await
 }
 
-/// `PATCH /v1/admin/billing/overage` — set the soft-cap overage behavior.
+#[derive(serde::Serialize)]
+struct OverageBody<'a> {
+    overage_behavior: &'a str,
+}
+
+/// `PATCH /v1/admin/billing/overage` — retained compatibility endpoint. The
+/// backend currently accepts only protected (`block`) limits.
 /// `behavior` is one of "block" | "metered". The backend replies 204 with no
 /// body (the old `SubscriptionDto` return type made every toggle "fail").
 pub async fn set_overage_behavior(ctx: &ApiContext, behavior: &str) -> Result<(), ApiError> {
@@ -2293,7 +2534,9 @@ pub async fn set_overage_behavior(ctx: &ApiContext, behavior: &str) -> Result<()
         ctx,
         "PATCH",
         "/v1/admin/billing/overage",
-        Some(&OverageBody { behavior }),
+        Some(&OverageBody {
+            overage_behavior: behavior,
+        }),
     )
     .await
 }
@@ -2302,14 +2545,107 @@ pub async fn set_overage_behavior(ctx: &ApiContext, behavior: &str) -> Result<()
 /// session). Lives here because `features-courses` already enables the
 /// `web_sys` `Location` feature; a no-op off-wasm so callers don't need cfgs.
 #[cfg(target_arch = "wasm32")]
-pub fn redirect_to(url: &str) {
-    if let Some(win) = web_sys::window() {
-        let _ = win.location().set_href(url);
-    }
+pub fn redirect_to(url: &str) -> Result<(), String> {
+    let window = web_sys::window().ok_or_else(|| "Browser window unavailable.".to_string())?;
+    window
+        .location()
+        .set_href(url)
+        .map_err(|_| "The external page could not be opened.".to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn redirect_to(_url: &str) {}
+pub fn redirect_to(url: &str) -> Result<(), String> {
+    platform_bridge::external::open_external_url(
+        url,
+        platform_bridge::external::ExternalPurpose::Billing,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Save an authenticated response through the native save/share bridge. This
+/// centralizes bearer/workspace headers and removes browser-only export no-ops.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn save_authenticated_download(
+    ctx: &ApiContext,
+    path: &str,
+    suggested_filename: &str,
+    mime_type: &str,
+) -> Result<platform_bridge::native_files::SaveOutcome, ApiError> {
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    fn download_client() -> Result<&'static reqwest::Client, ApiError> {
+        static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(8))
+                    .timeout(Duration::from_secs(5 * 60))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .user_agent(concat!("AulaLite/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .map_err(|_| "native download client could not be initialized".to_string())
+            })
+            .as_ref()
+            .map_err(|message| ApiError::Network(message.clone()))
+    }
+
+    let url = format!("{}{}", ctx.base_url, path);
+    let mut request = download_client()?.get(url);
+    if !ctx.id_token.is_empty() {
+        request = request.header("authorization", format!("Bearer {}", ctx.id_token));
+    }
+    if let Some(tenant_id) = selected_workspace_id() {
+        request = request.header(TENANT_HEADER, tenant_id);
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| ApiError::Network("The export could not be downloaded.".into()))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        const MAX_ERROR_BYTES: usize = 64 * 1024;
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| ApiError::Network("The export error could not be read.".into()))?
+        {
+            let remaining = MAX_ERROR_BYTES.saturating_sub(body.len());
+            body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            if body.len() == MAX_ERROR_BYTES {
+                break;
+            }
+        }
+        let message = String::from_utf8_lossy(&body).into_owned();
+        return Err(ApiError::Status(status, message));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > platform_bridge::native_files::MAX_EXPORT_BYTES as u64)
+    {
+        return Err(ApiError::Network(
+            "The export is too large to save safely.".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ApiError::Network("The export could not be read.".into()))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > platform_bridge::native_files::MAX_EXPORT_BYTES
+        {
+            return Err(ApiError::Network(
+                "The export is too large to save safely.".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    platform_bridge::native_files::save_bytes(suggested_filename, mime_type, &bytes)
+        .await
+        .map_err(|error| ApiError::Network(error.to_string()))
+}
 
 // --- Tenant branding (admin theming + per-caller runtime theming) ---
 //
@@ -3276,6 +3612,11 @@ struct DeviceTokenBody<'a> {
     user_agent: Option<&'a str>,
 }
 
+#[derive(serde::Serialize)]
+struct RemoveDeviceTokenBody<'a> {
+    token: &'a str,
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct DeviceTokenDto {
     pub id: String,
@@ -3358,6 +3699,18 @@ pub async fn revoke_device_token(ctx: &ApiContext, id: &str) -> Result<(), ApiEr
         "DELETE",
         &format!("/v1/me/device-tokens/{id}"),
         None::<&()>,
+    )
+    .await
+}
+
+/// Token-based removal is used during APNs/FCM rotation because the backend's
+/// public device list intentionally never exposes raw push tokens.
+pub async fn remove_device_token(ctx: &ApiContext, token: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "DELETE",
+        "/v1/me/device-tokens",
+        Some(&RemoveDeviceTokenBody { token }),
     )
     .await
 }
@@ -3761,8 +4114,8 @@ pub async fn platform_list_tenants(ctx: &ApiContext) -> Result<Vec<TenantSummary
     fetch_json(ctx, "GET", "/v1/platform/tenants", None::<&()>).await
 }
 
-/// `POST /v1/platform/tenants` — provision a new tenant and seed its first
-/// org-admin with `admin_email`. Platform-admin only (403 otherwise).
+/// `POST /v1/platform/tenants` — provision a new tenant and designate its
+/// initial organization owner with `admin_email`. Platform-admin only.
 pub async fn platform_create_tenant(
     ctx: &ApiContext,
     slug: &str,
@@ -3799,9 +4152,141 @@ pub async fn platform_set_tenant_status(
     .await
 }
 
+pub const OWNERSHIP_RECOVERY_CONFIRMATION: &str = "RECOVER OWNERSHIP";
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+pub struct OwnershipCandidateDto {
+    pub user_id: String,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct RecoverOwnershipBody {
+    pub new_owner_user_id: String,
+    pub confirmation: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+pub struct RecoverOwnershipResponseDto {
+    pub previous_owner_user_id: Option<String>,
+    pub new_owner_user_id: String,
+    pub transferred_at: String,
+}
+
+/// Read active privileged members before showing the break-glass platform
+/// recovery control. The recovery POST independently requires an active
+/// organization administrator as the new owner.
+pub async fn platform_list_ownership_candidates(
+    ctx: &ApiContext,
+    tenant_id: &str,
+) -> Result<Vec<OwnershipCandidateDto>, ApiError> {
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/platform/tenants/{tenant_id}/ownership-candidates"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// Break-glass platform recovery for a workspace whose ownership is unusable.
+pub async fn platform_recover_tenant_owner(
+    ctx: &ApiContext,
+    tenant_id: &str,
+    new_owner_user_id: &str,
+    confirmation: &str,
+) -> Result<RecoverOwnershipResponseDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/platform/tenants/{tenant_id}/recover-owner"),
+        Some(&RecoverOwnershipBody {
+            new_owner_user_id: new_owner_user_id.to_string(),
+            confirmation: confirmation.to_string(),
+        }),
+    )
+    .await
+}
+
+pub const OWNER_INVITATION_REPLACEMENT_CONFIRMATION: &str = "REPLACE OWNER INVITATION";
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct ReplaceOwnerInvitationBody {
+    pub email: String,
+    pub confirmation: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+pub struct ReplaceOwnerInvitationResponseDto {
+    pub invitation_id: String,
+    pub email: String,
+    pub created_at: String,
+}
+
+/// Correct a mistyped initial owner email while a newly provisioned workspace
+/// has no owner membership and exactly one pending privileged invitation.
+pub async fn platform_replace_pending_owner_invitation(
+    ctx: &ApiContext,
+    tenant_id: &str,
+    email: &str,
+    confirmation: &str,
+) -> Result<ReplaceOwnerInvitationResponseDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/platform/tenants/{tenant_id}/pending-owner-invitation"),
+        Some(&ReplaceOwnerInvitationBody {
+            email: email.to_string(),
+            confirmation: confirmation.to_string(),
+        }),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ownership_confirmation_bodies_match_backend_contracts() {
+        let transfer = TransferOwnershipBody {
+            new_owner_user_id: "user-2".into(),
+            confirmation: OWNERSHIP_TRANSFER_CONFIRMATION.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(transfer).unwrap(),
+            serde_json::json!({
+                "new_owner_user_id": "user-2",
+                "confirmation": "TRANSFER OWNERSHIP"
+            })
+        );
+
+        let recovery = RecoverOwnershipBody {
+            new_owner_user_id: "user-3".into(),
+            confirmation: OWNERSHIP_RECOVERY_CONFIRMATION.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(recovery).unwrap(),
+            serde_json::json!({
+                "new_owner_user_id": "user-3",
+                "confirmation": "RECOVER OWNERSHIP"
+            })
+        );
+
+        let replacement = ReplaceOwnerInvitationBody {
+            email: "corrected@example.test".into(),
+            confirmation: OWNER_INVITATION_REPLACEMENT_CONFIRMATION.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(replacement).unwrap(),
+            serde_json::json!({
+                "email": "corrected@example.test",
+                "confirmation": "REPLACE OWNER INVITATION"
+            })
+        );
+    }
 
     #[test]
     fn patch_course_body_preserves_cover_asset_double_option_semantics() {
@@ -4074,11 +4559,17 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(&OverageBody {
-                behavior: "metered"
+                overage_behavior: "metered"
             })
             .unwrap(),
-            serde_json::json!({ "behavior": "metered" })
+            serde_json::json!({ "overage_behavior": "metered" })
         );
+
+        let portal: BillingPortalSessionDto = serde_json::from_value(serde_json::json!({
+            "url": "https://billing.stripe.test/session/test"
+        }))
+        .unwrap();
+        assert_eq!(portal.url, "https://billing.stripe.test/session/test");
     }
 
     #[test]
@@ -4539,5 +5030,16 @@ mod native_tests {
         // Unset → default.
         std::env::remove_var("AULALITE_API_BASE_URL");
         assert_eq!(native_api_base_url(), "http://localhost:8080");
+    }
+
+    #[test]
+    fn selected_workspace_id_is_trimmed_bounded_and_validated() {
+        assert_eq!(
+            normalized_workspace_id(" 11111111-1111-1111-1111-111111111111 ").as_deref(),
+            Some("11111111-1111-1111-1111-111111111111"),
+        );
+        assert_eq!(normalized_workspace_id("   "), None);
+        assert_eq!(normalized_workspace_id("not-a-uuid"), None);
+        assert_eq!(normalized_workspace_id(&"a".repeat(20_000)), None);
     }
 }

@@ -44,6 +44,7 @@ fn download_attendance_csv(cx: &api::ApiContext, session_id: &str) {
                 .headers()
                 .set("authorization", &format!("Bearer {id_token}"));
         }
+        api::apply_workspace_header(&req.headers());
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -97,8 +98,14 @@ fn download_attendance_csv(cx: &api::ApiContext, session_id: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn download_attendance_csv(_cx: &api::ApiContext, _session_id: &str) {
-    // No DOM on native targets; browser-driven downloads are wasm-only.
+fn download_attendance_csv(cx: &api::ApiContext, session_id: &str) {
+    let cx = cx.clone();
+    let session_id = session_id.to_string();
+    spawn(async move {
+        let path = format!("/v1/sessions/{session_id}/attendance.csv");
+        let filename = format!("attendance-{session_id}.csv");
+        let _ = api::save_authenticated_download(&cx, &path, &filename, "text/csv").await;
+    });
 }
 
 #[derive(Props, Clone, PartialEq)]

@@ -66,10 +66,10 @@ pub async fn set(
 }
 
 /// Resolve the caller's active tenant: the first `active` tenant_membership by
-/// join time. Mirrors `db::courses::active_tenant_for_user_tx` (which is
-/// private) so the `/v1/me/branding` handler can theme the shell without an
-/// `app.tenant_id` GUC already set. Reuses the caller's tx/connection so the
-/// `app.user_id` GUC (set by `begin_with_context`) applies under RLS.
+/// join time. This is used only while `/v1/me/branding` bootstraps before the
+/// shell has selected a workspace; tenant-scoped course authorization always
+/// requires the explicit workspace carried by `RequestContext`. Reuses the
+/// caller's tx/connection so the `app.user_id` GUC applies under RLS.
 pub async fn active_tenant_for_user(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,

@@ -14,7 +14,7 @@ pub struct RedeemCodeProps {
 #[component]
 pub fn RedeemCode(props: RedeemCodeProps) -> Element {
     let mut code = use_signal(String::new);
-    let on_submit_form = props.on_submit.clone();
+    let on_submit_form = props.on_submit;
 
     rsx! {
         div { class: "redeem-page workflow-page motion-page",

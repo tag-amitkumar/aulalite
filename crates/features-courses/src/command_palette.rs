@@ -41,7 +41,8 @@ struct Destination {
 /// pairs. Pure so it is unit-testable on the host target.
 ///
 /// * `Navigate` — always shown.
-/// * `Admin` — only when `is_platform_admin` or the tenant role is `OrgAdmin`.
+/// * `Admin` — only for workspace owners/admins or a contextual platform
+///   operator. Billing appears only for an owner/platform operator.
 /// * `Account` — always shown.
 fn build_destinations(
     tenant_role: Option<&TenantRole>,
@@ -75,48 +76,52 @@ fn build_destinations(
         ],
     ));
 
-    let is_admin = is_platform_admin || tenant_role == Some(&TenantRole::OrgAdmin);
+    let is_owner = is_platform_admin || tenant_role == Some(&TenantRole::OrgOwner);
+    let is_admin = is_owner || tenant_role == Some(&TenantRole::OrgAdmin);
     if is_admin {
-        groups.push((
-            "Admin",
-            vec![
-                Destination {
-                    href: "/admin",
-                    label: "Admin home",
-                    description: "Administration overview",
-                },
-                Destination {
-                    href: "/admin/tenant",
-                    label: "Members",
-                    description: "Manage tenant members",
-                },
-                Destination {
-                    href: "/admin/analytics",
-                    label: "Analytics",
-                    description: "Tenant analytics",
-                },
+        let mut destinations = vec![
+            Destination {
+                href: "/admin",
+                label: "Admin home",
+                description: "Administration overview",
+            },
+            Destination {
+                href: "/admin/tenant",
+                label: "Members",
+                description: "Manage workspace members",
+            },
+            Destination {
+                href: "/admin/analytics",
+                label: "Analytics",
+                description: "Workspace analytics",
+            },
+            Destination {
+                href: "/admin/integrations",
+                label: "Integrations",
+                description: "API keys, webhooks, SSO, and LTI",
+            },
+            Destination {
+                href: "/admin/audit",
+                label: "Audit log",
+                description: "Review audit events",
+            },
+            Destination {
+                href: "/admin/files",
+                label: "Files",
+                description: "Workspace file library",
+            },
+        ];
+        if is_owner {
+            destinations.insert(
+                3,
                 Destination {
                     href: "/admin/billing",
                     label: "Billing",
                     description: "Plan and invoices",
                 },
-                Destination {
-                    href: "/admin/integrations",
-                    label: "Integrations",
-                    description: "API keys, webhooks, SSO, and LTI",
-                },
-                Destination {
-                    href: "/admin/audit",
-                    label: "Audit log",
-                    description: "Review audit events",
-                },
-                Destination {
-                    href: "/admin/files",
-                    label: "Files",
-                    description: "Tenant file library",
-                },
-            ],
-        ));
+            );
+        }
+        groups.push(("Admin", destinations));
     }
 
     groups.push((
@@ -194,11 +199,12 @@ pub struct CommandPaletteProps {
 
 #[component]
 pub fn CommandPalette(props: CommandPaletteProps) -> Element {
+    let router = dioxus_router::try_router();
     let mut open = use_signal(|| props.default_open);
     let mut query = use_signal(String::new);
     let mut selected_id = use_signal(String::new);
 
-    let tenant_role = props.tenant_role.clone();
+    let tenant_role = props.tenant_role;
     let is_platform_admin = props.is_platform_admin;
 
     // Build (cheap, pure) the full role-aware model and the query-filtered view.
@@ -293,7 +299,7 @@ pub fn CommandPalette(props: CommandPaletteProps) -> Element {
         selected_id.set(id);
     };
     let on_select = move |href: String| {
-        navigate_to(&href);
+        navigate_to(router, &href);
         open.set(false);
     };
     let on_dismiss = move |_| {
@@ -316,18 +322,23 @@ pub fn CommandPalette(props: CommandPaletteProps) -> Element {
     }
 }
 
-/// Navigate to a same-origin path by setting `window.location.href`, matching
-/// the AppShell's `<a href>` navigation convention. No-op off-wasm.
-fn navigate_to(href: &str) {
+/// Navigate to a same-origin path with native-router parity.
+fn navigate_to(router: Option<dioxus_router::RouterContext>, href: &str) {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = router;
         if let Some(win) = web_sys::window() {
             let _ = win.location().set_href(href);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = href;
+        if let (Some(router), Some(path)) = (
+            router,
+            platform_bridge::navigation::internal_route_path(href),
+        ) {
+            let _ = router.push(path);
+        }
     }
 }
 
@@ -348,6 +359,19 @@ mod tests {
     fn admin_group_shown_for_org_admin() {
         let groups = build_destinations(Some(&TenantRole::OrgAdmin), false);
         assert!(groups.iter().any(|(l, _)| *l == "Admin"));
+        assert!(!groups
+            .iter()
+            .flat_map(|(_, destinations)| destinations)
+            .any(|destination| destination.href == "/admin/billing"));
+    }
+
+    #[test]
+    fn owner_admin_group_includes_billing() {
+        let groups = build_destinations(Some(&TenantRole::OrgOwner), false);
+        assert!(groups
+            .iter()
+            .flat_map(|(_, destinations)| destinations)
+            .any(|destination| destination.href == "/admin/billing"));
     }
 
     #[test]

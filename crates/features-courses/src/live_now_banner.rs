@@ -47,7 +47,7 @@ mod tests {
             }
         }
         let mut vdom = VirtualDom::new(app);
-        let _ = vdom.rebuild_in_place();
+        vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(
             html.contains("Live now"),

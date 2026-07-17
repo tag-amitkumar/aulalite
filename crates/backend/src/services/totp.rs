@@ -142,7 +142,7 @@ pub fn verify(secret: &[u8], code: &str) -> bool {
 pub fn generate_secret() -> Vec<u8> {
     use rand::RngCore;
     let mut bytes = vec![0u8; SECRET_LEN];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes
 }
 

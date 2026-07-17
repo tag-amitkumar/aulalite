@@ -29,7 +29,7 @@ use crate::error::ApiError;
 use crate::AppState;
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin))
+    ctx.can_manage_organization()
 }
 
 /// RFC 4180 field escaping: quote the field (doubling any embedded quotes) iff
@@ -98,11 +98,12 @@ async fn attendance_csv_inner(
     // Staff-only: platform admins bypass; otherwise the caller must be able to
     // staff the course (org_admin / owner / assigned teacher|ta). Mirrors the
     // JSON report so the CSV is never visible to a viewer the table hides from.
-    if !ctx.is_platform_admin {
+    if !ctx.can_manage_organization() {
         let allowed = db::courses::caller_can_staff_course(
             pool,
             session.course_id,
             ctx.user_id,
+            ctx.tenant_id,
             is_org_admin(ctx),
         )
         .await

@@ -23,6 +23,7 @@ pub enum PollState {
 ///
 /// The poll loop terminates when the component using this hook unmounts
 /// (dioxus drops the scoped future).
+#[allow(clippy::never_loop)]
 pub fn use_active_session_poll(course_id: String) -> Signal<PollState> {
     let api = use_context::<Signal<ApiContext>>();
     let mut state = use_signal(|| PollState::Loading);
@@ -32,6 +33,15 @@ pub fn use_active_session_poll(course_id: String) -> Signal<PollState> {
         let api = api;
         async move {
             loop {
+                // Hidden tabs do not need to hit the backend. Keep the normal
+                // cadence so returning users see fresh state promptly without
+                // every background course tab generating poll traffic.
+                #[cfg(target_arch = "wasm32")]
+                if crate::browser_runtime::page_is_hidden() {
+                    gloo_timers::future::TimeoutFuture::new(15_000).await;
+                    continue;
+                }
+
                 let ctx = api.read().clone();
                 let delay_ms = match api::get_active_session(&ctx, &course_id).await {
                     Ok(resp) => {

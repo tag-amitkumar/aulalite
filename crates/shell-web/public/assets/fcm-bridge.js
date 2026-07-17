@@ -28,7 +28,9 @@
         import("https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js"),
         import("https://www.gstatic.com/firebasejs/10.13.0/firebase-messaging.js"),
       ]).then(([appModule, messagingModule]) => {
-        const app = appModule.initializeApp(firebaseConfig);
+        const app = appModule.getApps().length
+          ? appModule.getApp()
+          : appModule.initializeApp(firebaseConfig);
         const messaging = messagingModule.getMessaging(app);
         // Best-effort: surface foreground messages as a window event so the app
         // can react (e.g. refresh the bell). Optional — failures are ignored.
@@ -69,7 +71,8 @@
       let registration;
       try {
         registration = await navigator.serviceWorker.register(
-          "/firebase-messaging-sw.js"
+          "/firebase-messaging-sw.js",
+          { scope: "/firebase-cloud-messaging-push-scope" }
         );
       } catch (error) {
         console.error("FCM service worker registration failed", error);

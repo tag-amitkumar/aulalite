@@ -174,7 +174,7 @@ fn reorder_lists(
 pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
     let mut dragging_module = use_signal(|| None::<String>);
     let mut reorder_mode = use_signal(|| false);
-    let on_add_module = props.on_add_module.clone();
+    let on_add_module = props.on_add_module;
 
     if props.modules.is_empty() {
         return rsx! {
@@ -240,10 +240,10 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                     {
                         let module_id = m.id.clone();
                         let module_id_for_drop = module_id.clone();
-                        let on_modules_reordered = props.on_modules_reordered.clone();
+                        let on_modules_reordered = props.on_modules_reordered;
                         let modules_snapshot: Vec<String> =
                             props.modules.iter().map(|m| m.id.clone()).collect();
-                        let on_add_lesson = props.on_add_lesson.clone();
+                        let on_add_lesson = props.on_add_lesson;
                         rsx! {
                             li {
                                 key: "{module_id}",
@@ -267,8 +267,8 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                     {
                                         let module_id_for_rename = m.id.clone();
                                         let module_id_for_delete = m.id.clone();
-                                        let on_module_renamed = props.on_module_renamed.clone();
-                                        let on_module_deleted = props.on_module_deleted.clone();
+                                        let on_module_renamed = props.on_module_renamed;
+                                        let on_module_deleted = props.on_module_deleted;
                                         rsx! {
                                             div { class: "builder-module-header",
                                                 h3 {
@@ -299,13 +299,13 @@ pub fn CourseBuilder(props: CourseBuilderProps) -> Element {
                                                 let lesson_id_click = l.id.clone();
                                                 let lesson_id_for_rename = l.id.clone();
                                                 let module_id_for_lesson_rename = m.id.clone();
-                                                let on_click = props.on_lesson_clicked.clone();
-                                                let on_lesson_renamed = props.on_lesson_renamed.clone();
+                                                let on_click = props.on_lesson_clicked;
+                                                let on_lesson_renamed = props.on_lesson_renamed;
                                                 let lesson_title = l.title.clone();
                                                 let lesson_type = l.r#type.clone();
                                                 let lesson_id_for_delete = l.id.clone();
                                                 let module_id_for_lesson_delete = m.id.clone();
-                                                let on_lesson_deleted = props.on_lesson_deleted.clone();
+                                                let on_lesson_deleted = props.on_lesson_deleted;
                                                 rsx! {
                                                     li {
                                                         key: "{l.id}",

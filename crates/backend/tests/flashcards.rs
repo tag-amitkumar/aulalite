@@ -267,3 +267,81 @@ async fn teacher_authors_deck_student_reviews_with_sm2() {
     .await;
     assert_eq!(s, 400);
 }
+
+#[tokio::test]
+async fn card_mutations_reject_a_card_from_another_deck() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, fb, email) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let course = published_course(&pool, tenant, teacher).await;
+    let app = build_test_app(
+        backend::handlers::flashcards::router_for_tests(pool.clone()),
+        stub(
+            &pool,
+            tenant,
+            teacher,
+            fb,
+            email,
+            core_types::TenantRole::Teacher,
+        ),
+    );
+
+    let (_, first_deck) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/decks"),
+        Some(json!({ "title": "First deck" })),
+    )
+    .await;
+    let (_, second_deck) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/decks"),
+        Some(json!({ "title": "Second deck" })),
+    )
+    .await;
+    let first_deck = first_deck["id"].as_str().unwrap();
+    let second_deck = second_deck["id"].as_str().unwrap();
+    let (status, card) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/decks/{second_deck}/cards"),
+        Some(json!({ "front": "Original front", "back": "Original back" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{card}");
+    let card_id = card["id"].as_str().unwrap();
+
+    let (status, _) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/courses/{course}/decks/{first_deck}/cards/{card_id}"),
+        Some(json!({ "front": "Taken over" })),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = fire(
+        &app,
+        "DELETE",
+        &format!("/v1/courses/{course}/decks/{first_deck}/cards/{card_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let stored: (String, String) =
+        sqlx::query_as("SELECT front, back FROM flashcards WHERE id = $1")
+            .bind(card_id.parse::<Uuid>().unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(stored, ("Original front".into(), "Original back".into()));
+}

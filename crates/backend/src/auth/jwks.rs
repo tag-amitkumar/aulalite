@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::DecodingKey;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 #[derive(Debug, thiserror::Error)]
 pub enum JwksError {
     #[error("http: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("response: {0}")]
+    Response(#[from] crate::services::bounded_http::BoundedJsonError),
     #[error("invalid key data: {0}")]
     KeyData(String),
     #[error("kid not found")]
@@ -18,6 +20,7 @@ pub enum JwksError {
 #[derive(Clone)]
 pub struct JwksCache {
     inner: Arc<RwLock<Inner>>,
+    refresh_lock: Arc<Mutex<()>>,
     url: String,
     ttl: Duration,
     http: reqwest::Client,
@@ -28,46 +31,79 @@ struct Inner {
     fetched_at: Option<Instant>,
 }
 
+enum CacheLookup {
+    Hit(DecodingKey),
+    FreshMiss,
+    Stale,
+}
+
 impl JwksCache {
     pub fn new(url: impl Into<String>, ttl: Duration) -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("static Firebase JWKS HTTP client configuration must be valid");
+        Self::with_client(url, ttl, http)
+    }
+
+    /// Construct a cache with a caller-supplied client. Tenant-configurable
+    /// OIDC endpoints use this to inject a DNS-pinned, private-network-safe
+    /// client while Firebase uses the bounded default above.
+    pub fn with_client(url: impl Into<String>, ttl: Duration, http: reqwest::Client) -> Self {
         Self {
             inner: Arc::new(RwLock::new(Inner {
                 keys: HashMap::new(),
                 fetched_at: None,
             })),
+            refresh_lock: Arc::new(Mutex::new(())),
             url: url.into(),
             ttl,
-            http: reqwest::Client::new(),
+            http,
         }
     }
 
     pub async fn key_for_kid(&self, kid: &str) -> Result<DecodingKey, JwksError> {
-        if let Some(key) = self.cached(kid).await {
-            return Ok(key);
+        match self.lookup(kid).await {
+            CacheLookup::Hit(key) => return Ok(key),
+            CacheLookup::FreshMiss => return Err(JwksError::KidNotFound),
+            CacheLookup::Stale => {}
         }
 
+        // One upstream refresh per cache expiry. This also prevents an
+        // attacker-controlled random `kid` from turning every token attempt
+        // into a JWKS request while a fresh key set is already cached.
+        let _refresh_guard = self.refresh_lock.lock().await;
+        match self.lookup(kid).await {
+            CacheLookup::Hit(key) => return Ok(key),
+            CacheLookup::FreshMiss => return Err(JwksError::KidNotFound),
+            CacheLookup::Stale => {}
+        }
         self.refresh().await?;
-        self.cached(kid).await.ok_or(JwksError::KidNotFound)
+        match self.lookup(kid).await {
+            CacheLookup::Hit(key) => Ok(key),
+            CacheLookup::FreshMiss | CacheLookup::Stale => Err(JwksError::KidNotFound),
+        }
     }
 
-    async fn cached(&self, kid: &str) -> Option<DecodingKey> {
+    async fn lookup(&self, kid: &str) -> CacheLookup {
         let cache = self.inner.read().await;
-        if cache.fetched_at.map_or(true, |t| t.elapsed() > self.ttl) {
-            return None;
+        if cache.fetched_at.is_none_or(|t| t.elapsed() > self.ttl) {
+            return CacheLookup::Stale;
         }
 
-        cache.keys.get(kid).cloned()
+        cache
+            .keys
+            .get(kid)
+            .cloned()
+            .map(CacheLookup::Hit)
+            .unwrap_or(CacheLookup::FreshMiss)
     }
 
     async fn refresh(&self) -> Result<(), JwksError> {
-        let response: JwkSet = self
-            .http
-            .get(&self.url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let response = self.http.get(&self.url).send().await?.error_for_status()?;
+        let response: JwkSet = crate::services::bounded_http::json(response, 1024 * 1024).await?;
         let mut keys = HashMap::new();
 
         for jwk in response.keys {
@@ -107,8 +143,8 @@ struct Jwk {
 
 #[cfg(test)]
 mod tests {
-    use super::JwksCache;
-    use std::time::Duration;
+    use super::{JwksCache, JwksError};
+    use std::time::{Duration, Instant};
 
     #[tokio::test]
     async fn empty_cache_returns_error_when_refresh_fails() {
@@ -119,5 +155,14 @@ mod tests {
             result.is_err(),
             "expected error from unreachable JWKS endpoint"
         );
+    }
+
+    #[tokio::test]
+    async fn fresh_unknown_kid_does_not_hit_the_network() {
+        let cache = JwksCache::new("http://127.0.0.1:1/jwks", Duration::from_secs(60));
+        cache.inner.write().await.fetched_at = Some(Instant::now());
+
+        let result = cache.key_for_kid("attacker-random-kid").await;
+        assert!(matches!(result, Err(JwksError::KidNotFound)));
     }
 }

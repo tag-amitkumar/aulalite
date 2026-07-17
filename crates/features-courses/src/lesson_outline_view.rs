@@ -119,10 +119,7 @@ fn render_live_session(lesson: &LessonView, course_slug: Option<&str>) -> Elemen
 }
 
 fn render_markdown(body: &str) -> Element {
-    use pulldown_cmark::{html, Parser};
-    let parser = Parser::new(body);
-    let mut out = String::new();
-    html::push_html(&mut out, parser);
+    let out = crate::markdown::render_user_markdown_html(body);
     rsx! {
         div { class: "lesson-md", dangerous_inner_html: "{out}" }
     }
@@ -204,7 +201,19 @@ fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
                                             }
                                             #[cfg(not(target_arch = "wasm32"))]
                                             {
-                                                let _ = (cx_open.clone(), asset_id.clone());
+                                                let cx = cx_open.clone();
+                                                let asset_id = asset_id.clone();
+                                                spawn(async move {
+                                                    let path = format!("/v1/file-assets/{asset_id}/url");
+                                                    if let Ok(response) = fetch_json::<UrlResponse>(
+                                                        &cx, "GET", &path, None::<&()>
+                                                    ).await {
+                                                        let _ = platform_bridge::external::open_external_url(
+                                                            &response.url,
+                                                            platform_bridge::external::ExternalPurpose::LearningContent,
+                                                        );
+                                                    }
+                                                });
                                             }
                                         },
                                         on_delete: None,

@@ -42,7 +42,13 @@ pub fn FileAssetImage(props: FileAssetImageProps) -> Element {
 
     match &*url_resource.read_unchecked() {
         Some(Ok(url)) => rsx! {
-            img { class: "{class_attr}", src: "{url}", alt: "{alt}" }
+            img {
+                class: "{class_attr}",
+                src: "{url}",
+                alt: "{alt}",
+                loading: "lazy",
+                decoding: "async",
+            }
         },
         // Branded "broken frame" state instead of bare text — a small gold
         // image glyph in an on-brand frame with a short label.

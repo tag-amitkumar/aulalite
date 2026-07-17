@@ -130,7 +130,7 @@ pub fn sanitize_filename(input: &str) -> String {
     }
 
     // Step 4: strip leading non-word chars (underscores and dots used as path traversal)
-    let trimmed = buf.trim_start_matches(|c| c == '_' || c == '.');
+    let trimmed = buf.trim_start_matches(['_', '.']);
     let trimmed = trimmed.trim_end_matches('_');
     let buf = trimmed.to_string();
 

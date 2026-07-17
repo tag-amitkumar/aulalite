@@ -65,10 +65,15 @@ async fn seed(State(state): State<DevSeedState>) -> Result<Json<DevSeedResponse>
         .await
         .map_err(|err| ApiError::Internal(format!("transaction begin failed: {err}")))?;
 
-    let tenant_id = upsert_tenant(&mut tx).await?;
+    let tenant_id = get_or_create_audit_tenant(
+        &mut tx,
+        teacher_user.user_id,
+        teacher_user.display_name.as_deref(),
+    )
+    .await?;
     set_tenant(&mut tx, tenant_id).await?;
+    configure_audit_tenant(&mut tx, tenant_id).await?;
     let course_id = upsert_course(&mut tx, tenant_id, teacher_user.user_id).await?;
-    upsert_tenant_membership(&mut tx, tenant_id, teacher_user.user_id, "teacher").await?;
     upsert_tenant_membership(&mut tx, tenant_id, student_user.user_id, "student").await?;
     upsert_course_membership(
         &mut tx,
@@ -123,19 +128,54 @@ async fn seed(State(state): State<DevSeedState>) -> Result<Json<DevSeedResponse>
     }))
 }
 
-async fn upsert_tenant(tx: &mut Transaction<'_, Postgres>) -> Result<Uuid, ApiError> {
-    sqlx::query_scalar(
-        "INSERT INTO tenants (slug, name, status)
-         VALUES ($1, 'Local Audit', 'active')
-         ON CONFLICT (slug) DO UPDATE
-            SET name = EXCLUDED.name,
-                status = EXCLUDED.status,
-                updated_at = now()
-         RETURNING id",
+async fn get_or_create_audit_tenant(
+    tx: &mut Transaction<'_, Postgres>,
+    teacher_user_id: Uuid,
+    teacher_name: Option<&str>,
+) -> Result<Uuid, ApiError> {
+    sqlx::query("SELECT set_config('app.user_id', $1, true)")
+        .bind(teacher_user_id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT tenant_id FROM resolve_active_workspace($1, NULL)")
+            .bind(teacher_user_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    if let Some(tenant_id) = existing {
+        return Ok(tenant_id);
+    }
+
+    let name = teacher_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{name}'s academy"))
+        .unwrap_or_else(|| "Local Audit".into());
+    sqlx::query_scalar::<_, Option<Uuid>>("SELECT provision_personal_workspace_if_needed($1, $2)")
+        .bind(teacher_user_id)
+        .bind(name)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| ApiError::Conflict("audit_workspace_unavailable".into()))
+}
+
+async fn configure_audit_tenant(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE tenants
+            SET slug = $2, name = 'Local Audit', status = 'active', updated_at = now()
+          WHERE id = $1",
     )
+    .bind(tenant_id)
     .bind(TENANT_SLUG)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
+    .map(|_| ())
     .map_err(db_error)
 }
 

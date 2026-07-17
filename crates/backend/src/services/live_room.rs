@@ -451,6 +451,8 @@ impl TokenBucket {
 
 #[async_trait]
 pub trait LiveRoomBroker: Send + Sync {
+    /// Lightweight dependency probe used by deployment readiness checks.
+    async fn healthz(&self) -> Result<(), BrokerError>;
     async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError>;
     async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError>;
     async fn presence_join(
@@ -606,6 +608,10 @@ impl MockLiveRoomBroker {
 
 #[async_trait]
 impl LiveRoomBroker for MockLiveRoomBroker {
+    async fn healthz(&self) -> Result<(), BrokerError> {
+        Ok(())
+    }
+
     async fn publish(&self, session_id: Uuid, event: BrokerEvent) -> Result<(), BrokerError> {
         let senders = {
             let g = self.inner.lock().unwrap();

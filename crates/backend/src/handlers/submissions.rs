@@ -152,16 +152,41 @@ struct TestState {
 }
 
 fn is_teacher(ctx: &RequestContext) -> bool {
-    matches!(
-        ctx.tenant_role,
-        Some(core_types::TenantRole::Teacher)
-            | Some(core_types::TenantRole::OrgAdmin)
-            | Some(core_types::TenantRole::Ta)
-    ) || ctx.is_platform_admin
+    ctx.can_grade()
 }
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
-    matches!(ctx.tenant_role, Some(core_types::TenantRole::OrgAdmin)) || ctx.is_platform_admin
+    ctx.can_manage_organization()
+}
+
+fn require_learner(ctx: &RequestContext) -> Result<(), ApiError> {
+    if ctx.has_capability(core_types::Capability::Learn) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
+/// Lock and verify the caller's active student membership in both the selected
+/// workspace and the concrete course. Holding `FOR SHARE` locks until the
+/// submission transaction commits prevents a concurrent suspension/removal
+/// from racing the authorized write.
+async fn require_active_student_course_membership(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), ApiError> {
+    if db::courses::has_active_course_membership_roles(
+        tx, tenant_id, course_id, user_id, "student", "student",
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
 }
 
 /// Course-scoped staff gate for teacher-only submission actions.
@@ -172,12 +197,18 @@ async fn require_course_staff(
     ctx: &RequestContext,
     course_id: Uuid,
 ) -> Result<(), ApiError> {
-    if ctx.is_platform_admin {
+    if ctx.can_manage_organization() {
         return Ok(());
     }
-    if !db::courses::caller_can_staff_course(pool, course_id, ctx.user_id, is_org_admin(ctx))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
+    if !db::courses::caller_can_staff_course(
+        pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
     {
         return Err(ApiError::Forbidden);
     }
@@ -186,13 +217,10 @@ async fn require_course_staff(
 
 async fn set_tenant(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
     tenant: Uuid,
 ) -> sqlx::Result<()> {
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
-        .bind(tenant.to_string())
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+    db::set_request_guc(tx, user_id, Some(tenant)).await
 }
 
 // --- shared inner functions ---
@@ -202,12 +230,13 @@ async fn create_or_get_inner(
     ctx: &RequestContext,
     aid: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
+    require_learner(ctx)?;
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let assignment = db::assignments::fetch_by_id(&mut tx, aid)
@@ -217,6 +246,8 @@ async fn create_or_get_inner(
     if assignment.status != "published" {
         return Err(ApiError::NotFound);
     }
+    require_active_student_course_membership(&mut tx, tenant, assignment.course_id, ctx.user_id)
+        .await?;
     let row = db::submissions::upsert_for_student(
         &mut tx,
         tenant,
@@ -238,12 +269,13 @@ async fn patch_inner(
     id: Uuid,
     body: PatchSubmission,
 ) -> Result<Json<SubmissionDto>, ApiError> {
+    require_learner(ctx)?;
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::submissions::fetch_by_id(&mut tx, id)
@@ -253,6 +285,7 @@ async fn patch_inner(
     if row.student_user_id != ctx.user_id {
         return Err(ApiError::NotFound);
     }
+    require_active_student_course_membership(&mut tx, tenant, row.course_id, ctx.user_id).await?;
     let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -296,12 +329,13 @@ async fn submit_inner(
     ctx: &RequestContext,
     id: Uuid,
 ) -> Result<Json<SubmissionDto>, ApiError> {
+    require_learner(ctx)?;
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::submissions::fetch_by_id(&mut tx, id)
@@ -311,6 +345,7 @@ async fn submit_inner(
     if row.student_user_id != ctx.user_id {
         return Err(ApiError::NotFound);
     }
+    require_active_student_course_membership(&mut tx, tenant, row.course_id, ctx.user_id).await?;
     if !matches!(row.status.as_str(), "draft" | "returned") {
         return Err(ApiError::Conflict("not_in_draft_or_returned".into()));
     }
@@ -356,7 +391,7 @@ async fn list_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let assn = db::assignments::fetch_by_id(&mut tx, aid)
@@ -385,7 +420,7 @@ async fn get_one_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::submissions::fetch_by_id(&mut tx, id)
@@ -427,7 +462,7 @@ async fn grade_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row = db::submissions::fetch_by_id(&mut tx, id)
@@ -598,7 +633,7 @@ async fn release_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     // If the row exists, enforce course-scoped staff authorization. If it is
@@ -648,7 +683,7 @@ async fn return_inner(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    set_tenant(&mut tx, tenant)
+    set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     // If the row exists, enforce course-scoped staff authorization AND the
