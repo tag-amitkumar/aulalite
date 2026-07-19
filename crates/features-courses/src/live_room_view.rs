@@ -1176,6 +1176,7 @@ fn render_webrtc(
     let main_url = props.main_url.clone().unwrap_or_default();
     let screen_url = props.screen_url.clone().unwrap_or_default();
     let viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
+    let waiting_for_stream = main_url.is_empty();
 
     // Surfaced when the WHEP attach fails (expired viewer token after sitting
     // in the lobby, backend restart invalidating the signer, ICE failure…).
@@ -1342,6 +1343,19 @@ fn render_webrtc(
         }
     });
 
+    if waiting_for_stream {
+        return rsx! {
+            div { class: "live-stage-surfaces",
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Waiting,
+                    title: "Waiting for stream".to_string(),
+                    detail: "The teacher stream is not available yet.".to_string(),
+                    on_retry: move |_| {},
+                }
+            }
+        };
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     let retry_main_url = props.main_url.clone().unwrap_or_default();
     #[cfg(not(target_arch = "wasm32"))]
@@ -1349,11 +1363,11 @@ fn render_webrtc(
     let error_overlay: Element = match video_error.read().as_ref() {
         Some(msg) => rsx! {
             div { class: "live-video-error",
-                p { class: "live-video-error-copy", "{msg}" }
-                button {
-                    r#type: "button",
-                    class: "live-video-error-retry",
-                    onclick: move |_| {
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Failed,
+                    title: "Stream unavailable".to_string(),
+                    detail: msg.clone(),
+                    on_retry: move |_| {
                         #[cfg(target_arch = "wasm32")]
                         if let Some(win) = web_sys::window() {
                             let _ = win.location().reload();
@@ -1386,7 +1400,6 @@ fn render_webrtc(
                             });
                         }
                     },
-                    "Retry"
                 }
             }
         },
@@ -1491,8 +1504,9 @@ fn render_webrtc(
 fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
 
+    let main_url_for_effect = main_url.clone();
     use_effect(move || {
-        let main_url = main_url.clone();
+        let main_url = main_url_for_effect.clone();
         #[cfg(target_arch = "wasm32")]
         {
             wasm_bindgen_futures::spawn_local(async move {
@@ -1522,6 +1536,19 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
             let _ = crate::live_room_native::detach_hls("live-room-main-video").await;
         });
     });
+
+    if main_url.is_empty() {
+        return rsx! {
+            div { class: "live-stage-surfaces",
+                crate::live_room_health::StreamStateNotice {
+                    state: crate::live_room_health::StreamNoticeState::Waiting,
+                    title: "Waiting for stream".to_string(),
+                    detail: "The class stream is not available yet.".to_string(),
+                    on_retry: move |_| {},
+                }
+            }
+        };
+    }
 
     rsx! {
         // HLS has a single feed and no PiP; wrap the video in a Camera surface so

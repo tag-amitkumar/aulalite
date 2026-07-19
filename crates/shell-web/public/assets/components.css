@@ -7508,3 +7508,34 @@ summary:focus-visible {
   .billing-plan-actions { align-items: stretch; flex-direction: column; }
   .billing-plan-actions > .ds-button { width: 100%; }
 }
+
+/* Student stream availability and recovery surfaces. */
+.stream-state-notice {
+  display: grid;
+  min-height: 12rem;
+  place-items: center;
+  align-content: center;
+  gap: 0.5rem;
+  padding: var(--space-5, 1.25rem);
+  border-radius: var(--radius-lg, 12px);
+  color: var(--color-text, #2b2620);
+  background: var(--color-surface-muted, #f4f1ea);
+  text-align: center;
+}
+.stream-state-notice__title,
+.stream-state-notice__detail { margin: 0; }
+.stream-state-notice__title { font-size: var(--text-lg, 1.125rem); font-weight: 800; }
+.stream-state-notice__detail { max-width: 34rem; color: var(--color-text-muted, #6f665c); }
+.stream-state-notice__retry {
+  min-height: 2rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--color-rule, #d8d2c6);
+  border-radius: var(--radius-sm, 6px);
+  color: var(--color-text, #2b2620);
+  background: var(--surface-card, #fff);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+.stream-state-notice__retry:hover { background: var(--color-surface-muted, #f4f1ea); }
+.stream-state-notice--failed { background: var(--color-danger-soft, #f8e8ec); }
