@@ -91,6 +91,17 @@ fn login_route_renders() {
 }
 
 #[test]
+fn parent_login_route_uses_family_specific_copy() {
+    let mut dom = dom_for_path("/parent/login", false);
+    dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(html.contains("Parent or guardian sign in"), "got: {html}");
+    assert!(html.contains("Stay close to their learning"), "got: {html}");
+    assert!(html.contains("linked-child access"), "got: {html}");
+    assert!(!html.contains("course operations"), "got: {html}");
+}
+
+#[test]
 fn dashboard_route_renders_for_signed_in_user() {
     let mut dom = dom_for_path("/", true);
     dom.rebuild_in_place();

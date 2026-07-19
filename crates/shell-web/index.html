@@ -54,6 +54,9 @@
         <!-- Tiny facade for specialist browser features. The 413 KB HLS player
              is imported only when an HLS fallback surface actually mounts. -->
         <script src="/assets/feature-loader.js"></script>
+        <!-- Landing-page motion loads its self-hosted GSAP runtime only when
+             the anonymous product page is actually present. -->
+        <script defer src="/assets/marketing-motion.js"></script>
     </head>
     <body>
         <div id="main"></div>

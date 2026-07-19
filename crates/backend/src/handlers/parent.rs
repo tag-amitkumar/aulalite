@@ -583,7 +583,10 @@ async fn create_parent_invitation_inner(
     // continue URL is built from `app_origin`. The invited parent's account is
     // JIT-provisioned on first sign-in, at which point the pending invitation is
     // accepted by `accept_parent_invitations_for_email`.
-    let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
+    // Parent invitations return to the family-specific sign-in surface. JIT
+    // provisioning still accepts the pending invitation by verified email;
+    // the continue URL only controls the product experience around that flow.
+    let continue_url = format!("{}/parent/login", app_origin.trim_end_matches('/'));
     sender
         .send_invite(&b.parent_email, &continue_url)
         .await

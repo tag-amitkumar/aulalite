@@ -74,6 +74,14 @@ pub mod login_internals {
 #[derive(Props, Clone, PartialEq)]
 pub struct LoginProps {
     pub on_success: EventHandler<String>,
+    #[props(default = "AulaLite Academy".to_string())]
+    pub kicker: String,
+    #[props(default = "Sign in to the academy".to_string())]
+    pub title: String,
+    #[props(default = "Live classes, assignments, schedules, and course operations in one polished workspace.".to_string())]
+    pub subtitle: String,
+    #[props(default = "Create an account".to_string())]
+    pub signup_label: String,
 }
 
 #[component]
@@ -162,9 +170,9 @@ pub fn Login(props: LoginProps) -> Element {
         div { class: "auth-screen auth-login-card",
             Card {
                 PageHeader {
-                    kicker: "AulaLite Academy".to_string(),
-                    title: "Sign in to the academy".to_string(),
-                    subtitle: "Live classes, assignments, schedules, and course operations in one polished workspace.".to_string(),
+                    kicker: props.kicker.clone(),
+                    title: props.title.clone(),
+                    subtitle: props.subtitle.clone(),
                     variant: PageHeaderVariant::Hero,
                 }
                 form {
@@ -254,7 +262,7 @@ pub fn Login(props: LoginProps) -> Element {
                     }
                 }
                 nav { class: "auth-links",
-                    a { class: "auth-link", href: "/signup", "Create an account" }
+                    a { class: "auth-link", href: "/signup", "{props.signup_label}" }
                     a { class: "auth-link", href: "/forgot", "Forgot your password?" }
                 }
             }

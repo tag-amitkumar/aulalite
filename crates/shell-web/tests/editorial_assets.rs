@@ -283,12 +283,71 @@ fn keyboard_focus_treatments_are_opaque_and_high_contrast() {
     let components = shell_asset("components.css");
     assert!(
         components.contains("outline: 3px solid #765019;"),
-        "marketing keyboard focus must use the opaque focus color"
+        "shared public pages must retain an opaque focus color"
+    );
+    let cinematic_focus = components
+        .rfind("outline: 3px solid #f3ffcf;")
+        .expect("cinematic marketing focus ring missing");
+    let legacy_focus = components
+        .rfind("outline: 3px solid #765019;")
+        .expect("shared public focus ring missing");
+    assert!(
+        cinematic_focus > legacy_focus,
+        "the two-tone cinematic focus treatment must override the legacy marketing rule"
+    );
+    assert!(
+        components.contains("box-shadow: 0 0 0 7px #13251f;"),
+        "cinematic focus treatment needs a dark outer ring on light surfaces"
     );
     assert!(
         !components.contains("outline: 3px solid rgba(188, 139, 57, 0.55)"),
         "low-contrast translucent marketing focus outline returned"
     );
+}
+
+#[test]
+fn cinematic_marketing_assets_are_self_hosted_and_motion_safe() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let html = fs::read_to_string(root.join("index.html")).expect("read index.html");
+    let motion = shell_asset("marketing-motion.js");
+    let css = shell_asset("components.css");
+    let landing = fs::read_to_string(root.join("src/routes/landing.rs")).expect("read landing");
+
+    assert!(html.contains("/assets/marketing-motion.js"));
+    assert!(!html.contains("cdn.jsdelivr.net/npm/gsap"));
+    for expected in [
+        "/assets/vendor/gsap.min.js",
+        "/assets/vendor/ScrollTrigger.min.js",
+        "prefers-reduced-motion: reduce",
+        "context.revert()",
+    ] {
+        assert!(
+            motion.contains(expected),
+            "marketing motion bridge missing `{expected}`"
+        );
+    }
+
+    for asset in [
+        "assets/vendor/gsap.min.js",
+        "assets/vendor/ScrollTrigger.min.js",
+    ] {
+        let metadata = fs::metadata(root.join("public").join(asset))
+            .unwrap_or_else(|err| panic!("missing self-hosted {asset}: {err}"));
+        assert!(metadata.len() > 30_000, "vendor asset too small: {asset}");
+    }
+
+    for contract in [
+        "font-family: \"Outfit\"",
+        "grid-template-columns: repeat(12, minmax(0, 1fr))",
+        "grid-auto-flow: dense",
+        ".marketing-stack-card",
+        "@media (prefers-reduced-motion: reduce)",
+    ] {
+        assert!(css.contains(contract), "cinematic CSS missing `{contract}`");
+    }
+
+    assert!(landing.contains("max-w-6xl"));
+    assert!(!landing.contains("marketing-feature__number"));
 }
 
 #[test]
@@ -313,6 +372,7 @@ fn fonts_exist_and_stay_in_sync() {
         "fonts/SourceSerif4-Italic-Variable.woff2",
         "fonts/Inter-Variable.woff2",
         "fonts/Inter-Italic-Variable.woff2",
+        "fonts/outfit-latin-wght-normal.woff2",
         "fonts/LICENSE.md",
     ] {
         let shell = shell_asset_bytes(asset);

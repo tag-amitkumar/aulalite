@@ -16,8 +16,8 @@ use crate::routes::{
     CourseNew, CoursePeople, CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage,
     Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, LtiLanding, MyCalendar,
     MyCertificatesPage, MySchedule, NotFound, NotificationSettings, Onboarding, ParentHome,
-    Platform, Privacy, QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search, Signup, SsoFinish,
-    Terms,
+    ParentLogin, Platform, Privacy, QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search,
+    Signup, SsoFinish, Terms,
 };
 
 #[rustfmt::skip]
@@ -26,6 +26,8 @@ pub enum Route {
     #[layout(crate::native_navigation::NativeNavigationLayout)]
     #[route("/login")]
     Login {},
+    #[route("/parent/login")]
+    ParentLogin {},
     #[route("/sso/finish")]
     SsoFinish {},
     #[route("/lti/landing")]

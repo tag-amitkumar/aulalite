@@ -218,9 +218,7 @@ async fn admin_invites_then_parent_sees_linked_child() {
     let calls = mock.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, parent_email);
-    assert!(calls[0]
-        .1
-        .starts_with("http://localhost:3000/accept-invite"));
+    assert!(calls[0].1.starts_with("http://localhost:3000/parent/login"));
 
     // Parent signs in for the first time -> JIT acceptance.
     let (parent, _, _) = create_user(&pool).await;

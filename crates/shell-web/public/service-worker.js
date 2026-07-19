@@ -19,12 +19,14 @@ const PRECACHE_URLS = [
   "/assets/components.css",
   "/assets/app-bootstrap.js",
   "/assets/feature-loader.js",
+  "/assets/marketing-motion.js",
   "/assets/brand/aulalite-mark.svg",
   "/assets/brand/aulalite-wordmark.svg",
   "/assets/brand/app-icon-32.png",
   "/assets/brand/app-icon-256.png",
   "/assets/brand/app-icon-512.png",
   "/assets/fonts/Inter-Variable.woff2",
+  "/assets/fonts/outfit-latin-wght-normal.woff2",
   "/assets/fonts/SourceSerif4-Variable.woff2",
 ];
 

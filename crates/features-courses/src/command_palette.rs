@@ -48,6 +48,27 @@ fn build_destinations(
     tenant_role: Option<&TenantRole>,
     is_platform_admin: bool,
 ) -> Vec<(&'static str, Vec<Destination>)> {
+    if tenant_role == Some(&TenantRole::Parent) && !is_platform_admin {
+        return vec![
+            (
+                "Family",
+                vec![Destination {
+                    href: "/parent",
+                    label: "Family overview",
+                    description: "View linked children, grades, attendance, and schedule",
+                }],
+            ),
+            (
+                "Account",
+                vec![Destination {
+                    href: "/settings/notifications",
+                    label: "Notification settings",
+                    description: "Manage family update preferences",
+                }],
+            ),
+        ];
+    }
+
     let mut groups: Vec<(&'static str, Vec<Destination>)> = Vec::new();
 
     groups.push((

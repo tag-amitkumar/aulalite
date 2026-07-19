@@ -222,6 +222,8 @@ pub fn AppShell(props: AppShellProps) -> Element {
     };
     let has_tenant_context = role.is_some();
     let show_workspace_tools = has_tenant_context || !props.user.is_platform_admin;
+    let is_parent = role == Some(core_types::TenantRole::Parent);
+    let show_discovery_tools = show_workspace_tools && !is_parent;
 
     let mut primary_menu = if props.user.is_platform_admin && !has_tenant_context {
         // Platform operators are global until they deliberately enter one of
@@ -255,10 +257,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 ("Redeem Code", "/redeem", UiIcon::Redeem),
             ],
             Some(core_types::TenantRole::Parent) => {
-                vec![
-                    ("Dashboard", "/", UiIcon::Dashboard),
-                    ("My Children", "/parent", UiIcon::People),
-                ]
+                vec![("Family overview", "/parent", UiIcon::People)]
             }
         }
     };
@@ -268,8 +267,10 @@ pub fn AppShell(props: AppShellProps) -> Element {
     // of the caller's sessions + assignment due dates (with an .ics feed). The
     // Notifications link is the discoverable entry point to the
     // notification-preferences settings page.
-    if show_workspace_tools {
+    if show_workspace_tools && !is_parent {
         primary_menu.push(("Calendar", "/calendar", UiIcon::Schedule));
+    }
+    if show_workspace_tools {
         primary_menu.push(("Notifications", "/settings/notifications", UiIcon::Settings));
     }
 
@@ -484,7 +485,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
             }
             // Global command palette (Cmd-K / Ctrl-K). Mounted once here so the
             // shortcut and the palette are available on every authed screen.
-            if show_workspace_tools {
+            if show_discovery_tools {
                 CommandPalette {
                     tenant_role: palette_role,
                     is_platform_admin: palette_is_platform_admin,
@@ -600,14 +601,14 @@ pub fn AppShell(props: AppShellProps) -> Element {
                     div { class: "app-topbar-title",
                         span { class: "topbar-kicker", "{current_section}" }
                         // Discoverability hint for the global command palette.
-                        if show_workspace_tools {
+                        if show_discovery_tools {
                             kbd { id: "topbar-cmdk", class: "topbar-cmdk-hint", title: "Open command palette", "Ctrl K" }
                         }
                     }
                     WorkspaceSwitcher { workspaces }
                     // Global search box. Submitting (Enter or the button)
                     // navigates to /search?q=<encoded>. Shown to all authed roles.
-                    if show_workspace_tools {
+                    if show_discovery_tools {
                         form {
                             class: "topbar-search",
                             role: "search",
@@ -921,11 +922,14 @@ mod ssr_tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        // A parent sees both Dashboard and the new My Children link.
-        assert!(html.contains("My Children"));
+        // Parent navigation stays focused on family information.
+        assert!(html.contains("Family overview"));
         assert!(html.contains("/parent\""));
-        assert!(html.contains(">Dashboard<"));
-        // A parent must NOT see the Admin section or student-only links.
+        assert!(!html.contains(">Dashboard<"));
+        assert!(!html.contains("href=\"/calendar\""));
+        assert!(!html.contains("topbar-search"));
+        assert!(!html.contains("topbar-cmdk"));
+        // A parent must NOT see the Admin section or learner-only links.
         assert!(!html.contains("/admin\""));
         assert!(!html.contains("Redeem Code"));
     }

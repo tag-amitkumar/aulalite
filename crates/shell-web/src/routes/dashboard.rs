@@ -80,6 +80,15 @@ pub fn Dashboard() -> Element {
         Some(context) => context.clone(),
         None => return rsx! { p { "Loading…" } },
     };
+
+    // Parents have a purpose-built, linked-child home. Keep `/` as a safe
+    // compatibility entry, but never load learner/course dashboard data or
+    // briefly expose generic learning chrome for a parent account.
+    if context.tenant_role == Some(core_types::TenantRole::Parent) {
+        nav.replace(Route::ParentHome {});
+        return rsx! { p { "Opening your family overview…" } };
+    }
+
     let user = ShellUser {
         display_name: context.display_name.clone(),
         email: context.email.clone(),

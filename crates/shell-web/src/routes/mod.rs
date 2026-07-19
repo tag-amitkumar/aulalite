@@ -7,7 +7,7 @@ use features_courses::api::ApiContext;
 use crate::contexts::UserContextSignal;
 
 pub mod login;
-pub use login::Login;
+pub use login::{Login, ParentLogin};
 
 pub mod forgot;
 pub mod signup;

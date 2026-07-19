@@ -12,7 +12,7 @@ struct PublicPageProps {
 fn PublicPage(props: PublicPageProps) -> Element {
     rsx! {
         div { class: "public-page",
-            a { class: "marketing-skip", href: "#main", "Skip to content" }
+            a { class: "marketing-skip", href: "#public-main", "Skip to content" }
             header { class: "public-page__nav",
                 a { class: "marketing-brand", href: "/", aria_label: "AulaLite home",
                     img { src: "/assets/brand/aulalite-mark.svg", alt: "", aria_hidden: "true" }
@@ -25,7 +25,7 @@ fn PublicPage(props: PublicPageProps) -> Element {
                     a { class: "marketing-button marketing-button--small", href: "/signup", "Create academy" }
                 }
             }
-            main { class: "public-page__main", id: "main",
+            main { class: "public-page__main", id: "public-main", tabindex: "-1",
                 header { class: "public-page__hero",
                     p { class: "marketing-eyebrow", "{props.eyebrow}" }
                     h1 { "{props.title}" }
