@@ -36,7 +36,7 @@ jobs:
     name: rustfmt (check only)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # rust-toolchain.toml pins channel 1.94 + rustfmt/clippy + wasm target,
       # so dtolnay/rust-toolchain auto-honours it. We name the components anyway
       # to be explicit and resilient if the file ever moves.
@@ -58,7 +58,7 @@ jobs:
     name: clippy (-D warnings)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -84,7 +84,7 @@ jobs:
     name: unit tests (no Postgres)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -131,7 +131,7 @@ jobs:
       # setting app GUCs alone would not exercise RLS through this owner login.
       DATABASE_URL: postgres://aulalite:changeme@localhost:5432/aulalite
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -263,7 +263,7 @@ jobs:
     name: web release bundle (Dioxus 0.7.9)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -472,7 +472,7 @@ jobs:
     name: cargo audit (fail on vulns)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
