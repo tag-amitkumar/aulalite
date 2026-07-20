@@ -6,6 +6,10 @@ set -eu
 # container may explicitly opt out with AULALITE_REQUIRE_FIREBASE_CONFIG=false.
 require_config=${AULALITE_REQUIRE_FIREBASE_CONFIG:-true}
 
+api_base_url=${AULALITE_API_BASE_URL:-}
+app_origin=${AULALITE_APP_ORIGIN:-}
+admin_origin=${AULALITE_ADMIN_ORIGIN:-}
+
 api_key=${FIREBASE_WEB_API_KEY:-}
 auth_domain=${FIREBASE_AUTH_DOMAIN:-}
 project_id=${FIREBASE_PROJECT_ID:-}
@@ -23,11 +27,24 @@ if [ "$require_config" != "false" ]; then
   [ -n "$api_key" ] || missing="$missing FIREBASE_WEB_API_KEY"
   [ -n "$auth_domain" ] || missing="$missing FIREBASE_AUTH_DOMAIN"
   [ -n "$project_id" ] || missing="$missing FIREBASE_PROJECT_ID"
+  [ -n "$api_base_url" ] || missing="$missing AULALITE_API_BASE_URL"
+  [ -n "$app_origin" ] || missing="$missing AULALITE_APP_ORIGIN"
+  [ -n "$admin_origin" ] || missing="$missing AULALITE_ADMIN_ORIGIN"
   if [ -n "$missing" ]; then
     echo >&2 "AulaLite web startup refused: missing required publishable Firebase config:$missing"
     echo >&2 "Set the variables above, or use AULALITE_REQUIRE_FIREBASE_CONFIG=false only for local-login development."
     exit 1
   fi
+
+  for origin in "$api_base_url" "$app_origin" "$admin_origin"; do
+    case "$origin" in
+      https://*) ;;
+      *)
+        echo >&2 "AulaLite web startup refused: public runtime origins must use HTTPS: $origin"
+        exit 1
+        ;;
+    esac
+  done
 fi
 
 # Push remains optional. If a VAPID key is supplied, fail early on the Firebase
@@ -62,6 +79,9 @@ messaging_sender_id_b64=$(base64_value "$messaging_sender_id")
 app_id_b64=$(base64_value "$app_id")
 measurement_id_b64=$(base64_value "$measurement_id")
 vapid_key_b64=$(base64_value "$vapid_key")
+api_base_url_b64=$(base64_value "$api_base_url")
+app_origin_b64=$(base64_value "$app_origin")
+admin_origin_b64=$(base64_value "$admin_origin")
 
 cat > "$config_path" <<EOF
 // Generated at container startup. Values are publishable Firebase web config.
@@ -76,6 +96,14 @@ cat > "$config_path" <<EOF
   global.__AULALITE_FIREBASE_APP_ID__ = decode("$app_id_b64");
   global.__AULALITE_FIREBASE_MEASUREMENT_ID__ = decode("$measurement_id_b64");
   global.__AULALITE_FCM_VAPID_KEY__ = decode("$vapid_key_b64");
+  global.__AULALITE_API_BASE_URL__ = decode("$api_base_url_b64");
+  global.__AULALITE_APP_ORIGIN__ = decode("$app_origin_b64");
+  global.__AULALITE_ADMIN_ORIGIN__ = decode("$admin_origin_b64");
+  if (global.location && global.history &&
+      global.location.origin === global.__AULALITE_ADMIN_ORIGIN__ &&
+      global.location.pathname === "/") {
+    global.history.replaceState({}, "", "/platform");
+  }
 })(globalThis);
 EOF
 
@@ -99,4 +127,4 @@ config_version=$(
 )
 sed "s/__AULALITE_RUNTIME_CONFIG_VERSION__/$config_version/g" "$index_template" > "$index_path"
 
-echo "AulaLite runtime Firebase config rendered (version $config_version; push=$([ -n "$vapid_key" ] && echo enabled || echo disabled))."
+echo "AulaLite runtime web config rendered (version $config_version; push=$([ -n "$vapid_key" ] && echo enabled || echo disabled))."

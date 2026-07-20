@@ -95,7 +95,11 @@ services:
         condition: service_started
     environment:
       APP_ENV: production
-      APP_ORIGIN: ${APP_ORIGIN:?set https://app.elementors.guru}
+      APP_ORIGIN: ${APP_ORIGIN:?set https://aula.elementors.guru}
+      API_ORIGIN: ${API_ORIGIN:?set https://api.aula.elementors.guru}
+      AULALITE_BROWSER_ORIGINS: ${AULALITE_BROWSER_ORIGINS:?set https://aula.elementors.guru,https://admin.elementors.guru}
+      AULALITE_ADMIN_ORIGIN: ${AULALITE_ADMIN_ORIGIN:?set https://admin.elementors.guru}
+      AULALITE_SUPER_ADMIN_EMAILS: ${AULALITE_SUPER_ADMIN_EMAILS:?set at least one super-admin email}
       SELF_SERVICE_SIGNUP_ENABLED: ${SELF_SERVICE_SIGNUP_ENABLED:?set true for public signup or false for invite-only}
       DATABASE_URL: ${DATABASE_URL:?set the aulalite_app runtime connection URL}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?set the schema-owner migration connection URL}
@@ -185,6 +189,9 @@ services:
       FIREBASE_APP_ID: ${FIREBASE_APP_ID:-}
       FIREBASE_MEASUREMENT_ID: ${FIREBASE_MEASUREMENT_ID:-}
       FCM_VAPID_KEY: ${FCM_VAPID_KEY:-}
+      AULALITE_API_BASE_URL: ${AULALITE_API_BASE_URL:?set https://api.aula.elementors.guru}
+      AULALITE_APP_ORIGIN: ${AULALITE_APP_ORIGIN:?set https://aula.elementors.guru}
+      AULALITE_ADMIN_ORIGIN: ${AULALITE_ADMIN_ORIGIN:?set https://admin.elementors.guru}
       AULALITE_REQUIRE_FIREBASE_CONFIG: "true"
     depends_on:
       backend:
@@ -212,8 +219,8 @@ services:
       MEDIAMTX_AUTH_SHARED_HEADER: ${MEDIAMTX_AUTH_SHARED_HEADER:?set a unique MediaMTX callback secret}
       MTX_AUTHHTTPADDRESS: http://backend:8080/v1/mediamtx/auth/publish?shared=${MEDIAMTX_AUTH_SHARED_HEADER:?set a unique MediaMTX callback secret}
       MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_ADDITIONAL_HOSTS:?set the public deploy-node IP or live media DNS hostname}
-      MTX_WEBRTCALLOWORIGINS: ${APP_ORIGIN:?set https://app.elementors.guru}
-      MTX_HLSALLOWORIGINS: ${APP_ORIGIN:?set https://app.elementors.guru}
+      MTX_WEBRTCALLOWORIGINS: ${AULALITE_BROWSER_ORIGINS:?set the app and admin origins}
+      MTX_HLSALLOWORIGINS: ${AULALITE_BROWSER_ORIGINS:?set the app and admin origins}
     expose:
       - "8888"
       - "8889"

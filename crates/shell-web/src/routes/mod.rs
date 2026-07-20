@@ -128,7 +128,7 @@ pub fn use_api() -> ApiContext {
 
 pub fn signed_out_api_context() -> ApiContext {
     #[cfg(target_arch = "wasm32")]
-    let base_url = String::new();
+    let base_url = features_courses::api::web_api_base_url();
     #[cfg(not(target_arch = "wasm32"))]
     let base_url = features_courses::api::native_api_base_url();
 

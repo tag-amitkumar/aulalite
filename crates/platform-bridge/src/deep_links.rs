@@ -9,7 +9,7 @@ use url::Url;
 
 const MAX_LINK_BYTES: usize = 16 * 1024;
 const MAX_TOKEN_BYTES: usize = 12 * 1024;
-const DEFAULT_APP_LINK_HOST: &str = "app.elementors.guru";
+const DEFAULT_APP_LINK_HOST: &str = "aula.elementors.guru";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallbackKind {
@@ -28,6 +28,11 @@ pub struct AuthCallback {
 fn queue() -> &'static Mutex<VecDeque<AuthCallback>> {
     static QUEUE: OnceLock<Mutex<VecDeque<AuthCallback>>> = OnceLock::new();
     QUEUE.get_or_init(|| Mutex::new(VecDeque::with_capacity(4)))
+}
+
+fn notification_queue() -> &'static Mutex<VecDeque<String>> {
+    static QUEUE: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+    QUEUE.get_or_init(|| Mutex::new(VecDeque::with_capacity(8)))
 }
 
 fn configured_host() -> String {
@@ -172,6 +177,32 @@ pub fn pending_callback_route() -> Option<&'static str> {
     }
 }
 
+/// Queue a route supplied by a trusted native notification host. The native
+/// SDK is still treated as an input boundary: only bounded, same-application
+/// paths can reach the router and the newest eight taps are retained.
+pub fn submit_notification_route_from_host(raw: &str) -> Result<(), BridgeError> {
+    if raw.len() > 2 * 1024 || raw.contains('\\') {
+        return Err(BridgeError::Configuration(
+            "The notification destination is invalid.".into(),
+        ));
+    }
+    let route = crate::navigation::internal_route_path(raw).ok_or_else(|| {
+        BridgeError::Configuration("The notification destination is invalid.".into())
+    })?;
+    let mut pending = notification_queue()
+        .lock()
+        .map_err(|_| BridgeError::Io("notification route queue unavailable".into()))?;
+    if pending.len() == 8 {
+        pending.pop_front();
+    }
+    pending.push_back(route);
+    Ok(())
+}
+
+pub fn take_pending_notification_route() -> Option<String> {
+    notification_queue().lock().ok()?.pop_front()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +238,18 @@ mod tests {
         assert!(!safe_next_path("//evil.example"));
         assert!(!safe_next_path("/\\evil.example"));
         assert!(!safe_next_path("https://evil.example"));
+    }
+
+    #[test]
+    fn notification_routes_are_bounded_and_same_origin() {
+        submit_notification_route_from_host(" /courses/algebra?tab=lessons ").unwrap();
+        assert_eq!(
+            take_pending_notification_route().as_deref(),
+            Some("/courses/algebra?tab=lessons")
+        );
+        assert!(submit_notification_route_from_host("https://evil.example").is_err());
+        assert!(submit_notification_route_from_host("//evil.example/path").is_err());
+        assert!(submit_notification_route_from_host("/courses\\evil").is_err());
+        assert!(submit_notification_route_from_host(&format!("/{}", "x".repeat(2049))).is_err());
     }
 }

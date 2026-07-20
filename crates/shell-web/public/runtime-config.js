@@ -10,4 +10,7 @@
   global.__AULALITE_FIREBASE_APP_ID__ = "";
   global.__AULALITE_FIREBASE_MEASUREMENT_ID__ = "";
   global.__AULALITE_FCM_VAPID_KEY__ = "";
+  global.__AULALITE_API_BASE_URL__ = "";
+  global.__AULALITE_APP_ORIGIN__ = "";
+  global.__AULALITE_ADMIN_ORIGIN__ = "";
 })(globalThis);

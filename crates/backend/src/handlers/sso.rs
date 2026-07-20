@@ -41,9 +41,10 @@ use crate::AppState;
 #[derive(Clone)]
 pub struct SsoState {
     pub pool: PgPool,
-    /// Public origin of the API, used to build our own `redirect_uri` and the
-    /// post-login redirect back to the SPA. Same value as `AppState.app_origin`.
+    /// Public application origin used for the post-login SPA redirect.
     pub app_origin: String,
+    /// Public API origin used to build the OIDC callback URL.
+    pub api_origin: String,
     /// HS256 secret for minting app session tokens. `None` disables SSO login
     /// (the start handler returns a clear error rather than minting unsigned
     /// sessions).
@@ -104,7 +105,7 @@ async fn start(
     })?;
     let csrf_state = oidc::random_token();
     let nonce = oidc::random_token();
-    let our_redirect = redirect_uri(&state.app_origin);
+    let our_redirect = redirect_uri(&state.api_origin);
 
     // PKCE (RFC 7636): persist the verifier with the login state; send only the
     // S256 challenge to the IdP. The verifier is replayed at token exchange.
@@ -425,7 +426,7 @@ async fn get_config(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     match cfg {
         Some(c) => {
-            let dto = config_dto(&s.pool, &s.app_origin, tenant, &c).await?;
+            let dto = config_dto(&s.pool, &s.api_origin, tenant, &c).await?;
             Ok(Json(Some(dto)))
         }
         None => Ok(Json(None)),
@@ -488,7 +489,7 @@ async fn put_config(
         }
     })?;
 
-    let dto = config_dto(&s.pool, &s.app_origin, tenant, &cfg).await?;
+    let dto = config_dto(&s.pool, &s.api_origin, tenant, &cfg).await?;
     Ok(Json(dto))
 }
 

@@ -420,6 +420,9 @@ fn runtime_firebase_config_is_shared_and_loaded_before_bridges() {
         .expect("read local runtime config placeholder");
     assert!(local_config.contains("__AULALITE_FIREBASE_API_KEY__ = \"\""));
     assert!(local_config.contains("__AULALITE_FCM_VAPID_KEY__ = \"\""));
+    assert!(local_config.contains("__AULALITE_API_BASE_URL__ = \"\""));
+    assert!(local_config.contains("__AULALITE_APP_ORIGIN__ = \"\""));
+    assert!(local_config.contains("__AULALITE_ADMIN_ORIGIN__ = \"\""));
 
     let messaging_worker = fs::read_to_string(root.join("public/firebase-messaging-sw.js"))
         .expect("read Firebase messaging worker");
@@ -433,6 +436,10 @@ fn runtime_firebase_config_is_shared_and_loaded_before_bridges() {
         fs::read_to_string(root.join("docker-entrypoint.d/40-aulalite-runtime-config.sh"))
             .expect("read runtime config entrypoint");
     assert!(entrypoint.contains("FIREBASE_WEB_API_KEY"));
+    assert!(entrypoint.contains("AULALITE_API_BASE_URL"));
+    assert!(entrypoint.contains("AULALITE_APP_ORIGIN"));
+    assert!(entrypoint.contains("AULALITE_ADMIN_ORIGIN"));
+    assert!(entrypoint.contains("global.location.pathname === \"/\""));
     assert!(entrypoint.contains("AULALITE_REQUIRE_FIREBASE_CONFIG=false"));
     assert!(entrypoint.contains("base64_value"));
     assert!(entrypoint.contains("find \"$app_root\" -type f"));

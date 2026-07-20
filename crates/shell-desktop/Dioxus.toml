@@ -28,7 +28,7 @@ microphone = { description = "AulaLite uses the microphone so you can teach and 
 
 [deep_links]
 schemes = ["aulalite"]
-hosts = ["app.elementors.guru"]
+hosts = ["aula.elementors.guru"]
 paths = ["/sso/finish", "/lti/landing"]
 
 # Android metadata lives in shell-mobile/Dioxus.toml. Windows is intentionally

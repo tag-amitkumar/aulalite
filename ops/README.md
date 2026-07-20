@@ -110,13 +110,15 @@ Dokploy UI.
    not copy, screenshot, or attach the rendered secret-bearing output to logs or
    support tickets.
 
-4. Point DNS A/AAAA records for the four hosts at the Dokploy node, then
+4. Point DNS A/AAAA records for the six hosts at the Dokploy node, then
    configure these TLS domains in Dokploy; only the listed public service ports
    should receive routes:
 
    | Domain | Service | Container port | Purpose |
    | --- | --- | ---: | --- |
-   | `app.elementors.guru` | `frontend` | 3000 | Web app and same-origin `/v1` proxy |
+   | `aula.elementors.guru` | `frontend` | 3000 | Parent, learner, and educator web app |
+   | `admin.elementors.guru` | `frontend` | 3000 | Platform administration entry point |
+   | `api.aula.elementors.guru` | `backend` | 8080 | Public API and WebSocket endpoint |
    | `storage.elementors.guru` | `rustfs` | 9000 | Browser-reachable presigned S3 PUT/GET |
    | `live.elementors.guru` | `mediamtx` | 8889 | WHIP/WHEP WebRTC signalling |
    | `stream.elementors.guru` | `mediamtx` | 8888 | HLS playback |
@@ -125,9 +127,9 @@ Dokploy UI.
    and the Let's Encrypt certificate. Redeploy after adding or changing a
    domain so Dokploy regenerates Traefik labels.
 
-   Keep Postgres, Redis, the backend, RustFS console, and MediaMTX `9997/9998`
-   private. The frontend proxies API and WebSocket traffic to the backend over
-   the Compose network.
+   Keep Postgres, Redis, the RustFS console, and MediaMTX `9997/9998` private.
+   The backend is public only through the API hostname and Dokploy's Traefik
+   route; do not publish a fixed node TCP port.
 5. Set `MEDIAMTX_ADDITIONAL_HOSTS` to the node's public IP or a DNS name that
    resolves to it (comma-separate multiple values; omit schemes and ports).
    Allow and forward public UDP `8189` to the node/container. This is the ICE
@@ -140,8 +142,9 @@ Dokploy UI.
    stays on the owner role.
    Changing either environment value later does not rotate an existing database
    role—use the password-rotation procedure in the RLS section below.
-7. Add `app.elementors.guru` to Firebase Authentication's authorized domains and
-   register `https://app.elementors.guru/v1/stripe/webhook` in Stripe. Keep Firebase web
+7. Add `aula.elementors.guru` and `admin.elementors.guru` to Firebase
+   Authentication's authorized domains and register
+   `https://api.aula.elementors.guru/v1/stripe/webhook` in Stripe. Keep Firebase web
    metadata and the VAPID key classified as publishable; service-account JSON,
    provider keys, signing keys, database URLs, and shared secrets are server-only.
 8. Confirm the frontend root health check and keep the backend's internal
@@ -150,7 +153,7 @@ Dokploy UI.
    reports unhealthy containers but does not provide Swarm's automatic
    health-failure rollback; rehearse Dokploy's manual/registry rollback to a
    known-good revision before launch.
-9. Start the first deployment manually. After it is green, verify the four TLS
+9. Start the first deployment manually. After it is green, verify the six TLS
    routes, Firebase sign-in, a presigned upload/download, Stripe webhook delivery,
    and one two-device live classroom including UDP ICE. Only then enable
    **Auto Deploy** so a push to the protected branch triggers the same build and

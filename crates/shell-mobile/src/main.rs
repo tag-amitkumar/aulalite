@@ -4,6 +4,10 @@ fn main() {
     #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
     platform_bridge::deep_links::initialize_from_process_args(std::env::args());
+    #[cfg(target_os = "android")]
+    if let Err(error) = platform_bridge::native_files::install_android_share_handler() {
+        eprintln!("AulaLite could not install Android sharing: {error}");
+    }
     let config = dioxus::mobile::Config::new().with_custom_event_handler(|event, _target| {
         if let dioxus::mobile::tao::event::Event::Opened { urls } = event {
             for url in urls {

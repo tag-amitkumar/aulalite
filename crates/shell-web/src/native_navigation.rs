@@ -110,6 +110,10 @@ pub fn NativeNavigationLayout() -> Element {
             loop {
                 if let Some(path) = platform_bridge::deep_links::pending_callback_route() {
                     let _ = _router.replace(path);
+                } else if let Some(path) =
+                    platform_bridge::deep_links::take_pending_notification_route()
+                {
+                    let _ = _router.replace(path);
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }

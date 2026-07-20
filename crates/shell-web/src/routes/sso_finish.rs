@@ -71,7 +71,7 @@ pub fn SsoFinish() -> Element {
             platform_bridge::web::persist_local_token(&token);
 
             let ctx = ApiContext {
-                base_url: String::new(),
+                base_url: api::web_api_base_url(),
                 id_token: token,
             };
             if let Some(mut api_signal) = api_signal {

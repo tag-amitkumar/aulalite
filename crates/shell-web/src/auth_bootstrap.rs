@@ -35,7 +35,7 @@ pub fn AuthSplash() -> Element {
 
 pub fn use_auth_bootstrap() -> AuthBootstrapState {
     #[cfg(target_arch = "wasm32")]
-    let initial_base_url = String::new();
+    let initial_base_url = api::web_api_base_url();
     #[cfg(not(target_arch = "wasm32"))]
     let initial_base_url = api::native_api_base_url();
 
@@ -85,7 +85,7 @@ pub fn use_auth_bootstrap() -> AuthBootstrapState {
 
             if let Some(token) = platform_bridge::web::local_token() {
                 let bootstrap_ctx = ApiContext {
-                    base_url: String::new(),
+                    base_url: api::web_api_base_url(),
                     id_token: token.clone(),
                 };
                 match api::get_me(&bootstrap_ctx).await {
@@ -108,7 +108,7 @@ pub fn use_auth_bootstrap() -> AuthBootstrapState {
                         return;
                     }
                     let bootstrap_ctx = ApiContext {
-                        base_url: String::new(),
+                        base_url: api::web_api_base_url(),
                         id_token: token.clone(),
                     };
                     api_ctx_signal.set(bootstrap_ctx.clone());

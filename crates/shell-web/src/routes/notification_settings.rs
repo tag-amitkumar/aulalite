@@ -502,6 +502,20 @@ pub fn NotificationSettings() -> Element {
                 }
                 push_busy.set(true);
                 spawn(async move {
+                    if platform_bridge::native_push::native_push_platform() == Some("android") {
+                        if let Err(error) =
+                            platform_bridge::native_push::request_permission_from_host()
+                        {
+                            push_status.set(BrowserPushStatus::TokenFailed);
+                            toast.push(ToastLevel::Danger, "Could not enable", format!("{error}"));
+                            push_busy.set(false);
+                            return;
+                        }
+                        // Token refresh is asynchronous on the Android host.
+                        // Give the already-initialized Firebase task a brief
+                        // opportunity to commit its protected registration.
+                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    }
                     match platform_bridge::native_push::registration_token_outcome() {
                         Ok(platform_bridge::native_push::NativePushTokenOutcome::Token(
                             registration,

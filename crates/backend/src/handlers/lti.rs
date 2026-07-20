@@ -117,7 +117,7 @@ async fn login_inner(s: &AppState, p: LoginParams) -> Result<Response, ApiError>
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // Our launch endpoint is the OIDC redirect_uri the platform calls back.
-    let redirect_uri = format!("{}/v1/lti/launch", s.app_origin.trim_end_matches('/'));
+    let redirect_uri = format!("{}/v1/lti/launch", s.api_origin.trim_end_matches('/'));
 
     // Build the authorization request to the platform (OIDC implicit id_token,
     // form_post response per the LTI 1.3 security profile).

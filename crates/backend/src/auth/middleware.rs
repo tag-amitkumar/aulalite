@@ -12,6 +12,7 @@ use crate::auth::{
     identity::IdentityScope,
     jit_provision::{ensure_enterprise_user, ensure_user_with_self_service, ProvisionError},
     local_login::LocalLoginConfig,
+    super_admin::SuperAdminConfig,
     verify::Verifier,
 };
 use crate::context::RequestContext;
@@ -28,6 +29,7 @@ pub struct AuthState {
     pub pool: PgPool,
     pub verifier: Arc<Verifier>,
     pub local_login: LocalLoginConfig,
+    pub super_admins: SuperAdminConfig,
 }
 
 pub async fn require_auth(
@@ -80,6 +82,19 @@ pub async fn require_auth(
         } => ensure_enterprise_user(&state.pool, &claims, tenant_id, provider).await,
     }
     .map_err(map_provision_error)?;
+
+    // Environment-configured super admins are promoted only for platform-global
+    // identities. Tenant-controlled SSO/LTI assertions can never gain platform
+    // authority even when they reuse a configured email address.
+    if matches!(identity_scope, IdentityScope::Global)
+        && state
+            .super_admins
+            .promote_user_if_configured(&state.pool, user.user_id, &user.email)
+            .await
+            .map_err(|err| ApiError::Internal(format!("super-admin bootstrap failed: {err}")))?
+    {
+        tracing::info!(user_id = %user.user_id, "environment-configured super admin promoted");
+    }
 
     let requested_tenant_id = requested_tenant_id(&req)?;
     let selected_tenant_id = match identity_scope.enterprise_tenant_id() {

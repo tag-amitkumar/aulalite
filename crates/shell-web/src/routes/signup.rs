@@ -16,7 +16,7 @@ pub fn Signup() -> Element {
     let on_success = move |token: String| {
         provisioning_error.set(None);
         #[cfg(target_arch = "wasm32")]
-        let base_url = String::new();
+        let base_url = api::web_api_base_url();
         #[cfg(not(target_arch = "wasm32"))]
         let base_url = api::native_api_base_url();
         api_signal.set(ApiContext {

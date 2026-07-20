@@ -44,11 +44,11 @@ fn purpose_allows_host(purpose: ExternalPurpose, host: &str) -> bool {
             &["checkout.stripe.com", "billing.stripe.com"],
         ),
         ExternalPurpose::FederatedSignIn => {
-            configured_hosts("AULALITE_SSO_HOSTS", &["app.elementors.guru"])
+            configured_hosts("AULALITE_SSO_HOSTS", &["aula.elementors.guru"])
         }
         ExternalPurpose::LearningContent => configured_hosts(
             "AULALITE_CONTENT_HOSTS",
-            &["app.elementors.guru", "storage.elementors.guru"],
+            &["aula.elementors.guru", "storage.elementors.guru"],
         ),
         ExternalPurpose::Support => configured_hosts(
             "AULALITE_SUPPORT_HOSTS",

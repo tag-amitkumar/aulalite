@@ -143,6 +143,9 @@ jobs:
     env:
       AULALITE_API_BASE_URL: ${{ vars.AULALITE_API_BASE_URL }}
       FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      FIREBASE_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
+      FIREBASE_ANDROID_APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID }}
       ANDROID_NDK_VERSION: "25.2.9519653"
     steps:
       - uses: actions/checkout@v6
@@ -170,6 +173,13 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$FIREBASE_WEB_API_KEY" || { echo "FIREBASE_WEB_API_KEY is required" >&2; exit 1; }
+          test -n "$FIREBASE_PROJECT_ID" || { echo "FIREBASE_PROJECT_ID is required" >&2; exit 1; }
+          test -n "$FIREBASE_MESSAGING_SENDER_ID" || { echo "FIREBASE_MESSAGING_SENDER_ID is required" >&2; exit 1; }
+          test -n "$FIREBASE_ANDROID_APP_ID" || { echo "FIREBASE_ANDROID_APP_ID is required" >&2; exit 1; }
+          case "$FIREBASE_ANDROID_APP_ID" in
+            *:android:*) ;;
+            *) echo "FIREBASE_ANDROID_APP_ID must identify a Firebase Android app" >&2; exit 1 ;;
+          esac
           python3 - <<'PY'
           import os
           import sys
@@ -206,7 +216,7 @@ jobs:
           set -euo pipefail
           rm -rf release/android
           mkdir -p release/android
-          dx bundle --package shell-mobile --platform android --release --package-types aab --locked --out-dir release/android
+          dx bundle --package shell-mobile --platform android --target aarch64-linux-android --release --package-types aab --locked --out-dir release/android
           find release/android -type f -name '*.aab' -print -quit | grep -q . || {
             echo "Dioxus did not produce an Android App Bundle" >&2
             exit 1

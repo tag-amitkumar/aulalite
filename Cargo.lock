@@ -7105,6 +7105,7 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "dotenvy",
+ "jni 0.21.1",
  "platform-bridge",
  "shell-web",
 ]

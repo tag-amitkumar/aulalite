@@ -40,6 +40,55 @@ pub fn install_share_handler(handler: Arc<ShareHandler>) -> Result<(), BridgeErr
     Ok(())
 }
 
+/// Install the checked-in Android Activity share adapter. The adapter exposes
+/// only app-private exports through a non-exported, grant-based content
+/// provider; paths never become `file://` URLs.
+#[cfg(target_os = "android")]
+pub fn install_android_share_handler() -> Result<(), BridgeError> {
+    install_share_handler(Arc::new(android_share_file))
+}
+
+#[cfg(target_os = "android")]
+fn android_share_file(path: &Path, mime_type: &str) -> Result<(), String> {
+    use jni::objects::{JObject, JValue};
+
+    let context = std::panic::catch_unwind(ndk_context::android_context)
+        .map_err(|_| "Android application context is not initialized".to_string())?;
+    if context.vm().is_null() || context.context().is_null() {
+        return Err("Android application context is unavailable".into());
+    }
+    // SAFETY: Dioxus/Tao owns these process-lifetime pointers.
+    let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
+        .map_err(|error| format!("could not access Android JavaVM: {error}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|error| format!("could not attach to the Android runtime: {error}"))?;
+    // SAFETY: ndk-context retains ownership of this global Activity reference.
+    let activity = unsafe { JObject::from_raw(context.context().cast::<jni::sys::_jobject>()) };
+    let path = env
+        .new_string(path.to_string_lossy().as_ref())
+        .map_err(|error| format!("could not encode Android export path: {error}"))?;
+    let mime_type = env
+        .new_string(mime_type)
+        .map_err(|error| format!("could not encode Android export type: {error}"))?;
+    let path_object = JObject::from(path);
+    let mime_object = JObject::from(mime_type);
+    let shared = env
+        .call_method(
+            &activity,
+            "shareFileFromRust",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(&path_object), JValue::Object(&mime_object)],
+        )
+        .and_then(|value| value.z())
+        .map_err(|error| format!("could not open the Android share sheet: {error}"))?;
+    if shared {
+        Ok(())
+    } else {
+        Err("Android rejected the export share request".into())
+    }
+}
+
 pub fn save_capability() -> SaveCapability {
     if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
         SaveCapability::DesktopSaveDialog

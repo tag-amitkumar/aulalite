@@ -670,9 +670,16 @@ fn use_persistent_socket(
             return;
         }
         #[cfg(target_arch = "wasm32")]
-        let origin = web_sys::window()
-            .and_then(|window| window.location().origin().ok())
-            .unwrap_or_else(|| api_ctx_signal.read().base_url.clone());
+        let origin = {
+            let configured_api_origin = api_ctx_signal.read().base_url.clone();
+            if configured_api_origin.is_empty() {
+                web_sys::window()
+                    .and_then(|window| window.location().origin().ok())
+                    .unwrap_or_default()
+            } else {
+                configured_api_origin
+            }
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let origin = api_ctx_signal.read().base_url.clone();
 

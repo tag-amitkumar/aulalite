@@ -62,15 +62,18 @@ services:
           memory: 1g
 
   backend:
-    # The browser enters through frontend:3000; nginx proxies /v1 internally to
-    # backend:8080. Do not expose the API directly on the node, which would also
-    # let callers bypass nginx's trusted forwarding boundary.
+    # Dokploy routes the API hostname to backend:8080. No fixed node port is
+    # published; Traefik remains the only public ingress.
     ports: !reset []
     environment:
       # Never inherit the local template's APP_ENV or development bypasses in
       # the production overlay. Security-sensitive startup checks must run.
       APP_ENV: production
-      APP_ORIGIN: ${APP_ORIGIN:?set the canonical public https origin, e.g. https://app.example.com}
+      APP_ORIGIN: ${APP_ORIGIN:?set the canonical app origin, e.g. https://aula.elementors.guru}
+      API_ORIGIN: ${API_ORIGIN:?set the canonical API origin, e.g. https://api.aula.elementors.guru}
+      AULALITE_BROWSER_ORIGINS: ${AULALITE_BROWSER_ORIGINS:?set the comma-separated app and admin origins}
+      AULALITE_ADMIN_ORIGIN: ${AULALITE_ADMIN_ORIGIN:?set the canonical admin origin}
+      AULALITE_SUPER_ADMIN_EMAILS: ${AULALITE_SUPER_ADMIN_EMAILS:?set at least one super-admin email}
       SELF_SERVICE_SIGNUP_ENABLED: ${SELF_SERVICE_SIGNUP_ENABLED:?set true for public signup or false for invite-only}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?set an owner-level migration URL}
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:?set the public HTTPS object-store origin, e.g. https://storage.elementors.guru}
@@ -99,6 +102,9 @@ services:
     expose:
       - "3000"
     environment:
+      AULALITE_API_BASE_URL: ${AULALITE_API_BASE_URL:?set the public API origin}
+      AULALITE_APP_ORIGIN: ${AULALITE_APP_ORIGIN:?set the public app origin}
+      AULALITE_ADMIN_ORIGIN: ${AULALITE_ADMIN_ORIGIN:?set the public admin origin}
       AULALITE_REQUIRE_FIREBASE_CONFIG: "true"
     logging: *default-logging
     deploy:
@@ -117,6 +123,8 @@ services:
       - "8889"
     environment:
       MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_ADDITIONAL_HOSTS:?set the public deploy-node IP or media DNS hostname used in ICE candidates}
+      MTX_WEBRTCALLOWORIGINS: ${AULALITE_BROWSER_ORIGINS:?set the app and admin origins}
+      MTX_HLSALLOWORIGINS: ${AULALITE_BROWSER_ORIGINS:?set the app and admin origins}
     logging: *default-logging
     deploy:
       resources:

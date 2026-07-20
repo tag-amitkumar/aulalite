@@ -21,7 +21,7 @@ use std::sync::Arc;
 use axum::http::{header, HeaderValue, Method};
 use axum::{middleware, routing::get, Router};
 use sqlx::PgPool;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::local_login::LocalLoginConfig;
@@ -33,7 +33,14 @@ pub struct AppState {
     pub pool: PgPool,
     pub verifier: Arc<Verifier>,
     pub email_link_sender: Arc<dyn crate::services::invitations::EmailLinkSender>,
+    /// Canonical SPA origin used for user-facing deep links and redirects.
     pub app_origin: String,
+    /// Canonical public API origin used for SSO/LTI callbacks and API links.
+    pub api_origin: String,
+    /// Exact browser origins admitted by API and object-store CORS.
+    pub browser_origins: Vec<String>,
+    /// Environment-configured global identities granted platform authority.
+    pub super_admins: crate::auth::super_admin::SuperAdminConfig,
     pub storage: Arc<dyn crate::storage::S3Client>,
     pub bucket_name: String,
     pub mediamtx: Arc<dyn crate::services::mediamtx::MediaMtxClient>,
@@ -78,6 +85,7 @@ pub fn router(state: AppState) -> Router {
         pool: state.pool.clone(),
         verifier: state.verifier.clone(),
         local_login: state.local_login.clone(),
+        super_admins: state.super_admins.clone(),
     };
 
     let mut public = Router::new()
@@ -114,6 +122,7 @@ pub fn router(state: AppState) -> Router {
     public = public.merge(handlers::sso::public_routes(handlers::sso::SsoState {
         pool: state.pool.clone(),
         app_origin: state.app_origin.clone(),
+        api_origin: state.api_origin.clone(),
         session_secret: crate::services::oidc::session_secret_from_env(),
     }));
     let authed = Router::new()
@@ -213,10 +222,9 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::lti::public_routes())
         .with_state(state.clone());
 
-    // CORS: lock to `app_origin`. Browsers will only attach credentials and
-    // perform same-origin reads when origin matches. Methods are restricted
-    // to what the API actually uses; headers allowed are minimal.
-    let cors = cors_layer(&state.app_origin);
+    // CORS: lock to the explicit application + admin origins. The API is on a
+    // separate hostname, so both browser frontends require cross-origin access.
+    let cors = cors_layer(&state.browser_origins);
 
     // Security headers (set on every response). HSTS is only meaningful over
     // HTTPS; behind a TLS-terminating proxy the browser still sees these.
@@ -297,10 +305,45 @@ fn env_bool(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn cors_layer(app_origin: &str) -> CorsLayer {
-    match HeaderValue::from_str(app_origin) {
-        Ok(origin) => CorsLayer::new()
-            .allow_origin(origin)
+pub fn parse_browser_origins(raw: &str) -> Result<Vec<String>, String> {
+    let mut origins = Vec::new();
+    for candidate in raw.split(',') {
+        let candidate = candidate.trim().trim_end_matches('/');
+        if candidate.is_empty() {
+            continue;
+        }
+        let parsed = reqwest::Url::parse(candidate)
+            .map_err(|error| format!("invalid browser origin `{candidate}`: {error}"))?;
+        let canonical = matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.path() == "/"
+            && parsed.query().is_none()
+            && parsed.fragment().is_none();
+        if !canonical {
+            return Err(format!(
+                "browser origin must be a bare HTTP(S) origin: {candidate}"
+            ));
+        }
+        if !origins.iter().any(|origin| origin == candidate) {
+            origins.push(candidate.to_string());
+        }
+    }
+    if origins.is_empty() {
+        return Err("at least one browser origin is required".into());
+    }
+    Ok(origins)
+}
+
+fn cors_layer(browser_origins: &[String]) -> CorsLayer {
+    let origins: Option<Vec<HeaderValue>> = browser_origins
+        .iter()
+        .map(|origin| HeaderValue::from_str(origin).ok())
+        .collect();
+    match origins.filter(|origins| !origins.is_empty()) {
+        Some(origins) => CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
             .allow_methods([
                 Method::GET,
                 Method::POST,
@@ -318,10 +361,10 @@ fn cors_layer(app_origin: &str) -> CorsLayer {
             ])
             .expose_headers([crate::request_trace::request_id_header()])
             .allow_credentials(true),
-        Err(_) => {
+        None => {
             tracing::warn!(
-                origin = %app_origin,
-                "APP_ORIGIN is not a valid header value; CORS layer is closed. Fix APP_ORIGIN to enable browser access."
+                origins = ?browser_origins,
+                "AULALITE_BROWSER_ORIGINS contains an invalid header value; CORS is closed"
             );
             CorsLayer::new()
         }
@@ -330,7 +373,7 @@ fn cors_layer(app_origin: &str) -> CorsLayer {
 
 #[cfg(test)]
 mod tests {
-    use super::cors_layer;
+    use super::{cors_layer, parse_browser_origins};
     use axum::body::Body;
     use axum::http::{header, Method, Request};
     use axum::{routing::get, Router};
@@ -340,7 +383,9 @@ mod tests {
     async fn invalid_cors_origin_fails_closed() {
         let app = Router::new()
             .route("/probe", get(|| async { "ok" }))
-            .layer(cors_layer("https://good.example\r\nhttps://evil.example"));
+            .layer(cors_layer(&[
+                "https://good.example\r\nhttps://evil.example".into(),
+            ]));
 
         let response = app
             .oneshot(
@@ -361,5 +406,22 @@ mod tests {
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
             "invalid APP_ORIGIN must not fall back to permissive CORS"
         );
+    }
+
+    #[test]
+    fn browser_origin_config_is_canonical_and_deduplicated() {
+        let origins = parse_browser_origins(
+            "https://aula.elementors.guru, https://admin.elementors.guru/,https://aula.elementors.guru",
+        )
+        .unwrap();
+        assert_eq!(
+            origins,
+            vec![
+                "https://aula.elementors.guru",
+                "https://admin.elementors.guru"
+            ]
+        );
+        assert!(parse_browser_origins("https://example.com/path").is_err());
+        assert!(parse_browser_origins("").is_err());
     }
 }

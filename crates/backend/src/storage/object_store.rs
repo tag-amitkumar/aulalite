@@ -28,7 +28,7 @@ pub struct S3CompatClient {
     /// host is part of the signature and therefore must be publicly routable.
     presign_client: Client,
     pub bucket: String,
-    browser_origin: String,
+    browser_origins: Vec<String>,
 }
 
 pub struct S3CompatConfig {
@@ -40,10 +40,9 @@ pub struct S3CompatConfig {
     pub bucket: String,
     pub access_key_id: String,
     pub secret_access_key: String,
-    /// Canonical application origin allowed to use browser-direct presigned
-    /// PUT/GET URLs. Bucket CORS is reconciled at startup so a fresh production
-    /// deploy does not require an undocumented manual object-store step.
-    pub browser_origin: String,
+    /// Exact application/admin origins allowed to use browser-direct presigned
+    /// PUT/GET URLs. Bucket CORS is reconciled at startup.
+    pub browser_origins: Vec<String>,
 }
 
 impl S3CompatClient {
@@ -75,15 +74,20 @@ impl S3CompatClient {
             client,
             presign_client,
             bucket: cfg.bucket,
-            browser_origin: cfg.browser_origin,
+            browser_origins: cfg.browser_origins,
         }
     }
 }
 
-fn browser_cors_configuration(origin: &str) -> Result<CorsConfiguration, StorageError> {
+fn browser_cors_configuration(origins: &[String]) -> Result<CorsConfiguration, StorageError> {
+    if origins.is_empty() {
+        return Err(StorageError::BucketBootstrap(
+            "browser CORS requires at least one allowed origin".into(),
+        ));
+    }
     let rule = CorsRule::builder()
         .id("aulalite-browser-direct")
-        .allowed_origins(origin.trim())
+        .set_allowed_origins(Some(origins.to_vec()))
         .allowed_methods("GET")
         .allowed_methods("PUT")
         .allowed_methods("HEAD")
@@ -223,7 +227,7 @@ impl S3Client for S3CompatClient {
                 })?;
         }
 
-        let cors_configuration = browser_cors_configuration(&self.browser_origin)?;
+        let cors_configuration = browser_cors_configuration(&self.browser_origins)?;
         self.client
             .put_bucket_cors()
             .bucket(name)
@@ -244,11 +248,21 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn browser_cors_is_limited_to_the_configured_app_origin() {
-        let configuration = browser_cors_configuration("https://app.elementors.guru").unwrap();
+    fn browser_cors_is_limited_to_the_configured_browser_origins() {
+        let configuration = browser_cors_configuration(&[
+            "https://aula.elementors.guru".into(),
+            "https://admin.elementors.guru".into(),
+        ])
+        .unwrap();
         let rule = &configuration.cors_rules()[0];
 
-        assert_eq!(rule.allowed_origins(), ["https://app.elementors.guru"]);
+        assert_eq!(
+            rule.allowed_origins(),
+            [
+                "https://aula.elementors.guru",
+                "https://admin.elementors.guru"
+            ]
+        );
         assert_eq!(rule.allowed_methods(), ["GET", "PUT", "HEAD"]);
         assert_eq!(rule.allowed_headers(), ["*"]);
         assert_eq!(rule.max_age_seconds(), Some(3600));
@@ -263,7 +277,7 @@ mod tests {
             bucket: "aulalite".into(),
             access_key_id: "test-access-key".into(),
             secret_access_key: "test-secret-key".into(),
-            browser_origin: "https://app.example.test".into(),
+            browser_origins: vec!["https://app.example.test".into()],
         });
 
         let url = storage

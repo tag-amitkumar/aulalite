@@ -12,8 +12,10 @@ enum LoginAudience {
     Parent,
 }
 
-fn destination_for(user: &UserContext) -> Route {
-    if user.tenant_role == Some(core_types::TenantRole::Parent) {
+fn destination_for(user: &UserContext, admin_host: bool) -> Route {
+    if admin_host {
+        Route::Platform {}
+    } else if user.tenant_role == Some(core_types::TenantRole::Parent) {
         Route::ParentHome {}
     } else if user.is_platform_admin && user.tenant_id.is_none() {
         Route::Platform {}
@@ -40,7 +42,7 @@ fn LoginExperience(audience: LoginAudience) -> Element {
 
     let on_success = move |token: String| {
         #[cfg(target_arch = "wasm32")]
-        let base_url = String::new();
+        let base_url = api::web_api_base_url();
         #[cfg(not(target_arch = "wasm32"))]
         let base_url = api::native_api_base_url();
         api_signal.set(ApiContext {
@@ -51,7 +53,7 @@ fn LoginExperience(audience: LoginAudience) -> Element {
         spawn(async move {
             if let Ok(dto) = api::get_me(&api_ctx).await {
                 let user = UserContext::from_dto(dto);
-                let destination = destination_for(&user);
+                let destination = destination_for(&user, api::is_admin_host());
                 user_signal.set(Some(user));
                 nav.push(destination);
                 return;
@@ -148,13 +150,23 @@ mod tests {
     #[test]
     fn post_login_destination_is_role_specific() {
         assert!(
-            destination_for(&user(Some(core_types::TenantRole::Parent), false, true))
-                == Route::ParentHome {}
+            destination_for(
+                &user(Some(core_types::TenantRole::Parent), false, true),
+                false,
+            ) == Route::ParentHome {}
         );
-        assert!(destination_for(&user(None, true, false)) == Route::Platform {});
+        assert!(destination_for(&user(None, true, false), false) == Route::Platform {});
         assert!(
-            destination_for(&user(Some(core_types::TenantRole::Teacher), false, true))
-                == Route::Dashboard {}
+            destination_for(
+                &user(Some(core_types::TenantRole::Teacher), false, true),
+                false,
+            ) == Route::Dashboard {}
+        );
+        assert!(
+            destination_for(
+                &user(Some(core_types::TenantRole::Teacher), false, true),
+                true,
+            ) == Route::Platform {}
         );
     }
 }

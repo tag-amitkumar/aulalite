@@ -1,10 +1,11 @@
 # Native application release status
 
-The desktop and mobile entry points mount the same typed route graph as the web
-client, use native Dioxus renderers, load the shared visual system, authenticate
-through Firebase Identity Toolkit, and persist credentials through operating-
-system secure storage. They are functional implementation baselines for staged
-native testing, not finalized or signed store releases.
+The Android entry point mounts the same typed route graph as the web client,
+uses the native Dioxus host, loads the shared visual system, authenticates
+through Firebase Identity Toolkit, and persists credentials through Android
+secure storage. All repository-controlled Android release integrations are
+implemented. Store ownership/signing and real-device acceptance remain release
+operations, not application-code gaps.
 
 ## What is release-ready in code
 
@@ -39,11 +40,11 @@ native testing, not finalized or signed store releases.
   desktop-style `HOME`. Android release acceptance must still verify cold/warm
   startup, write/read, cache eviction, upgrade, and uninstall behavior on a
   physical device.
-- The shared file input now uses Dioxus `FileData`. Desktop and Android WebView
+- The shared file input uses Dioxus `FileData`. Desktop and Android WebView
   file choosers stream selected bytes to presigned storage with progress rather
   than buffering the full file. Windows/macOS/Linux exports use an OS save
-  dialog. Android/iOS write a bounded app-private export and can invoke a host
-  share-sheet adapter when one is installed.
+  dialog. Android writes a bounded app-private export and shares it through a
+  checked-in host adapter backed by a read-only, non-exported content provider.
 - Billing checkout/portal URLs open in the system browser and are restricted to
   configured Stripe hosts. Learning-content and SSO browser handoffs have
   separate host allowlists.
@@ -51,15 +52,20 @@ native testing, not finalized or signed store releases.
   checked, queued across native activation, stored in the OS credential store,
   and completed through `/v1/me`. Custom schemes and production App/Universal
   Link metadata are present.
-- Mobile push has secure token persistence, old-token revocation on rotation,
-  backend registration, permission/background metadata, and explicit
-  unsupported/awaiting-host states. The Rust callback is ready for APNs/FCM
-  glue; no Kotlin/Swift SDK adapter is installed yet.
+- Android push has a checked-in Kotlin FCM service, environment-specific
+  Firebase initialization, Android 13+ permission handling, foreground message
+  presentation, notification channels, tap routing, secure token persistence,
+  old-token revocation on rotation, backend registration, and cold-service
+  token handoff. No `google-services.json` or server credential is embedded.
 - Sign-out starts a best-effort device-token DELETE while the bearer is still
   valid, clears the local raw token immediately, and never blocks navigation.
-  If the device is offline the backend record can remain until provider/server
-  invalidation; the Android/iOS host SDK adapter must also delete/rotate the OS
-  token before this is considered a complete privacy guarantee.
+  The Android host also requests deletion of the FCM installation token and
+  clears any pending cold-service token. If the device is offline, the backend
+  record can remain until provider/server invalidation.
+- Android cold/warm HTTPS App Links, the private `aulalite://auth` scheme, and
+  notification intents are forwarded through JNI into bounded Rust queues.
+  Untrusted hosts, external notification URLs, control characters, and open
+  redirects are rejected before router navigation.
 - App metadata and multi-resolution PNG, ICO, and ICNS icons are present. CI
   checks both native host shells and the static-asset packaging contract.
 
@@ -70,84 +76,78 @@ overwriting variables already supplied by the process:
 
 ```dotenv
 FIREBASE_WEB_API_KEY=your-publishable-firebase-web-api-key
+FIREBASE_PROJECT_ID=your-firebase-project
+FIREBASE_MESSAGING_SENDER_ID=your-numeric-sender-id
+FIREBASE_ANDROID_APP_ID=1:sender-id:android:app-id
 AULALITE_API_BASE_URL=http://localhost:8080
 AULALITE_TOKEN_STORE=auto
-AULALITE_APP_LINK_HOST=app.elementors.guru
+AULALITE_APP_LINK_HOST=aula.elementors.guru
 AULALITE_BILLING_HOSTS=checkout.stripe.com,billing.stripe.com
-AULALITE_CONTENT_HOSTS=app.elementors.guru,storage.elementors.guru
+AULALITE_CONTENT_HOSTS=aula.elementors.guru,storage.elementors.guru
 ```
 
-Android-emulator debug builds default to `http://10.0.2.2:8080`; other debug
-targets default to `http://localhost:8080`. Every release build must receive a
-bare `https://` API origin through its protected build environment; installed
-release apps ignore runtime environment and `.env` overrides. Firebase's web
-API key is publishable client configuration, not a server credential, but it
-should still be managed per environment. Do not put Firebase service-account
-JSON, Stripe secret keys, or other backend credentials in an app bundle.
+The Rust debug fallback resolves Android's emulator host as
+`http://10.0.2.2:8080`, but the checked-in production Android manifest blocks
+all cleartext traffic. Android device/emulator work therefore needs an HTTPS
+development origin (for example, a local TLS proxy or tunnel). Every release
+build must receive a bare `https://` API origin through its protected build
+environment; installed release apps ignore runtime environment and `.env`
+overrides. Firebase's API
+key, project ID, sender ID, and Android app ID are publishable client
+configuration, not server credentials, but they are still managed per
+environment. Do not put Firebase service-account JSON, Stripe secret keys, or
+other backend credentials in an app bundle.
 
 Keep the Dioxus CLI exactly aligned with the workspace's Dioxus 0.7.9 pins; it
-has not been downgraded. The product release order is web, Android, Windows,
-then iOS. After the web release gate passes, build native candidates with:
+has not been downgraded. Android is the current native release target. Its
+candidate is built only after the matching web/backend quality gate passes:
 
 ```bash
 cargo install dioxus-cli --version 0.7.9 --locked
-dx bundle --package shell-mobile --platform android --release \
+dx bundle --package shell-mobile --platform android \
+  --target aarch64-linux-android --release \
   --package-types aab --locked
-# On a Windows signing runner:
-dx bundle --package shell-desktop --platform windows --release \
-  --features bundle --package-types nsis --locked
-# On a macOS/Xcode signing runner:
-dx bundle --package shell-mobile --platform ios \
-  --target aarch64-apple-ios-sim --release --package-types ios --locked
 ```
 
-The checked-in metadata targets Android 16 / API 36 (ahead of Google Play's
-August 31, 2026 requirement), plus the minimum SDK, Windows WebView2 bootstrap
-behavior, iOS deployment/associated-domain metadata,
-notification/media permission descriptions, remote-notification background
-mode, version, identifiers, and icons. Signing identities and secrets stay in
-CI/store systems.
+The checked-in metadata targets Android 16 / API 36 and a minimum SDK of 26,
+with exact notification/media permissions, verified-link filters, version,
+identifier, and icons. Signing identities and secrets stay in CI/store systems.
 
 ## Exact parity and verification status
 
-The web/PWA is the first release-priority client and has a locally verified
-production bundle. Its real-browser and staging acceptance gates still remain;
-no client is described here as fully field-verified. “Implemented” below means
-the repository path exists and is covered by focused checks; it does not mean a
-signed artifact has passed real-device acceptance.
+Android is the current native release-priority client. The repository produces
+a locally verified release AAB, but no client is described here as fully
+field-verified. “Implemented” below means the repository path exists and is
+covered by focused checks; it does not mean a signed artifact has passed
+real-device acceptance.
 
 | Workflow | Implemented in repository | Still gated before release |
 |---|---|---|
-| Core auth, workspace/role routes, courses, schedules, assignments and admin | Shared route graph, native Firebase REST auth, secure credentials and workspace refresh | Android, Windows and iOS role-matrix E2E against staging |
-| File pick/upload | Renderer-neutral chooser and streaming presigned upload with validation/progress | Large-file, cancellation, backgrounding and content-provider tests on physical Android/iOS devices |
-| Export/download/save/share | Authenticated native export helper; desktop save dialogs; representative calendar, attendance, gradebook, privacy and recovery-code paths migrated | Install Android/iOS share-sheet host adapter; convert the tracked long-tail browser Blob/export call sites; verify scoped-storage behavior |
-| Live classroom | Native WebView camera/microphone permission + prejoin/device selection, WHIP publish, WHEP/HLS playback, authenticated reconnecting room socket, chat/presence/hands/polls/breakouts, pointer-captured whiteboard drawing/text/shapes/cursors/export, and connection stats implemented in code | Staging TURN/TLS/CORS and codec verification; physical-device teacher/student sessions, permissions, Bluetooth/audio routing, stylus/touch, interruption/background tests. Clipboard/drop image insertion and background blur/virtual backdrops remain browser-only and are hidden on native. Desktop screen capture requires an OS/WebView `getDisplayMedia`; Android MediaProjection and iOS ReplayKit host adapters are not installed, so mobile screen share is capability-disabled. Mobile system PiP is likewise disabled pending a host adapter. |
-| Push notifications | Permission/background metadata, secure rotation state, backend register/remove, explicit host callback and capability states | Install/configure Kotlin FCM and Swift APNs/FCM adapters; foreground/background/tap/rotation tests. Desktop push is explicitly unsupported |
-| SSO/LTI/deep links | Strict parser/queue, secure callback session, route completion, scheme/App/Universal Link metadata, process-argument intake, and Tao URL-open events on desktop/iOS; external billing handoff is active | Publish `assetlinks.json` and AASA, configure IdP/LTI redirect URIs, install Android intent delivery into the Rust hook, verify warm/cold activation, and validate Windows installer protocol registration |
+| Core auth, workspace/role routes, courses, schedules, assignments and admin | Shared route graph, native Firebase REST auth, secure credentials and workspace refresh | Android role-matrix E2E against staging |
+| File pick/upload | Renderer-neutral chooser and streaming presigned upload with validation/progress | Large-file, cancellation, backgrounding and content-provider tests on physical Android devices |
+| Export/download/save/share | Authenticated native export helper; Android app-private atomic writes; secure read-only content provider and share sheet; calendar, attendance, gradebook, privacy and recovery-code paths migrated | Physical-device chooser/share-target and large-file/cancellation verification |
+| Live classroom | Android camera/microphone permission, prejoin/device selection, WHIP publish, WHEP/HLS playback, authenticated reconnecting room socket, chat/presence/hands/polls/breakouts, whiteboard drawing/text/shapes/cursors/export, and connection stats implemented in code | Staging TURN/TLS/CORS and codec verification; physical-device teacher/student sessions, permissions, Bluetooth/audio routing, stylus/touch, interruption/background tests. Background effects, screen sharing, and system PiP are deliberately outside the Android v0.1 capability set and are hidden/disabled rather than presented as unfinished controls. |
+| Push notifications | Kotlin FCM service, runtime permission, channels, foreground display, background/cold token persistence, secure rotation state, backend register/remove, provider-token deletion, and safe tap routes | Firebase production Android app values plus physical-device foreground/background/tap/denial/rotation tests |
+| SSO/LTI/deep links | Strict parser/queue, secure callback session, route completion, exact HTTPS/custom-scheme manifest filters, cold/warm Android intent delivery, and external browser handoff | Publish `assetlinks.json`, configure IdP/LTI redirect URIs, and verify warm/cold activation on a production-domain device build |
 | Offline/cache/sync | Safe course reads use a bounded stable-principal cache with fresh/stale policy during same-process network degradation; sensitive reads/mutations fail online | Secure backend-verified cold-start identity bootstrap, product decision and backend idempotency/conflict support before any mutation queue, and airplane-mode device suite |
 
-Remaining browser-only/native-gap inventory is intentionally tracked by search:
-`rg 'cfg\(target_arch = "wasm32"\)' crates/features-courses/src crates/shell-web/src/routes`.
-High-impact export paths are centralized now, but admin analytics/audit/files,
-certificate, assignment and several route-specific Blob/download helpers still
-need migration before “every workflow” parity can be claimed.
+Browser-specific implementations remain behind target guards where Android has
+an equivalent native path or the capability is explicitly absent from the v0.1
+Android product surface. Do not infer a gap from a target guard alone; verify
+the adjacent native implementation and capability policy.
 
 ## Store and distribution gates
 
-The repository cannot complete these external release gates by itself:
+The repository cannot complete these external Android release gates by itself:
 
-- Apple team, certificates, provisioning profiles, entitlements, privacy
-  manifests, App Store Connect listing, TestFlight review, and notarization
-  where applicable.
-- Android package ownership, upload keystore, Play App Signing, permission/data
-  safety declarations, Play Console listing, and closed-track device testing.
-- Windows/macOS installer signing identities, notarization/smart-screen
-  reputation, update channel, crash reporting, and installer smoke tests.
-- Production API/Firebase projects, staging and production environment values,
-  privacy policy/support URLs, screenshots, store copy, and release ownership.
-- Android Digital Asset Links and Apple AASA hosting; production APNs/FCM SDK
-  project files; the Android/iOS share-sheet adapter; IdP/LTI redirect approval.
+- Android package ownership, upload key custody, Play App Signing, Play Console
+  declarations/listing, and track rollout.
+- Production API/Firebase values and a Firebase Android app registered for
+  `guru.elementors.aulalite`.
+- `https://aula.elementors.guru/.well-known/assetlinks.json`, IdP/LTI redirect
+  approval, privacy/support URLs, screenshots, and release ownership.
+- Signed-artifact testing on the supported physical-device matrix.
 
-Do not describe the apps as finalized until the browser-only workflows above
-are either implemented or deliberately removed from the native product scope,
-and signed artifacts pass real-device release-candidate testing.
+The checked-in CI workflow builds a hashed unsigned AAB from a validated
+production/staging environment. Do not call a candidate field-released until a
+signed artifact has passed the physical-device acceptance matrix.

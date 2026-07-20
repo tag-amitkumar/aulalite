@@ -139,14 +139,15 @@ The Dioxus framework, router, SSR helpers, and CLI are intentionally aligned at
 workaround for an unpublished upstream `dioxus-fullstack` dependency; it was not
 a product downgrade and that upstream condition no longer applies.
 
-> The web container generates `/runtime-config.js` from publishable `FIREBASE_*` and `FCM_VAPID_KEY` values at startup; source defaults remain intentionally empty. The page and Firebase messaging worker share that generated config. Native debug shells may read `FIREBASE_WEB_API_KEY` + `AULALITE_API_BASE_URL` from the ignored `.env`; release shells ignore runtime `.env` overrides and embed protected build-environment values. See [native application release status](docs/native-release.md) before producing distribution builds.
+> The web container generates `/runtime-config.js` from publishable `FIREBASE_*`, `FCM_VAPID_KEY`, and the public app/admin/API origins at startup; source defaults remain intentionally empty. The page and Firebase messaging worker share that generated config. Native debug shells may read `FIREBASE_WEB_API_KEY` + `AULALITE_API_BASE_URL` from the ignored `.env`; release shells ignore runtime `.env` overrides and embed protected build-environment values. See [native application release status](docs/native-release.md) before producing distribution builds.
 
 ### Key environment variables
 
 | Group | Variables |
 |---|---|
-| Core | `APP_ENV` (`production` hardens secret checks) · `APP_ORIGIN` · `BIND_ADDR` · `DATABASE_URL` (runtime role) · `MIGRATION_DATABASE_URL` (schema owner) · `DB_*` pool bounds/timeouts · `REDIS_URL` |
-| Firebase | `FIREBASE_PROJECT_ID` · `FIREBASE_TOKEN_ISSUER` · `FIREBASE_JWKS_URL` · `FIREBASE_WEB_API_KEY` · `FIREBASE_AUTH_DOMAIN` · browser `FIREBASE_*` metadata · `FCM_VAPID_KEY` |
+| Core | `APP_ENV` (`production` hardens secret checks) · `APP_ORIGIN` · `API_ORIGIN` · `AULALITE_BROWSER_ORIGINS` · `AULALITE_SUPER_ADMIN_EMAILS` · `BIND_ADDR` · `DATABASE_URL` (runtime role) · `MIGRATION_DATABASE_URL` (schema owner) · `DB_*` pool bounds/timeouts · `REDIS_URL` |
+| Web runtime | `AULALITE_API_BASE_URL` · `AULALITE_APP_ORIGIN` · `AULALITE_ADMIN_ORIGIN` |
+| Firebase | `FIREBASE_PROJECT_ID` · `FIREBASE_TOKEN_ISSUER` · `FIREBASE_JWKS_URL` · `FIREBASE_WEB_API_KEY` · `FIREBASE_AUTH_DOMAIN` · browser `FIREBASE_*` metadata · Android `FIREBASE_MESSAGING_SENDER_ID` / `FIREBASE_ANDROID_APP_ID` · `FCM_VAPID_KEY` |
 | Storage (RustFS/S3) | `S3_ENDPOINT_URL` (public presigning origin) · `S3_INTERNAL_ENDPOINT_URL` (private service origin) · `S3_REGION` · `S3_BUCKET` · `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` |
 | Media (MediaMTX) | `MEDIAMTX_HTTP_URL` · `MEDIAMTX_PUBLIC_WEBRTC_URL` · `MEDIAMTX_PUBLIC_HLS_URL` · `MEDIAMTX_AUTH_SHARED_HEADER` · `JWT_RS256_PRIVATE_KEY_PEM` · `RECORDINGS_DIR` · optional `AULALITE_TURN_*` |
 | Billing (Stripe) | `STRIPE_SECRET_KEY` · `STRIPE_WEBHOOK_SECRET` · `STRIPE_SUCCESS_URL` · `STRIPE_CANCEL_URL` · `STRIPE_PRICE_ID_STARTER` · `STRIPE_PRICE_ID_PRO` |

@@ -120,6 +120,44 @@ pub fn registration_token_outcome() -> Result<NativePushTokenOutcome, BridgeErro
     Ok(NativePushTokenOutcome::AwaitingHostRegistration)
 }
 
+/// Ask the mobile host to show its runtime notification permission prompt and
+/// refresh the provider token. Android implements this through MainActivity;
+/// the iOS adapter remains an explicit host responsibility.
+pub fn request_permission_from_host() -> Result<(), BridgeError> {
+    #[cfg(target_os = "android")]
+    {
+        return call_android_activity("requestPushPermissionFromRust");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    Err(BridgeError::NotImplemented)
+}
+
+#[cfg(target_os = "android")]
+fn call_android_activity(method: &str) -> Result<(), BridgeError> {
+    use jni::objects::JObject;
+
+    let context = std::panic::catch_unwind(ndk_context::android_context)
+        .map_err(|_| BridgeError::Io("Android application context is not initialized".into()))?;
+    if context.vm().is_null() || context.context().is_null() {
+        return Err(BridgeError::Io(
+            "Android application context is unavailable".into(),
+        ));
+    }
+    // SAFETY: Dioxus/Tao owns both pointers for the Activity lifetime.
+    let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
+        .map_err(|error| BridgeError::Io(format!("could not access Android JavaVM: {error}")))?;
+    let mut env = vm.attach_current_thread().map_err(|error| {
+        BridgeError::Io(format!("could not attach to the Android runtime: {error}"))
+    })?;
+    // SAFETY: ndk-context exposes the global Activity reference and retains
+    // ownership; this wrapper is used only for the duration of the call.
+    let activity = unsafe { JObject::from_raw(context.context().cast::<jni::sys::_jobject>()) };
+    env.call_method(&activity, method, "()V", &[])
+        .map_err(|error| BridgeError::Io(format!("Android host call {method} failed: {error}")))?;
+    Ok(())
+}
+
 /// Called after the new token was accepted and any previous token was revoked
 /// from the backend. This collapses rotation state without discarding the OS
 /// token that will be reused after the next sign-in.
@@ -133,6 +171,8 @@ pub fn mark_registration_synced() -> Result<(), BridgeError> {
 }
 
 pub fn clear_local_registration() -> Result<(), BridgeError> {
+    #[cfg(target_os = "android")]
+    let _ = call_android_activity("deletePushTokenFromRust");
     selected_token_store()?.clear_push_registration()
 }
 

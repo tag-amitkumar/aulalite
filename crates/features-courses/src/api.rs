@@ -128,6 +128,44 @@ pub fn native_api_base_url() -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn runtime_config_value(name: &str) -> String {
+    js_sys::Reflect::get(&js_sys::global(), &wasm_bindgen::JsValue::from_str(name))
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Browser API origin generated into `runtime-config.js` by the web container.
+/// Empty preserves same-origin behavior for `dx serve` and local tests.
+#[cfg(target_arch = "wasm32")]
+pub fn web_api_base_url() -> String {
+    runtime_config_value("__AULALITE_API_BASE_URL__")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn web_api_base_url() -> String {
+    String::new()
+}
+
+/// True only when the current browser origin exactly matches the configured
+/// admin control-plane origin.
+#[cfg(target_arch = "wasm32")]
+pub fn is_admin_host() -> bool {
+    let configured = runtime_config_value("__AULALITE_ADMIN_ORIGIN__");
+    !configured.is_empty()
+        && web_sys::window()
+            .and_then(|window| window.location().origin().ok())
+            .is_some_and(|origin| origin.trim_end_matches('/') == configured)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_admin_host() -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
 mod web_impl {
     use super::*;
     use wasm_bindgen::JsCast;

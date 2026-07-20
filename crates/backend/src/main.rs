@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use backend::auth::jwks::JwksCache;
 use backend::auth::local_login::LocalLoginConfig;
+use backend::auth::super_admin::SuperAdminConfig;
 use backend::auth::verify::Verifier;
 use backend::AppState;
 
@@ -157,23 +158,66 @@ async fn main() -> anyhow::Result<()> {
 
     let firebase_web_api_key = std::env::var("FIREBASE_WEB_API_KEY")?;
     let app_origin = std::env::var("APP_ORIGIN")?;
+    let api_origin = std::env::var("API_ORIGIN").unwrap_or_else(|_| app_origin.clone());
+    let admin_origin = std::env::var("AULALITE_ADMIN_ORIGIN")
+        .ok()
+        .filter(|origin| !origin.trim().is_empty());
+    let browser_origins = backend::parse_browser_origins(
+        &std::env::var("AULALITE_BROWSER_ORIGINS").unwrap_or_else(|_| app_origin.clone()),
+    )
+    .map_err(anyhow::Error::msg)?;
+    let super_admins =
+        SuperAdminConfig::parse(&std::env::var("AULALITE_SUPER_ADMIN_EMAILS").unwrap_or_default())
+            .map_err(anyhow::Error::msg)?;
     if is_production {
-        let parsed = reqwest::Url::parse(&app_origin).map_err(|error| {
-            anyhow::anyhow!("APP_ORIGIN must be an absolute HTTPS origin: {error}")
-        })?;
-        let canonical_origin = parsed.scheme() == "https"
-            && parsed.host_str().is_some()
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-            && parsed.path() == "/"
-            && parsed.query().is_none()
-            && parsed.fragment().is_none();
-        if !canonical_origin {
+        let admin_origin = admin_origin
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("AULALITE_ADMIN_ORIGIN is required in production"))?;
+        for (name, origin) in [
+            ("APP_ORIGIN", &app_origin),
+            ("API_ORIGIN", &api_origin),
+            ("AULALITE_ADMIN_ORIGIN", admin_origin),
+        ] {
+            let parsed = reqwest::Url::parse(origin).map_err(|error| {
+                anyhow::anyhow!("{name} must be an absolute HTTPS origin: {error}")
+            })?;
+            let canonical_origin = parsed.scheme() == "https"
+                && parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.path() == "/"
+                && parsed.query().is_none()
+                && parsed.fragment().is_none();
+            if !canonical_origin {
+                anyhow::bail!(
+                    "{name} must be a canonical HTTPS origin with no credentials, path, query, or fragment in production"
+                );
+            }
+        }
+        if browser_origins
+            .iter()
+            .any(|origin| !origin.starts_with("https://"))
+        {
+            anyhow::bail!("AULALITE_BROWSER_ORIGINS must contain only HTTPS origins in production");
+        }
+        if !browser_origins.contains(&app_origin) {
+            anyhow::bail!("AULALITE_BROWSER_ORIGINS must include APP_ORIGIN");
+        }
+        if !browser_origins.contains(admin_origin) {
+            anyhow::bail!("AULALITE_BROWSER_ORIGINS must include AULALITE_ADMIN_ORIGIN");
+        }
+        if super_admins.is_empty() {
             anyhow::bail!(
-                "APP_ORIGIN must be a canonical HTTPS origin with no credentials, path, query, or fragment in production"
+                "AULALITE_SUPER_ADMIN_EMAILS must name at least one verified global identity in production"
             );
         }
     }
+    let promoted_super_admins = super_admins.promote_existing(&pool).await?;
+    tracing::info!(
+        configured = super_admins.len(),
+        promoted = promoted_super_admins,
+        "environment super-admin bootstrap reconciled"
+    );
     let email_link_sender: Arc<dyn backend::services::invitations::EmailLinkSender> = Arc::new(
         backend::services::invitations::FirebaseEmailLinkSender::new(firebase_web_api_key),
     );
@@ -232,7 +276,7 @@ async fn main() -> anyhow::Result<()> {
                 bucket: bucket_name.clone(),
                 access_key_id: aws_access_key_id,
                 secret_access_key: aws_secret_access_key,
-                browser_origin: app_origin.clone(),
+                browser_origins: browser_origins.clone(),
             },
         ));
     // The object store (RustFS) may not accept connections the instant the
@@ -740,6 +784,9 @@ async fn main() -> anyhow::Result<()> {
         verifier,
         email_link_sender,
         app_origin,
+        api_origin,
+        browser_origins,
+        super_admins,
         storage,
         bucket_name,
         mediamtx,

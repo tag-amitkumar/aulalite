@@ -198,6 +198,7 @@ async fn local_token_authenticates_me_through_real_middleware() {
         pool,
         verifier,
         local_login: config,
+        super_admins: backend::auth::super_admin::SuperAdminConfig::default(),
     };
     let app = Router::new()
         .route("/v1/me", get(backend::handlers::me::me))
@@ -235,6 +236,7 @@ async fn access_token_query_rejected_on_non_upgrade() {
         pool,
         verifier,
         local_login: config,
+        super_admins: backend::auth::super_admin::SuperAdminConfig::default(),
     };
     let app = Router::new()
         .route("/v1/me", get(backend::handlers::me::me))
@@ -267,6 +269,7 @@ async fn access_token_query_accepted_when_ws_upgrade() {
         pool,
         verifier,
         local_login: config,
+        super_admins: backend::auth::super_admin::SuperAdminConfig::default(),
     };
     let app = Router::new()
         .route("/v1/me", get(backend::handlers::me::me))
@@ -314,6 +317,7 @@ async fn access_token_url_decoded_on_ws_upgrade() {
         pool,
         verifier,
         local_login: config,
+        super_admins: backend::auth::super_admin::SuperAdminConfig::default(),
     };
     let app = Router::new()
         .route("/v1/me", get(backend::handlers::me::me))

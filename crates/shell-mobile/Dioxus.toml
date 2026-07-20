@@ -3,6 +3,8 @@ name = "AulaLite"
 default_platform = "mobile"
 out_dir = "dist"
 asset_dir = "../shell-web/public"
+android_main_activity = "android/MainActivity.kt"
+android_manifest = "android/AndroidManifest.xml"
 
 [bundle]
 identifier = "guru.elementors.aulalite"
@@ -29,7 +31,7 @@ notifications = { description = "AulaLite sends class reminders, assignment upda
 
 [deep_links]
 schemes = ["aulalite"]
-hosts = ["app.elementors.guru"]
+hosts = ["aula.elementors.guru"]
 paths = ["/sso/finish", "/lti/landing"]
 
 [background]
@@ -43,6 +45,7 @@ min_sdk = 26
 target_sdk = 36
 compile_sdk = 36
 features = []
+gradle_dependencies = ["com.google.firebase:firebase-messaging:25.1.0"]
 
 [android.application]
 supports_rtl = true
@@ -55,12 +58,12 @@ auto_verify = true
 
 [[android.intent_filters.data]]
 scheme = "https"
-host = "app.elementors.guru"
+host = "aula.elementors.guru"
 path_prefix = "/sso/finish"
 
 [[android.intent_filters.data]]
 scheme = "https"
-host = "app.elementors.guru"
+host = "aula.elementors.guru"
 path_prefix = "/lti/landing"
 
 [android.queries]
@@ -83,7 +86,7 @@ deployment_target = "15.0"
 icon = ["../design-system/assets/brand/app-icon-ios-1024.png"]
 
 [ios.entitlements]
-associated-domains = ["applinks:app.elementors.guru"]
+associated-domains = ["applinks:aula.elementors.guru"]
 
 [ios.plist]
 ITSAppUsesNonExemptEncryption = false

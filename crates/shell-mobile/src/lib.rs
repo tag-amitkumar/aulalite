@@ -7,6 +7,9 @@
 
 mod route_enum;
 
+#[cfg(target_os = "android")]
+mod android_host;
+
 use dioxus::prelude::*;
 
 pub use route_enum::MobileRoute;
@@ -29,10 +32,21 @@ pub fn set_push_token_from_host(
         .map_err(|error| error.to_string())
 }
 
+/// Native notification taps are kept separate from authentication callbacks
+/// so their routes can be consumed exactly once by the shared router.
+pub fn submit_notification_route_from_host(route: &str) -> Result<(), String> {
+    platform_bridge::deep_links::submit_notification_route_from_host(route)
+        .map_err(|error| error.to_string())
+}
+
 #[component]
 pub fn MobileApp() -> Element {
     if let Err(error) = platform_bridge::native::validate_runtime_config() {
         return native_configuration_error(error.to_string());
+    }
+    #[cfg(target_os = "android")]
+    if let Err(error) = android_host::validate_config() {
+        return native_configuration_error(error);
     }
 
     rsx! { shell_web::App {} }
