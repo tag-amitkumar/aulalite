@@ -14,7 +14,7 @@ features-courses = { path = "../features-courses" }
 platform-bridge = { path = "../platform-bridge" }
 
 [dev-dependencies]
-dioxus-ssr = "=0.7.9"
+dioxus-ssr = "=0.7.10"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
