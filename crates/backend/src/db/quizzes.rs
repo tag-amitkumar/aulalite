@@ -234,6 +234,51 @@ pub async fn count_submitted_attempts(
     .await
 }
 
+/// Per-quiz list-view stats: question count, the caller's submitted attempt
+/// count, and their best score/max. One grouped query replaces the per-quiz
+/// N+1 (list_questions + list_my_attempts per quiz) on the course quiz list;
+/// it also avoids deserializing answer-key prompts server-side just to count
+/// them.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct QuizListStats {
+    pub quiz_id: Uuid,
+    pub question_count: i64,
+    pub my_submitted_attempts: i64,
+    pub my_best_score: Option<i32>,
+    pub my_best_max: Option<i32>,
+}
+
+pub async fn list_stats_for_course(
+    conn: &mut PgConnection,
+    course_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<QuizListStats>> {
+    sqlx::query_as(
+        "SELECT q.id AS quiz_id,
+                COUNT(qq.id) AS question_count,
+                COALESCE(a.submitted_count, 0) AS my_submitted_attempts,
+                a.best_score AS my_best_score,
+                a.best_max AS my_best_max
+           FROM quizzes q
+           LEFT JOIN quiz_questions qq ON qq.quiz_id = q.id
+           LEFT JOIN (
+                SELECT quiz_id,
+                       COUNT(*) AS submitted_count,
+                       MAX(score_points) AS best_score,
+                       MAX(max_points) AS best_max
+                  FROM quiz_attempts
+                 WHERE user_id = $2 AND submitted_at IS NOT NULL
+                 GROUP BY quiz_id
+           ) a ON a.quiz_id = q.id
+          WHERE q.course_id = $1
+          GROUP BY q.id, a.submitted_count, a.best_score, a.best_max",
+    )
+    .bind(course_id)
+    .bind(user_id)
+    .fetch_all(conn)
+    .await
+}
+
 pub async fn start_attempt(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -263,15 +308,18 @@ pub async fn get_attempt(
     .await
 }
 
-/// Finalize an attempt: store the score and per-question answers.
+/// Finalize an attempt: store the score and per-question answers. Returns
+/// false when the attempt was already submitted by a concurrent request
+/// (the guarded UPDATE affected no rows) so callers can surface a clean
+/// conflict instead of dying on the answer-insert primary key.
 pub async fn submit_attempt(
     tx: &mut Transaction<'_, Postgres>,
     attempt_id: Uuid,
     score_points: i32,
     max_points: i32,
     answers: &[(Uuid, serde_json::Value, bool, i32)],
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<bool> {
+    let res = sqlx::query(
         "UPDATE quiz_attempts SET submitted_at = now(), score_points = $2, max_points = $3 \
          WHERE id = $1 AND submitted_at IS NULL",
     )
@@ -280,6 +328,9 @@ pub async fn submit_attempt(
     .bind(max_points)
     .execute(&mut **tx)
     .await?;
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
     for (question_id, answer, correct, points_awarded) in answers {
         sqlx::query(
             "INSERT INTO quiz_attempt_answers (attempt_id, question_id, answer, correct, points_awarded) \
@@ -293,7 +344,7 @@ pub async fn submit_attempt(
         .execute(&mut **tx)
         .await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A user's submitted attempts on one quiz, newest first.

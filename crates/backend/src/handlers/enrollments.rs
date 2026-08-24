@@ -51,6 +51,8 @@ pub fn routes() -> Router<AppState> {
             routing::delete(revoke_code),
         )
         .route("/v1/codes/redeem", routing::post(redeem))
+        .route("/v1/catalog", routing::get(catalog))
+        .route("/v1/catalog/{cid}/enroll", routing::post(catalog_enroll))
 }
 
 #[doc(hidden)]
@@ -162,12 +164,16 @@ async fn create_code_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let mut last_err: Option<sqlx::Error> = None;
     for _ in 0..5 {
+        // A fresh transaction per attempt: a unique-violation aborts the
+        // current Postgres transaction, so retrying the INSERT on the same
+        // `tx` would fail with 25P02 (in aborted transaction) instead of
+        // generating a new code.
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         let code = db::enrollments::generate_code();
         match db::enrollments::insert_code(
             &mut tx,
@@ -363,10 +369,7 @@ async fn redeem_inner(
         return Err(ApiError::Forbidden);
     }
 
-    db::enrollments::increment_uses(&mut tx, looked_up.code_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    db::enrollments::ensure_course_membership_student(
+    let membership_changed = db::enrollments::ensure_course_membership_student(
         &mut tx,
         looked_up.course_id,
         ctx.user_id,
@@ -374,6 +377,14 @@ async fn redeem_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Only consume a use when redemption changed something. A student who is
+    // already actively enrolled (double-click, retry, or re-redeem) must not
+    // burn a limited-use code.
+    if membership_changed.is_some() {
+        db::enrollments::increment_uses(&mut tx, looked_up.code_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    }
     db::audit::emit_audit_event(
         &mut tx,
         looked_up.tenant_id,
@@ -397,6 +408,122 @@ async fn redeem_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(RedeemedDto {
         course_id: looked_up.course_id,
+        course_title,
+    }))
+}
+
+// ---- Catalog / self-enrollment -------------------------------------------
+
+#[derive(Serialize)]
+pub struct CatalogCourseDto {
+    pub course_id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub cover_asset_id: Option<Uuid>,
+    pub owner_name: Option<String>,
+    /// True when the caller already holds an active membership.
+    pub enrolled: bool,
+}
+
+/// `GET /v1/catalog` — published, self-enrollment-open courses in the active
+/// tenant, annotated with the caller's enrollment state. Any authenticated
+/// member of a workspace may browse it; only open courses appear.
+async fn catalog(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<CatalogCourseDto>>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows = db::courses::list_catalog(&mut tx, tenant, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|c| CatalogCourseDto {
+                course_id: c.id,
+                slug: c.slug,
+                title: c.title,
+                description: c.description,
+                cover_asset_id: c.cover_asset_id,
+                owner_name: c.owner_name,
+                enrolled: c.enrolled,
+            })
+            .collect(),
+    ))
+}
+
+/// `POST /v1/catalog/{cid}/enroll` — self-enroll into an open published course.
+/// Seat caps, suspended memberships and tenant activation flow through exactly
+/// the same helpers as code redemption; the only new gate is that the course
+/// must be published AND have self-enrollment enabled at enroll time.
+async fn catalog_enroll(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(cid): Path<Uuid>,
+) -> Result<Json<RedeemedDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let (status, open) = db::courses::catalog_course(&mut tx, tenant, cid)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    if status != "published" || !open {
+        // 404 (not 403): an unpublished/closed course is not visible to learners.
+        return Err(ApiError::NotFound);
+    }
+
+    // Tenant first, then membership writes — same ordering contract as redeem.
+    db::seats::lock_tenant_for_seat_mutation(&mut tx, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let activation =
+        db::enrollments::ensure_tenant_membership_student(&mut tx, tenant, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if activation == db::seats::MembershipActivationOutcome::SeatLimitReached {
+        return Err(ApiError::Conflict(db::seats::SEAT_LIMIT_REACHED.into()));
+    }
+    if activation == db::seats::MembershipActivationOutcome::Suspended {
+        return Err(ApiError::Forbidden);
+    }
+
+    db::enrollments::ensure_course_membership_student(&mut tx, cid, ctx.user_id, tenant)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant,
+        ctx.user_id,
+        "course.self_enroll",
+        "course",
+        cid,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let course_title: String = sqlx::query_scalar("SELECT title FROM courses WHERE id = $1")
+        .bind(cid)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(RedeemedDto {
+        course_id: cid,
         course_title,
     }))
 }

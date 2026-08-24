@@ -148,6 +148,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::get(handlers::me::my_preferences)
                 .patch(handlers::me::patch_my_preferences),
         )
+        .route(
+            "/v1/me/transcript",
+            axum::routing::get(handlers::me::my_transcript),
+        )
         .merge(handlers::courses::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())

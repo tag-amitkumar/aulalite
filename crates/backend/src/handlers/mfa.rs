@@ -424,18 +424,28 @@ async fn challenge_inner(
             return Err(ApiError::BadRequest("mfa_not_enabled".into()));
         }
 
-        used_recovery_code = if totp::verify(&row.secret, presented) {
-            false
-        } else {
-            let hash = db::api_keys::hash_secret(presented);
-            let consumed = db::mfa::consume_recovery_code(pool, ctx.user_id, &hash)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            if !consumed {
-                return Err(ApiError::BadRequest("invalid_code".into()));
-            }
-            true
-        };
+        used_recovery_code =
+            if let Some(matched_step) = totp::verify_matched(&row.secret, presented) {
+                // RFC 6238 §5.2 replay guard: claim the matched time-step atomically.
+                // A code already consumed (or from an older step) is rejected even
+                // though it would still cryptographically verify within the window.
+                let claimed = db::mfa::claim_totp_step(pool, ctx.user_id, matched_step)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                if !claimed {
+                    return Err(ApiError::BadRequest("code_already_used".into()));
+                }
+                false
+            } else {
+                let hash = db::api_keys::hash_secret(presented);
+                let consumed = db::mfa::consume_recovery_code(pool, ctx.user_id, &hash)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                if !consumed {
+                    return Err(ApiError::BadRequest("invalid_code".into()));
+                }
+                true
+            };
 
         if body.remember_device {
             let (device, token) =

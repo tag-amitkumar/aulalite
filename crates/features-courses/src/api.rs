@@ -1025,6 +1025,9 @@ pub struct CourseDto {
     pub syllabus_md: Option<String>,
     #[serde(default)]
     pub grading_policy_md: Option<String>,
+    /// Catalog self-enrollment toggle; default false for older payloads.
+    #[serde(default)]
+    pub self_enrollment_enabled: bool,
     pub created_at: String,
 }
 
@@ -1125,6 +1128,9 @@ pub struct PatchCourseBody<'a> {
     pub syllabus_md: Option<Option<&'a str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grading_policy_md: Option<Option<&'a str>>,
+    /// Catalog self-enrollment toggle (teacher/org-admin only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_enrollment_enabled: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -1567,6 +1573,76 @@ pub async fn redeem_enrollment_code(ctx: &ApiContext, code: &str) -> Result<Rede
         code: &'a str,
     }
     fetch_json(ctx, "POST", "/v1/codes/redeem", Some(&Body { code })).await
+}
+
+// --- Transcript + catalog / self-enrollment ---
+
+/// Mirrors the backend `TranscriptCertificateDto`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct TranscriptCertificateDto {
+    pub credential_id: String,
+    pub status: String,
+}
+
+/// One course row of `GET /v1/me/transcript`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct TranscriptCourseDto {
+    pub course_id: String,
+    pub slug: String,
+    pub title: String,
+    pub status: String,
+    pub role: String,
+    pub membership_status: String,
+    pub joined_at: String,
+    pub lessons_total: i64,
+    pub lessons_completed: i64,
+    pub graded_released_count: i64,
+    pub weighted_total: Option<f64>,
+    pub letter_grade: Option<String>,
+    pub certificate: Option<TranscriptCertificateDto>,
+}
+
+/// Mirrors the backend `TranscriptDto` (student + generated_at are not needed
+/// by the view; the courses list is the payload).
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct TranscriptResponseDto {
+    pub student_user_id: String,
+    pub generated_at: String,
+    pub courses: Vec<TranscriptCourseDto>,
+}
+
+pub async fn fetch_my_transcript(ctx: &ApiContext) -> Result<TranscriptResponseDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/transcript", None::<&()>).await
+}
+
+/// One open course in the workspace catalog.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct CatalogCourseDto {
+    pub course_id: String,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub cover_asset_id: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    pub enrolled: bool,
+}
+
+pub async fn list_catalog(ctx: &ApiContext) -> Result<Vec<CatalogCourseDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/catalog", None::<&()>).await
+}
+
+pub async fn catalog_self_enroll(
+    ctx: &ApiContext,
+    course_id: &str,
+) -> Result<RedeemedDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/catalog/{course_id}/enroll"),
+        Some(&serde_json::json!({})),
+    )
+    .await
 }
 
 // --- File uploads (begin + complete + get-url) ---
@@ -4335,6 +4411,7 @@ mod tests {
             cover_asset_id: None,
             syllabus_md: None,
             grading_policy_md: None,
+            self_enrollment_enabled: None,
         };
         assert_eq!(
             serde_json::to_value(&omitted).unwrap(),
@@ -4348,6 +4425,7 @@ mod tests {
             cover_asset_id: Some(None),
             syllabus_md: None,
             grading_policy_md: None,
+            self_enrollment_enabled: None,
         };
         assert_eq!(
             serde_json::to_value(&cleared).unwrap(),

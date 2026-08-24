@@ -252,7 +252,9 @@ pub fn AppShell(props: AppShellProps) -> Element {
             Some(core_types::TenantRole::Student) | None => vec![
                 ("Dashboard", "/", UiIcon::Dashboard),
                 ("My Courses", "/courses", UiIcon::Courses),
+                ("Catalog", "/catalog", UiIcon::Courses),
                 ("My Schedule", "/schedule", UiIcon::Schedule),
+                ("My Transcript", "/transcript", UiIcon::File),
                 ("My Certificates", "/certificates", UiIcon::File),
                 ("Redeem Code", "/redeem", UiIcon::Redeem),
             ],

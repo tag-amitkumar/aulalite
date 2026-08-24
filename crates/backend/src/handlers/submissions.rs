@@ -73,12 +73,23 @@ pub struct SubmissionDto {
 fn dto_for_viewer(row: db::submissions::SubmissionRow, is_teacher: bool) -> SubmissionDto {
     let released = row.released_at.is_some();
     let show_grade = is_teacher || released;
+    // On manual-release assignments the student must not observe the grade
+    // event itself: a `graded` status before release reveals that (and, with
+    // timing, roughly when) grading happened. Collapse it to `submitted` for
+    // non-privileged viewers; teachers and post-release viewers see the truth.
+    let viewer_status = if show_grade {
+        row.status
+    } else if row.status == "graded" {
+        "submitted".to_string()
+    } else {
+        row.status
+    };
     SubmissionDto {
         id: row.id,
         assignment_id: row.assignment_id,
         course_id: row.course_id,
         student_user_id: row.student_user_id,
-        status: row.status,
+        status: viewer_status,
         text_answer: row.text_answer,
         attachment_asset_ids: row.attachment_asset_ids,
         submitted_at: row.submitted_at,

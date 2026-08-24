@@ -120,9 +120,12 @@ impl LocalLoginConfig {
         if !self.is_enabled() {
             return None;
         }
-        self.profiles
-            .iter()
-            .find(|profile| is_complete_profile(profile) && profile.token == token)
+        self.profiles.iter().find(|profile| {
+            is_complete_profile(profile)
+                    // Constant-time like the password path: the bypass token is
+                    // a bearer credential even though this route is dev-only.
+                    && constant_time_eq(profile.token.as_bytes(), token.as_bytes())
+        })
     }
 
     pub fn profile_for_email_password(

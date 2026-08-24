@@ -4235,6 +4235,65 @@ body .ui-data-table-th { color: var(--color-green-800); }
   .certificate-actions, .certificate-verify-status { display: none; }
 }
 
+/* ---- Course catalog (self-enrollment) ---- */
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-4);
+}
+.catalog-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--color-surface, #fff);
+}
+.catalog-card-title { margin: 0 0 var(--space-1); font-size: var(--text-lg); }
+.catalog-card-owner { margin: 0; font-size: var(--text-sm); }
+.catalog-card-desc {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted, #555);
+}
+.catalog-card-actions { display: flex; justify-content: flex-end; align-items: center; }
+.catalog-card-enrolled { font-weight: 600; color: var(--color-success); }
+
+/* ---- Student transcript ---- */
+.transcript-table { overflow-x: auto; }
+.transcript-rows { display: none; } /* non-print mirror (a11y hooks/tests) */
+.transcript-row {
+  display: flex;
+  gap: var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 0;
+  border-bottom: 1px dashed var(--color-border);
+}
+.transcript-row strong { min-width: 12rem; }
+.transcript-grade { font-weight: 600; }
+.transcript-cert--issued { color: var(--color-success); font-weight: 600; }
+.transcript-cert--revoked { color: var(--color-danger); }
+.course-syllabus-settings__toggle label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+@media print {
+  /* Transcript print-to-PDF: keep only the transcript page content. */
+  body * { visibility: hidden; }
+  .transcript-page, .transcript-page * { visibility: visible; }
+  .transcript-page {
+    position: absolute;
+    inset: 0;
+    padding: 24px;
+  }
+  .transcript-rows { display: block; }
+}
+
 /* ---- Flashcards (learning-suite Cycle 6) ---- */
 .flashcards-toolbar {
   display: flex;

@@ -180,8 +180,9 @@ pub async fn require_auth(
     // MFA step-up gate (opt-in via AULALITE_MFA_ENFORCE=on; default OFF => fail
     // open). When a user has TOTP enabled, only tokens that carry a verified
     // second factor may proceed. The SSO session token (iss == SSO_SESSION_ISS)
-    // and MFA challenge route are exempt for now. `is_enabled` itself fails open
-    // (returns false on any DB/table error).
+    // and MFA challenge route are exempt for now. `is_enabled` FAILS CLOSED:
+    // any DB/table error aborts the request with 500 rather than skipping the
+    // gate — keep it that way.
     let mfa_enforced = mfa_enforcement_enabled();
     let challenge_request = is_mfa_challenge_request(&req);
     if mfa_enforced {

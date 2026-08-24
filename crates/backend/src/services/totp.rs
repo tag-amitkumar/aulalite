@@ -92,6 +92,46 @@ pub fn code_at(secret: &[u8], unix_seconds: i64) -> String {
     totp_at(secret, unix_seconds, DEFAULT_PERIOD, DEFAULT_DIGITS)
 }
 
+/// Verify `code` against `secret` at `unix_seconds`, accepting a ±`window`-step
+/// skew. Constant-time per-candidate compare; returns the matched time-step so
+/// callers can implement RFC 6238 §5.2 replay prevention (a consumed step must
+/// never verify again). All candidates are evaluated and folded without
+/// early-return so the loop's timing does not reveal which step matched; the
+/// highest matching step wins.
+/// Returns `None` on any mismatch. `code` is trimmed before comparison.
+pub fn verify_at_matched(
+    secret: &[u8],
+    code: &str,
+    unix_seconds: u64,
+    period: u64,
+    digits: u32,
+    window: i64,
+) -> Option<i64> {
+    let presented = code.trim();
+    if presented.len() != digits as usize || !presented.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let base = (unix_seconds / period.max(1)) as i64;
+    let mut matched: Option<i64> = None;
+    for step in -window..=window {
+        let counter = base + step;
+        if counter < 0 {
+            continue;
+        }
+        let candidate = format!(
+            "{code:0width$}",
+            code = hotp(secret, counter as u64, digits),
+            width = digits as usize
+        );
+        // Fold every candidate into the result without early-return so the
+        // loop's timing does not reveal which step matched.
+        if ct_eq(candidate.as_bytes(), presented.as_bytes()) {
+            matched = Some(matched.map_or(counter, |m| m.max(counter)));
+        }
+    }
+    matched
+}
+
 /// Verify a presented `code` against `secret` at `unix_seconds`, accepting a
 /// ±`window`-step skew. Constant-time per-candidate compare; returns true on the
 /// first matching step. `code` is trimmed of whitespace before comparison.
@@ -103,32 +143,13 @@ pub fn verify_at(
     digits: u32,
     window: i64,
 ) -> bool {
-    let presented = code.trim();
-    if presented.len() != digits as usize || !presented.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let base = (unix_seconds / period.max(1)) as i64;
-    let mut ok = false;
-    for step in -window..=window {
-        let counter = base + step;
-        if counter < 0 {
-            continue;
-        }
-        let candidate = format!(
-            "{code:0width$}",
-            code = hotp(secret, counter as u64, digits),
-            width = digits as usize
-        );
-        // Fold every candidate into `ok` without early-return so the loop's
-        // timing does not reveal which step matched.
-        ok |= ct_eq(candidate.as_bytes(), presented.as_bytes());
-    }
-    ok
+    verify_at_matched(secret, code, unix_seconds, period, digits, window).is_some()
 }
 
-/// Verify `code` against `secret` right now with the standard parameters.
-pub fn verify(secret: &[u8], code: &str) -> bool {
-    verify_at(
+/// Verify `code` against `secret` right now with the standard parameters,
+/// returning the matched time-step for replay tracking.
+pub fn verify_matched(secret: &[u8], code: &str) -> Option<i64> {
+    verify_at_matched(
         secret,
         code,
         now_unix(),
@@ -136,6 +157,11 @@ pub fn verify(secret: &[u8], code: &str) -> bool {
         DEFAULT_DIGITS,
         DEFAULT_WINDOW,
     )
+}
+
+/// Verify `code` against `secret` right now with the standard parameters.
+pub fn verify(secret: &[u8], code: &str) -> bool {
+    verify_matched(secret, code).is_some()
 }
 
 /// Generate a fresh `SECRET_LEN`-byte CSPRNG secret.
@@ -287,6 +313,18 @@ mod tests {
         assert!(verify_at(secret, &code, 35, 30, 6, 1));
         // 90s later (step 3) is outside ±1: must fail.
         assert!(!verify_at(secret, &code, 119, 30, 6, 1));
+    }
+
+    #[test]
+    fn verify_matched_reports_the_step_that_matched() {
+        let secret = b"12345678901234567890";
+        let code = totp_at(secret, 59, 30, 6); // step 1
+        assert_eq!(verify_at_matched(secret, &code, 59, 30, 6, 1), Some(1));
+        // Presented while the server clock sits one step behind (step 0):
+        // still matches, and reports the drifted-forward step so replay
+        // tracking can consume it.
+        assert_eq!(verify_at_matched(secret, &code, 35, 30, 6, 1), Some(1));
+        assert_eq!(verify_at_matched(secret, "000000", 59, 30, 6, 1), None);
     }
 
     #[test]

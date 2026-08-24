@@ -10,14 +10,14 @@ use crate::routes::DevComponents;
 use crate::routes::{
     AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
     AdminIntegrations, AdminNotificationDeliveries, AdminTenant, AssignmentDetail, AssignmentEdit,
-    AssignmentGrade, AssignmentList, AssignmentNew, CertificateVerifyPage, CourseAnalytics,
-    CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail, CourseDiscussionsPage,
-    CourseEdit, CourseFlashcardsPage, CourseGradebookPage, CourseLeaderboardPage, CourseList,
-    CourseNew, CoursePeople, CourseRecordings, CourseSchedule, CourseScormPage, CourseSyllabusPage,
-    Dashboard, Forgot, LessonEdit, LessonPage, LiveSession, Login, LtiLanding, MyCalendar,
-    MyCertificatesPage, MySchedule, NotFound, NotificationSettings, Onboarding, ParentHome,
-    ParentLogin, Platform, Privacy, QuizEditPage, QuizListPage, QuizTakePage, Redeem, Search,
-    Signup, SsoFinish, Terms,
+    AssignmentGrade, AssignmentList, AssignmentNew, CatalogPage, CertificateVerifyPage,
+    CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail,
+    CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
+    CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
+    CourseScormPage, CourseSyllabusPage, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
+    Login, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotFound, NotificationSettings,
+    Onboarding, ParentHome, ParentLogin, Platform, Privacy, QuizEditPage, QuizListPage,
+    QuizTakePage, Redeem, Search, Signup, SsoFinish, Terms, TranscriptPage,
 };
 
 #[rustfmt::skip]
@@ -108,6 +108,10 @@ pub enum Route {
     Search {},
     #[route("/redeem")]
     Redeem {},
+    #[route("/catalog")]
+    CatalogPage {},
+    #[route("/transcript")]
+    TranscriptPage {},
     #[route("/schedule")]
     MySchedule {},
     #[route("/calendar")]

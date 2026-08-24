@@ -47,6 +47,12 @@ pub use my_calendar::MyCalendar;
 pub use my_schedule::MySchedule;
 pub use redeem::Redeem;
 
+pub mod catalog;
+pub use catalog::CatalogPage;
+
+pub mod transcript;
+pub use transcript::TranscriptPage;
+
 pub mod live_session;
 pub use live_session::LiveSession;
 

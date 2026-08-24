@@ -147,23 +147,31 @@ pub async fn ensure_tenant_membership_student(
     crate::db::seats::ensure_active_tenant_membership(tx, tenant_id, user_id, "student").await
 }
 
+/// Ensure an active student course membership. Returns:
+///   * `Ok(None)`      — membership was ALREADY active (no-op; callers such as
+///                       code redemption must not consume a use),
+///   * `Ok(Some(true))`  — fresh enrollment,
+///   * `Ok(Some(false))` — existing non-active (removed) membership reactivated.
 pub async fn ensure_course_membership_student(
     tx: &mut Transaction<'_, Postgres>,
     course_id: Uuid,
     user_id: Uuid,
     tenant_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<Option<bool>> {
+    let row: Option<(bool,)> = sqlx::query_as(
         "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
          VALUES ($1, $2, $3, 'student', 'active')
-         ON CONFLICT (course_id, user_id) DO UPDATE SET status = 'active'",
+         ON CONFLICT (course_id, user_id) DO UPDATE
+            SET status = 'active'
+          WHERE course_memberships.status <> 'active'
+         RETURNING (xmax = 0) AS inserted",
     )
     .bind(course_id)
     .bind(user_id)
     .bind(tenant_id)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    Ok(())
+    Ok(row.map(|(inserted,)| inserted))
 }
 
 // ---- Invitations ---------------------------------------------------------

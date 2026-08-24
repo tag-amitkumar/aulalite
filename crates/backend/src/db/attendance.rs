@@ -14,8 +14,13 @@ use uuid::Uuid;
 
 /// Record that `user_id` joined `session_id`. UPSERT semantics:
 ///   * first join  -> INSERT (first_joined_at = last_joined_at = now, open).
-///   * re-join     -> bump last_joined_at to now, re-open, and increment
-///                    reconnect_count (a reconnect after a prior leave/drop).
+///   * re-join after a leave/drop (row closed) -> re-open, reset the accrual
+///     window to now, and increment reconnect_count.
+///   * duplicate join while already open (second tab / WS resume) -> no-op for
+///     accounting: keep the original accrual window and do NOT count a
+///     reconnect. Overwriting `last_joined_at` here would silently discard the
+///     in-flight segment when whichever socket closes second hits the
+///     open-guarded leave as a no-op, so an open join must never move it.
 ///
 /// `total_seconds` is NOT touched here — it only accrues on leave/finalize,
 /// when we know how long the most-recent segment lasted.
@@ -36,9 +41,12 @@ pub async fn record_join(
              first_joined_at, last_joined_at, open, reconnect_count)
          VALUES ($1, $2, $3, now(), now(), true, 0)
          ON CONFLICT (session_id, user_id) DO UPDATE
-            SET last_joined_at = now(),
+            SET last_joined_at = CASE WHEN attendance.open
+                                      THEN attendance.last_joined_at
+                                      ELSE now() END,
                 open = true,
-                reconnect_count = attendance.reconnect_count + 1,
+                reconnect_count = attendance.reconnect_count
+                                  + CASE WHEN attendance.open THEN 0 ELSE 1 END,
                 updated_at = now()",
     )
     .bind(session_id)

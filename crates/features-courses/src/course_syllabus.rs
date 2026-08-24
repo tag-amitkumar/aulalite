@@ -41,6 +41,9 @@ pub struct CourseSyllabusSettingsProps {
     /// Initial grading-policy markdown (from the loaded CourseDto), if any.
     #[props(default)]
     pub initial_grading_policy_md: Option<String>,
+    /// Whether the catalog self-enrollment toggle is currently on.
+    #[props(default)]
+    pub initial_self_enrollment_enabled: bool,
     /// Called with the NEW course slug after a successful duplicate so the
     /// shell can navigate to the copy.
     pub on_duplicated: EventHandler<String>,
@@ -53,6 +56,7 @@ pub fn CourseSyllabusSettings(props: CourseSyllabusSettingsProps) -> Element {
 
     let mut syllabus = use_signal(|| props.initial_syllabus_md.clone().unwrap_or_default());
     let mut grading = use_signal(|| props.initial_grading_policy_md.clone().unwrap_or_default());
+    let mut self_enroll = use_signal(|| props.initial_self_enrollment_enabled);
     let mut saving = use_signal(|| false);
     let mut duplicating = use_signal(|| false);
     let mut toast = use_toast_sender();
@@ -75,6 +79,7 @@ pub fn CourseSyllabusSettings(props: CourseSyllabusSettingsProps) -> Element {
                 let body = api::PatchCourseBody {
                     syllabus_md: Some(syllabus_opt),
                     grading_policy_md: Some(grading_opt),
+                    self_enrollment_enabled: Some(*self_enroll.read()),
                     ..Default::default()
                 };
                 match api::patch_course(&api, &course_id, &body).await {
@@ -143,6 +148,19 @@ pub fn CourseSyllabusSettings(props: CourseSyllabusSettingsProps) -> Element {
                     value: grading.read().clone(),
                     disabled: *saving.read(),
                     on_change: move |v: String| grading.set(v),
+                }
+            }
+            div { class: "course-syllabus-settings__field course-syllabus-settings__toggle",
+                label {
+                    input {
+                        r#type: "checkbox",
+                        checked: *self_enroll.read(),
+                        onchange: move |e| self_enroll.set(e.checked()),
+                    }
+                    span { "Open for catalog self-enrollment" }
+                }
+                p { class: "muted",
+                    "When on, any member of this workspace can find the published course in the Catalog and join without a code. Seat caps still apply."
                 }
             }
             div { class: "course-syllabus-settings__actions",

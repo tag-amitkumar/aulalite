@@ -458,20 +458,25 @@ async fn list_inner(
     let rows = db::quizzes::list_quizzes(&mut tx, course_id, !staff)
         .await
         .map_err(internal)?;
+    // Per-quiz stats arrive in one grouped query (question counts + the
+    // caller's submitted attempts/best score) instead of 2N+1 per-quiz lookups.
+    let stats: std::collections::HashMap<uuid::Uuid, db::quizzes::QuizListStats> =
+        db::quizzes::list_stats_for_course(&mut tx, course_id, ctx.user_id)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .map(|s| (s.quiz_id, s))
+            .collect();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let quiz_id = row.id;
         let mut dto = QuizDto::from_row(row);
-        dto.question_count = db::quizzes::list_questions(&mut tx, quiz_id)
-            .await
-            .map_err(internal)?
-            .len() as i64;
-        let attempts = db::quizzes::list_my_attempts(&mut tx, quiz_id, ctx.user_id)
-            .await
-            .map_err(internal)?;
-        dto.my_submitted_attempts = attempts.len() as i64;
-        dto.my_best_score = attempts.iter().filter_map(|a| a.score_points).max();
-        dto.my_best_max = attempts.iter().filter_map(|a| a.max_points).max();
+        if let Some(s) = stats.get(&quiz_id) {
+            dto.question_count = s.question_count;
+            dto.my_submitted_attempts = s.my_submitted_attempts;
+            dto.my_best_score = s.my_best_score;
+            dto.my_best_max = s.my_best_max;
+        }
         out.push(dto);
     }
     Ok(Json(out))
@@ -781,9 +786,14 @@ async fn submit_attempt_inner(
         });
     }
 
-    db::quizzes::submit_attempt(&mut tx, attempt_id, score, max_points, &stored)
+    let finalized = db::quizzes::submit_attempt(&mut tx, attempt_id, score, max_points, &stored)
         .await
         .map_err(internal)?;
+    if !finalized {
+        // A concurrent submit won the guarded UPDATE; this request changes
+        // nothing and must not fall through to answer inserts.
+        return Err(ApiError::Conflict("attempt_already_submitted".into()));
+    }
 
     // Best-effort XP awards: first submission on this quiz, plus a perfect
     // bonus (each once per quiz/user via dedup keys).

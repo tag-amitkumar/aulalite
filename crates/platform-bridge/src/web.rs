@@ -137,26 +137,53 @@ fn trusted_device_key(email: &str) -> String {
     )
 }
 
+/// sessionStorage, not localStorage: the trusted-device token is a 30-day
+/// second-factor bypass, so it must not sit in persistent storage where any
+/// XSS payload could exfiltrate it at leisure. Tab-scoped storage keeps the
+/// "remember this browser" convenience for the active session while shrinking
+/// the theft window to a single tab's lifetime.
+fn session_storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.session_storage().ok().flatten())
+}
+
 pub fn persist_trusted_device_token(email: &str, token: &str) {
-    if let Some(storage) = local_storage() {
+    // Purge any pre-hardening copy that may still sit in localStorage.
+    if let Some(persistent) = local_storage() {
+        let _ = persistent.remove_item(&trusted_device_key(email));
+    }
+    if let Some(storage) = session_storage() {
         let _ = storage.set_item(&trusted_device_key(email), token);
     }
 }
 
 pub fn trusted_device_token(email: &str) -> Option<String> {
-    local_storage()
+    session_storage()
         .and_then(|s| s.get_item(&trusted_device_key(email)).ok().flatten())
         .filter(|t| !t.trim().is_empty())
 }
 
 pub fn clear_trusted_device_token(email: &str) {
-    if let Some(storage) = local_storage() {
+    if let Some(storage) = session_storage() {
         let _ = storage.remove_item(&trusted_device_key(email));
     }
 }
 
 pub fn clear_all_trusted_device_tokens() {
-    let Some(storage) = local_storage() else {
+    // Also purge legacy localStorage copies from pre-hardening deployments.
+    if let Some(persistent) = local_storage() {
+        let mut legacy = Vec::new();
+        for i in 0..persistent.length().unwrap_or(0) {
+            if let Ok(Some(key)) = persistent.key(i) {
+                if key.starts_with(TRUSTED_DEVICE_PREFIX) {
+                    legacy.push(key);
+                }
+            }
+        }
+        for key in legacy {
+            let _ = persistent.remove_item(&key);
+        }
+    }
+    let Some(storage) = session_storage() else {
         return;
     };
     let mut keys = Vec::new();

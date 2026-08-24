@@ -31,6 +31,8 @@ pub struct CourseDto {
     pub caller_course_role: Option<String>,
     pub syllabus_md: Option<String>,
     pub grading_policy_md: Option<String>,
+    /// Whether any active tenant member can self-enroll from the catalog.
+    pub self_enrollment_enabled: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -47,6 +49,7 @@ impl From<db::courses::CourseRow> for CourseDto {
             caller_course_role: None,
             syllabus_md: r.syllabus_md,
             grading_policy_md: r.grading_policy_md,
+            self_enrollment_enabled: r.self_enrollment_enabled,
             created_at: r.created_at,
         }
     }
@@ -185,6 +188,8 @@ pub struct PatchCourse {
     pub syllabus_md: Option<Option<String>>,
     #[serde(default, with = "::serde_with::rust::double_option")]
     pub grading_policy_md: Option<Option<String>>,
+    /// Catalog self-enrollment toggle (teacher/admin only; default off).
+    pub self_enrollment_enabled: Option<bool>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -573,9 +578,46 @@ async fn modules_with_lessons_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rows = db::course_detail::outline(&mut tx, id)
+    let mut rows = db::course_detail::outline(&mut tx, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Server-side enforcement of drip/prerequisite gating. The lock-state
+    // endpoint drives the UI's 🔒 rendering, but a student hitting the API
+    // directly must not receive locked lesson CONTENT either. Staff keep full
+    // visibility; learners get titles/order (so outlines and lock reasons
+    // still render) with bodies and media stripped.
+    let is_staff = db::courses::caller_can_staff_course(
+        &pool,
+        id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !is_staff {
+        let locks = db::lessons::course_lock_state_for_user(&mut tx, id, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let locked: std::collections::HashSet<Uuid> = locks
+            .into_iter()
+            .filter(|s| s.locked)
+            .map(|s| s.lesson_id)
+            .collect();
+        if !locked.is_empty() {
+            for module in rows.iter_mut() {
+                for lesson in module.lessons.iter_mut() {
+                    if locked.contains(&lesson.id) {
+                        lesson.body_md = None;
+                        lesson.video_asset_id = None;
+                        lesson.live_session_id = None;
+                    }
+                }
+            }
+        }
+    }
+
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -711,6 +753,7 @@ async fn patch_inner(
             // Map Option<Option<String>> -> Option<Option<&str>> per element.
             syllabus_md: syllabus_md.as_ref().map(|o| o.as_deref()),
             grading_policy_md: grading_policy_md.as_ref().map(|o| o.as_deref()),
+            self_enrollment_enabled: body.self_enrollment_enabled,
         },
     )
     .await

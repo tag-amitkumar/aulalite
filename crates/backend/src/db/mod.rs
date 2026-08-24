@@ -44,6 +44,7 @@ pub mod secret_migration;
 pub mod session_feedback;
 pub mod sso;
 pub mod submissions;
+pub mod transcripts;
 pub mod usage_limits;
 pub mod webhooks;
 

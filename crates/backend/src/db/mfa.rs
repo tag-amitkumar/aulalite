@@ -348,6 +348,30 @@ pub async fn consume_recovery_code(
     Ok(res.rows_affected() > 0)
 }
 
+/// Atomically claim TOTP time-step `step` as consumed for step-up challenges
+/// (RFC 6238 §5.2 replay prevention). Succeeds only when `step` is STRICTLY
+/// newer than the last consumed step; a repeated or older code returns false
+/// and must be rejected. Owner-scoped; the single conditional UPDATE makes the
+/// check-and-set race-free across concurrent logins.
+pub async fn claim_totp_step(pool: &PgPool, user_id: Uuid, step: i64) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    set_user(&mut tx, user_id).await?;
+    let res = sqlx::query(
+        "UPDATE user_mfa
+            SET last_used_totp_step = $2,
+                updated_at = now()
+          WHERE user_id = $1
+            AND enabled = true
+            AND last_used_totp_step < $2",
+    )
+    .bind(user_id)
+    .bind(step)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn create_trusted_device(
     pool: &PgPool,
     user_id: Uuid,

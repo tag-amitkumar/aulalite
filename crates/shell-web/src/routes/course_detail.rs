@@ -720,6 +720,7 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                 course_id: course_id_for_syllabus.clone(),
                 initial_syllabus_md,
                 initial_grading_policy_md,
+                initial_self_enrollment_enabled: course.self_enrollment_enabled,
                 on_duplicated: move |new_slug: String| {
                     #[cfg(target_arch = "wasm32")]
                     if let Some(win) = web_sys::window() {
@@ -1952,6 +1953,7 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_string(),
             syllabus_md: None,
             grading_policy_md: None,
+            self_enrollment_enabled: false,
         }
     }
 

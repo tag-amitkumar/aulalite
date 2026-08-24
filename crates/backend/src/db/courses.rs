@@ -18,6 +18,9 @@ pub struct CourseRow {
     pub syllabus_md: Option<String>,
     /// Optional, student-readable markdown grading policy (migration 046).
     pub grading_policy_md: Option<String>,
+    /// When true, any active tenant member may self-enroll from the catalog
+    /// (migration 20260823000085). Seat caps still gate the actual enrollment.
+    pub self_enrollment_enabled: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -29,10 +32,11 @@ pub struct CourseAccessRow {
     pub caller_course_role: Option<String>,
 }
 
-/// Shared column list so every `courses` read returns the same shape (now that
-/// the syllabus columns exist). Use anywhere we'd otherwise hand-write `*`.
+/// Shared column list so every `courses` read returns the same shape. Use
+/// anywhere we'd otherwise hand-write `*`.
 const COURSE_COLS: &str = "id, tenant_id, slug, title, description, status, visibility, \
-     cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, created_at, updated_at";
+     cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, self_enrollment_enabled, \
+     created_at, updated_at";
 
 pub async fn insert_course(
     tx: &mut Transaction<'_, Postgres>,
@@ -162,6 +166,7 @@ pub struct UpdateCourse<'a> {
     pub cover_asset_id: Option<Option<Uuid>>,
     pub syllabus_md: Option<Option<&'a str>>,
     pub grading_policy_md: Option<Option<&'a str>>,
+    pub self_enrollment_enabled: Option<bool>,
 }
 
 pub async fn update_course(
@@ -177,6 +182,7 @@ pub async fn update_course(
                 cover_asset_id    = CASE WHEN $5 THEN $6 ELSE cover_asset_id END,
                 syllabus_md       = CASE WHEN $7 THEN $8 ELSE syllabus_md END,
                 grading_policy_md = CASE WHEN $9 THEN $10 ELSE grading_policy_md END,
+                self_enrollment_enabled = COALESCE($11, self_enrollment_enabled),
                 updated_at        = now()
           WHERE id = $1
         RETURNING {COURSE_COLS}"
@@ -191,6 +197,7 @@ pub async fn update_course(
     .bind(u.syllabus_md.flatten())
     .bind(u.grading_policy_md.is_some())
     .bind(u.grading_policy_md.flatten())
+    .bind(u.self_enrollment_enabled)
     .fetch_optional(&mut **tx)
     .await
 }
@@ -201,6 +208,70 @@ pub async fn delete_course(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx
         .execute(&mut **tx)
         .await?;
     Ok(res.rows_affected() > 0)
+}
+
+// ---------------------------------------------------------------------------
+// Catalog / self-enrollment (migration 20260823000085)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct CatalogCourseRow {
+    pub id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub cover_asset_id: Option<Uuid>,
+    pub owner_name: Option<String>,
+    /// True when the caller already holds an active membership — the UI renders
+    /// an "enrolled" state instead of a join button.
+    pub enrolled: bool,
+}
+
+/// Published, self-enrollment-open courses in `tenant_id`, annotated with the
+/// caller's membership status. Runs inside a tx that already carries the RLS
+/// GUCs; only rows visible under those policies are returned.
+pub async fn list_catalog(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<CatalogCourseRow>> {
+    sqlx::query_as(
+        "SELECT c.id, c.slug, c.title, c.description, c.cover_asset_id,
+                u.display_name AS owner_name,
+                (cm.status = 'active') AS enrolled
+           FROM courses c
+           LEFT JOIN users u ON u.id = c.owner_user_id
+           LEFT JOIN course_memberships cm
+                  ON cm.course_id = c.id
+                 AND cm.user_id = $2
+          WHERE c.tenant_id = $1
+            AND c.status = 'published'
+            AND c.self_enrollment_enabled = true
+          ORDER BY c.title, c.id",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+/// Load the catalog-relevant fields for one course (self-enroll guard reads).
+/// Returns None when the course does not exist in the tenant.
+pub async fn catalog_course(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+) -> sqlx::Result<Option<(String, bool)>> {
+    sqlx::query_as(
+        "SELECT status, self_enrollment_enabled
+           FROM courses
+          WHERE id = $1
+            AND tenant_id = $2",
+    )
+    .bind(course_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub async fn caller_can_admin_course(

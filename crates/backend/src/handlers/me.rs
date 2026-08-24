@@ -267,6 +267,155 @@ pub async fn my_schedule(
     ))
 }
 
+// ---------------------------------------------------------------------------
+// GET /v1/me/transcript — consolidated cross-course academic record
+// ---------------------------------------------------------------------------
+
+/// One course's line on the transcript.
+#[derive(Serialize)]
+pub struct TranscriptCourseDto {
+    pub course_id: Uuid,
+    pub slug: String,
+    pub title: String,
+    /// Course lifecycle status (`active`/`archived`/…).
+    pub status: String,
+    pub role: String,
+    /// `active` or `removed` (withdrawn — record retained, flagged in UI).
+    pub membership_status: String,
+    pub joined_at: chrono::DateTime<chrono::Utc>,
+    pub lessons_total: i64,
+    pub lessons_completed: i64,
+    /// Released, numerically-graded assignment count.
+    pub graded_released_count: i64,
+    /// Weighted course total as 0..=100 using the SAME math as the staff
+    /// gradebook. `None` when there is no counted coursework yet.
+    pub weighted_total: Option<f64>,
+    /// Letter grade derived from `weighted_total` on the standard A–F scale.
+    /// `None` when no weighted total exists.
+    pub letter_grade: Option<String>,
+    /// Present when a certificate was issued (or revoked) for this course.
+    pub certificate: Option<TranscriptCertificateDto>,
+}
+
+#[derive(Serialize)]
+pub struct TranscriptCertificateDto {
+    pub credential_id: String,
+    pub status: String,
+}
+
+#[derive(Serialize)]
+pub struct TranscriptDto {
+    pub student_user_id: Uuid,
+    pub generated_at: chrono::DateTime<chrono::Utc>,
+    pub courses: Vec<TranscriptCourseDto>,
+}
+
+/// Map a weighted percentage to a letter grade on the standard college scale:
+/// A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, else F. Pure + unit-tested; the transcript
+/// and any future report-card export must agree on this mapping.
+fn letter_for_percent(pct: f64) -> &'static str {
+    match pct {
+        p if p >= 90.0 => "A",
+        p if p >= 80.0 => "B",
+        p if p >= 70.0 => "C",
+        p if p >= 60.0 => "D",
+        _ => "F",
+    }
+}
+
+fn transcript_bd_f64(v: &sqlx::types::BigDecimal) -> f64 {
+    v.to_string().parse::<f64>().unwrap_or(0.0)
+}
+
+pub async fn my_transcript(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TranscriptDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let courses = db::transcripts::courses_for_user(&mut tx, tenant, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let grade_items = db::transcripts::grade_items_for_user(&mut tx, tenant, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let category_rows = db::transcripts::category_weights_for_user(&mut tx, tenant, ctx.user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Group the flat rows per course for the weighting pass.
+    use std::collections::HashMap;
+    let mut items_by_course: HashMap<Uuid, Vec<crate::handlers::gradebook::ScoredItem>> =
+        HashMap::new();
+    let mut graded_count_by_course: HashMap<Uuid, i64> = HashMap::new();
+    for it in &grade_items {
+        *graded_count_by_course.entry(it.course_id).or_insert(0) += 1;
+        items_by_course.entry(it.course_id).or_default().push(
+            crate::handlers::gradebook::ScoredItem {
+                earned: transcript_bd_f64(&it.numeric_grade),
+                max_points: it.max_points.unwrap_or(0) as f64,
+                category: it.category_id,
+            },
+        );
+    }
+    let mut weights_by_course: HashMap<Uuid, Vec<(Uuid, i32)>> = HashMap::new();
+    for c in &category_rows {
+        weights_by_course
+            .entry(c.course_id)
+            .or_default()
+            .push((c.category_id, c.weight_percent));
+    }
+
+    let out_courses = courses
+        .into_iter()
+        .map(|c| {
+            let items = items_by_course.get(&c.course_id);
+            let weights = weights_by_course
+                .get(&c.course_id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let weighted_total = items.and_then(|items| {
+                crate::handlers::gradebook::compute_weighted_total(items, weights)
+            });
+            TranscriptCourseDto {
+                course_id: c.course_id,
+                slug: c.slug,
+                title: c.title,
+                status: c.status,
+                role: c.role,
+                membership_status: c.membership_status,
+                joined_at: c.joined_at,
+                lessons_total: c.lessons_total,
+                lessons_completed: c.lessons_completed,
+                graded_released_count: graded_count_by_course
+                    .get(&c.course_id)
+                    .copied()
+                    .unwrap_or(0),
+                weighted_total,
+                letter_grade: weighted_total.map(|p| letter_for_percent(p).to_string()),
+                certificate: c
+                    .credential_id
+                    .map(|credential_id| TranscriptCertificateDto {
+                        credential_id,
+                        status: c.certificate_status.unwrap_or_else(|| "issued".into()),
+                    }),
+            }
+        })
+        .collect();
+
+    Ok(Json(TranscriptDto {
+        student_user_id: ctx.user_id,
+        generated_at: chrono::Utc::now(),
+        courses: out_courses,
+    }))
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct PreferencesResponse {
     pub theme: String,
@@ -344,7 +493,23 @@ pub async fn patch_my_preferences(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_schedule_days, validate_preference, DENSITIES, THEMES};
+    use super::{
+        letter_for_percent, normalize_schedule_days, validate_preference, DENSITIES, THEMES,
+    };
+
+    #[test]
+    fn transcript_letter_scale_matches_standard_cutoffs() {
+        assert_eq!(letter_for_percent(100.0), "A");
+        assert_eq!(letter_for_percent(90.0), "A");
+        assert_eq!(letter_for_percent(89.999), "B");
+        assert_eq!(letter_for_percent(80.0), "B");
+        assert_eq!(letter_for_percent(79.5), "C");
+        assert_eq!(letter_for_percent(70.0), "C");
+        assert_eq!(letter_for_percent(65.0), "D");
+        assert_eq!(letter_for_percent(60.0), "D");
+        assert_eq!(letter_for_percent(59.9), "F");
+        assert_eq!(letter_for_percent(0.0), "F");
+    }
 
     #[test]
     fn preference_validation_accepts_known_values_and_none() {
