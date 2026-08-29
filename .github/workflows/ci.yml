@@ -360,7 +360,7 @@ jobs:
     name: native shells (Windows host)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -407,7 +407,7 @@ jobs:
     name: production Compose config
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Validate operations shell scripts
         run: |
           bash -n ops/backup/postgres-backup.sh

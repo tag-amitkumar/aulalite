@@ -48,7 +48,7 @@ jobs:
     name: 0 · Same-commit quality gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -75,7 +75,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.release_version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -106,7 +106,7 @@ jobs:
           # deterministic tag-safe projection for the two image tags.
           printf 'OCI_IMAGE_TAG=%s\n' "${RELEASE_VERSION//+/_}" >> "$GITHUB_ENV"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build deployable frontend and backend OCI images
         shell: bash
@@ -126,7 +126,7 @@ jobs:
           sha256sum release/web/*.oci.tar > release/web/SHA256SUMS
 
       - name: Upload web release candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aulalite-web-${{ inputs.release_version }}
           path: release/web
@@ -148,7 +148,7 @@ jobs:
       FIREBASE_ANDROID_APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID }}
       ANDROID_NDK_VERSION: "25.2.9519653"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -159,7 +159,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Install pinned Android SDK/NDK
         shell: bash
         run: |
@@ -223,7 +223,7 @@ jobs:
           }
           find release/android -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > release/android/SHA256SUMS
       - name: Upload Android release candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aulalite-android-unsigned-${{ inputs.release_version }}
           path: release/android
@@ -240,7 +240,7 @@ jobs:
       AULALITE_API_BASE_URL: ${{ vars.AULALITE_API_BASE_URL }}
       FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -282,7 +282,7 @@ jobs:
             "$hash  $($_.FullName.Substring((Resolve-Path release\windows).Path.Length + 1).Replace('\\','/'))"
           } | Set-Content -Encoding ascii release\windows\SHA256SUMS
       - name: Upload Windows release candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aulalite-windows-unsigned-${{ inputs.release_version }}
           path: release/windows
@@ -299,7 +299,7 @@ jobs:
       AULALITE_API_BASE_URL: ${{ vars.AULALITE_API_BASE_URL }}
       FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -354,7 +354,7 @@ jobs:
           rm -rf release/ios/app
           shasum -a 256 release/ios/AulaLite-iOS-simulator.zip > release/ios/SHA256SUMS
       - name: Upload iOS simulator candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aulalite-ios-simulator-unsigned-${{ inputs.release_version }}
           path: release/ios
