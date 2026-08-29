@@ -45,7 +45,7 @@ aws-config = { version = "1", default-features = false, features = ["rustls", "r
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rustls", "rt-tokio", "behavior-version-latest"] }
 aws-credential-types = "1"
 serde_with = "3"
-base64 = "0.22"
+base64 = "0.23"
 fred = { version = "10", default-features = false, features = ["subscriber-client", "i-pubsub", "i-keys", "i-hashes", "i-lists", "i-sets", "i-sorted-sets", "i-scripts", "enable-rustls-ring"] }
 rand = "0.9"
 rsa = { version = "0.9", features = ["pem"] }
