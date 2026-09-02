@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [switch]$SkipWebBundle,
-    [switch]$SkipCompose
+    [switch]$SkipCompose,
+    [switch]$SkipMediaDns
 )
 
 Set-StrictMode -Version Latest
@@ -113,6 +114,52 @@ try {
                     "Process"
                 )
             }
+        }
+    }
+
+    if (-not $SkipMediaDns) {
+        # Release guard for issue #39: the browser fetches WHIP/WHEP/HLS
+        # straight from the media hostnames, so a missing public DNS record
+        # only ever surfaces to users as "TypeError: Failed to fetch" and a
+        # dead camera preview. Resolve the documented production media hosts
+        # (ops/dokploy.env.example) before every release; a deployment whose
+        # media hosts do not resolve publicly ships a broken live room.
+        Write-Host "`n==> Production media DNS resolution" -ForegroundColor Cyan
+        $envExample = Get-Content (Join-Path (Join-Path $repositoryRoot "ops") "dokploy.env.example")
+        $mediaKeys = @("MEDIAMTX_PUBLIC_WEBRTC_URL", "MEDIAMTX_PUBLIC_HLS_URL")
+        $unresolved = @()
+        foreach ($key in $mediaKeys) {
+            $valueLine = $envExample | Where-Object { $_ -match "^$key=" } | Select-Object -First 1
+            if (-not $valueLine) {
+                throw "ops/dokploy.env.example is missing $key"
+            }
+            $url = ($valueLine -split "=", 2)[1].Trim()
+            $hostName = ([uri]$url).Host
+            Write-Host "    resolving $hostName ($url)"
+            $resolved = $false
+            try {
+                $null = Resolve-DnsName $hostName -Type A -ErrorAction Stop
+                $resolved = $true
+            } catch {
+                try {
+                    $null = Resolve-DnsName $hostName -Type AAAA -ErrorAction Stop
+                    $resolved = $true
+                } catch {}
+            }
+            if (-not $resolved) {
+                $unresolved += "$hostName (from $key=$url)"
+            }
+        }
+        if ($unresolved.Count -gt 0) {
+            throw @(
+                "Production media hostname(s) do not resolve in public DNS:"
+                ($unresolved -join "`n  ")
+                ""
+                "Browsers hit these hosts directly for WebRTC signalling, so the"
+                "live room fails with 'TypeError: Failed to fetch' (issue #39)."
+                "Fix: create the A/AAAA (or CNAME) records per ops/README.md step 4"
+                "and point them at the Dokploy node, then re-run this preflight."
+            ) -join "`n"
         }
     }
 

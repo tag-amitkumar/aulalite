@@ -4,7 +4,7 @@
 /// WHEP reuses the WHIP module's ICE registry so a single `set_ice_servers`
 /// call configures both publish and view peers. Re-export the type + setter for
 /// ergonomic call sites (`live_room_whep::set_ice_servers(...)`).
-pub use crate::live_room_whip::{set_ice_servers, IceServerConfig};
+pub use crate::live_room_whip::{describe_media_fetch_failure, set_ice_servers, IceServerConfig};
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
@@ -129,7 +129,7 @@ mod imp {
         let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
         let resp_value = JsFuture::from(win.fetch_with_request(&req))
             .await
-            .map_err(|e| format!("fetch: {e:?}"))?;
+            .map_err(|e| super::describe_media_fetch_failure(whep_url, &format!("{e:?}")))?;
         let resp: web_sys::Response = resp_value
             .dyn_into()
             .map_err(|_| "response cast".to_string())?;

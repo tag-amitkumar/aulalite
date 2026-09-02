@@ -42,6 +42,29 @@ pub fn current_ice_servers() -> Vec<IceServerConfig> {
     Vec::new()
 }
 
+/// Explain a media-signalling fetch rejection in deployment terms.
+///
+/// Browsers collapse every network-level failure — unresolvable DNS,
+/// refused connection, TLS handshake failure, blocked mixed content, CORS
+/// rejection — into a single `TypeError: Failed to fetch`, which is
+/// meaningless in the live-room error overlay (issue #39: the production
+/// `live.elementors.guru` DNS record was missing and students only saw
+/// that raw string). When the WHIP/WHEP POST dies before any HTTP
+/// response arrives, the public media URL itself is the thing to check,
+/// so name it and the usual culprits. Any other rejection keeps its raw
+/// rendering.
+pub fn describe_media_fetch_failure(signalling_url: &str, raw_error: &str) -> String {
+    if raw_error.contains("Failed to fetch") || raw_error.contains("NetworkError") {
+        format!(
+            "media server not reachable at {signalling_url} (no HTTP response — \
+             check the host's public DNS, HTTPS reachability, CORS allow-list, \
+             and that the URL is not plain http:// on an https:// page)"
+        )
+    } else {
+        format!("fetch: {raw_error}")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Simulcast encoding tiers (pure, target-independent so it is unit-testable)
 // ---------------------------------------------------------------------------
@@ -271,7 +294,7 @@ mod imp {
         let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
         let resp_value = JsFuture::from(win.fetch_with_request(&req))
             .await
-            .map_err(|e| format!("fetch: {e:?}"))?;
+            .map_err(|e| super::describe_media_fetch_failure(whip_url, &format!("{e:?}")))?;
         let resp: web_sys::Response = resp_value
             .dyn_into()
             .map_err(|_| "response cast".to_string())?;
@@ -518,5 +541,38 @@ mod tests {
                 assert_ne!(tiers[i].rid, tiers[j].rid, "rids must be distinct");
             }
         }
+    }
+
+    #[test]
+    fn fetch_failure_names_the_signalling_url_and_checks() {
+        // The exact rendering browsers produce for NXDOMAIN / refused
+        // connection / TLS failure / CORS rejection (issue #39).
+        let msg = describe_media_fetch_failure(
+            "https://live.example.test/tenant/course/session/whep",
+            r#"JsValue("TypeError: Failed to fetch")"#,
+        );
+        assert!(msg.contains("https://live.example.test/tenant/course/session/whep"));
+        assert!(msg.contains("DNS"));
+        assert!(msg.contains("CORS"));
+        assert!(!msg.contains("TypeError"));
+    }
+
+    #[test]
+    fn fetch_failure_passes_through_unknown_rejections() {
+        let msg = describe_media_fetch_failure(
+            "https://live.example.test/x/whep",
+            r#"JsValue("some other failure")"#,
+        );
+        assert_eq!(msg, r#"fetch: JsValue("some other failure")"#);
+    }
+
+    #[test]
+    fn fetch_failure_catches_networkerror_wording() {
+        let msg = describe_media_fetch_failure(
+            "https://live.example.test/x/whip",
+            r#"JsValue("NetworkError when attempting to fetch resource.")"#,
+        );
+        assert!(msg.contains("media server not reachable"));
+        assert!(msg.contains("https://live.example.test/x/whip"));
     }
 }
