@@ -89,73 +89,87 @@ mod imp {
         pc.set_ontrack(Some(on_track_cb.as_ref().unchecked_ref()));
         on_track_cb.forget();
 
-        let offer = JsFuture::from(pc.create_offer())
-            .await
-            .map_err(|e| format!("create_offer: {e:?}"))?;
-        // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
-        // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
-        // instanceof check fails ("offer cast"). The value is known to be the
-        // offer, so cast unchecked.
-        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
-        JsFuture::from(pc.set_local_description(&offer))
-            .await
-            .map_err(|e| format!("set_local_description: {e:?}"))?;
-        // Typed read of the local description (no Reflect.get fallback).
-        let local_sdp = pc
-            .local_description()
-            .ok_or_else(|| "no local SDP".to_string())?
-            .sdp();
+        // From here on, ANY failure must close the peer connection: the
+        // browser keeps an open RTCPeerConnection (and its ICE/DTLS machinery)
+        // alive even after the Rust handle drops, so a failed negotiate would
+        // otherwise leak one PC per retry — and `attach_student` retries up to
+        // 4× per promoted student. Negotiate on a cloned handle and close the
+        // original when the future resolves to an error.
+        let pc_for_viewer = pc.clone();
+        let result = async move {
+            let offer = JsFuture::from(pc_for_viewer.create_offer())
+                .await
+                .map_err(|e| format!("create_offer: {e:?}"))?;
+            // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
+            // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
+            // instanceof check fails ("offer cast"). The value is known to be the
+            // offer, so cast unchecked.
+            let offer: RtcSessionDescriptionInit = offer.unchecked_into();
+            JsFuture::from(pc_for_viewer.set_local_description(&offer))
+                .await
+                .map_err(|e| format!("set_local_description: {e:?}"))?;
+            // Typed read of the local description (no Reflect.get fallback).
+            let local_sdp = pc_for_viewer
+                .local_description()
+                .ok_or_else(|| "no local SDP".to_string())?
+                .sdp();
 
-        let init = web_sys::RequestInit::new();
-        init.set_method("POST");
-        init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
-        let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
-        headers
-            .set("Content-Type", "application/sdp")
-            .map_err(|e| format!("set ct: {e:?}"))?;
-        // Send the viewer JWT as HTTP Basic auth (empty user, password = JWT),
-        // matching the WHIP publisher. MediaMTX forwards the Basic password
-        // into the auth-callback `password` field, which the backend read path
-        // accepts as a raw JWT. A `Bearer` header is NOT forwarded the same
-        // way by MediaMTX, which left WHEP reads unauthenticated (403/401).
-        use base64::Engine;
-        let basic = base64::engine::general_purpose::STANDARD.encode(format!(":{viewer_jwt}"));
-        headers
-            .set("Authorization", &format!("Basic {basic}"))
-            .map_err(|e| format!("set authz: {e:?}"))?;
-        init.set_headers(&headers);
-        let req = web_sys::Request::new_with_str_and_init(whep_url, &init)
-            .map_err(|e| format!("Request: {e:?}"))?;
-        let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
-        let resp_value = JsFuture::from(win.fetch_with_request(&req))
-            .await
-            .map_err(|e| super::describe_media_fetch_failure(whep_url, &format!("{e:?}")))?;
-        let resp: web_sys::Response = resp_value
-            .dyn_into()
-            .map_err(|_| "response cast".to_string())?;
-        if !resp.ok() {
-            return Err(format!("WHEP returned {}", resp.status()));
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
+            let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
+            headers
+                .set("Content-Type", "application/sdp")
+                .map_err(|e| format!("set ct: {e:?}"))?;
+            // Send the viewer JWT as HTTP Basic auth (empty user, password = JWT),
+            // matching the WHIP publisher. MediaMTX forwards the Basic password
+            // into the auth-callback `password` field, which the backend read path
+            // accepts as a raw JWT. A `Bearer` header is NOT forwarded the same
+            // way by MediaMTX, which left WHEP reads unauthenticated (403/401).
+            use base64::Engine;
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!(":{viewer_jwt}"));
+            headers
+                .set("Authorization", &format!("Basic {basic}"))
+                .map_err(|e| format!("set authz: {e:?}"))?;
+            init.set_headers(&headers);
+            let req = web_sys::Request::new_with_str_and_init(whep_url, &init)
+                .map_err(|e| format!("Request: {e:?}"))?;
+            let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
+            let resp_value = JsFuture::from(win.fetch_with_request(&req))
+                .await
+                .map_err(|e| super::describe_media_fetch_failure(whep_url, &format!("{e:?}")))?;
+            let resp: web_sys::Response = resp_value
+                .dyn_into()
+                .map_err(|_| "response cast".to_string())?;
+            if !resp.ok() {
+                return Err(format!("WHEP returned {}", resp.status()));
+            }
+            let location = resp.headers().get("Location").ok().flatten();
+            let answer_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
+            let answer_value = JsFuture::from(answer_promise)
+                .await
+                .map_err(|e| format!("body await: {e:?}"))?;
+            let answer_sdp = answer_value
+                .as_string()
+                .ok_or_else(|| "non-string SDP".to_string())?;
+            let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+            answer_init.set_sdp(&answer_sdp);
+            JsFuture::from(pc_for_viewer.set_remote_description(&answer_init))
+                .await
+                .map_err(|e| format!("set_remote_description: {e:?}"))?;
+
+            Ok(WhepViewer {
+                pc: pc_for_viewer,
+                remote_stream,
+                resource_url: location,
+                closed: false,
+            })
         }
-        let location = resp.headers().get("Location").ok().flatten();
-        let answer_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
-        let answer_value = JsFuture::from(answer_promise)
-            .await
-            .map_err(|e| format!("body await: {e:?}"))?;
-        let answer_sdp = answer_value
-            .as_string()
-            .ok_or_else(|| "non-string SDP".to_string())?;
-        let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-        answer_init.set_sdp(&answer_sdp);
-        JsFuture::from(pc.set_remote_description(&answer_init))
-            .await
-            .map_err(|e| format!("set_remote_description: {e:?}"))?;
-
-        Ok(WhepViewer {
-            pc,
-            remote_stream,
-            resource_url: location,
-            closed: false,
-        })
+        .await;
+        if result.is_err() {
+            pc.close();
+        }
+        result
     }
 
     impl WhepViewer {

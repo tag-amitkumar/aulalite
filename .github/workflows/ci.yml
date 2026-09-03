@@ -433,6 +433,8 @@ jobs:
       - name: Validate standalone Dokploy model
         # Dokploy reads this one file, injects its domain/network labels, and
         # builds it from a fresh Git clone on every selected-branch push.
+        # ops/dokploy.env.example intentionally ships every value blank, so
+        # EVERY ${VAR:?}-required variable must be supplied here.
         env:
           POSTGRES_PASSWORD: ci-owner-password
           POSTGRES_RUNTIME_PASSWORD: ci-runtime-password
@@ -440,7 +442,11 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ci-object-store-secret
           FIREBASE_PROJECT_ID: ci-firebase-project
           FIREBASE_WEB_API_KEY: ci-publishable-web-key
+          FIREBASE_TOKEN_ISSUER: https://securetoken.google.com/ci-firebase-project
+          FIREBASE_AUTH_DOMAIN: ci-firebase-project.firebaseapp.com
           JWT_RS256_PRIVATE_KEY_PEM: ci-not-a-real-private-key
+          DATABASE_URL: postgresql://aulalite_app:ci-runtime-password@postgres:5432/aulalite
+          MIGRATION_DATABASE_URL: postgresql://aulalite:ci-owner-password@postgres:5432/aulalite
           MEDIAMTX_ADDITIONAL_HOSTS: 192.0.2.10
           MEDIAMTX_AUTH_SHARED_HEADER: ci-media-auth-secret
           STRIPE_SECRET_KEY: sk_test_ci_only

@@ -81,6 +81,11 @@ try {
             RESEND_FROM                         = "AulaLite CI <notifications@ci.example.test>"
             SSO_SESSION_SECRET                  = "ci-only-session-secret-at-least-32-characters"
             AULALITE_DATA_ENCRYPTION_KEY        = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            # ${VAR:?}-gated by docker-compose.prod.yml; set explicitly so the
+            # overlay validates even if .env.example placeholders are blanked.
+            AULALITE_ADMIN_ORIGIN               = "https://admin.ci.example.test"
+            AULALITE_SUPER_ADMIN_EMAILS         = "owner@ci.example.test"
+            AULALITE_API_BASE_URL               = "https://api.ci.example.test"
         }
         $previousEnvironment = @{}
         foreach ($entry in $composeEnvironment.GetEnumerator()) {

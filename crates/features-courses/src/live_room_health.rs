@@ -108,7 +108,9 @@ impl From<ConnStatus> for SocketHealthStatus {
     fn from(status: ConnStatus) -> Self {
         match status {
             ConnStatus::Connected => SocketHealthStatus::Connected,
-            ConnStatus::Reconnecting => SocketHealthStatus::Reconnecting,
+            // The first connection attempt and a backoff reconnection are
+            // both transient not-yet-live states for the health panel.
+            ConnStatus::Connecting | ConnStatus::Reconnecting => SocketHealthStatus::Reconnecting,
             ConnStatus::Disconnected => SocketHealthStatus::Disconnected,
         }
     }

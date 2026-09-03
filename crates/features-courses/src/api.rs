@@ -102,20 +102,124 @@ fn try_refresh() -> Option<RefreshFn> {
     REFRESH.with(|r| r.borrow().clone())
 }
 
-/// Acquire a fresh access token via the registered refresher. Used by the
-/// live-room socket reconnect loop when the server closes the WebSocket with
-/// `4001 AUTH_EXPIRED`. Returns `None` if no refresher is registered (e.g.
-/// in tests/non-wasm) or the refresh failed.
+// ---------------------------------------------------------------------------
+// Shared in-flight refresh
+// ---------------------------------------------------------------------------
+// When a page fires N parallel requests with an expired token, each used to
+// get its own 401 and each independently called the refresher — N token
+// reads plus 2N HTTP round-trips, with a rotating-refresh backend this is a
+// login-loss race. The shared slot below lets the FIRST 401 start one
+// refresh that every concurrent 401 awaits.
+
+#[cfg(target_arch = "wasm32")]
+mod shared_refresh {
+    use std::cell::Cell;
+
+    struct Inflight {
+        finished: std::rc::Rc<Cell<bool>>,
+        outcome: std::rc::Rc<std::cell::RefCell<Option<Result<String, String>>>>,
+    }
+
+    thread_local! {
+        static INFLIGHT: std::cell::RefCell<Option<Inflight>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Refresh the access token, deduplicating concurrent callers onto a
+    /// single in-flight refresh. Single-threaded wasm: waiters poll a shared
+    /// flag while one driver task awaits the refresher.
+    pub(super) async fn refresh_shared() -> Result<String, String> {
+        let participants = INFLIGHT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(inflight) = slot.as_ref() {
+                return Some((inflight.finished.clone(), inflight.outcome.clone()));
+            }
+            let refresh = super::try_refresh()?;
+            let finished = std::rc::Rc::new(Cell::new(false));
+            let outcome: std::rc::Rc<std::cell::RefCell<Option<Result<String, String>>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let driver_outcome = outcome.clone();
+            let driver_finished = finished.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = refresh().await;
+                *driver_outcome.borrow_mut() = Some(result);
+                driver_finished.set(true);
+            });
+            let inflight = Inflight { finished, outcome };
+            let handles = (inflight.finished.clone(), inflight.outcome.clone());
+            *slot = Some(inflight);
+            Some(handles)
+        });
+        let Some((finished, outcome)) = participants else {
+            // No refresher registered (tests / anonymous).
+            return Err("no auth refresher".into());
+        };
+        while !finished.get() {
+            gloo_timers::future::TimeoutFuture::new(5).await;
+        }
+        let result = outcome.borrow().clone();
+        // Clear the slot so the NEXT expiry starts a fresh refresh instead of
+        // handing out this already-consumed token forever.
+        INFLIGHT.with(|slot| *slot.borrow_mut() = None);
+        match result {
+            Some(result) => result,
+            None => Err("refresh lost".into()),
+        }
+    }
+}
+
+/// Refresh the access token via the shared in-flight slot. Used by the
+/// live-room socket reconnect loop on `4001 AUTH_EXPIRED` and by the 401
+/// retry path in both fetch impls. Returns `None` if no refresher is
+/// registered (e.g. in tests/non-wasm) or the refresh failed.
 #[cfg(target_arch = "wasm32")]
 pub async fn refresh_access_token() -> Option<String> {
-    let f = try_refresh()?;
-    f().await.ok()
+    shared_refresh::refresh_shared().await.ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn refresh_access_token() -> Option<String> {
-    let f = try_refresh()?;
-    f().await.ok()
+    refresh_shared_native().await.ok()
+}
+
+/// Native counterpart of the wasm shared refresh. `tokio::sync::Mutex`
+/// serializes the burst so concurrent 401s run ONE refresh, and a short
+/// result cache lets every waiter of that burst reuse it. The window expires
+/// so the NEXT real expiry re-refreshes instead of handing out a stale token.
+#[cfg(not(target_arch = "wasm32"))]
+async fn refresh_shared_native() -> Result<String, String> {
+    use std::time::{Duration, Instant};
+
+    static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static LAST_REFRESH: std::sync::Mutex<Option<(Instant, Result<String, String>)>> =
+        std::sync::Mutex::new(None);
+
+    const BURST_WINDOW: Duration = Duration::from_secs(5);
+
+    let cached = |guard: &Option<(Instant, Result<String, String>)>| {
+        guard
+            .as_ref()
+            .filter(|(at, result)| result.is_ok() && at.elapsed() < BURST_WINDOW)
+            .and_then(|(_, result)| result.clone().ok())
+    };
+
+    if let Some(token) = LAST_REFRESH.lock().ok().and_then(|g| cached(&g)) {
+        return Ok(token);
+    }
+    let _guard = REFRESH_LOCK.lock().await;
+    // Double-check: another task may have refreshed while we waited on the
+    // lock.
+    if let Some(token) = LAST_REFRESH.lock().ok().and_then(|g| cached(&g)) {
+        return Ok(token);
+    }
+    let result = match try_refresh() {
+        Some(refresh) => refresh().await,
+        None => Err("no auth refresher".into()),
+    };
+    if let Ok(guard) = LAST_REFRESH.lock() {
+        let mut guard = guard;
+        *guard = Some((Instant::now(), result.clone()));
+    }
+    result
 }
 
 /// Base URL for the backend on native (desktop/mobile) targets. The web build
@@ -232,13 +336,12 @@ mod web_impl {
         // First attempt with whatever token ApiContext currently holds.
         match do_fetch::<T>(cx, method, path, body_str.clone()).await {
             Err(ApiError::Status(401, _)) => {
-                // Try once to refresh the token and retry. If no refresher is
+                // Refresh once through the SHARED in-flight slot (concurrent
+                // 401s await one refresh) and retry. If no refresher is
                 // registered, surface the 401 as-is.
-                let refresher = match super::try_refresh() {
-                    Some(f) => f,
-                    None => return Err(ApiError::Status(401, "unauthorized".into())),
-                };
-                let new_token = refresher().await.map_err(|e| ApiError::Status(401, e))?;
+                let new_token = super::shared_refresh::refresh_shared()
+                    .await
+                    .map_err(|e| ApiError::Status(401, e))?;
                 let retried_cx = ApiContext {
                     base_url: cx.base_url.clone(),
                     id_token: new_token,
@@ -413,15 +516,13 @@ mod native_impl {
         };
 
         // First attempt with whatever token ApiContext currently holds. On 401,
-        // refresh once via the registered RefreshFn and retry — same logic as
-        // the wasm path.
+        // refresh once through the SHARED in-flight slot and retry — same
+        // logic as the wasm path.
         match do_fetch::<T>(cx, method, path, body_str.clone()).await {
             Err(ApiError::Status(401, _)) => {
-                let refresher = match super::try_refresh() {
-                    Some(f) => f,
-                    None => return Err(ApiError::Status(401, "unauthorized".into())),
-                };
-                let new_token = refresher().await.map_err(|e| ApiError::Status(401, e))?;
+                let new_token = super::refresh_shared_native()
+                    .await
+                    .map_err(|e| ApiError::Status(401, e))?;
                 let retried_cx = ApiContext {
                     base_url: cx.base_url.clone(),
                     id_token: new_token,

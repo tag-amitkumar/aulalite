@@ -41,8 +41,15 @@ foreach ($k in @("LOCAL_LOGIN_EMAIL","LOCAL_LOGIN_TEACHER_PASSWORD","LOCAL_LOGIN
 Write-Host "Starting docker compose..."
 docker compose up -d
 
-Write-Host "Waiting for backend healthz..."
-Wait-ForUrl -Url "http://localhost:8080/healthz" -TimeoutSeconds 60
+# docker-compose.override.yml republishes the backend on host port 18080
+# (host 8080 is occupied by an unrelated local service) — probe THAT and point
+# the Playwright spec's API_BASE at it, or the health wait times out and every
+# spec API call fails.
+$backendHealthUrl = "http://localhost:18080/healthz"
+
+Write-Host "Waiting for backend healthz at $backendHealthUrl..."
+Wait-ForUrl -Url $backendHealthUrl -TimeoutSeconds 60
+$env:API_BASE = "http://127.0.0.1:18080"
 
 Write-Host "Starting dx serve in background..."
 $dxLog = Join-Path $PSScriptRoot "..\target\dx-serve.log"

@@ -158,8 +158,10 @@ pub struct DailyActivityRow {
 }
 
 /// Daily activity counts for the last `days` days (inclusive of today), one
-/// row per day, zero-filled via generate_series. Each metric is a small
-/// correlated subquery — at 30-90 rows this stays trivially cheap.
+/// row per day, zero-filled via generate_series. Each metric is a correlated
+/// per-day count backed by the matching expression index
+/// (20260902000001_analytics_daily_activity_indexes) so each day is an index
+/// range scan rather than a full tenant-row scan per table per day.
 pub async fn daily_activity(
     pool: &PgPool,
     tenant_id: Uuid,

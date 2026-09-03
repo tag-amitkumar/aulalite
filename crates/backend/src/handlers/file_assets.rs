@@ -55,31 +55,95 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
 }
 
+/// Resolve the course an asset's linked entity belongs to, plus (for
+/// submission attachments) the owning student.
+///
+/// Mirrors the `linked_entity_type` values `POST /v1/uploads/begin` accepts
+/// (`handlers/uploads.rs`). Without these arms the only generic download
+/// endpoint (`GET /v1/file-assets/{id}/url`) 404s for assignment
+/// attachments, submission attachments, and whiteboard images — files
+/// students can upload but nobody, including the grader, could ever
+/// retrieve. Returns `Ok(None)` for entity types with no course mapping.
+async fn resolve_linked_course(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    asset: &db::file_assets::FileAssetRow,
+) -> Result<Option<(Uuid, Option<Uuid>)>, ApiError> {
+    let Some(entity_id) = asset.linked_entity_id else {
+        return Ok(None);
+    };
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let resolved: Option<(Uuid, Option<Uuid>)> = match asset.linked_entity_type.as_deref() {
+        Some("course") => Some((entity_id, None)),
+        Some("lesson") => {
+            let course_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT course_id FROM lessons WHERE id = $1")
+                    .bind(entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            course_id.map(|c| (c, None))
+        }
+        Some("assignment_attachment") => {
+            let course_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT course_id FROM assignments WHERE id = $1")
+                    .bind(entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            course_id.map(|c| (c, None))
+        }
+        Some("submission_attachment") => sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT student_user_id, course_id FROM submissions WHERE id = $1",
+        )
+        .bind(entity_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map(|(owner, course)| (course, Some(owner))),
+        Some("live_session") => {
+            let course_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT course_id FROM live_sessions WHERE id = $1")
+                    .bind(entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            course_id.map(|c| (c, None))
+        }
+        _ => None,
+    };
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(resolved)
+}
+
 async fn caller_can_read_linked_entity(
     pool: &PgPool,
     ctx: &RequestContext,
     asset: &db::file_assets::FileAssetRow,
 ) -> Result<bool, ApiError> {
-    let course_id = match (asset.linked_entity_type.as_deref(), asset.linked_entity_id) {
-        (Some("course"), Some(id)) => id,
-        (Some("lesson"), Some(id)) => {
-            let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let course_id =
-                sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| ApiError::Internal(e.to_string()))?
-                    .ok_or(ApiError::FileAssetNotFound)?;
-            tx.commit()
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            course_id
-        }
-        _ => return Ok(false),
+    let Some((course_id, submission_owner)) = resolve_linked_course(pool, ctx, asset).await? else {
+        return Ok(false);
     };
+    // A submission's attachments are visible to the owning student and to
+    // the course staff who grade it — never to other enrolled students.
+    if let Some(owner) = submission_owner {
+        if ctx.user_id == owner {
+            return Ok(true);
+        }
+        return db::courses::caller_can_admin_course(
+            pool,
+            course_id,
+            ctx.user_id,
+            ctx.tenant_id,
+            is_org_admin(ctx),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()));
+    }
     db::courses::caller_can_read_course(
         pool,
         course_id,
@@ -96,26 +160,16 @@ async fn caller_can_admin_linked_entity(
     ctx: &RequestContext,
     asset: &db::file_assets::FileAssetRow,
 ) -> Result<bool, ApiError> {
-    let course_id = match (asset.linked_entity_type.as_deref(), asset.linked_entity_id) {
-        (Some("course"), Some(id)) => id,
-        (Some("lesson"), Some(id)) => {
-            let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let course_id =
-                sqlx::query_scalar::<_, Uuid>("SELECT course_id FROM lessons WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| ApiError::Internal(e.to_string()))?
-                    .ok_or(ApiError::FileAssetNotFound)?;
-            tx.commit()
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-            course_id
-        }
-        _ => return Ok(false),
+    let Some((course_id, submission_owner)) = resolve_linked_course(pool, ctx, asset).await? else {
+        return Ok(false);
     };
+    // The owner may remove their own submission attachment (mirrors the
+    // upload gate); otherwise course-admin governs.
+    if let Some(owner) = submission_owner {
+        if ctx.user_id == owner {
+            return Ok(true);
+        }
+    }
     db::courses::caller_can_admin_course(
         pool,
         course_id,

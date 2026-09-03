@@ -252,8 +252,11 @@ jobs:
       - name: Validate public native configuration
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:AULALITE_API_BASE_URL)) {
+            throw "AULALITE_API_BASE_URL is not configured for this environment"
+          }
           $origin = $null
-          if (-not [Uri]::TryCreate(($env:AULALITE_API_BASE_URL).Trim(), [UriKind]::Absolute, [ref]$origin) `
+          if (-not [Uri]::TryCreate($env:AULALITE_API_BASE_URL.Trim(), [UriKind]::Absolute, [ref]$origin) `
               -or $origin.Scheme -ne 'https' `
               -or [string]::IsNullOrWhiteSpace($origin.Host) `
               -or -not [string]::IsNullOrEmpty($origin.UserInfo) `
@@ -277,10 +280,16 @@ jobs:
           if (-not (Get-ChildItem release\windows -Recurse -File -Filter *.exe)) {
             throw "Dioxus did not produce an NSIS installer"
           }
-          Get-ChildItem release\windows -Recurse -File | ForEach-Object {
+          # -replace (regex) — in single quotes '\\' means ONE backslash;
+          # the previous literal .Replace('\\','/') was a no-op on Windows
+          # paths, and LF-only output keeps `sha256sum -c` usable off-Windows.
+          $sums = Get-ChildItem release\windows -Recurse -File | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-            "$hash  $($_.FullName.Substring((Resolve-Path release\windows).Path.Length + 1).Replace('\\','/'))"
-          } | Set-Content -Encoding ascii release\windows\SHA256SUMS
+            "$hash  $($_.FullName.Substring((Resolve-Path release\windows).Path.Length + 1) -replace '\\', '/')"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path release\windows).Path 'SHA256SUMS'),
+            (($sums -join "`n") + "`n"))
       - name: Upload Windows release candidate
         uses: actions/upload-artifact@v7
         with:

@@ -300,7 +300,7 @@ mod native_imp {
 mod imp {
     use crate::live_room_devices::{partition_by_kind, MediaDevice};
     use dioxus::prelude::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast, JsValue};
@@ -355,10 +355,21 @@ mod imp {
         let handles: Rc<RefCell<PreviewHandles>> =
             use_hook(|| Rc::new(RefCell::new(PreviewHandles::default())));
 
+        // Generation counter: bumped on every effect re-run and on unmount.
+        // Each spawned capture task owns its generation and bails after EVERY
+        // await when it has gone stale, so a slow `getUserMedia` can never
+        // write into a torn-down or superseded handles cell — without this,
+        // unmounting during a pending GUM left the camera indicator on after
+        // leaving prejoin, and a rapid device switch let the stale task
+        // resolve last and orphan a live stream no teardown would ever stop.
+        let generation: Rc<Cell<u64>> = use_hook(|| Rc::new(Cell::new(0)));
+
         // Release on unmount.
         {
             let handles_drop = handles.clone();
+            let generation_drop = generation.clone();
             use_drop(move || {
+                generation_drop.set(generation_drop.get().wrapping_add(1));
                 handles_drop.borrow_mut().teardown();
             });
         }
@@ -366,10 +377,18 @@ mod imp {
         // (Re)open capture whenever the selected camera / mic changes. Reading
         // the signals inside the effect subscribes us to those changes.
         let handles_eff = handles.clone();
+        let generation_eff = generation.clone();
         use_effect(move || {
             let want_camera = camera_id.read().clone();
             let want_mic = mic_id.read().clone();
             let handles_eff = handles_eff.clone();
+            let generation_eff = generation_eff.clone();
+            let my_gen = generation_eff.get().wrapping_add(1);
+            generation_eff.set(my_gen);
+            let is_stale = {
+                let generation_eff = generation_eff.clone();
+                move || generation_eff.get() != my_gen
+            };
             wasm_bindgen_futures::spawn_local(async move {
                 // Tear down any prior capture before opening the next.
                 handles_eff.borrow_mut().teardown();
@@ -380,7 +399,9 @@ mod imp {
                 let media = match win.navigator().media_devices() {
                     Ok(m) => m,
                     Err(e) => {
-                        error.set(Some(format!("Media devices unavailable: {e:?}")));
+                        if !is_stale() {
+                            error.set(Some(format!("Media devices unavailable: {e:?}")));
+                        }
                         return;
                     }
                 };
@@ -391,15 +412,26 @@ mod imp {
                     Ok(promise) => match JsFuture::from(promise).await {
                         Ok(v) => v.unchecked_into::<web_sys::MediaStream>(),
                         Err(e) => {
-                            error.set(Some(humanize_gum_error(&e)));
+                            if !is_stale() {
+                                error.set(Some(humanize_gum_error(&e)));
+                            }
                             return;
                         }
                     },
                     Err(e) => {
-                        error.set(Some(humanize_gum_error(&e)));
+                        if !is_stale() {
+                            error.set(Some(humanize_gum_error(&e)));
+                        }
                         return;
                     }
                 };
+                if is_stale() {
+                    // Superseded by a newer device switch (or unmounted) while
+                    // GUM was pending — stop the freshly opened tracks so the
+                    // camera does not stay on, and never touch shared state.
+                    stop_all_tracks(&stream);
+                    return;
+                }
                 error.set(None);
 
                 // Wire the stream onto the preview <video>.
@@ -420,6 +452,10 @@ mod imp {
                 // populated). Seed the selected ids from the active tracks so
                 // the dropdowns reflect what is actually live.
                 let devices = crate::live_room_devices::enumerate().await;
+                if is_stale() {
+                    // A newer capture task owns the dropdowns now.
+                    return;
+                }
                 let (cams, ms, sps) = partition_by_kind(&devices);
 
                 // Default-select the first of each list if nothing chosen yet.
@@ -439,6 +475,16 @@ mod imp {
                 speakers.set(sps);
             });
         });
+    }
+
+    /// Stop every track of a `MediaStream` so the browser releases capture.
+    fn stop_all_tracks(stream: &web_sys::MediaStream) {
+        let tracks = stream.get_tracks();
+        for i in 0..tracks.length() {
+            if let Ok(t) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                t.stop();
+            }
+        }
     }
 
     /// getUserMedia constraints honoring optional exact device ids.

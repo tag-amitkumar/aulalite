@@ -49,7 +49,10 @@ pub struct DeliveryRow {
 }
 
 /// A pending delivery the worker claims, joined with its subscription's URL +
-/// secret so the worker can sign and POST without a second query.
+/// signing secret so the worker can sign and POST without a second query.
+/// `secret` is the STORED value — sealed, or legacy plaintext for rows that
+/// pre-date the at-rest hardening — and must go through
+/// [`open_signing_secret`] before signing.
 #[derive(Debug, sqlx::FromRow)]
 pub struct PendingDelivery {
     pub id: Uuid,
@@ -74,12 +77,36 @@ async fn set_tenant(
     Ok(())
 }
 
+/// secret-box context binding for a subscription's HMAC signing secret
+/// (mirrors `db::sso::secret_context`). Ties a sealed ciphertext to both the
+/// feature and the owning tenant so rows cannot be cross-decrypted.
+fn secret_context(tenant_id: Uuid) -> String {
+    format!("tenant-webhook:{tenant_id}:signing-secret")
+}
+
+/// Open a subscription's signing secret for delivery signing.
+///
+/// Rows written before the secret-box hardening (issue: the trust anchor for
+/// `X-Aula-Signature` used to sit in the DB as plaintext, unlike every other
+/// long-lived credential here) store the raw value; sealing is additive, so
+/// a legacy row falls back to its stored plaintext and keeps delivering
+/// until the subscription is re-created or the secret rotated.
+pub fn open_signing_secret(stored: &str, tenant_id: Uuid) -> String {
+    crate::services::secret_box::open_text(stored, secret_context(tenant_id).as_bytes())
+        .unwrap_or_else(|_| stored.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Subscriptions (request-path, tenant-scoped)
 // ---------------------------------------------------------------------------
 
 /// Insert a subscription with a freshly-generated `secret` and return the
-/// public row (the secret is returned separately by the handler once). Tenant-scoped.
+/// public row (the secret is returned separately by the handler once).
+///
+/// The signing secret is sealed at rest with the tenant-bound secret-box
+/// context (see [`open_signing_secret`]) — the same at-rest protection SSO
+/// client secrets and TOTP seeds get — so a database read can no longer
+/// forge signed webhook deliveries. Tenant-scoped.
 pub async fn insert_subscription(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -87,6 +114,11 @@ pub async fn insert_subscription(
     secret: &str,
     events: &[String],
 ) -> sqlx::Result<SubscriptionRow> {
+    let sealed =
+        crate::services::secret_box::seal_text(secret, secret_context(tenant_id).as_bytes())
+            .map_err(|error| {
+                sqlx::Error::Protocol(format!("webhook signing secret unavailable: {error}"))
+            })?;
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
     let row = sqlx::query_as::<_, SubscriptionRow>(
@@ -96,7 +128,7 @@ pub async fn insert_subscription(
     )
     .bind(tenant_id)
     .bind(url)
-    .bind(secret)
+    .bind(sealed)
     .bind(events)
     .fetch_one(&mut *tx)
     .await?;

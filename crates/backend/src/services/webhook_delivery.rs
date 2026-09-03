@@ -247,7 +247,10 @@ async fn attempt_delivery(pool: &PgPool, d: db::webhooks::PendingDelivery) {
     };
 
     let t = chrono::Utc::now().timestamp();
-    let signature = sign_payload(&d.secret, &raw_body, t);
+    // Open the tenant-bound sealed signing secret (legacy plaintext rows fall
+    // back to their stored value) before HMAC — never sign with ciphertext.
+    let signing_secret = db::webhooks::open_signing_secret(&d.secret, d.tenant_id);
+    let signature = sign_payload(&signing_secret, &raw_body, t);
 
     let target = match validate_target_url(&d.url) {
         Ok(url) => url,

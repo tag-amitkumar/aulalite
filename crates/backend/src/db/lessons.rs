@@ -23,29 +23,6 @@ pub struct LessonRow {
 const LESSON_RETURNING: &str = "id, tenant_id, course_id, module_id, type, title, \
      body_md, video_asset_id, live_session_id, sort_order, release_at";
 
-pub async fn next_sort_order(
-    tx: &mut Transaction<'_, Postgres>,
-    tenant_id: Uuid,
-    course_id: Uuid,
-    module_id: Uuid,
-) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(MAX(l.sort_order), 0)::int + 10
-           FROM modules m
-           LEFT JOIN lessons l
-             ON l.module_id = m.id
-            AND l.course_id = m.course_id
-            AND l.tenant_id = m.tenant_id
-          WHERE m.tenant_id = $1 AND m.course_id = $2 AND m.id = $3
-          GROUP BY m.id",
-    )
-    .bind(tenant_id)
-    .bind(course_id)
-    .bind(module_id)
-    .fetch_optional(&mut **tx)
-    .await
-}
-
 pub async fn insert_lesson(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -55,13 +32,21 @@ pub async fn insert_lesson(
     title: &str,
     body_md: Option<&str>,
     live_session_id: Option<Uuid>,
-    sort_order: i32,
 ) -> sqlx::Result<Option<LessonRow>> {
+    // The MAX(sort_order) probe and the INSERT run in a single statement so
+    // two concurrent lesson creates on the same module cannot read the same
+    // MAX and insert tied values (check-then-act race on READ COMMITTED —
+    // same pattern as `flashcards::create_card`). The SELECT-from-modules
+    // shape doubles as the module-existence check: no row → Ok(None).
     sqlx::query_as::<_, LessonRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO lessons
             (tenant_id, course_id, module_id, type, title, body_md,
              live_session_id, sort_order)
-         SELECT m.tenant_id, m.course_id, m.id, $4, $5, $6, $7, $8
+         SELECT m.tenant_id, m.course_id, m.id, $4, $5, $6, $7,
+                COALESCE((SELECT MAX(l2.sort_order)
+                            FROM lessons l2
+                           WHERE l2.tenant_id = m.tenant_id
+                             AND l2.module_id = m.id), 0) + 10
            FROM modules m
           WHERE m.tenant_id = $1 AND m.course_id = $2 AND m.id = $3
          RETURNING {LESSON_RETURNING}"
@@ -73,7 +58,6 @@ pub async fn insert_lesson(
     .bind(title)
     .bind(body_md)
     .bind(live_session_id)
-    .bind(sort_order)
     .fetch_optional(&mut **tx)
     .await
 }

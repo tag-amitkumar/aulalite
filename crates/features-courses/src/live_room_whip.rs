@@ -255,72 +255,86 @@ mod imp {
             }
         }
 
-        let offer = JsFuture::from(pc.create_offer())
-            .await
-            .map_err(|e| format!("create_offer: {e:?}"))?;
-        // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
-        // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
-        // instanceof check fails ("offer cast"). The value is known to be the
-        // offer, so cast unchecked.
-        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
-        JsFuture::from(pc.set_local_description(&offer))
-            .await
-            .map_err(|e| format!("set_local_description: {e:?}"))?;
-        // Typed read of the local description (per design Q1-C / typed SDP
-        // section). `pc.local_description()` returns `Option<RtcSessionDescription>`
-        // and `.sdp()` is a typed accessor — no Reflect.get fallback needed.
-        let local_sdp = pc
-            .local_description()
-            .ok_or_else(|| "no local SDP".to_string())?
-            .sdp();
+        // Negotiate on a cloned handle and close the original when the
+        // future resolves to an error: the browser keeps an open
+        // RTCPeerConnection (with every local track still attached) alive
+        // even after the Rust handle drops, so a failed publish would
+        // otherwise leak one PC — and its camera/mic tracks — per attempt.
+        let pc_for_publisher = pc.clone();
+        let result = async move {
+            let offer = JsFuture::from(pc_for_publisher.create_offer())
+                .await
+                .map_err(|e| format!("create_offer: {e:?}"))?;
+            // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
+            // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
+            // instanceof check fails ("offer cast"). The value is known to be the
+            // offer, so cast unchecked.
+            let offer: RtcSessionDescriptionInit = offer.unchecked_into();
+            JsFuture::from(pc_for_publisher.set_local_description(&offer))
+                .await
+                .map_err(|e| format!("set_local_description: {e:?}"))?;
+            // Typed read of the local description (per design Q1-C / typed SDP
+            // section). `pc.local_description()` returns `Option<RtcSessionDescription>`
+            // and `.sdp()` is a typed accessor — no Reflect.get fallback needed.
+            let local_sdp = pc_for_publisher
+                .local_description()
+                .ok_or_else(|| "no local SDP".to_string())?
+                .sdp();
 
-        let init = web_sys::RequestInit::new();
-        init.set_method("POST");
-        init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
-        let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
-        headers
-            .set("Content-Type", "application/sdp")
-            .map_err(|e| format!("set Content-Type: {e:?}"))?;
-        if !password.is_empty() {
-            use base64::Engine;
-            let token = base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
+            let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
             headers
-                .set("Authorization", &format!("Basic {token}"))
-                .map_err(|e| format!("set Authorization: {e:?}"))?;
-        }
-        init.set_headers(&headers);
-        let req = web_sys::Request::new_with_str_and_init(whip_url, &init)
-            .map_err(|e| format!("Request: {e:?}"))?;
-        let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
-        let resp_value = JsFuture::from(win.fetch_with_request(&req))
-            .await
-            .map_err(|e| super::describe_media_fetch_failure(whip_url, &format!("{e:?}")))?;
-        let resp: web_sys::Response = resp_value
-            .dyn_into()
-            .map_err(|_| "response cast".to_string())?;
-        if !resp.ok() {
-            return Err(format!("WHIP returned {}", resp.status()));
-        }
-        let location = resp.headers().get("Location").ok().flatten();
-        let answer_text_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
-        let answer_text_value = JsFuture::from(answer_text_promise)
-            .await
-            .map_err(|e| format!("body await: {e:?}"))?;
-        let answer_sdp = answer_text_value
-            .as_string()
-            .ok_or_else(|| "non-string SDP".to_string())?;
+                .set("Content-Type", "application/sdp")
+                .map_err(|e| format!("set Content-Type: {e:?}"))?;
+            if !password.is_empty() {
+                use base64::Engine;
+                let token =
+                    base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
+                headers
+                    .set("Authorization", &format!("Basic {token}"))
+                    .map_err(|e| format!("set Authorization: {e:?}"))?;
+            }
+            init.set_headers(&headers);
+            let req = web_sys::Request::new_with_str_and_init(whip_url, &init)
+                .map_err(|e| format!("Request: {e:?}"))?;
+            let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
+            let resp_value = JsFuture::from(win.fetch_with_request(&req))
+                .await
+                .map_err(|e| super::describe_media_fetch_failure(whip_url, &format!("{e:?}")))?;
+            let resp: web_sys::Response = resp_value
+                .dyn_into()
+                .map_err(|_| "response cast".to_string())?;
+            if !resp.ok() {
+                return Err(format!("WHIP returned {}", resp.status()));
+            }
+            let location = resp.headers().get("Location").ok().flatten();
+            let answer_text_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
+            let answer_text_value = JsFuture::from(answer_text_promise)
+                .await
+                .map_err(|e| format!("body await: {e:?}"))?;
+            let answer_sdp = answer_text_value
+                .as_string()
+                .ok_or_else(|| "non-string SDP".to_string())?;
 
-        let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-        answer_init.set_sdp(&answer_sdp);
-        JsFuture::from(pc.set_remote_description(&answer_init))
-            .await
-            .map_err(|e| format!("set_remote_description: {e:?}"))?;
+            let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+            answer_init.set_sdp(&answer_sdp);
+            JsFuture::from(pc_for_publisher.set_remote_description(&answer_init))
+                .await
+                .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-        Ok(WhipPublisher {
-            pc,
-            resource_url: location,
-            closed: false,
-        })
+            Ok(WhipPublisher {
+                pc: pc_for_publisher,
+                resource_url: location,
+                closed: false,
+            })
+        }
+        .await;
+        if result.is_err() {
+            pc.close();
+        }
+        result
     }
 
     impl WhipPublisher {

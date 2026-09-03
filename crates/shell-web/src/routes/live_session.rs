@@ -142,15 +142,17 @@ fn LiveSessionShell(
 
     // Awaited cleanup on route exit. `use_drop` runs at component unmount
     // (which happens on route change). We spawn a wasm task that takes the
-    // session out of the signal and awaits `close()` so the WebSocket and
-    // RTC PeerConnections release deterministically.
+    // session out of its signal and awaits `close()` so the WebSocket and
+    // RTC PeerConnections release deterministically — WITHOUT holding the
+    // signal write guard across the teardown awaits (a guard held across
+    // `.await` panics the whole UI when any concurrent task touches the
+    // same signal; see `live_room_session::take_and_close`).
     let session_for_drop = session_signal;
     use_drop(move || {
         #[cfg(target_arch = "wasm32")]
         {
-            let mut sig = session_for_drop;
             wasm_bindgen_futures::spawn_local(async move {
-                sig.write().close().await;
+                features_courses::live_room_session::take_and_close(session_for_drop).await;
             });
         }
         #[cfg(not(target_arch = "wasm32"))]

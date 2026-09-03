@@ -1874,8 +1874,15 @@ async fn reset_main_publish(
     if let Some(stream) = camera_stream.write().take() {
         stop_media_stream_tracks(&stream);
     }
-    if let Some(mut session) = session {
-        session.write().stop_publishing().await;
+    if let Some(mut s) = session {
+        // Take the publisher out synchronously and close the OWNED value in a
+        // detached task — never hold a session-signal guard across the
+        // publisher teardown awaits.
+        if let Some(mut publisher) = s.write().take_publisher() {
+            spawn(async move {
+                let _ = publisher.close().await;
+            });
+        }
     }
     // Return to the prejoin device check. The next publish is an explicit
     // operator action, so a denied permission does not enter a retry loop.
@@ -2456,7 +2463,12 @@ async fn stop_screen_share_flow(
         stop_media_stream_tracks(&stream);
     }
     if let Some(mut s) = session {
-        s.write().stop_screen_share().await;
+        // Same guard-free teardown contract as the main publisher.
+        if let Some(mut publisher) = s.write().take_screen_publisher() {
+            spawn(async move {
+                let _ = publisher.close().await;
+            });
+        }
     }
 }
 
@@ -2491,7 +2503,7 @@ async fn switch_camera_flow(
         return;
     };
 
-    let new_stream = match s.read().open_camera(&device_id).await {
+    let new_stream = match crate::live_room_session::open_camera_stream(&device_id).await {
         Ok(st) => st,
         Err(e) => {
             web_sys::console::warn_1(
@@ -2518,7 +2530,16 @@ async fn switch_camera_flow(
             stop_media_stream_tracks(&new_stream);
             return;
         };
-        if let Err(e) = s.read().replace_main_video_track(&track).await {
+        // Grab the sender inside a short synchronous guard section, then run
+        // the replaceTrack await guard-free on the cloned handle.
+        let sender = s.read().publisher_video_sender();
+        let swap_result = match sender {
+            Some(sender) => {
+                crate::live_room_session::replace_video_track_on_sender(&sender, &track).await
+            }
+            None => Err("no active publisher video sender (not live?)".to_string()),
+        };
+        if let Err(e) = swap_result {
             web_sys::console::warn_1(
                 &format!("[live_room_broadcast] replace_main_video_track failed: {e}").into(),
             );
@@ -2590,7 +2611,16 @@ async fn flip_camera_flow(
             stop_media_stream_tracks(&new_stream);
             return;
         };
-        if let Err(e) = s.read().replace_main_video_track(&track).await {
+        // Short synchronous guard section to grab the sender, then await
+        // guard-free on the cloned handle.
+        let sender = s.read().publisher_video_sender();
+        let swap_result = match sender {
+            Some(sender) => {
+                crate::live_room_session::replace_video_track_on_sender(&sender, &track).await
+            }
+            None => Err("no active publisher video sender (not live?)".to_string()),
+        };
+        if let Err(e) = swap_result {
             web_sys::console::warn_1(
                 &format!("[live_room_broadcast] flip replace_main_video_track failed: {e}").into(),
             );
@@ -2620,11 +2650,23 @@ async fn end_class_flow(
 ) -> Result<(), String> {
     use crate::api::{fetch_json, ApiError};
 
-    // Prefer the session-driven path: it closes the publisher (and any
-    // WHEP viewers / sockets) locally first, then POSTs `/end-class`, so a
-    // server-side teardown cannot race against a still-publishing PC.
-    if let Some(mut s) = session {
-        return s.write().end_class().await;
+    // Prefer the session-driven path: close the publisher (and any WHEP
+    // viewers / sockets) locally FIRST — via the guard-free `take_and_close`,
+    // never holding a session-signal guard across the teardown awaits — then
+    // POST `/end-class`, so a server-side teardown cannot race against a
+    // still-publishing PC.
+    if let Some(s) = session {
+        let api = s.read().api().clone();
+        crate::live_room_session::take_and_close(s).await;
+        let _: serde_json::Value = fetch_json(
+            &api,
+            "POST",
+            &format!("/v1/sessions/{session_id}/end-class"),
+            Some(&serde_json::json!({})),
+        )
+        .await
+        .map_err(|e: ApiError| e.to_string())?;
+        return Ok(());
     }
 
     let cx = crate::api::use_api();

@@ -13,34 +13,29 @@ pub struct ModuleRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-pub async fn next_sort_order(
-    tx: &mut Transaction<'_, Postgres>,
-    course_id: Uuid,
-) -> sqlx::Result<i32> {
-    let max: Option<i32> =
-        sqlx::query_scalar("SELECT MAX(sort_order) FROM modules WHERE course_id = $1")
-            .bind(course_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    Ok(max.unwrap_or(0) + 10)
-}
-
+/// Create a module with an atomically-allocated trailing `sort_order`.
+///
+/// The `MAX(sort_order)` probe and the INSERT run in a single statement, so
+/// two concurrent creates can no longer read the same MAX and insert tied
+/// values (the previous check-then-act pair raced on READ COMMITTED — same
+/// pattern as `flashcards::create_card`).
 pub async fn insert_module(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     course_id: Uuid,
     title: &str,
-    sort_order: i32,
 ) -> sqlx::Result<ModuleRow> {
     sqlx::query_as::<_, ModuleRow>(
         "INSERT INTO modules (tenant_id, course_id, title, sort_order)
-         VALUES ($1, $2, $3, $4)
+         SELECT $1, $2, $3,
+                COALESCE((SELECT MAX(m.sort_order)
+                            FROM modules m
+                           WHERE m.tenant_id = $1 AND m.course_id = $2), 0) + 10
          RETURNING id, tenant_id, course_id, title, sort_order, created_at",
     )
     .bind(tenant_id)
     .bind(course_id)
     .bind(title)
-    .bind(sort_order)
     .fetch_one(&mut **tx)
     .await
 }

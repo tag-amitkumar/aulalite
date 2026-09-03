@@ -339,10 +339,9 @@ async fn create_inner(
     db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let so = db::lessons::next_sort_order(&mut tx, tenant_id, course_id, module_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .ok_or(ApiError::NotFound)?;
+    // sort_order is allocated atomically inside the INSERT (see
+    // db::lessons::insert_lesson, which also doubles as the module-existence
+    // check → Ok(None) → 404) so concurrent creates cannot tie.
     // Sanitize the lesson title + body before persistence (defense-in-depth).
     let lesson_title =
         crate::services::sanitize::clean_text(&b.title, crate::services::validate::MAX_TITLE_LEN);
@@ -358,7 +357,6 @@ async fn create_inner(
         &lesson_title,
         lesson_body.as_deref(),
         b.live_session_id,
-        so,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?

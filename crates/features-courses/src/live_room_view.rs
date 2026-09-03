@@ -747,7 +747,7 @@ fn use_persistent_socket(
             use crate::live_room_socket::ConnStatus;
             let mut b = status_banner;
             match st {
-                ConnStatus::Connected => b.set(None),
+                ConnStatus::Connected | ConnStatus::Connecting => b.set(None),
                 ConnStatus::Reconnecting => b.set(Some("Reconnecting to the live room…".into())),
                 ConnStatus::Disconnected => b.set(Some(
                     "Disconnected from the live room — reload to rejoin.".into(),
@@ -883,12 +883,24 @@ fn apply_event_to_state(
             // Every other participant watching the demoted student closes the
             // WHEP viewer they opened on `StudentPublishing`, so the audio/tile
             // stops cleanly instead of lingering as a dead peer connection.
-            if let Some(mut session_sig) = session {
-                if let Ok(parsed) = uuid::Uuid::parse_str(&user_id) {
-                    spawn(async move {
-                        session_sig.write().detach_student(parsed).await;
-                    });
+            if let Ok(parsed) = uuid::Uuid::parse_str(&user_id) {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(mut session_sig) = session {
+                    // Take the viewer out synchronously and close the OWNED
+                    // value in a detached task — no signal guard held across
+                    // the teardown awaits.
+                    if let Some(mut viewer) = session_sig.write().take_student_viewer(parsed) {
+                        spawn(async move {
+                            let _ = viewer.close().await;
+                        });
+                    }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                spawn(async move {
+                    let key = format!("student-{parsed}");
+                    let element = format!("live-room-student-audio-{parsed}");
+                    let _ = crate::live_room_native::stop_viewer(&key, Some(&element)).await;
+                });
             }
         }
         ServerEvent::Kicked { .. } => {
@@ -912,7 +924,7 @@ fn apply_event_to_state(
             // open a WHEP subscription onto the promoted student's feed so
             // their tile appears in the strip without us having to manage a
             // viewer locally.
-            if let Some(mut session_sig) = session {
+            if let Some(session_sig) = session {
                 let uid = user_id.clone();
                 let viewer_jwt = viewer_jwt.clone();
                 // Prefer the server-supplied full WHEP URL (built from the
@@ -926,12 +938,50 @@ fn apply_event_to_state(
                 } else {
                     whep_url.clone()
                 };
+                #[cfg(target_arch = "wasm32")]
+                spawn(async move {
+                    // Signal is Copy; a local mutable re-bind keeps the outer
+                    // binding target-agnostic.
+                    let mut session_sig = session_sig;
+                    if let Ok(parsed) = uuid::Uuid::parse_str(&uid) {
+                        // Negotiate with NO session-signal guard held
+                        // (subscribe_student retries the transient
+                        // inactive window), then swap in with a short
+                        // synchronous section.
+                        match crate::live_room_session::subscribe_student(&url, &viewer_jwt).await {
+                            Ok(viewer) => {
+                                let prev = session_sig.write().set_student_viewer(parsed, viewer);
+                                if let Some(mut prev) = prev {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let _ = prev.close().await;
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                web_sys::console::warn_1(
+                                    &format!("student WHEP attach failed: {e}").into(),
+                                );
+                            }
+                        }
+                    }
+                });
+                #[cfg(not(target_arch = "wasm32"))]
                 spawn(async move {
                     if let Ok(parsed) = uuid::Uuid::parse_str(&uid) {
-                        let _ = session_sig
-                            .write()
-                            .attach_student(parsed, &url, &viewer_jwt)
-                            .await;
+                        let key = format!("student-{parsed}");
+                        let element = format!("live-room-student-audio-{parsed}");
+                        if let Err(error) =
+                            crate::live_room_native::view(crate::live_room_native::ViewRequest {
+                                element_id: element,
+                                key,
+                                url,
+                                password: viewer_jwt,
+                                ice_servers: Vec::new(),
+                            })
+                            .await
+                        {
+                            tracing::debug!(%error, "native student WHEP attach failed");
+                        }
                     }
                 });
             }
@@ -1080,7 +1130,14 @@ fn reattach_main_whep(
     url: &str,
     viewer_jwt: &str,
 ) {
-    let Some(mut session_sig) = session else {
+    #[cfg(target_arch = "wasm32")]
+    let Some(mut session_sig) = session
+    else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(_) = session
+    else {
         return;
     };
     if url.is_empty() {
@@ -1089,27 +1146,55 @@ fn reattach_main_whep(
     let url = url.to_string();
     let viewer_jwt = viewer_jwt.to_string();
     spawn(async move {
-        if let Err(e) = session_sig.write().attach_main(&url, &viewer_jwt).await {
-            #[cfg(target_arch = "wasm32")]
-            web_sys::console::error_1(&format!("breakout re-attach_main failed: {e}").into());
-            #[cfg(not(target_arch = "wasm32"))]
-            tracing::warn!(error = %e, "native breakout WHEP re-attach failed");
-            #[cfg(target_arch = "wasm32")]
-            return;
-        }
         #[cfg(target_arch = "wasm32")]
         {
-            // Wire the freshly-attached remote stream onto the main video element.
-            let stream = session_sig.read().main_remote_stream();
-            if let (Some(stream), Some(doc)) =
-                (stream, web_sys::window().and_then(|w| w.document()))
-            {
-                if let Some(el) = doc.get_element_by_id("live-room-main-video") {
-                    use wasm_bindgen::JsCast;
-                    if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                        media_el.set_src_object(Some(&stream));
+            // WHEP-negotiate WITHOUT holding a session-signal guard, then
+            // install the viewer with a short synchronous swap (closing the
+            // replaced viewer on its owned value).
+            match crate::live_room_whep::view(&url, &viewer_jwt).await {
+                Ok(viewer) => {
+                    let prev = session_sig.write().set_main_viewer(viewer);
+                    if let Some(mut prev) = prev {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let _ = prev.close().await;
+                        });
+                    }
+                    // Wire the freshly-attached remote stream onto the main
+                    // video element.
+                    let stream = session_sig.read().main_remote_stream();
+                    if let (Some(stream), Some(doc)) =
+                        (stream, web_sys::window().and_then(|w| w.document()))
+                    {
+                        if let Some(el) = doc.get_element_by_id("live-room-main-video") {
+                            use wasm_bindgen::JsCast;
+                            if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                                media_el.set_src_object(Some(&stream));
+                            }
+                        }
                     }
                 }
+                Err(e) => {
+                    web_sys::console::error_1(
+                        &format!("breakout re-attach_main failed: {e}").into(),
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Native attach is a free WebView-bridge call — no session state,
+            // so nothing needs the signal guard.
+            if let Err(error) =
+                crate::live_room_native::view(crate::live_room_native::ViewRequest {
+                    key: "main".into(),
+                    url: url.clone(),
+                    password: viewer_jwt.clone(),
+                    element_id: "live-room-main-video".into(),
+                    ice_servers: Vec::new(),
+                })
+                .await
+            {
+                tracing::warn!(%error, "native breakout WHEP re-attach failed");
             }
         }
     });
@@ -1215,7 +1300,21 @@ fn render_webrtc(
     // the session so it owns the WHEP connection and can close it on route
     // exit. Falls back to the legacy per-component spawn when the wrapper is
     // absent (e.g. SSR tests).
+    // (Browser-only: the native attach is a free WebView-bridge call and
+    // needs no session state.)
+    #[cfg(target_arch = "wasm32")]
     let session = try_consume_context::<Signal<crate::live_room_session::LiveRoomSession>>();
+
+    // Legacy-mount viewer storage: when no session shell owns the WHEP
+    // viewer, keep it here for the component lifetime. Dropping it at the end
+    // of the spawn task would immediately stop the remote tracks and DELETE
+    // the egress — killing the feed it just attached.
+    #[cfg(target_arch = "wasm32")]
+    let legacy_viewer = use_hook(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(
+            None::<crate::live_room_whep::WhepViewer>,
+        ))
+    });
 
     use_effect(move || {
         let main_url = main_url.clone();
@@ -1224,30 +1323,68 @@ fn render_webrtc(
         #[cfg(target_arch = "wasm32")]
         {
             let session = session;
+            let legacy_viewer = legacy_viewer.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if main_url.is_empty() {
                     return;
                 }
-                if let Some(mut session_sig) = session {
-                    // Session-owned path: attach_main stores the viewer
-                    // inside the aggregate so route exit / Drop can close it.
-                    if let Err(e) = session_sig
-                        .write()
-                        .attach_main(&main_url, &viewer_jwt)
-                        .await
-                    {
+                // WHEP-negotiate WITHOUT holding a session-signal guard, then
+                // install the viewer with a short synchronous swap (closing
+                // any replaced viewer on its owned value).
+                let main_viewer = match crate::live_room_whep::view(&main_url, &viewer_jwt).await {
+                    Ok(viewer) => viewer,
+                    Err(e) => {
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
                         video_error
                             .set(Some(format!("Couldn't connect to the video stream ({e})")));
                         return;
                     }
-                    if !screen_url.is_empty() {
-                        let screen_attach = session_sig
-                            .write()
-                            .attach_screen(&screen_url, &viewer_jwt)
-                            .await;
-                        match screen_attach {
-                            Ok(()) => {
+                };
+                let prev_main = if let Some(mut session_sig) = session {
+                    // Session-owned path: route exit / Drop closes the viewer.
+                    session_sig.write().set_main_viewer(main_viewer)
+                } else {
+                    // Legacy mount: hold the viewer for the component lifetime.
+                    legacy_viewer.borrow_mut().replace(main_viewer)
+                };
+                if let Some(mut prev) = prev_main {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ = prev.close().await;
+                    });
+                }
+                // Wire the main remote stream onto the <video> element. Until
+                // this was added, the session-owned path attached the
+                // WHEP viewer for lifecycle but never rendered the feed,
+                // so the student saw a blank black video even when
+                // signaling and ICE succeeded.
+                let main_stream = match session.as_ref() {
+                    Some(session_sig) => session_sig.read().main_remote_stream(),
+                    None => legacy_viewer
+                        .borrow()
+                        .as_ref()
+                        .map(|v| v.remote_stream.clone()),
+                };
+                if let (Some(stream), Some(doc)) =
+                    (main_stream, web_sys::window().and_then(|w| w.document()))
+                {
+                    if let Some(el) = doc.get_element_by_id("live-room-main-video") {
+                        use wasm_bindgen::JsCast;
+                        if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                            media_el.set_src_object(Some(&stream));
+                        }
+                    }
+                }
+                if !screen_url.is_empty() {
+                    if let Some(mut session_sig) = session {
+                        match crate::live_room_whep::view(&screen_url, &viewer_jwt).await {
+                            Ok(screen_viewer) => {
+                                let prev_screen =
+                                    session_sig.write().set_screen_viewer(screen_viewer);
+                                if let Some(mut prev) = prev_screen {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let _ = prev.close().await;
+                                    });
+                                }
                                 let stream = session_sig.read().screen_remote_stream();
                                 if let (Some(stream), Some(doc)) =
                                     (stream, web_sys::window().and_then(|w| w.document()))
@@ -1271,72 +1408,40 @@ fn render_webrtc(
                             }
                         }
                     }
-                    // Wire the remote stream onto the <video> element. Until
-                    // this was added, the session-owned path attached the
-                    // WHEP viewer for lifecycle but never rendered the feed,
-                    // so the student saw a blank black video even when
-                    // signaling and ICE succeeded.
-                    let stream = session_sig.read().main_remote_stream();
-                    if let (Some(stream), Some(doc)) =
-                        (stream, web_sys::window().and_then(|w| w.document()))
-                    {
-                        if let Some(el) = doc.get_element_by_id("live-room-main-video") {
-                            use wasm_bindgen::JsCast;
-                            if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                                media_el.set_src_object(Some(&stream));
-                            }
-                        }
-                    }
-                    return;
-                }
-                match crate::live_room_whep::view(&main_url, &viewer_jwt).await {
-                    Ok(viewer) => {
-                        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                            if let Some(el) = doc.get_element_by_id("live-room-main-video") {
-                                use wasm_bindgen::JsCast;
-                                if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                                    media_el.set_src_object(Some(&viewer.remote_stream));
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        web_sys::console::error_1(&format!("WHEP failed: {e}").into());
-                        video_error
-                            .set(Some(format!("Couldn't connect to the video stream ({e})")));
-                    }
                 }
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let session = session;
             spawn(async move {
                 if main_url.is_empty() {
                     return;
                 }
-                let result = if let Some(mut session) = session {
-                    let main = session.write().attach_main(&main_url, &viewer_jwt).await;
-                    if main.is_ok() && !screen_url.is_empty() {
-                        if let Err(error) = session
-                            .write()
-                            .attach_screen(&screen_url, &viewer_jwt)
-                            .await
-                        {
-                            tracing::debug!(%error, "native screen WHEP feed is not active");
-                        }
+                // Native attach is a free WebView-bridge call — the session
+                // aggregate holds no native state, so nothing here needs a
+                // signal guard.
+                let result = crate::live_room_native::view(crate::live_room_native::ViewRequest {
+                    key: "main".into(),
+                    url: main_url.clone(),
+                    password: viewer_jwt.clone(),
+                    element_id: "live-room-main-video".into(),
+                    ice_servers: Vec::new(),
+                })
+                .await;
+                if result.is_ok() && !screen_url.is_empty() {
+                    if let Err(error) =
+                        crate::live_room_native::view(crate::live_room_native::ViewRequest {
+                            key: "screen".into(),
+                            url: screen_url,
+                            password: viewer_jwt,
+                            element_id: "live-room-screen-video".into(),
+                            ice_servers: Vec::new(),
+                        })
+                        .await
+                    {
+                        tracing::debug!(%error, "native screen WHEP feed is not active");
                     }
-                    main
-                } else {
-                    crate::live_room_native::view(crate::live_room_native::ViewRequest {
-                        key: "main".into(),
-                        url: main_url,
-                        password: viewer_jwt,
-                        element_id: "live-room-main-video".into(),
-                        ice_servers: Vec::new(),
-                    })
-                    .await
-                };
+                }
                 match result {
                     Ok(()) => video_error.set(None),
                     Err(error) => {
@@ -1383,24 +1488,21 @@ fn render_webrtc(
                         {
                             let mut error = video_error;
                             error.set(Some("Reconnecting to the video stream…".into()));
-                            let session = session;
                             let main_url = retry_main_url.clone();
                             let viewer_jwt = retry_viewer_jwt.clone();
                             spawn(async move {
-                                let result = if let Some(mut session) = session {
-                                    session.write().attach_main(&main_url, &viewer_jwt).await
-                                } else {
-                                    crate::live_room_native::view(
-                                        crate::live_room_native::ViewRequest {
-                                            key: "main".into(),
-                                            url: main_url,
-                                            password: viewer_jwt,
-                                            element_id: "live-room-main-video".into(),
-                                            ice_servers: Vec::new(),
-                                        },
-                                    )
-                                    .await
-                                };
+                                // Free WebView-bridge call — no session
+                                // state, so no signal guard involved.
+                                let result = crate::live_room_native::view(
+                                    crate::live_room_native::ViewRequest {
+                                        key: "main".into(),
+                                        url: main_url,
+                                        password: viewer_jwt,
+                                        element_id: "live-room-main-video".into(),
+                                        ice_servers: Vec::new(),
+                                    },
+                                )
+                                .await;
                                 error.set(result.err().map(|message| format!(
                                     "Couldn't connect to the video stream ({message})"
                                 )));

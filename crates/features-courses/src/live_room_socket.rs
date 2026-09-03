@@ -266,6 +266,9 @@ pub const PRESENCE_HEARTBEAT_PAYLOAD: &str = r#"{"type":"heartbeat"}"#;
 /// instead of silently killing chat / presence / hand-raise.
 ///
 /// * `Connected` — socket is open; the room is fully live.
+/// * `Connecting` — the FIRST connection attempt is in flight. Distinct from
+///   `Reconnecting` so the initial join does not flash a "Reconnecting…"
+///   banner (which reads as a failure).
 /// * `Reconnecting` — the socket dropped and an exponential-backoff
 ///   reconnect is scheduled (see [`backoff_delay_ms`]).
 /// * `Disconnected` — terminal: either the close was `Surface`
@@ -275,6 +278,7 @@ pub const PRESENCE_HEARTBEAT_PAYLOAD: &str = r#"{"type":"heartbeat"}"#;
 pub enum ConnStatus {
     #[default]
     Connected,
+    Connecting,
     Reconnecting,
     Disconnected,
 }
@@ -928,7 +932,7 @@ const connect = () => {
     return;
   }
   if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch (_) {} }
-  emit({ kind: "status", status: reconnects ? "reconnecting" : "reconnecting" });
+  emit({ kind: "status", status: reconnects ? "reconnecting" : "connecting" });
   ws = new WebSocket(currentUrl);
   ws.onopen = () => {
     reconnects = 0;
@@ -1068,6 +1072,7 @@ return true;
                         SocketEvent::Status { status } => {
                             let status = match status.as_str() {
                                 "connected" => ConnStatus::Connected,
+                                "connecting" => ConnStatus::Connecting,
                                 "reconnecting" => ConnStatus::Reconnecting,
                                 _ => ConnStatus::Disconnected,
                             };

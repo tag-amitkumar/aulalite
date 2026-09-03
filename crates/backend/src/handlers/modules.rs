@@ -173,10 +173,9 @@ async fn create_inner(
     db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let so = db::modules::next_sort_order(&mut tx, course_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let row = db::modules::insert_module(&mut tx, tenant_id, course_id, &body.title, so)
+    // sort_order is allocated atomically inside the INSERT (see
+    // db::modules::insert_module) so concurrent creates cannot tie.
+    let row = db::modules::insert_module(&mut tx, tenant_id, course_id, &body.title)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::audit::emit_audit_event(
