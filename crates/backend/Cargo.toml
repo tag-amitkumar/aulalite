@@ -232,6 +232,36 @@ name = "uploads_validation_matrix"
 path = "tests/uploads_validation_matrix.rs"
 required-features = ["db-tests"]
 
+[[test]]
+name = "erp_foundation"
+path = "tests/erp_foundation.rs"
+required-features = ["db-tests"]
+
+[[test]]
+name = "erp_admissions"
+path = "tests/erp_admissions.rs"
+required-features = ["db-tests"]
+
+[[test]]
+name = "erp_finance"
+path = "tests/erp_finance.rs"
+required-features = ["db-tests"]
+
+[[test]]
+name = "erp_timetable"
+path = "tests/erp_timetable.rs"
+required-features = ["db-tests"]
+
+[[test]]
+name = "erp_exams"
+path = "tests/erp_exams.rs"
+required-features = ["db-tests"]
+
+[[test]]
+name = "erp_compliance"
+path = "tests/erp_compliance.rs"
+required-features = ["db-tests"]
+
 [dependencies]
 core-types = { path = "../core-types" }
 anyhow = { workspace = true }

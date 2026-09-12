@@ -137,6 +137,12 @@ pub fn AdminHome() -> Element {
                     None,
                 )}
                 {admin_card(
+                    "/admin/erp",
+                    "ERP console",
+                    "Campuses, admissions, fees, staff, timetable, exams, and campus services.",
+                    None,
+                )}
+                {admin_card(
                     "/onboarding",
                     "Onboarding",
                     "Walk through the guided setup checklist for this workspace.",

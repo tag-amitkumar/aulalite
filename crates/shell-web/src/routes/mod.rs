@@ -104,6 +104,18 @@ pub use admin_tenant::AdminTenant;
 pub mod admin_files;
 pub use admin_files::AdminFiles;
 
+pub mod erp;
+pub use erp::{
+    ErpAdmissions, ErpCampuses, ErpCirculars, ErpCompliance, ErpExams, ErpFees, ErpGrievances,
+    ErpHome, ErpHostel, ErpInventory, ErpLibrary, ErpStaff, ErpStudents, ErpTimetable,
+    ErpTransport, ErpYears,
+};
+
+pub mod erp_smart;
+pub use erp_smart::{
+    ErpSmartAi, ErpSmartEngage, ErpSmartHub, ErpSmartLearn, ErpSmartOps, ErpSmartPredict,
+};
+
 pub mod parent_home;
 pub use parent_home::ParentHome;
 
