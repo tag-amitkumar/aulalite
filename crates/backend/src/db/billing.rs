@@ -269,9 +269,78 @@ pub async fn upsert_subscription(
     Ok(row)
 }
 
+/// The terminal local status (see `handlers::billing::map_stripe_status`); a
+/// row in this state no longer binds the tenant to that Stripe subscription.
+const CANCELED_STATUS: &str = "canceled";
+
+/// The locked `(stripe_event_created_at, stripe_subscription_id, status)` read
+/// from a tenant's `subscriptions` row. Named so neither this nor the borrowed
+/// form below trips `clippy::type_complexity`.
+type StoredSubscriptionState = (
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<String>,
+    String,
+);
+
+/// A borrowed view of [`StoredSubscriptionState`], as handed to the pure
+/// verdict function.
+type StoredSubscriptionRef<'a> = (
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<&'a str>,
+    &'a str,
+);
+
+/// Outcome of applying a `customer.subscription.*` event to a tenant's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripeSubscriptionEventResult {
+    Applied,
+    Stale,
+    SubscriptionMismatch,
+}
+
+/// Decide, from the locked row, whether an incoming subscription event may be
+/// applied. `stored` is the row's `(stripe_event_created_at,
+/// stripe_subscription_id, status)`, or `None` when the tenant has no row yet —
+/// in which case the event establishes the subscription and always applies.
+///
+/// A stored id that is NULL or blank predates subscription tracking and is
+/// adopted by the incoming event; so is a different id once the stored
+/// subscription has reached the terminal `canceled` status, which is how a
+/// tenant resubscribes (Stripe issues a new subscription on the same customer).
+/// Any other difference means the event belongs to a second, concurrent
+/// subscription on the same customer and must not touch local entitlements.
+fn subscription_event_verdict(
+    stored: Option<StoredSubscriptionRef<'_>>,
+    incoming_subscription_id: Option<&str>,
+    event_created_at: chrono::DateTime<chrono::Utc>,
+) -> StripeSubscriptionEventResult {
+    let Some((previous_event_at, stored_subscription_id, stored_status)) = stored else {
+        return StripeSubscriptionEventResult::Applied;
+    };
+    let stored_subscription_id = stored_subscription_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let incoming_subscription_id = incoming_subscription_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if stored_subscription_id.is_some()
+        && stored_subscription_id != incoming_subscription_id
+        && stored_status != CANCELED_STATUS
+    {
+        return StripeSubscriptionEventResult::SubscriptionMismatch;
+    }
+    if previous_event_at.is_some_and(|previous| previous > event_created_at) {
+        return StripeSubscriptionEventResult::Stale;
+    }
+    StripeSubscriptionEventResult::Applied
+}
+
 /// Apply a provider subscription event only when it is not older than the
-/// event already reflected in the row. Stripe explicitly permits out-of-order
-/// delivery, so event-id deduplication alone is insufficient.
+/// event already reflected in the row, and only when it concerns the tenant's
+/// current subscription. Stripe explicitly permits out-of-order delivery, so
+/// event-id deduplication alone is insufficient, and one Stripe customer can
+/// carry historical subscriptions whose events must not rewrite entitlements.
+/// Both checks run against a locked read, mirroring `apply_stripe_status_event`.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_stripe_subscription_event(
     pool: &PgPool,
@@ -283,12 +352,32 @@ pub async fn apply_stripe_subscription_event(
     trial_ends_at: Option<chrono::DateTime<chrono::Utc>>,
     stripe_sub_id: Option<&str>,
     event_created_at: chrono::DateTime<chrono::Utc>,
-) -> sqlx::Result<bool> {
+) -> sqlx::Result<StripeSubscriptionEventResult> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
         .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await?;
+    let existing: Option<StoredSubscriptionState> = sqlx::query_as(
+        "SELECT stripe_event_created_at, stripe_subscription_id, status
+           FROM subscriptions
+          WHERE tenant_id = $1
+          FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let stored = existing
+        .as_ref()
+        .map(|(event_at, id, status)| (*event_at, id.as_deref(), status.as_str()));
+    let verdict = subscription_event_verdict(stored, stripe_sub_id, event_created_at);
+    if verdict != StripeSubscriptionEventResult::Applied {
+        tx.commit().await?;
+        return Ok(verdict);
+    }
+    // The staleness guard is retained in the statement itself: when no row
+    // existed there was nothing to lock, so a concurrent insert is still
+    // possible and must not be overwritten by an older event.
     let result = sqlx::query(
         "INSERT INTO subscriptions
             (tenant_id, plan_id, status, current_period_start, current_period_end,
@@ -317,7 +406,11 @@ pub async fn apply_stripe_subscription_event(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() > 0 {
+        Ok(StripeSubscriptionEventResult::Applied)
+    } else {
+        Ok(StripeSubscriptionEventResult::Stale)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,4 +710,109 @@ pub async fn release_stripe_event(pool: &PgPool, event_id: &str, error: &str) ->
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{subscription_event_verdict, StripeSubscriptionEventResult};
+
+    fn at(secs: i64) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::<chrono::Utc>::UNIX_EPOCH + chrono::Duration::seconds(secs)
+    }
+
+    /// Verdict for a tenant whose existing row is still `active`.
+    fn verdict(
+        stored_event_at: Option<i64>,
+        stored_id: Option<&str>,
+        incoming_id: Option<&str>,
+        event_at: i64,
+    ) -> StripeSubscriptionEventResult {
+        verdict_with_status(stored_event_at, stored_id, "active", incoming_id, event_at)
+    }
+
+    /// Verdict for a tenant that already has a subscription row.
+    fn verdict_with_status(
+        stored_event_at: Option<i64>,
+        stored_id: Option<&str>,
+        stored_status: &str,
+        incoming_id: Option<&str>,
+        event_at: i64,
+    ) -> StripeSubscriptionEventResult {
+        subscription_event_verdict(
+            Some((stored_event_at.map(at), stored_id, stored_status)),
+            incoming_id,
+            at(event_at),
+        )
+    }
+
+    #[test]
+    fn first_event_for_a_tenant_applies() {
+        assert_eq!(
+            subscription_event_verdict(None, Some("sub_new"), at(100)),
+            StripeSubscriptionEventResult::Applied
+        );
+    }
+
+    #[test]
+    fn matching_subscription_applies() {
+        assert_eq!(
+            verdict(Some(50), Some("sub_a"), Some("sub_a"), 100),
+            StripeSubscriptionEventResult::Applied
+        );
+    }
+
+    #[test]
+    fn blank_or_missing_stored_id_is_adopted() {
+        for stored in [None, Some(""), Some("   ")] {
+            assert_eq!(
+                verdict(Some(50), stored, Some("sub_a"), 100),
+                StripeSubscriptionEventResult::Applied
+            );
+        }
+    }
+
+    #[test]
+    fn older_event_for_the_same_subscription_is_stale() {
+        assert_eq!(
+            verdict(Some(200), Some("sub_a"), Some("sub_a"), 100),
+            StripeSubscriptionEventResult::Stale
+        );
+    }
+
+    #[test]
+    fn redelivery_at_the_same_instant_still_applies() {
+        assert_eq!(
+            verdict(Some(100), Some("sub_a"), Some("sub_a"), 100),
+            StripeSubscriptionEventResult::Applied
+        );
+    }
+
+    #[test]
+    fn event_for_another_subscription_never_applies() {
+        // A mismatch outranks staleness: even a newer event on a foreign
+        // subscription must be refused.
+        assert_eq!(
+            verdict(Some(50), Some("sub_a"), Some("sub_b"), 100),
+            StripeSubscriptionEventResult::SubscriptionMismatch
+        );
+        assert_eq!(
+            verdict(None, Some("sub_a"), None, 100),
+            StripeSubscriptionEventResult::SubscriptionMismatch
+        );
+    }
+
+    #[test]
+    fn a_canceled_row_is_taken_over_by_a_replacement_subscription() {
+        // Resubscribing issues a new Stripe subscription on the same customer;
+        // its events must be able to revive the tenant.
+        assert_eq!(
+            verdict_with_status(Some(50), Some("sub_a"), "canceled", Some("sub_b"), 100),
+            StripeSubscriptionEventResult::Applied
+        );
+        // ...but an older event for that other subscription is still stale.
+        assert_eq!(
+            verdict_with_status(Some(200), Some("sub_a"), "canceled", Some("sub_b"), 100),
+            StripeSubscriptionEventResult::Stale
+        );
+    }
 }

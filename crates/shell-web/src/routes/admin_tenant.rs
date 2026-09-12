@@ -364,6 +364,62 @@ fn invite_error_message(err: &api::ApiError) -> String {
     format!("{err}")
 }
 
+/// "1 minute" / "0 minutes" / "30 minutes". Kept separate so the policy copy
+/// below never renders "1 minutes".
+fn minutes_label(minutes: i32) -> String {
+    if minutes == 1 {
+        "1 minute".to_string()
+    } else {
+        format!("{minutes} minutes")
+    }
+}
+
+/// Validate the live-class end policy before it leaves the browser. Returns the
+/// message to show the admin, or `None` when both values are inside the bounds
+/// the `tenants` CHECK constraints enforce. Pure so the bounds are unit-tested
+/// without a browser or a database.
+fn live_policy_error(grace_minutes: i32, warning_minutes: i32) -> Option<String> {
+    if !(0..=api::MAX_LIVE_AUTO_END_GRACE_MINUTES).contains(&grace_minutes) {
+        return Some(format!(
+            "Grace period must be between 0 and {} minutes.",
+            api::MAX_LIVE_AUTO_END_GRACE_MINUTES
+        ));
+    }
+    if !(0..=api::MAX_LIVE_END_WARNING_MINUTES).contains(&warning_minutes) {
+        return Some(format!(
+            "End warning must be between 0 and {} minutes.",
+            api::MAX_LIVE_END_WARNING_MINUTES
+        ));
+    }
+    None
+}
+
+/// Plain-English restatement of the three live-class controls, so an admin can
+/// read back what the numbers actually do to a class in progress. Pure so it's
+/// SSR-testable.
+fn live_policy_summary(enabled: bool, grace_minutes: i32, warning_minutes: i32) -> String {
+    if !enabled {
+        return "Classes never end automatically — a teacher has to end each class.".to_string();
+    }
+    let closing = if grace_minutes == 0 {
+        "A class is closed automatically as soon as it reaches its scheduled duration.".to_string()
+    } else {
+        format!(
+            "A class may run {} past its scheduled duration, then it is closed automatically.",
+            minutes_label(grace_minutes)
+        )
+    };
+    let warning = if warning_minutes == 0 {
+        "Participants get no warning before it closes.".to_string()
+    } else {
+        format!(
+            "Participants are warned {} before it closes.",
+            minutes_label(warning_minutes)
+        )
+    };
+    format!("{closing} {warning}")
+}
+
 fn recovery_reset_panel(member_name: &str, codes: &[String], acknowledged: bool) -> Element {
     rsx! {
         div { class: "admin-mfa-reset-panel",
@@ -485,6 +541,12 @@ pub fn AdminTenant() -> Element {
     let mut editing_name = use_signal(String::new);
     let mut editing_rec_default = use_signal(|| true);
     let mut editing_retention = use_signal(|| 90i32);
+    // Live-class end policy. Seeded from the tenant alongside the other
+    // settings; the fallbacks mirror the migration's column defaults so a
+    // pre-migration backend shows the policy the database would apply.
+    let mut editing_live_auto_end = use_signal(|| true);
+    let mut editing_live_grace = use_signal(|| api::DEFAULT_LIVE_AUTO_END_GRACE_MINUTES);
+    let mut editing_live_warning = use_signal(|| api::DEFAULT_LIVE_END_WARNING_MINUTES);
     let mut name_loaded = use_signal(|| false);
     let mut saving_tenant = use_signal(|| false);
 
@@ -497,6 +559,9 @@ pub fn AdminTenant() -> Element {
             editing_name.set(t.name.clone());
             editing_rec_default.set(t.recording_default);
             editing_retention.set(t.recording_retention_days);
+            editing_live_auto_end.set(t.live_auto_end_enabled);
+            editing_live_grace.set(t.live_auto_end_grace_minutes);
+            editing_live_warning.set(t.live_end_warning_minutes);
             name_loaded.set(true);
         }
     }
@@ -1280,6 +1345,21 @@ pub fn AdminTenant() -> Element {
             let t_slug = t.slug.clone();
             let t_status = t.status.clone();
             let t_created = format_ts(&t.created_at);
+            // Live-class end policy, read once per render so the copy, the
+            // disabled states and the submit guard all agree.
+            let live_auto_end_on = *editing_live_auto_end.read();
+            let live_grace = *editing_live_grace.read();
+            let live_warning = *editing_live_warning.read();
+            let live_grace_max = api::MAX_LIVE_AUTO_END_GRACE_MINUTES;
+            let live_warning_max = api::MAX_LIVE_END_WARNING_MINUTES;
+            let live_summary = live_policy_summary(live_auto_end_on, live_grace, live_warning);
+            let live_issue = live_policy_error(live_grace, live_warning);
+            let live_blocked = live_issue.is_some();
+            // The two number inputs go read-only when auto-end is off (they
+            // have no effect then) — but never while the policy is invalid, or
+            // an out-of-range value would disable Save AND the only controls
+            // that could fix it, locking the admin out of the whole form.
+            let live_inputs_locked = !live_auto_end_on && !live_blocked;
             rsx! {
                 div { class: "admin-tenant-page",
                     h1 { "Members & workspace settings" }
@@ -1287,12 +1367,24 @@ pub fn AdminTenant() -> Element {
                         class: "tenant-settings-form",
                         onsubmit: move |e: FormEvent| {
                             e.prevent_default();
-                            let api = api_for_save.clone();
                             let mut toast = toast;
+                            // Refuse out-of-range policy values here rather
+                            // than letting the tenants CHECK turn them into a
+                            // 500 the admin cannot act on.
+                            let grace = *editing_live_grace.read();
+                            let warning = *editing_live_warning.read();
+                            if let Some(message) = live_policy_error(grace, warning) {
+                                toast.push(ToastLevel::Danger, "Save failed", message);
+                                return;
+                            }
+                            let api = api_for_save.clone();
                             let body = api::PatchTenantBody {
                                 name: Some(editing_name.read().clone()),
                                 recording_default: Some(*editing_rec_default.read()),
                                 recording_retention_days: Some(*editing_retention.read()),
+                                live_auto_end_enabled: Some(*editing_live_auto_end.read()),
+                                live_auto_end_grace_minutes: Some(grace),
+                                live_end_warning_minutes: Some(warning),
                             };
                             saving_tenant.set(true);
                             spawn(async move {
@@ -1346,9 +1438,71 @@ pub fn AdminTenant() -> Element {
                                 }
                             },
                         }
+                        fieldset { class: "tenant-live-end-policy",
+                            legend { "Live classes" }
+                            p { class: "muted",
+                                "What happens when a live class runs past the time it was scheduled for."
+                            }
+                            label {
+                                input {
+                                    r#type: "checkbox",
+                                    checked: live_auto_end_on,
+                                    disabled: *saving_tenant.read(),
+                                    onchange: move |e| {
+                                        editing_live_auto_end.set(e.value() == "true");
+                                    },
+                                }
+                                " Auto-end overdue classes"
+                            }
+                            p { class: "muted",
+                                "Off means a class stays open until a teacher ends it, however long it overruns."
+                            }
+                            label { r#for: "live-auto-end-grace",
+                                "Grace period past the scheduled duration (minutes, 0-{live_grace_max})"
+                            }
+                            input {
+                                id: "live-auto-end-grace",
+                                r#type: "number",
+                                min: "0",
+                                max: "{live_grace_max}",
+                                value: "{live_grace}",
+                                disabled: *saving_tenant.read() || live_inputs_locked,
+                                oninput: move |e| {
+                                    if let Ok(n) = e.value().parse::<i32>() {
+                                        editing_live_grace.set(n);
+                                    }
+                                },
+                            }
+                            p { class: "muted",
+                                "How long a class may run past its scheduled duration before it is closed automatically. 0 closes it the moment it reaches its scheduled duration."
+                            }
+                            label { r#for: "live-end-warning",
+                                "Warn participants before end (minutes, 0-{live_warning_max})"
+                            }
+                            input {
+                                id: "live-end-warning",
+                                r#type: "number",
+                                min: "0",
+                                max: "{live_warning_max}",
+                                value: "{live_warning}",
+                                disabled: *saving_tenant.read() || live_inputs_locked,
+                                oninput: move |e| {
+                                    if let Ok(n) = e.value().parse::<i32>() {
+                                        editing_live_warning.set(n);
+                                    }
+                                },
+                            }
+                            p { class: "muted",
+                                "Everyone in the class sees one warning this many minutes before it closes. 0 disables the warning."
+                            }
+                            p { class: "tenant-live-end-policy__summary", "{live_summary}" }
+                            if let Some(issue) = live_issue.clone() {
+                                p { class: "error", "{issue}" }
+                            }
+                        }
                         button {
                             r#type: "submit",
-                            disabled: *saving_tenant.read(),
+                            disabled: *saving_tenant.read() || live_blocked,
                             if *saving_tenant.read() { "Saving…" } else { "Save" }
                         }
                     }
@@ -1720,6 +1874,76 @@ mod ssr_tests {
         assert!(html.contains("Ada"), "{html}");
         assert!(html.contains("abcde-23456"), "{html}");
         assert!(html.contains("Codes have been saved"), "{html}");
+    }
+
+    #[test]
+    fn live_policy_error_matches_the_tenant_check_bounds() {
+        // Inclusive bounds: 0 and the maximum are both legal, and 0 warning
+        // minutes ("never warn") must not be rejected as invalid.
+        assert!(live_policy_error(0, 0).is_none());
+        assert!(live_policy_error(30, 5).is_none());
+        assert!(live_policy_error(
+            api::MAX_LIVE_AUTO_END_GRACE_MINUTES,
+            api::MAX_LIVE_END_WARNING_MINUTES
+        )
+        .is_none());
+
+        assert!(live_policy_error(-1, 5).is_some());
+        assert!(live_policy_error(api::MAX_LIVE_AUTO_END_GRACE_MINUTES + 1, 5).is_some());
+        assert!(live_policy_error(30, -1).is_some());
+        assert!(live_policy_error(30, api::MAX_LIVE_END_WARNING_MINUTES + 1).is_some());
+
+        // The grace error names the grace bound, not the warning bound.
+        let message = live_policy_error(9_999, 5).unwrap();
+        assert!(message.contains("Grace period"), "got: {message}");
+        assert!(message.contains("480"), "got: {message}");
+        let message = live_policy_error(30, 61).unwrap();
+        assert!(message.contains("End warning"), "got: {message}");
+        assert!(message.contains("60"), "got: {message}");
+    }
+
+    #[test]
+    fn live_policy_summary_spells_out_grace_and_warning() {
+        let on = live_policy_summary(true, 30, 5);
+        assert!(
+            on.contains("30 minutes past its scheduled duration"),
+            "got: {on}"
+        );
+        assert!(on.contains("warned 5 minutes before"), "got: {on}");
+
+        // 0 warning minutes must read as "no warning", never as "warned 0".
+        let no_warning = live_policy_summary(true, 30, 0);
+        assert!(no_warning.contains("no warning"), "got: {no_warning}");
+        assert!(!no_warning.contains("warned 0"), "got: {no_warning}");
+
+        // 0 grace closes the class at its scheduled duration.
+        let no_grace = live_policy_summary(true, 0, 5);
+        assert!(
+            no_grace.contains("as soon as it reaches its scheduled duration"),
+            "got: {no_grace}"
+        );
+
+        // Auto-end off overrides both numbers.
+        let off = live_policy_summary(false, 30, 5);
+        assert!(off.contains("never end automatically"), "got: {off}");
+        assert!(!off.contains("30"), "got: {off}");
+
+        // Singular minute is not rendered as "1 minutes".
+        let singular = live_policy_summary(true, 1, 1);
+        assert!(singular.contains("run 1 minute past"), "got: {singular}");
+        assert!(
+            singular.contains("warned 1 minute before"),
+            "got: {singular}"
+        );
+        assert!(!singular.contains("1 minutes"), "got: {singular}");
+    }
+
+    #[test]
+    fn minutes_label_pluralizes_only_one() {
+        assert_eq!(minutes_label(0), "0 minutes");
+        assert_eq!(minutes_label(1), "1 minute");
+        assert_eq!(minutes_label(2), "2 minutes");
+        assert_eq!(minutes_label(480), "480 minutes");
     }
 
     #[test]

@@ -39,6 +39,16 @@ pub fn route_for(role: &CallerRole, status: &SessionStatus) -> Branch {
     }
 }
 
+/// Props for [`LiveRoomShell`].
+///
+/// Deliberately frozen at the media/routing props this shell already forwards.
+/// Per-session data that only the leaf rooms care about — the ICE server list
+/// ([`crate::live_room_whep::SessionIceServers`]) and the end-of-class control
+/// ([`crate::live_room_session::SessionEndControl`], which carries
+/// `auto_end_at` / `extended_minutes` for the header countdown) — travels from
+/// the route as a **context value** instead, so the shell does not have to
+/// grow a prop per feature. Both are optional at the leaf: absent means
+/// "unchanged behaviour" (STUN-only, and no countdown at all).
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomShellProps {
     pub session_id: String,

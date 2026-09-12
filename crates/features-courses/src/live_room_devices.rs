@@ -141,6 +141,187 @@ pub fn has_multiple_cameras(cameras: &[MediaDevice]) -> bool {
     cameras.len() > 1
 }
 
+// ---------------------------------------------------------------------------
+// getUserMedia guard: hard deadline + actionable failure messages
+// ---------------------------------------------------------------------------
+
+/// How long a single `getUserMedia` call may hang before we stop waiting.
+///
+/// The browser is under no obligation to settle that promise: it stays pending
+/// for as long as the permission prompt is open, and a camera held by another
+/// application (or a wedged driver) can leave it pending forever. Fifteen
+/// seconds is long enough for a teacher to read and answer the prompt, short
+/// enough that "Go live" never looks dead.
+pub const DEFAULT_GET_USER_MEDIA_TIMEOUT_MS: u32 = 15_000;
+
+/// Ceiling for an IN-CALL camera swap. The permission prompt has already been
+/// answered by then, so a stall means the device itself is not responding —
+/// a live class should not sit on it for the full go-live budget.
+pub const CAMERA_SWITCH_TIMEOUT_MS: u32 = 10_000;
+
+/// Ceiling for a capture that may be the FIRST one this browser has ever made
+/// for this origin, i.e. one that can raise the permission prompt.
+///
+/// The normal flow answers the prompt during prejoin, so [`DEFAULT_GET_USER_MEDIA_TIMEOUT_MS`]
+/// is ample. But a room entered directly in the Live state auto-publishes with
+/// no prejoin at all, and a first-time teacher then has to notice the prompt,
+/// find it, and answer it. Fifteen seconds is a genuinely tight budget for
+/// that, and timing out drops them on an error screen for what is really just
+/// a slow human. Forty-five seconds is still bounded — the point is that the
+/// wait ENDS — while leaving room to actually read the dialog.
+pub const FIRST_CAPTURE_TIMEOUT_MS: u32 = 45_000;
+
+const NOT_ALLOWED_MSG: &str = "Camera and microphone access is blocked for this site. Allow \
+     it from the permission icon in the browser's address bar (or in site settings), reload \
+     the page, then try again.";
+
+const NOT_FOUND_MSG: &str = "No camera or microphone was found. Plug the device in (and check \
+     that it is enabled in the operating system's privacy settings), then try again.";
+
+const NOT_READABLE_MSG: &str = "The camera or microphone is already in use by another \
+     application. Close Zoom, Teams, Meet or any other app holding the device, then try again.";
+
+const OVERCONSTRAINED_MSG: &str = "The selected camera or microphone is no longer available. \
+     Reconnect it, or pick a different device in Settings, then try again.";
+
+const SECURITY_MSG: &str = "The browser blocked camera and microphone access on this page. \
+     Live classes need a secure (https) connection — reload the page over https, then try \
+     again.";
+
+const ABORT_MSG: &str = "The camera or microphone could not be started — the operating system \
+     or another application interrupted it. Close other apps using the device, then try again.";
+
+const UNKNOWN_MSG: &str = "The camera or microphone could not be opened. Close any other app \
+     that might be using it, check the browser's camera and microphone permissions, then try \
+     again.";
+
+/// Map the `name` of a rejected `getUserMedia` `DOMException` onto a message a
+/// teacher can act on.
+///
+/// `raw` is the debug rendering of the rejection value; it is appended to the
+/// generic message when `name` is unrecognised, so nothing is lost. Pure so it
+/// is unit-testable on host.
+pub fn describe_get_user_media_error(name: &str, raw: &str) -> String {
+    // Both the modern spec names and the legacy Chrome/Firefox aliases, which
+    // older browsers and some embedded WebViews still emit.
+    let known = match name {
+        "NotAllowedError" | "PermissionDeniedError" | "PermissionDismissedError" => {
+            Some(NOT_ALLOWED_MSG)
+        }
+        "NotFoundError" | "DevicesNotFoundError" => Some(NOT_FOUND_MSG),
+        "NotReadableError" | "TrackStartError" => Some(NOT_READABLE_MSG),
+        "OverconstrainedError" | "ConstraintNotSatisfiedError" => Some(OVERCONSTRAINED_MSG),
+        "SecurityError" => Some(SECURITY_MSG),
+        "AbortError" => Some(ABORT_MSG),
+        _ => None,
+    };
+    match known {
+        Some(message) => message.to_string(),
+        None if raw.trim().is_empty() => UNKNOWN_MSG.to_string(),
+        None => format!("{UNKNOWN_MSG} ({raw})"),
+    }
+}
+
+/// Message shown when `getUserMedia` never settles within `timeout_ms`.
+///
+/// Names the three things that actually cause it in a classroom — an
+/// unanswered permission prompt, another app holding the device, a wedged
+/// driver — and what to do about them. Pure so it is unit-testable on host.
+/// Sub-second budgets round up to "1 second" rather than reading "0 seconds".
+pub fn media_timeout_message(timeout_ms: u32) -> String {
+    let seconds = timeout_ms.div_ceil(1_000).max(1);
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!(
+        "The camera or microphone did not respond within {seconds} {unit}. Another app (Zoom, \
+         Teams, Meet) may still be holding it, or the browser's permission prompt may be \
+         waiting for an answer behind this window. Close the other apps, answer the prompt, \
+         then try again."
+    )
+}
+
+/// Stop every track on a stream, so a capture that lands AFTER we gave up
+/// waiting never leaves the camera or microphone indicator lit.
+#[cfg(target_arch = "wasm32")]
+fn stop_stream_tracks(stream: &web_sys::MediaStream) {
+    use wasm_bindgen::JsCast;
+    let tracks = stream.get_tracks();
+    for i in 0..tracks.length() {
+        if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+            track.stop();
+        }
+    }
+}
+
+/// Read the `name` property off a rejected promise value (a `DOMException` in
+/// practice). Uses `Reflect` rather than `web_sys::DomException` so no new
+/// web-sys feature is needed, and returns `""` when the value has no `name`.
+#[cfg(target_arch = "wasm32")]
+fn js_error_name(value: &wasm_bindgen::JsValue) -> String {
+    js_sys::Reflect::get(value, &wasm_bindgen::JsValue::from_str("name"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default()
+}
+
+/// `navigator.mediaDevices.getUserMedia(constraints)` with a hard deadline and
+/// humanized failures — the single entry point every capture path uses.
+///
+/// Returns `Err` with a teacher-readable sentence on rejection, and after
+/// `timeout_ms` on a promise that never settles. In the timeout case the
+/// promise is still adopted in a detached task purely so that a stream which
+/// arrives late has its tracks stopped: the caller has already given up, so
+/// nothing else would ever release that device.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn get_user_media_with_timeout(
+    media: &web_sys::MediaDevices,
+    constraints: &web_sys::MediaStreamConstraints,
+    timeout_ms: u32,
+) -> Result<web_sys::MediaStream, String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+
+    let promise = media
+        .get_user_media_with_constraints(constraints)
+        .map_err(|e| describe_get_user_media_error(&js_error_name(&e), &format!("{e:?}")))?;
+
+    // Race the browser against the clock. Both futures are boxed so neither
+    // has to be `Unpin`, and each is polled at most once after it is ready.
+    let mut settle = Box::pin(JsFuture::from(promise.clone()));
+    let mut deadline = Box::pin(gloo_timers::future::TimeoutFuture::new(timeout_ms));
+    let raced = std::future::poll_fn(move |cx| {
+        use std::future::Future;
+        use std::task::Poll;
+        if let Poll::Ready(settled) = settle.as_mut().poll(cx) {
+            return Poll::Ready(Some(settled));
+        }
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await;
+
+    match raced {
+        Some(Ok(value)) => value
+            .dyn_into::<web_sys::MediaStream>()
+            .map_err(|_| UNKNOWN_MSG.to_string()),
+        Some(Err(rejection)) => Err(describe_get_user_media_error(
+            &js_error_name(&rejection),
+            &format!("{rejection:?}"),
+        )),
+        None => {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(value) = JsFuture::from(promise).await {
+                    if let Ok(stream) = value.dyn_into::<web_sys::MediaStream>() {
+                        stop_stream_tracks(&stream);
+                    }
+                }
+            });
+            Err(media_timeout_message(timeout_ms))
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use super::{ua_is_mobile, DeviceKind, Facing, MediaDevice};
@@ -248,15 +429,10 @@ mod imp {
             constraints.set_audio(&JsValue::FALSE);
         }
 
-        let promise = media
-            .get_user_media_with_constraints(&constraints)
-            .map_err(|e| format!("getUserMedia: {e:?}"))?;
-        let value = JsFuture::from(promise)
+        // Bounded: an in-call swap must never hang the class on a camera the
+        // OS has stopped answering for.
+        super::get_user_media_with_timeout(&media, &constraints, super::CAMERA_SWITCH_TIMEOUT_MS)
             .await
-            .map_err(|e| format!("getUserMedia await: {e:?}"))?;
-        value
-            .dyn_into::<web_sys::MediaStream>()
-            .map_err(|_| "stream cast".to_string())
     }
 
     /// Request Picture-in-Picture for the `<video>` element with the given id.
@@ -464,6 +640,93 @@ mod tests {
         let win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120 Safari/537";
         assert!(!ua_is_mobile(mac));
         assert!(!ua_is_mobile(win));
+    }
+
+    #[test]
+    fn timeout_message_renders_whole_seconds_and_is_actionable() {
+        let msg = media_timeout_message(DEFAULT_GET_USER_MEDIA_TIMEOUT_MS);
+        assert!(msg.contains("within 15 seconds"), "{msg}");
+        // The three real classroom causes must all be named.
+        assert!(msg.contains("Zoom"), "{msg}");
+        assert!(msg.contains("permission prompt"), "{msg}");
+        assert!(msg.contains("try again"), "{msg}");
+        assert!(!msg.contains("getUserMedia"), "{msg}");
+    }
+
+    #[test]
+    fn timeout_message_rounds_up_and_singularizes() {
+        assert!(media_timeout_message(1_000).contains("within 1 second."));
+        // Round UP: a 1.5s budget must not read "within 1 second".
+        assert!(media_timeout_message(1_500).contains("within 2 seconds"));
+        assert!(media_timeout_message(10_000).contains("within 10 seconds"));
+        // Degenerate budget still reads as a duration, never "0 seconds".
+        assert!(media_timeout_message(0).contains("within 1 second."));
+    }
+
+    #[test]
+    fn camera_switch_budget_is_shorter_than_go_live() {
+        const { assert!(CAMERA_SWITCH_TIMEOUT_MS < DEFAULT_GET_USER_MEDIA_TIMEOUT_MS) };
+        // First capture may face the permission prompt, so it gets the longest
+        // budget of the three.
+        const { assert!(DEFAULT_GET_USER_MEDIA_TIMEOUT_MS < FIRST_CAPTURE_TIMEOUT_MS) };
+    }
+
+    #[test]
+    fn dom_exception_names_map_to_distinct_actionable_messages() {
+        let denied = describe_get_user_media_error("NotAllowedError", "JsValue(...)");
+        let missing = describe_get_user_media_error("NotFoundError", "JsValue(...)");
+        let busy = describe_get_user_media_error("NotReadableError", "JsValue(...)");
+        let gone = describe_get_user_media_error("OverconstrainedError", "JsValue(...)");
+        let insecure = describe_get_user_media_error("SecurityError", "JsValue(...)");
+        assert!(denied.contains("blocked"), "{denied}");
+        assert!(
+            missing.contains("No camera or microphone was found"),
+            "{missing}"
+        );
+        assert!(busy.contains("already in use by another"), "{busy}");
+        assert!(gone.contains("no longer available"), "{gone}");
+        assert!(insecure.contains("https"), "{insecure}");
+        // Every mapped message is distinct and never leaks the raw JsValue.
+        let all = [&denied, &missing, &busy, &gone, &insecure];
+        for msg in &all {
+            assert!(!msg.contains("JsValue"), "{msg}");
+        }
+        let mut sorted: Vec<&String> = all.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 5);
+    }
+
+    #[test]
+    fn legacy_error_aliases_map_like_their_modern_names() {
+        for (legacy, modern) in [
+            ("PermissionDeniedError", "NotAllowedError"),
+            ("DevicesNotFoundError", "NotFoundError"),
+            ("TrackStartError", "NotReadableError"),
+            ("ConstraintNotSatisfiedError", "OverconstrainedError"),
+        ] {
+            assert_eq!(
+                describe_get_user_media_error(legacy, "raw"),
+                describe_get_user_media_error(modern, "raw"),
+                "{legacy} should read like {modern}",
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_error_falls_back_to_generic_message_plus_raw() {
+        let msg = describe_get_user_media_error("SomeFutureError", "JsValue(WeirdThing)");
+        assert!(msg.contains("could not be opened"), "{msg}");
+        assert!(msg.contains("JsValue(WeirdThing)"), "{msg}");
+        // No name at all (non-DOMException rejection) behaves the same way.
+        assert!(describe_get_user_media_error("", "boom").contains("boom"));
+    }
+
+    #[test]
+    fn unknown_error_without_raw_detail_has_no_empty_parens() {
+        let msg = describe_get_user_media_error("SomeFutureError", "   ");
+        assert!(!msg.contains('('), "{msg}");
+        assert!(msg.contains("could not be opened"), "{msg}");
     }
 
     #[test]

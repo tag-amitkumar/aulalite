@@ -16,6 +16,7 @@ use features_courses::app_shell::{AppShell, ShellUser};
 use features_courses::bulk_import::BulkImport;
 use features_courses::code_modal::CodeModal;
 use features_courses::course_builder::{CourseBuilder, LessonNode, ModuleNode};
+use features_courses::course_cover_editor::CourseCoverEditor;
 use features_courses::course_detail::CourseDetail as CourseDetailView;
 use features_courses::course_people::{
     ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
@@ -598,6 +599,7 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
 fn CourseEditTab(course: api::CourseDto) -> Element {
     let api = use_api();
     let api_for_delete = api.clone();
+    let api_for_cover = api.clone();
     let mut title = use_signal(|| course.title.clone());
     let mut description = use_signal(|| course.description.clone().unwrap_or_default());
     let mut status = use_signal(|| course.status.clone());
@@ -610,9 +612,14 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut just_published = use_signal(|| false);
     let was_published = course.status == "published";
     let mut toast = use_toast_sender();
+    // Cover uploads save on their own (the picker has no Save button), so the
+    // current asset id lives in a signal that the PATCH updates on success.
+    let mut cover_asset_id = use_signal(|| course.cover_asset_id.clone());
     let course_id = course.id.clone();
     let course_id_for_delete = course.id.clone();
     let course_id_for_syllabus = course.id.clone();
+    let course_id_for_cover = course.id.clone();
+    let course_id_for_cover_patch = course.id.clone();
     let course_slug = course.slug.clone();
     let initial_syllabus_md = course.syllabus_md.clone();
     let initial_grading_policy_md = course.grading_policy_md.clone();
@@ -715,6 +722,35 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                         "Schedule your first live class →"
                     }
                 }
+            }
+            CourseCoverEditor {
+                course_id: course_id_for_cover,
+                current_cover_asset_id: cover_asset_id.read().clone(),
+                on_changed: move |asset_id: String| {
+                    let api = api_for_cover.clone();
+                    let course_id = course_id_for_cover_patch.clone();
+                    spawn(async move {
+                        let body = api::PatchCourseBody {
+                            cover_asset_id: Some(Some(asset_id.as_str())),
+                            ..Default::default()
+                        };
+                        match api::patch_course(&api, &course_id, &body).await {
+                            Ok(_) => {
+                                cover_asset_id.set(Some(asset_id.clone()));
+                                toast.push(
+                                    ToastLevel::Success,
+                                    "Cover updated",
+                                    "The new cover image is live.",
+                                );
+                            }
+                            Err(e) => {
+                                let msg = format!("{e}");
+                                toast.push(ToastLevel::Danger, "Cover update failed", msg.clone());
+                                error.set(Some(msg));
+                            }
+                        }
+                    });
+                },
             }
             features_courses::course_syllabus::CourseSyllabusSettings {
                 course_id: course_id_for_syllabus.clone(),
@@ -2072,6 +2108,21 @@ mod tests {
         assert!(
             html.contains(r#"option value="archived""#),
             "html missing archived status option: {html}"
+        );
+        // The cover editor is mounted here (nothing else reaches it), so the
+        // edit tab must render its heading, its generated-cover fallback, and
+        // the file input that uploads a replacement.
+        assert!(
+            html.contains("Cover image"),
+            "html missing cover editor: {html}"
+        );
+        assert!(
+            html.contains("Using a generated cover."),
+            "html missing generated-cover fallback: {html}"
+        );
+        assert!(
+            html.contains("ds-file-picker"),
+            "html missing cover file picker: {html}"
         );
     }
 

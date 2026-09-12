@@ -237,6 +237,14 @@ pub(crate) fn map_provision_error(err: ProvisionError) -> ApiError {
         ProvisionError::IdentityScopeConflict => {
             ApiError::Unauthorized("identity_scope_conflict".into())
         }
+        // 409, not 401/500: the token is valid and re-authenticating changes
+        // nothing. The email already belongs to another platform-global
+        // account, and only an operator (or an explicit account-linking flow)
+        // can resolve that — so give the SPA a code it can explain instead of
+        // an opaque 500 the user can never get past.
+        ProvisionError::EmailAlreadyLinked => {
+            ApiError::Conflict(crate::auth::jit_provision::EMAIL_ALREADY_LINKED.into())
+        }
         err @ ProvisionError::Db(_) => {
             ApiError::Internal(format!("user provisioning failed: {err}"))
         }
@@ -493,6 +501,14 @@ mod tests {
         assert!(matches!(
             map_provision_error(ProvisionError::EmailNotVerified),
             ApiError::Unauthorized(message) if message == "email_verification_required"
+        ));
+    }
+
+    #[test]
+    fn duplicate_platform_email_maps_to_an_actionable_conflict() {
+        assert!(matches!(
+            map_provision_error(ProvisionError::EmailAlreadyLinked),
+            ApiError::Conflict(message) if message == "email_already_linked"
         ));
     }
 

@@ -9,18 +9,12 @@
 //!   the main content container `id="main-content"` (or pass a custom
 //!   `target_id`).
 //!
-//! * [`use_focus_trap`] — a renderer-portable focus-trap hook for modals,
-//!   sheets, and drawers. It keeps Tab / Shift+Tab cycling **inside** the
-//!   dialog by rendering two invisible focus-guard sentinels around the trapped
-//!   region: focusing a sentinel bounces focus to the opposite edge of the
-//!   dialog. It relies only on Dioxus' portable `set_focus` (a no-op off the
-//!   web renderer), so it stays wasm-safe and host-test-safe — no extra
-//!   `web-sys` features required.
-//!
-//! Both are additive and framework-level: the design-system `Modal`/`Sheet`
-//! already wire `role="dialog"`, `aria-modal`, Escape-to-close, and initial
-//! auto-focus; this hook layers Tab containment on top for dialogs with many
-//! interactive controls.
+//! Dialog Tab containment deliberately does NOT live here. The design-system
+//! `Modal`, `Sheet`, and command-palette overlays each own their trap next to
+//! the `role="dialog"` / `aria-modal` / Escape-to-close wiring they already
+//! have (`design_system::modal::trap_modal_focus` and its siblings), so a
+//! second, generic trap in this module would only be a dead parallel
+//! implementation.
 
 use dioxus::prelude::*;
 
@@ -61,102 +55,6 @@ pub fn SkipToContent(props: SkipToContentProps) -> Element {
             "{props.label}"
         }
     }
-}
-
-/// Handles returned by [`use_focus_trap`]. Spread these onto the trapped region
-/// to contain Tab focus.
-///
-/// Usage:
-/// ```ignore
-/// let trap = use_focus_trap();
-/// rsx! {
-///     div { role: "dialog", "aria-modal": "true",
-///         // Leading sentinel: focusing it (Shift+Tab from the first control)
-///         // bounces focus to the last control.
-///         {trap.guard_before()}
-///         // ...dialog controls...
-///         // Trailing sentinel: focusing it (Tab from the last control)
-///         // bounces focus to the first control.
-///         {trap.guard_after()}
-///     }
-/// }
-/// ```
-#[derive(Clone)]
-pub struct FocusTrap {
-    /// Signal holding the trapped region's first focusable boundary sentinel.
-    first: Signal<Option<std::rc::Rc<MountedData>>>,
-    /// Signal holding the trapped region's last focusable boundary sentinel.
-    last: Signal<Option<std::rc::Rc<MountedData>>>,
-}
-
-impl FocusTrap {
-    /// The leading focus-guard sentinel. Render it as the FIRST child inside the
-    /// trapped region. When focus lands on it (Shift+Tab wrapping backwards), it
-    /// redirects focus to the trailing edge of the dialog.
-    pub fn guard_before(&self) -> Element {
-        let last = self.last;
-        let mut first = self.first;
-        rsx! {
-            div {
-                class: "a11y-focus-guard",
-                tabindex: "0",
-                "aria-hidden": "true",
-                onmounted: move |evt: Event<MountedData>| {
-                    first.set(Some(evt.data()));
-                },
-                onfocus: move |_| {
-                    if let Some(node) = last.read().clone() {
-                        spawn(async move {
-                            let _ = node.set_focus(true).await;
-                        });
-                    }
-                },
-            }
-        }
-    }
-
-    /// The trailing focus-guard sentinel. Render it as the LAST child inside the
-    /// trapped region. When focus lands on it (Tab wrapping forwards), it
-    /// redirects focus to the leading edge of the dialog.
-    pub fn guard_after(&self) -> Element {
-        let first = self.first;
-        let mut last = self.last;
-        rsx! {
-            div {
-                class: "a11y-focus-guard",
-                tabindex: "0",
-                "aria-hidden": "true",
-                onmounted: move |evt: Event<MountedData>| {
-                    last.set(Some(evt.data()));
-                },
-                onfocus: move |_| {
-                    if let Some(node) = first.read().clone() {
-                        spawn(async move {
-                            let _ = node.set_focus(true).await;
-                        });
-                    }
-                },
-            }
-        }
-    }
-}
-
-/// A renderer-portable focus-trap hook for dialogs / sheets / drawers.
-///
-/// Returns a [`FocusTrap`] whose `guard_before` / `guard_after` sentinels you
-/// render as the first and last children of the trapped region. Focusing a
-/// sentinel (which only happens when Tab / Shift+Tab tries to leave the dialog)
-/// bounces focus to the opposite edge, so keyboard focus never escapes the
-/// dialog while it is open.
-///
-/// This composes with the design-system `Modal`/`Sheet`, which already set
-/// `role="dialog"`, `aria-modal="true"`, Escape-to-close, and auto-focus on
-/// mount. It adds nothing on the host (SSR) renderer beyond two hidden,
-/// `aria-hidden` divs, so it is safe in tests.
-pub fn use_focus_trap() -> FocusTrap {
-    let first = use_signal(|| None);
-    let last = use_signal(|| None);
-    FocusTrap { first, last }
 }
 
 #[cfg(test)]
@@ -206,35 +104,5 @@ mod tests {
             html.contains("Jump to content"),
             "custom label missing: {html}"
         );
-    }
-
-    #[test]
-    fn focus_trap_guards_render_as_hidden_sentinels() {
-        fn app() -> Element {
-            let trap = use_focus_trap();
-            rsx! {
-                div { role: "dialog", "aria-modal": "true",
-                    {trap.guard_before()}
-                    button { "ok" }
-                    {trap.guard_after()}
-                }
-            }
-        }
-        let mut vdom = VirtualDom::new(app);
-        vdom.rebuild_in_place();
-        let html = dioxus_ssr::render(&vdom);
-        // Both sentinels render, are focusable (tabindex=0) and hidden from AT.
-        let guard_count = html.matches("a11y-focus-guard").count();
-        assert_eq!(guard_count, 2, "expected two focus-guard sentinels: {html}");
-        assert!(
-            html.contains("tabindex=\"0\""),
-            "guards must be focusable: {html}"
-        );
-        assert!(
-            html.contains("aria-hidden=\"true\""),
-            "guards must be hidden from assistive tech: {html}"
-        );
-        // The real control sits between the guards.
-        assert!(html.contains(">ok<"), "trapped control missing: {html}");
     }
 }

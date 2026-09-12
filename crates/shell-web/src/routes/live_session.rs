@@ -20,6 +20,12 @@ struct JoinResp {
     scheduled_starts_at: String,
     #[serde(default)]
     has_recording: bool,
+    /// ICE servers the backend computed for this session (public STUN by
+    /// default, plus a TURN relay when one is configured). Dropping this on the
+    /// floor left every viewer / promoted-student peer on STUN only, so anyone
+    /// behind a symmetric NAT failed with no diagnosable cause.
+    #[serde(default)]
+    ice_servers: Vec<features_courses::live_room_whep::IceServerConfig>,
 }
 
 fn map_status(s: &str) -> SessionStatus {
@@ -83,6 +89,7 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
                     screen_url: j.screen_url.clone(),
                     has_recording: j.has_recording,
                     is_teacher: user.is_course_staff(),
+                    ice_servers: j.ice_servers.clone(),
                 }
             }
         }
@@ -118,6 +125,7 @@ fn LiveSessionShell(
     screen_url: Option<String>,
     has_recording: bool,
     is_teacher: bool,
+    ice_servers: Vec<features_courses::live_room_whep::IceServerConfig>,
 ) -> Element {
     let api = use_api();
 
@@ -139,6 +147,15 @@ fn LiveSessionShell(
     // LiveRoomBroadcast). They read it via `try_consume_context` and route
     // their socket / WHIP / WHEP work through the session.
     use_context_provider(|| session_signal);
+
+    // Hand the backend-issued ICE servers down the same way. `LiveRoomShell`
+    // sits between this wrapper and `LiveRoomView` and forwards only the media
+    // props it already knew about, so the list travels as a context value
+    // rather than a prop chain. `LiveRoomView` reads it for every WHEP viewer
+    // and for the promoted-student audio WHIP; an empty list leaves the
+    // STUN-only defaults in place, so nothing changes until TURN is configured.
+    let session_ice = features_courses::live_room_whep::SessionIceServers(ice_servers);
+    use_context_provider(|| session_ice);
 
     // Awaited cleanup on route exit. `use_drop` runs at component unmount
     // (which happens on route change). We spawn a wasm task that takes the

@@ -339,9 +339,16 @@ async fn course_student_progress_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let total = db::progress::lesson_count(&mut tx, course_id)
+    // Course items are lessons + published module-attached quizzes here too:
+    // counting lessons only made the roster show a different percentage than
+    // the student's own progress screen for the same student.
+    let lesson_total = db::progress::lesson_count(&mut tx, course_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let quiz_total = db::quizzes::module_quiz_count(&mut tx, course_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let total = lesson_total + quiz_total;
     let rows = db::progress::course_student_progress(&mut tx, course_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -349,11 +356,11 @@ async fn course_student_progress_inner(
     Ok(Json(
         rows.into_iter()
             .map(
-                |(user_id, display_name, email, completed)| StudentProgressRow {
+                |(user_id, display_name, email, completed, quiz_completed)| StudentProgressRow {
                     user_id,
                     display_name,
                     email,
-                    completed,
+                    completed: completed + quiz_completed,
                     total,
                 },
             )
@@ -395,40 +402,26 @@ async fn my_progress_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // One statement: the item counts (lessons + published module-attached
+    // quizzes, a quiz being complete once any attempt is submitted) and the
+    // resume point are resolved server-side. This used to be three extra
+    // queries per enrolled course.
     let rows = db::progress::my_course_progress(&mut tx, ctx.user_id, tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for (course_id, slug, title, lesson_total, lesson_completed, last_activity_at) in rows {
-        // Fold published module-attached quizzes into the item counts (a
-        // quiz is complete once any attempt is submitted).
-        let quiz_total = db::quizzes::module_quiz_count(&mut tx, course_id)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        let quiz_completed =
-            db::quizzes::completed_module_quiz_count(&mut tx, course_id, ctx.user_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-        let total = lesson_total + quiz_total;
-        let completed = lesson_completed + quiz_completed;
-        let resume = if completed < total {
-            db::progress::first_incomplete_lesson(&mut tx, course_id, ctx.user_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-        } else {
-            None
-        };
-        out.push(MyCourseProgress {
-            course_id,
-            slug,
-            title,
-            completed,
-            total,
-            last_activity_at,
-            resume_lesson_id: resume.as_ref().map(|(id, _)| *id),
-            resume_lesson_title: resume.map(|(_, t)| t),
-        });
-    }
-    Ok(Json(out))
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| MyCourseProgress {
+                course_id: r.course_id,
+                slug: r.slug,
+                title: r.title,
+                completed: r.completed,
+                total: r.total,
+                last_activity_at: r.last_activity,
+                resume_lesson_id: r.resume_lesson_id,
+                resume_lesson_title: r.resume_lesson_title,
+            })
+            .collect(),
+    ))
 }

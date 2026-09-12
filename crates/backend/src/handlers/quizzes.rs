@@ -527,6 +527,33 @@ async fn list_inner(
     Ok(Json(out))
 }
 
+/// Ranking key for one attempt: `score_points / max_points`, mirroring
+/// `score_points::numeric / NULLIF(max_points, 0)` in the `DISTINCT ON`
+/// queries. An attempt with no usable ratio sorts below every attempt that
+/// has one (the SQL `NULLS LAST`).
+fn attempt_score_ratio(a: &db::quizzes::AttemptRow) -> f64 {
+    match (a.score_points, a.max_points) {
+        (Some(score), Some(max)) if max > 0 => f64::from(score) / f64::from(max),
+        _ => f64::NEG_INFINITY,
+    }
+}
+
+/// The caller's best submitted attempt — highest score ratio, newest
+/// submission breaking ties — matching how `list_stats_for_course` and
+/// `quiz_student_summary` pick theirs.
+///
+/// Taking `max(score_points)` and `max(max_points)` independently can pair a
+/// score from one attempt with the point total of another (a quiz's question
+/// set, and so its total points, can change between attempts), which is how
+/// the detail page came to report a different percentage than the list.
+fn best_attempt(attempts: &[db::quizzes::AttemptRow]) -> Option<&db::quizzes::AttemptRow> {
+    attempts.iter().max_by(|a, b| {
+        attempt_score_ratio(a)
+            .total_cmp(&attempt_score_ratio(b))
+            .then(a.submitted_at.cmp(&b.submitted_at))
+    })
+}
+
 async fn detail_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -557,8 +584,12 @@ async fn detail_inner(
     let mut dto = QuizDto::from_row(row);
     dto.question_count = questions.len() as i64;
     dto.my_submitted_attempts = attempts.len() as i64;
-    dto.my_best_score = attempts.iter().filter_map(|a| a.score_points).max();
-    dto.my_best_max = attempts.iter().filter_map(|a| a.max_points).max();
+    // Best score and its point total come off ONE attempt, ranked exactly like
+    // the `DISTINCT ON` in `db::quizzes::list_stats_for_course`, so the detail
+    // page and the course quiz list report the same percentage.
+    let best = best_attempt(&attempts);
+    dto.my_best_score = best.and_then(|a| a.score_points);
+    dto.my_best_max = best.and_then(|a| a.max_points);
 
     let detail = if staff {
         let qs = questions
@@ -1150,5 +1181,50 @@ mod tests {
             validate_quiz_limits(Some(0), None),
             Err(ApiError::BadRequest(_))
         ));
+    }
+
+    fn attempt(score: Option<i32>, max: Option<i32>, minute: i64) -> db::quizzes::AttemptRow {
+        let at = chrono::DateTime::<chrono::Utc>::from_timestamp(minute * 60, 0).unwrap();
+        db::quizzes::AttemptRow {
+            id: Uuid::nil(),
+            quiz_id: Uuid::nil(),
+            user_id: Uuid::nil(),
+            started_at: at,
+            submitted_at: Some(at),
+            score_points: score,
+            max_points: max,
+        }
+    }
+
+    #[test]
+    fn best_attempt_comes_from_a_single_attempt() {
+        // 5/10 (50%) first, then 3/4 (75%) after the question set shrank.
+        // Independent maxima would pair 5 with 10 and report 50%; the
+        // student's best attempt is really 3/4.
+        let attempts = [attempt(Some(5), Some(10), 1), attempt(Some(3), Some(4), 2)];
+        let best = best_attempt(&attempts).expect("an attempt");
+        assert_eq!(best.score_points, Some(3));
+        assert_eq!(best.max_points, Some(4));
+    }
+
+    #[test]
+    fn best_attempt_breaks_ratio_ties_on_the_newest_submission() {
+        let attempts = [attempt(Some(1), Some(2), 1), attempt(Some(2), Some(4), 5)];
+        let best = best_attempt(&attempts).expect("an attempt");
+        assert_eq!(best.score_points, Some(2));
+        assert_eq!(best.max_points, Some(4));
+    }
+
+    #[test]
+    fn best_attempt_ranks_attempts_without_a_ratio_last() {
+        // No usable ratio (max_points of 0) is the SQL `NULLS LAST` case.
+        let attempts = [attempt(Some(0), Some(0), 9), attempt(Some(1), Some(10), 1)];
+        let best = best_attempt(&attempts).expect("an attempt");
+        assert_eq!(best.max_points, Some(10));
+    }
+
+    #[test]
+    fn best_attempt_of_no_attempts_is_none() {
+        assert!(best_attempt(&[]).is_none());
     }
 }

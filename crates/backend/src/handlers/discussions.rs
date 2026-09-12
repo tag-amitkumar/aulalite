@@ -12,10 +12,15 @@
 //!   * PATCH  /v1/discussions/{id}                 — pin/lock; course staff
 //!   * DELETE /v1/discussions/{id}/posts/{pid}      — author or course staff
 //!
+//! Both list endpoints are bounded: `?limit=` is clamped to
+//! `[1, MAX_THREAD_LIMIT]` / `[1, MAX_POST_LIMIT]` and defaults to
+//! `DEFAULT_THREAD_LIMIT` / `DEFAULT_POST_LIMIT`, matching the clamp idiom in
+//! `handlers::webhooks`.
+//!
 //! On a new reply we best-effort notify the thread author via the
 //! `services::notifications::notify` facade — mirroring the announcements
 //! fan-out. A notify failure never fails the POST.
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::{routing, Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -28,9 +33,28 @@ use crate::AppState;
 const MAX_TITLE_LEN: usize = 200;
 const MAX_BODY_LEN: usize = 10_000;
 
+/// Threads returned by `GET /v1/courses/{cid}/discussions` when the caller does
+/// not ask for a count, and the ceiling they may ask for.
+const DEFAULT_THREAD_LIMIT: i64 = 50;
+const MAX_THREAD_LIMIT: i64 = 200;
+
+/// Posts returned by `GET /v1/discussions/{id}` when the caller does not ask for
+/// a count, and the ceiling they may ask for. Higher than the thread limit
+/// because the posts of one thread render as a single tree.
+const DEFAULT_POST_LIMIT: i64 = 200;
+const MAX_POST_LIMIT: i64 = 500;
+
 // ---------------------------------------------------------------------------
 // DTOs
 // ---------------------------------------------------------------------------
+
+/// `?limit=` for both list endpoints. Absent means "the default"; out-of-range
+/// values are clamped rather than rejected, mirroring `handlers::webhooks`.
+#[derive(Deserialize, Default)]
+pub struct ListQuery {
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
 
 #[derive(Deserialize)]
 pub struct CreateThread {
@@ -205,14 +229,21 @@ async fn require_course_read(
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// Clamp a caller-supplied `limit` into `[1, max]`, defaulting when absent.
+fn clamp_limit(limit: Option<i64>, default: i64, max: i64) -> i64 {
+    limit.unwrap_or(default).clamp(1, max)
+}
+
 async fn list_threads(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Path(cid): Path<Uuid>,
+    Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<ThreadDto>>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     require_course_read(&s, &ctx, cid).await?;
-    let rows = db::discussions::list_threads_for_course(&s.pool, tenant, cid)
+    let limit = clamp_limit(q.limit, DEFAULT_THREAD_LIMIT, MAX_THREAD_LIMIT);
+    let rows = db::discussions::list_threads_for_course(&s.pool, tenant, cid, limit)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(ThreadDto::from).collect()))
@@ -256,6 +287,7 @@ async fn get_thread(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Path(id): Path<Uuid>,
+    Query(q): Query<ListQuery>,
 ) -> Result<Json<ThreadDetailDto>, ApiError> {
     let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
     let thread = db::discussions::fetch_thread(&s.pool, tenant, id)
@@ -264,7 +296,8 @@ async fn get_thread(
         .ok_or(ApiError::NotFound)?;
     // Authorize against the thread's course.
     require_course_read(&s, &ctx, thread.course_id).await?;
-    let posts = db::discussions::list_posts_for_thread(&s.pool, tenant, id)
+    let limit = clamp_limit(q.limit, DEFAULT_POST_LIMIT, MAX_POST_LIMIT);
+    let posts = db::discussions::list_posts_for_thread(&s.pool, tenant, id, limit)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(ThreadDetailDto {
@@ -475,5 +508,19 @@ mod tests {
     #[test]
     fn body_preview_empty_stays_empty() {
         assert_eq!(body_preview("   \n  "), "");
+    }
+
+    #[test]
+    fn clamp_limit_defaults_and_bounds() {
+        let (tdef, tmax) = (DEFAULT_THREAD_LIMIT, MAX_THREAD_LIMIT);
+        assert_eq!(clamp_limit(None, tdef, tmax), tdef);
+        assert_eq!(clamp_limit(Some(0), tdef, tmax), 1);
+        assert_eq!(clamp_limit(Some(-5), tdef, tmax), 1);
+        assert_eq!(clamp_limit(Some(10_000), tdef, tmax), tmax);
+        assert_eq!(clamp_limit(Some(7), tdef, tmax), 7);
+
+        let (pdef, pmax) = (DEFAULT_POST_LIMIT, MAX_POST_LIMIT);
+        assert_eq!(clamp_limit(None, pdef, pmax), pdef);
+        assert_eq!(clamp_limit(Some(10_000), pdef, pmax), pmax);
     }
 }

@@ -78,6 +78,16 @@ struct BroadcastSidebarState {
     /// Live breakout-room state (ephemeral, broker-driven). Drives the teacher
     /// breakout panel.
     breakout: crate::breakout_rooms::BreakoutClientState,
+    /// RFC3339 moment this class is auto-ended, or `None` when the tenant has
+    /// auto-end disabled (in which case no countdown is shown at all).
+    auto_end_at: Option<String>,
+    /// Minutes already added by "Extend", used to enforce the server's cap in
+    /// the UI so the teacher is not offered a button that will 422.
+    extended_minutes: i32,
+    /// Set while the server's end-of-class warning is standing. The teacher is
+    /// the only participant who can act on it, so this drives the Extend
+    /// control rather than a bare notice.
+    end_warning_seconds: Option<i64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +352,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             // re-run this auto-publish effect.
             let fx_mode = *blur_mode_auto.peek();
             let publishing = publishing.clone();
+            let mut state_for_async = state_auto;
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = go_live_flow(
                     &session_id,
@@ -352,6 +363,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     String::new(),
                     String::new(),
                     String::new(),
+                    crate::live_room_devices::FIRST_CAPTURE_TIMEOUT_MS,
                 )
                 .await
                 {
@@ -360,6 +372,13 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     );
                     // Allow a retry on the next render if it failed.
                     publishing.set(false);
+                    // Surface it. This path has no "Go live" button of its own
+                    // (the room mounted straight into Live), so without this a
+                    // camera timeout or a denied permission left the teacher on
+                    // a silent, permanently black stage. `Error` renders the
+                    // message plus "Try again", which returns to the prejoin
+                    // device check and re-runs the whole flow.
+                    state_for_async.set(PublishState::Error(e));
                 }
             });
         });
@@ -663,6 +682,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         String::new(),
                         camera_id,
                         mic_id,
+                        crate::live_room_devices::DEFAULT_GET_USER_MEDIA_TIMEOUT_MS,
                     )
                     .await;
                     match result {
@@ -694,7 +714,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 
     let session_id_for_end = session_id.clone();
     let sidebar_state_for_end = sidebar_state;
-    let on_end = move |_| {
+    // Built as an `EventHandler` (i.e. a `Callback`, which is `Copy`) rather
+    // than a bare closure, because ending the class is reachable from two
+    // places now: the toolbar button and the end-of-class warning banner. A
+    // plain closure capturing `session_id_for_end: String` is not `Copy` and
+    // could only be used once.
+    let on_end = EventHandler::new(move |_: ()| {
         #[cfg(target_arch = "wasm32")]
         {
             let session_id = session_id_for_end.clone();
@@ -738,7 +763,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             });
         }
         state.set(PublishState::Idle);
-    };
+    });
 
     // Network-quality poll (teacher). Every 3s, clone the publisher's PC out of
     // the session (dropping the read guard immediately) and probe getStats off
@@ -1415,8 +1440,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                                         let session = session;
                                                         let self_stream = self_stream;
                                                         let camera_stream = camera_stream;
+                                                        let sidebar_state = sidebar_state;
                                                         wasm_bindgen_futures::spawn_local(async move {
-                                                            switch_camera_flow(session, self_stream, camera_stream, new_id).await;
+                                                            switch_camera_flow(session, self_stream, camera_stream, sidebar_state, new_id).await;
                                                         });
                                                     }
                                                     #[cfg(not(target_arch = "wasm32"))]
@@ -1458,8 +1484,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                             let session = session;
                                             let self_stream = self_stream;
                                             let camera_stream = camera_stream;
+                                            let sidebar_state = sidebar_state;
                                             wasm_bindgen_futures::spawn_local(async move {
-                                                flip_camera_flow(session, self_stream, camera_stream, next).await;
+                                                flip_camera_flow(session, self_stream, camera_stream, sidebar_state, next).await;
                                             });
                                         }
                                         #[cfg(not(target_arch = "wasm32"))]
@@ -1655,7 +1682,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             Button {
                                 label: "End Class".to_string(),
                                 variant: ButtonVariant::Danger,
-                                on_click: on_end,
+                                on_click: move |_| on_end.call(()),
                             }
                             crate::live_room_reactions::ReactionBar {
                                 on_react: EventHandler::new(on_react),
@@ -1753,6 +1780,29 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     Some(reason) => rsx! {
                         div { class: "system-state system-state--error",
                             "Command failed: {reason}"
+                        }
+                    },
+                    None => rsx! {},
+                }}
+                // End-of-class deadline. The teacher is the ONLY participant who
+                // can extend, so the warning carries the controls here — the
+                // student view renders the same components read-only. Sits with
+                // the command-failed toast so it survives tab switches and the
+                // collapsed dock, which is exactly when a class is running long.
+                {match sidebar_state.read().auto_end_at.as_ref() {
+                    Some(deadline) => rsx! {
+                        crate::live_room_view::SessionCountdown { auto_end_at: deadline.clone() }
+                    },
+                    None => rsx! {},
+                }}
+                {match sidebar_state.read().end_warning_seconds {
+                    Some(seconds_remaining) => rsx! {
+                        crate::live_room_view::SessionEndWarning {
+                            session_id: props.session_id.clone(),
+                            seconds_remaining,
+                            extended_minutes: sidebar_state.read().extended_minutes,
+                            is_staff: true,
+                            on_end_now: on_end,
                         }
                     },
                     None => rsx! {},
@@ -2160,6 +2210,26 @@ fn apply_event_to_broadcast_state(
         // The teacher manages breakouts but is never assigned to one, so a
         // targeted assignment is a no-op for the teacher's panel state.
         ServerEvent::BreakoutAssignment { .. } => {}
+        // End-of-class deadline moved — almost always this teacher extending.
+        // Clearing the warning is the visible half: the room must recover
+        // rather than keep warning about an end that is no longer imminent.
+        ServerEvent::SessionEndsAt {
+            auto_end_at,
+            extended_minutes,
+        } => {
+            state.auto_end_at = auto_end_at;
+            state.extended_minutes = extended_minutes;
+            state.end_warning_seconds = None;
+        }
+        // The teacher is the ONLY participant who can act on this, so unlike
+        // the student view it is not merely informational here.
+        ServerEvent::SessionEndingSoon {
+            auto_end_at,
+            seconds_remaining,
+        } => {
+            state.auto_end_at = Some(auto_end_at);
+            state.end_warning_seconds = Some(seconds_remaining.max(0));
+        }
         // Teacher doesn't get promoted/demoted — these events are student-facing.
         ServerEvent::Promoted { .. }
         | ServerEvent::Demoted { .. }
@@ -2259,10 +2329,13 @@ async fn go_live_flow(
     fx_bg: String,
     camera_id: String,
     mic_id: String,
+    // How long the capture may hang. The explicit "Go live" button has already
+    // had permission granted during prejoin, but the auto-publish path can be
+    // the first capture this origin ever made and must leave room for a human
+    // to answer the permission prompt. (`///` is illegal on a fn parameter.)
+    capture_timeout_ms: u32,
 ) -> Result<(), String> {
     use crate::api::{fetch_json, ApiContext, ApiError};
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
 
     // When the route wraps us in `LiveSessionShell`, the API context lives on
     // the session aggregate. Otherwise fall back to the bare context.
@@ -2307,15 +2380,17 @@ async fn go_live_flow(
     // prejoin-selected mic. A plain JS constraints object; browsers ignore
     // unknown keys.
     constraints.set_audio(&audio_constraints(&mic_id));
-    let stream_promise = media
-        .get_user_media_with_constraints(&constraints)
-        .map_err(|e| format!("getUserMedia: {e:?}"))?;
-    let stream_value = JsFuture::from(stream_promise)
-        .await
-        .map_err(|e| format!("getUserMedia await: {e:?}"))?;
-    let stream: web_sys::MediaStream = stream_value
-        .dyn_into()
-        .map_err(|_| "stream cast".to_string())?;
+    // Bounded. `getUserMedia` stays pending for as long as the permission
+    // prompt is open and can hang outright when another app holds the camera,
+    // so "Go live" must not await it forever. On failure NOTHING has been
+    // captured yet (the helper stops a stream that lands late), so the caller
+    // only has to surface the message — there is no half-initialised state.
+    let stream = crate::live_room_devices::get_user_media_with_timeout(
+        &media,
+        &constraints,
+        capture_timeout_ms,
+    )
+    .await?;
 
     // Keep the RAW camera/mic handle for cleanup (and future device toggles).
     camera_stream.set(Some(stream.clone()));
@@ -2513,6 +2588,25 @@ fn swap_self_preview_video(
     self_stream.set(Some(current));
 }
 
+/// Retire a camera-switch/flip toast once the camera is working again.
+///
+/// `command_error` is otherwise write-only in this view, so the message from a
+/// failed switch would outlive the failure — and the dock auto-expand effect
+/// re-opens a collapsed dock on every later sidebar update for as long as one
+/// is set. Scoped to our own two prefixes so an unrelated command failure
+/// (end_class, a rejected socket command) is left alone.
+#[cfg(target_arch = "wasm32")]
+fn clear_camera_command_error(mut sidebar_state: Signal<BroadcastSidebarState>) {
+    let stale = sidebar_state
+        .read()
+        .command_error
+        .as_deref()
+        .is_some_and(|m| m.starts_with("camera switch: ") || m.starts_with("camera flip: "));
+    if stale {
+        sidebar_state.write().command_error = None;
+    }
+}
+
 /// In-call camera switch. Opens the chosen camera, then either feeds it INTO the
 /// blur bridge (FX active → published canvas track unchanged, no renegotiation,
 /// blur preserved) or replaces the publisher's outbound video track (FX off).
@@ -2522,6 +2616,7 @@ async fn switch_camera_flow(
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
     mut self_stream: Signal<Option<web_sys::MediaStream>>,
     mut camera_stream: Signal<Option<web_sys::MediaStream>>,
+    mut sidebar_state: Signal<BroadcastSidebarState>,
     device_id: String,
 ) {
     use wasm_bindgen::JsCast;
@@ -2535,6 +2630,9 @@ async fn switch_camera_flow(
             web_sys::console::warn_1(
                 &format!("[live_room_broadcast] open_camera failed: {e}").into(),
             );
+            // A console warning is invisible to the teacher: without this the
+            // dropdown moved to a camera that never opened and nothing said so.
+            sidebar_state.write().command_error = Some(format!("camera switch: {e}"));
             return;
         }
     };
@@ -2592,6 +2690,11 @@ async fn switch_camera_flow(
             }
         }
     }
+
+    // The camera is working again: retire our own stale toast (see
+    // `clear_camera_command_error`). Only reachable on success — every failure
+    // arm above returns early.
+    clear_camera_command_error(sidebar_state);
 }
 
 /// Mobile flip-camera switch. Opens the chosen front/back camera via
@@ -2605,6 +2708,7 @@ async fn flip_camera_flow(
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
     mut self_stream: Signal<Option<web_sys::MediaStream>>,
     mut camera_stream: Signal<Option<web_sys::MediaStream>>,
+    mut sidebar_state: Signal<BroadcastSidebarState>,
     facing: crate::live_room_devices::Facing,
 ) {
     use wasm_bindgen::JsCast;
@@ -2615,6 +2719,10 @@ async fn flip_camera_flow(
             web_sys::console::warn_1(
                 &format!("[live_room_broadcast] flip open_camera_facing failed: {e}").into(),
             );
+            // `open_camera_facing` is bounded now, so this arm is also how a
+            // wedged phone camera reports in. Show it rather than leaving the
+            // teacher tapping a flip button that silently does nothing.
+            sidebar_state.write().command_error = Some(format!("camera flip: {e}"));
             return;
         }
     };
@@ -2677,6 +2785,11 @@ async fn flip_camera_flow(
             }
         }
     }
+
+    // The camera is working again: retire our own stale toast (see
+    // `clear_camera_command_error`). Only reachable on success — every failure
+    // arm above returns early.
+    clear_camera_command_error(sidebar_state);
 }
 
 #[cfg(target_arch = "wasm32")]

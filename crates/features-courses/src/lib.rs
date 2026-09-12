@@ -16,7 +16,7 @@
 )]
 
 pub mod a11y;
-pub use a11y::{use_focus_trap, FocusTrap, SkipToContent, MAIN_CONTENT_ID};
+pub use a11y::{SkipToContent, MAIN_CONTENT_ID};
 pub mod accept_invite;
 pub mod active_session;
 pub mod announcements;

@@ -469,16 +469,17 @@ async fn patch_preferences_inner(
     ctx: &RequestContext,
     b: PatchPrefBody,
 ) -> Result<Json<PrefDto>, ApiError> {
-    // Read current (or defaults), apply the partial patch, upsert.
-    let current = db::notifications::get_preferences(pool, ctx.user_id)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let email = b.email_enabled.unwrap_or(current.email_enabled);
-    let push = b.push_enabled.unwrap_or(current.push_enabled);
-    let in_app = b.in_app_enabled.unwrap_or(current.in_app_enabled);
-    let updated = db::notifications::set_preferences(pool, ctx.user_id, email, push, in_app)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // One statement: absent fields keep their stored value, so two concurrent
+    // patches of different channels cannot lose one another's write.
+    let updated = db::notifications::patch_preferences(
+        pool,
+        ctx.user_id,
+        b.email_enabled,
+        b.push_enabled,
+        b.in_app_enabled,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(PrefDto::from(updated)))
 }
 

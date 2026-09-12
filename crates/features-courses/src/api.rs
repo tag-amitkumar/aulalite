@@ -1840,6 +1840,35 @@ pub struct AuditListResponseDto {
     pub events: Vec<AuditEventDto>,
 }
 
+// --- Tenant live-class end policy ---
+//
+// Column defaults and CHECK bounds from
+// `migrations/20260912000008_live_class_end_control.sql`. They live here so the
+// admin form, the serde defaults below, and anything else that validates the
+// policy all read the same numbers.
+
+/// Default grace period past a class's scheduled duration, in minutes.
+pub const DEFAULT_LIVE_AUTO_END_GRACE_MINUTES: i32 = 30;
+/// Default "warn participants this many minutes before the end", in minutes.
+pub const DEFAULT_LIVE_END_WARNING_MINUTES: i32 = 5;
+/// Inclusive upper bound on the grace period (`tenants` CHECK 0..480).
+pub const MAX_LIVE_AUTO_END_GRACE_MINUTES: i32 = 480;
+/// Inclusive upper bound on the warning lead time (`tenants` CHECK 0..60).
+/// `0` means "never warn".
+pub const MAX_LIVE_END_WARNING_MINUTES: i32 = 60;
+
+fn default_live_auto_end_enabled() -> bool {
+    true
+}
+
+fn default_live_auto_end_grace_minutes() -> i32 {
+    DEFAULT_LIVE_AUTO_END_GRACE_MINUTES
+}
+
+fn default_live_end_warning_minutes() -> i32 {
+    DEFAULT_LIVE_END_WARNING_MINUTES
+}
+
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
 pub struct TenantDto {
     pub id: String,
@@ -1848,6 +1877,16 @@ pub struct TenantDto {
     pub status: String,
     pub recording_default: bool,
     pub recording_retention_days: i32,
+    /// Live-class end policy. All three carry serde defaults that mirror the
+    /// migration's column defaults, so a backend deployed before the
+    /// live-end-control migration (which omits these keys entirely) still
+    /// decodes into the same policy the database would have applied.
+    #[serde(default = "default_live_auto_end_enabled")]
+    pub live_auto_end_enabled: bool,
+    #[serde(default = "default_live_auto_end_grace_minutes")]
+    pub live_auto_end_grace_minutes: i32,
+    #[serde(default = "default_live_end_warning_minutes")]
+    pub live_end_warning_minutes: i32,
     pub created_at: String,
 }
 
@@ -1878,6 +1917,14 @@ pub struct PatchTenantBody {
     pub recording_default: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recording_retention_days: Option<i32>,
+    /// Live-class end policy. Omitted from the payload when `None`, so a
+    /// caller that only edits the name (onboarding) never touches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_auto_end_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_auto_end_grace_minutes: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_end_warning_minutes: Option<i32>,
 }
 
 pub async fn patch_my_tenant(
@@ -2161,6 +2208,21 @@ pub struct StartNowResponseDto {
     pub recording_enabled: bool,
     pub transport_mode: String,
     pub status: String,
+    /// Authoritative automatic-end deadline (RFC3339), or `None` when this
+    /// session will never auto-end (tenant policy disabled, or the session is
+    /// not live yet). Additive: a backend that predates the live-end-control
+    /// migration omits it and the client reads `None`.
+    ///
+    /// NOTE: today's backend `StartNowResponse` does not serialize this — the
+    /// deadline is only stamped at go-live, so it arrives on the go-live and
+    /// join responses. Do not drive a countdown off this field until the
+    /// backend populates it; `None` here does not mean "never auto-ends".
+    #[serde(default)]
+    pub auto_end_at: Option<String>,
+    /// Running total of minutes this session has been extended by. Same caveat
+    /// as `auto_end_at`: not yet populated by the start-now response.
+    #[serde(default)]
+    pub extended_minutes: i32,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -2216,6 +2278,58 @@ pub async fn get_active_session(
 ) -> Result<ActiveSessionResponseDto, ApiError> {
     let path = format!("/v1/courses/{course_id}/active-session");
     fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+// --- Live class end control: extend an in-progress class ---
+//
+// A live class carries an authoritative `auto_end_at`. Course staff can push
+// that deadline forward instead of watching the sweep close the room mid-
+// sentence. The backend is authoritative for authz and the ceiling; the
+// constant below only lets the UI stop a doomed request before the round trip.
+
+/// Total minutes a single session may be extended by, matching the
+/// `live_sessions.extended_minutes` CHECK (0..480). The backend answers 422
+/// (not 500) when a request would push the total past this.
+pub const MAX_EXTENSION_MINUTES: i32 = 480;
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct ExtendSessionBody {
+    pub minutes: i32,
+}
+
+/// Response of `POST /v1/sessions/{id}/extend`. `auto_end_at` is RFC3339 and
+/// is `None` only when the session has no automatic-end deadline at all
+/// (tenant auto-end disabled); `extended_minutes` is the running per-session
+/// total, not the delta just applied.
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+pub struct ExtendedDto {
+    #[serde(default)]
+    pub auto_end_at: Option<String>,
+    #[serde(default)]
+    pub extended_minutes: i32,
+}
+
+/// `POST /v1/sessions/{session_id}/extend` — push the automatic end of a live
+/// class forward by `minutes`, clearing any "ending soon" warning so the next
+/// approach warns again. Course-staff only (same authz as end-class), so
+/// callers should treat `ApiError::Status(403, _)` as "not permitted" and
+/// `ApiError::Status(422, _)` as "past the extension ceiling" rather than as
+/// a hard failure.
+///
+/// Named `extend_session` to match the call site in
+/// `live_room_view::SessionEndWarning`, which is the only consumer.
+pub async fn extend_session(
+    ctx: &ApiContext,
+    session_id: &str,
+    minutes: i32,
+) -> Result<ExtendedDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/sessions/{session_id}/extend"),
+        Some(&ExtendSessionBody { minutes }),
+    )
+    .await
 }
 
 // --- Phase 2: session attendance report (staff-only) ---
@@ -5220,6 +5334,147 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(reset.recovery_codes.len(), 2);
+    }
+
+    #[test]
+    fn extend_session_body_serializes_minutes_only() {
+        let body = ExtendSessionBody { minutes: 15 };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "minutes": 15 })
+        );
+    }
+
+    #[test]
+    fn extended_dto_decodes_contract_shape_and_null_deadline() {
+        let json = serde_json::json!({
+            "auto_end_at": "2026-09-12T11:30:00Z",
+            "extended_minutes": 25
+        });
+        let dto: ExtendedDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.auto_end_at.as_deref(), Some("2026-09-12T11:30:00Z"));
+        assert_eq!(dto.extended_minutes, 25);
+
+        // A tenant with auto-end disabled has no deadline to report.
+        let json = serde_json::json!({ "auto_end_at": null, "extended_minutes": 0 });
+        let dto: ExtendedDto = serde_json::from_value(json).unwrap();
+        assert!(dto.auto_end_at.is_none());
+        assert_eq!(dto.extended_minutes, 0);
+
+        // Older backend: neither key present.
+        let dto: ExtendedDto = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(dto, ExtendedDto::default());
+    }
+
+    #[test]
+    fn extension_ceiling_matches_the_extended_minutes_check() {
+        // `live_sessions.extended_minutes` is CHECK (0..480); a client-side
+        // ceiling that drifted above it would turn a 422 into a 500.
+        assert_eq!(MAX_EXTENSION_MINUTES, 480);
+    }
+
+    #[test]
+    fn tenant_dto_defaults_live_end_policy_when_backend_omits_it() {
+        // Backend deployed before the live-end-control migration.
+        let json = serde_json::json!({
+            "id": "t-1",
+            "slug": "acme",
+            "name": "Acme Inc",
+            "status": "active",
+            "recording_default": true,
+            "recording_retention_days": 90,
+            "created_at": "2026-05-29T00:00:00Z"
+        });
+        let dto: TenantDto = serde_json::from_value(json).unwrap();
+        assert!(dto.live_auto_end_enabled);
+        assert_eq!(dto.live_auto_end_grace_minutes, 30);
+        assert_eq!(dto.live_end_warning_minutes, 5);
+
+        // Explicit values win, including the "never warn" zero and the
+        // "never auto-end" flag.
+        let json = serde_json::json!({
+            "id": "t-1",
+            "slug": "acme",
+            "name": "Acme Inc",
+            "status": "active",
+            "recording_default": true,
+            "recording_retention_days": 90,
+            "live_auto_end_enabled": false,
+            "live_auto_end_grace_minutes": 0,
+            "live_end_warning_minutes": 0,
+            "created_at": "2026-05-29T00:00:00Z"
+        });
+        let dto: TenantDto = serde_json::from_value(json).unwrap();
+        assert!(!dto.live_auto_end_enabled);
+        assert_eq!(dto.live_auto_end_grace_minutes, 0);
+        assert_eq!(dto.live_end_warning_minutes, 0);
+    }
+
+    #[test]
+    fn patch_tenant_body_omits_unset_live_policy_fields() {
+        let omitted = PatchTenantBody::default();
+        assert_eq!(
+            serde_json::to_value(&omitted).unwrap(),
+            serde_json::json!({})
+        );
+
+        // A name-only patch (onboarding) must not silently rewrite the policy.
+        let name_only = PatchTenantBody {
+            name: Some("Acme Inc".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&name_only).unwrap(),
+            serde_json::json!({ "name": "Acme Inc" })
+        );
+
+        let policy = PatchTenantBody {
+            live_auto_end_enabled: Some(true),
+            live_auto_end_grace_minutes: Some(45),
+            live_end_warning_minutes: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&policy).unwrap(),
+            serde_json::json!({
+                "live_auto_end_enabled": true,
+                "live_auto_end_grace_minutes": 45,
+                "live_end_warning_minutes": 0
+            })
+        );
+    }
+
+    #[test]
+    fn start_now_response_tolerates_missing_end_control_fields() {
+        let json = serde_json::json!({
+            "session_id": "s-1",
+            "series_id": "ser-1",
+            "title": "Algebra",
+            "starts_at": "2026-09-12T09:00:00Z",
+            "duration_minutes": 60,
+            "recording_enabled": true,
+            "transport_mode": "webrtc",
+            "status": "live"
+        });
+        let dto: StartNowResponseDto = serde_json::from_value(json).unwrap();
+        assert!(dto.auto_end_at.is_none());
+        assert_eq!(dto.extended_minutes, 0);
+
+        let json = serde_json::json!({
+            "session_id": "s-1",
+            "series_id": "ser-1",
+            "title": "Algebra",
+            "starts_at": "2026-09-12T09:00:00Z",
+            "duration_minutes": 60,
+            "recording_enabled": true,
+            "transport_mode": "webrtc",
+            "status": "live",
+            "auto_end_at": "2026-09-12T10:30:00Z",
+            "extended_minutes": 10
+        });
+        let dto: StartNowResponseDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.auto_end_at.as_deref(), Some("2026-09-12T10:30:00Z"));
+        assert_eq!(dto.extended_minutes, 10);
     }
 
     #[test]

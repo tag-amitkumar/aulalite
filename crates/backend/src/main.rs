@@ -607,6 +607,30 @@ async fn main() -> anyhow::Result<()> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            // Warn BEFORE ending, so a class that is about to close says so
+            // while people can still act on it (the teacher can extend). Runs
+            // first in the same tick: `sweep_end_warnings` deliberately skips
+            // sessions already past their deadline, which `sweep_auto_end` is
+            // about to close anyway.
+            match backend::db::live_sessions::sweep_end_warnings(&pool_for_sweep).await {
+                Ok(warned) => {
+                    for (session_id, _tenant_id, auto_end_at) in warned {
+                        let event = backend::services::live_room::BrokerEvent::SessionEndingSoon {
+                            auto_end_at,
+                            seconds_remaining:
+                                backend::services::live_room::seconds_remaining_until(
+                                    auto_end_at,
+                                    chrono::Utc::now(),
+                                ),
+                        };
+                        if let Err(e) = broker_for_sweep.publish(session_id, event).await {
+                            tracing::warn!(?e, %session_id, "end-of-class warning publish failed");
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!(?e, "sweep_end_warnings failed"),
+            }
+
             match backend::db::live_sessions::sweep_auto_end(&pool_for_sweep).await {
                 Ok(ended) if !ended.is_empty() => {
                     tracing::info!(count = ended.len(), "auto-ended overdue sessions");
@@ -623,6 +647,22 @@ async fn main() -> anyhow::Result<()> {
                         .await
                         {
                             tracing::warn!(?e, %session_id, "attendance finalize on sweep failed");
+                        }
+                        // Tell the room it is over, exactly as `end_class`
+                        // does. Without this an auto-ended class leaves every
+                        // connected client sitting in a room the server has
+                        // already closed: video stalls, chat silently stops
+                        // delivering, and nothing says why. Published BEFORE
+                        // the state clear so subscribers are notified while the
+                        // room is still coherent.
+                        if let Err(e) = broker_for_sweep
+                            .publish(
+                                session_id,
+                                backend::services::live_room::BrokerEvent::SessionEnded,
+                            )
+                            .await
+                        {
+                            tracing::warn!(?e, %session_id, "session-ended publish on sweep failed");
                         }
                         // Drop the room's Redis state (chat, presence, hand
                         // raises, whiteboard strokes, breakout layout) exactly

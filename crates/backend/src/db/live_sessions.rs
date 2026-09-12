@@ -26,6 +26,50 @@ pub struct LiveSessionRow {
     pub transport_mode: String,
     pub publish_nonce: Option<String>,
     pub publish_nonce_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Authoritative auto-end deadline. `None` means this session never
+    /// auto-ends — the tenant had `live_auto_end_enabled = false` when it went
+    /// live — and the sweep must leave it alone.
+    pub auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Total minutes granted through `POST /v1/sessions/{id}/extend`, capped at
+    /// [`MAX_EXTENSION_MINUTES`].
+    pub extended_minutes: i32,
+}
+
+/// Total minutes a single session may be extended by, summed across every
+/// `POST /v1/sessions/{id}/extend`. Mirrors the
+/// `live_sessions_extended_minutes_check` CHECK constraint, so a runaway
+/// extend surfaces as an application 422 rather than a Postgres 500.
+pub const MAX_EXTENSION_MINUTES: i32 = 480;
+
+/// Extension head-room left for a session that has already been extended by
+/// `extended_minutes`. Never negative, even for a row that somehow sits above
+/// the cap.
+pub fn remaining_extension_minutes(extended_minutes: i32) -> i32 {
+    MAX_EXTENSION_MINUTES
+        .saturating_sub(extended_minutes)
+        .max(0)
+}
+
+/// Outcome of [`extend_session`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtendOutcome {
+    /// The extension was applied. `auto_end_at` stays `None` for a session the
+    /// tenant policy never auto-ends: extending it is a no-op on the deadline
+    /// and the client keeps rendering no countdown.
+    Extended {
+        auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+        extended_minutes: i32,
+    },
+    /// The request would push the session past [`MAX_EXTENSION_MINUTES`].
+    /// Nothing was written; `extended_minutes` is what the session already had.
+    CapExceeded { extended_minutes: i32 },
+    /// The session is not `live` (still scheduled, already ended, or
+    /// cancelled). Nothing was written.
+    NotLive { status: String },
+    /// `minutes` was not positive. Nothing was written and no query ran. The
+    /// handler rejects this first with a 422; the variant exists so a future
+    /// caller that forgets cannot quietly drag the deadline backwards.
+    InvalidMinutes,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -223,8 +267,20 @@ pub fn hash_nonce(plaintext: &str) -> String {
 }
 
 /// Atomically transitions a session from `scheduled` → `live`, populates
-/// `actual_started_at`, paths, and the publish nonce hash. Returns `None` if
-/// the session is not in a valid state for the transition.
+/// `actual_started_at`, paths, the publish nonce hash, and the auto-end
+/// deadline. Returns `None` if the session is not in a valid state for the
+/// transition.
+///
+/// The deadline is stamped from the tenant policy joined in the same statement:
+/// `now() + (duration_minutes + live_auto_end_grace_minutes) minutes`, or NULL
+/// when the tenant has `live_auto_end_enabled = false` (the sweep then never
+/// touches this session).
+///
+/// Re-POSTing go-live for an already-live room only rotates its publisher
+/// credential, so a deadline that has already been stamped — and any extension
+/// already granted on top of it — is preserved rather than reset. The one
+/// exception is a tenant that has since turned auto-end off: that clears the
+/// deadline, which is the policy change taking effect.
 pub async fn go_live(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -234,21 +290,37 @@ pub async fn go_live(
     publish_nonce_expires_at: chrono::DateTime<chrono::Utc>,
 ) -> sqlx::Result<Option<LiveSessionRow>> {
     sqlx::query_as::<_, LiveSessionRow>(
-        "UPDATE live_sessions
+        "UPDATE live_sessions s
             SET status = 'live',
-                actual_started_at = COALESCE(actual_started_at, now()),
+                actual_started_at = COALESCE(s.actual_started_at, now()),
                 main_path = $2,
                 screen_path = $3,
                 publish_nonce = $4,
-                publish_nonce_expires_at = $5
-          WHERE id = $1
-            AND status IN ('scheduled', 'live')
-        RETURNING id, tenant_id, course_id, series_id, occurrence_index, title,
-                  status, starts_at, duration_minutes, actual_started_at,
-                  actual_ended_at, primary_teacher_id, mode, recording_enabled,
-                  main_path, hls_fallback_enabled, diverged,
-                  screen_path, transport_mode,
-                  publish_nonce, publish_nonce_expires_at",
+                publish_nonce_expires_at = $5,
+                auto_end_at = CASE
+                    WHEN NOT t.live_auto_end_enabled THEN NULL
+                    WHEN s.status = 'scheduled' OR s.auto_end_at IS NULL
+                        THEN now()
+                             + ((s.duration_minutes + t.live_auto_end_grace_minutes)
+                                * interval '1 minute')
+                    ELSE s.auto_end_at
+                END,
+                end_warning_sent_at = CASE
+                    WHEN s.status = 'scheduled' OR s.auto_end_at IS NULL
+                        THEN NULL
+                    ELSE s.end_warning_sent_at
+                END
+           FROM tenants t
+          WHERE s.id = $1
+            AND t.id = s.tenant_id
+            AND s.status IN ('scheduled', 'live')
+        RETURNING s.id, s.tenant_id, s.course_id, s.series_id, s.occurrence_index,
+                  s.title, s.status, s.starts_at, s.duration_minutes,
+                  s.actual_started_at, s.actual_ended_at, s.primary_teacher_id,
+                  s.mode, s.recording_enabled, s.main_path,
+                  s.hls_fallback_enabled, s.diverged, s.screen_path,
+                  s.transport_mode, s.publish_nonce, s.publish_nonce_expires_at,
+                  s.auto_end_at, s.extended_minutes",
     )
     .bind(id)
     .bind(main_path)
@@ -279,16 +351,23 @@ pub async fn end_class(
                   actual_ended_at, primary_teacher_id, mode, recording_enabled,
                   main_path, hls_fallback_enabled, diverged,
                   screen_path, transport_mode,
-                  publish_nonce, publish_nonce_expires_at",
+                  publish_nonce, publish_nonce_expires_at,
+                  auto_end_at, extended_minutes",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
 }
 
-/// Ends all `live` sessions whose `actual_started_at + duration_minutes + 30min`
-/// is in the past. Returns `(id, tenant_id)` tuples for ended sessions, so
-/// callers can emit audit events.
+/// Ends every `live` session whose auto-end deadline has passed. Returns
+/// `(id, tenant_id)` tuples for ended sessions, so callers can emit audit
+/// events and reconcile attendance.
+///
+/// The deadline is now a column (`auto_end_at`, stamped at go-live from the
+/// tenant policy and pushed forward by [`extend_session`]) instead of the old
+/// hardcoded `actual_started_at + duration + 30min` rule. A NULL `auto_end_at`
+/// means "never auto-end" and is skipped — that is how a tenant with
+/// `live_auto_end_enabled = false` opts out.
 pub async fn sweep_auto_end(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
     // Cross-tenant system sweep: elevate via app.system so the live_sessions RLS
     // policies permit the UPDATE under the non-bypass aulalite_app role.
@@ -300,14 +379,145 @@ pub async fn sweep_auto_end(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
                 publish_nonce = NULL,
                 publish_nonce_expires_at = NULL
           WHERE status = 'live'
-            AND actual_started_at IS NOT NULL
-            AND actual_started_at + (duration_minutes + 30) * interval '1 minute' < now()
+            AND auto_end_at IS NOT NULL
+            AND auto_end_at < now()
         RETURNING id, tenant_id",
     )
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(rows)
+}
+
+/// Claims the live sessions that have entered their tenant's "ending soon"
+/// window and have not been warned yet, stamping `end_warning_sent_at` in the
+/// SAME statement that selects them. Returns `(session_id, tenant_id,
+/// auto_end_at)` so the caller can publish
+/// [`crate::services::live_room::BrokerEvent::SessionEndingSoon`].
+///
+/// Stamping and selecting together is what makes the warning exactly-once:
+/// two sweeps that overlap (a slow tick, or two replicas) cannot both claim the
+/// same row, because the second one's `end_warning_sent_at IS NULL` predicate
+/// no longer matches. It also means a publish failure loses that session's
+/// warning rather than replaying it every tick — the deliberate trade, since a
+/// repeated warning every 60 seconds is worse than a missed one.
+///
+/// Tenants with `live_end_warning_minutes = 0` have warnings turned off and are
+/// skipped entirely. Sessions already past their deadline are skipped too:
+/// `sweep_auto_end` is about to end them, and "ending in 0 seconds" is noise.
+pub async fn sweep_end_warnings(
+    pool: &PgPool,
+) -> sqlx::Result<Vec<(Uuid, Uuid, chrono::DateTime<chrono::Utc>)>> {
+    // Same cross-tenant elevation as `sweep_auto_end`; `tenants` is readable
+    // under app.system via the `system_context_select` policy.
+    let mut tx = crate::db::begin_system_context(pool).await?;
+    let rows: Vec<(Uuid, Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "UPDATE live_sessions s
+            SET end_warning_sent_at = now()
+           FROM tenants t
+          WHERE t.id = s.tenant_id
+            AND s.status = 'live'
+            AND s.auto_end_at IS NOT NULL
+            AND s.end_warning_sent_at IS NULL
+            AND t.live_end_warning_minutes > 0
+            AND s.auto_end_at > now()
+            AND s.auto_end_at <= now()
+                                + (t.live_end_warning_minutes * interval '1 minute')
+        RETURNING s.id, s.tenant_id, s.auto_end_at",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Pushes a live session's auto-end deadline forward by `minutes`, adds the
+/// same number to `extended_minutes`, and clears `end_warning_sent_at` so the
+/// next approach to the (new) deadline warns again.
+///
+/// All of it happens in one statement, under a `FOR UPDATE` on the session row,
+/// so two teachers hitting "extend" at once cannot both read the same
+/// `extended_minutes` and jointly blow past [`MAX_EXTENSION_MINUTES`].
+///
+/// Returns `None` when no such session exists. Otherwise the [`ExtendOutcome`]
+/// says whether the extension was applied, refused for the cap, or refused
+/// because the session is not live — all three leave the row untouched in the
+/// refusal cases.
+///
+/// A session with `auto_end_at IS NULL` (tenant auto-end disabled) keeps a NULL
+/// deadline: extending something that never ends must not invent an end for it.
+/// The extension is still recorded in `extended_minutes`.
+///
+/// The deadline is measured from `GREATEST(auto_end_at, now())`, so a teacher
+/// who extends in the last seconds before the sweep runs gets the full
+/// `minutes` they asked for rather than `minutes` minus however late they were.
+pub async fn extend_session(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    minutes: i32,
+) -> sqlx::Result<Option<ExtendOutcome>> {
+    if minutes <= 0 {
+        return Ok(Some(ExtendOutcome::InvalidMinutes));
+    }
+
+    #[derive(sqlx::FromRow)]
+    struct ExtendRow {
+        status: String,
+        applied: bool,
+        extended_minutes: i32,
+        auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    let row = sqlx::query_as::<_, ExtendRow>(
+        "WITH locked AS (
+             SELECT id, status, extended_minutes
+               FROM live_sessions
+              WHERE id = $1
+                FOR UPDATE
+         ),
+         extended AS (
+             UPDATE live_sessions s
+                SET auto_end_at = CASE
+                        WHEN s.auto_end_at IS NULL THEN NULL
+                        ELSE GREATEST(s.auto_end_at, now())
+                             + ($2::int * interval '1 minute')
+                    END,
+                    extended_minutes = l.extended_minutes + $2::int,
+                    end_warning_sent_at = NULL
+               FROM locked l
+              WHERE s.id = l.id
+                AND l.status = 'live'
+                AND l.extended_minutes::bigint + $2::bigint <= $3::bigint
+             RETURNING s.auto_end_at AS auto_end_at,
+                       s.extended_minutes AS extended_minutes
+         )
+         SELECT l.status AS status,
+                EXISTS (SELECT 1 FROM extended) AS applied,
+                COALESCE((SELECT e.extended_minutes FROM extended e),
+                         l.extended_minutes) AS extended_minutes,
+                (SELECT e.auto_end_at FROM extended e) AS auto_end_at
+           FROM locked l",
+    )
+    .bind(id)
+    .bind(minutes)
+    .bind(MAX_EXTENSION_MINUTES)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    Ok(row.map(|r| {
+        if r.applied {
+            ExtendOutcome::Extended {
+                auto_end_at: r.auto_end_at,
+                extended_minutes: r.extended_minutes,
+            }
+        } else if r.status == "live" {
+            ExtendOutcome::CapExceeded {
+                extended_minutes: r.extended_minutes,
+            }
+        } else {
+            ExtendOutcome::NotLive { status: r.status }
+        }
+    }))
 }
 
 /// Joins `live_sessions` with `courses` to provide everything the join
@@ -329,6 +539,11 @@ pub struct LiveSessionForJoin {
     pub recording_enabled: bool,
     pub primary_teacher_id: Option<Uuid>,
     pub title: String,
+    /// Authoritative auto-end deadline, so the join/detail response can seed a
+    /// countdown without a second round trip. `None` = never auto-ends.
+    pub auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Minutes already granted by `POST /v1/sessions/{id}/extend`.
+    pub extended_minutes: i32,
     // course fields (for the lobby UI)
     pub course_slug: String,
     pub course_title: String,
@@ -358,6 +573,7 @@ where
                 s.duration_minutes, s.actual_started_at, s.actual_ended_at,
                 s.main_path, s.screen_path, s.transport_mode,
                 s.recording_enabled, s.primary_teacher_id, s.title,
+                s.auto_end_at, s.extended_minutes,
                 c.slug AS course_slug, c.title AS course_title
            FROM live_sessions s
            JOIN courses c ON c.id = s.course_id
@@ -483,7 +699,8 @@ pub async fn consume_publish_nonce(
                   actual_ended_at, primary_teacher_id, mode, recording_enabled,
                   main_path, hls_fallback_enabled, diverged,
                   screen_path, transport_mode,
-                  publish_nonce, publish_nonce_expires_at",
+                  publish_nonce, publish_nonce_expires_at,
+                  auto_end_at, extended_minutes",
     )
     .bind(session_id)
     .bind(candidate_hash)
@@ -491,4 +708,57 @@ pub async fn consume_publish_nonce(
     .await?;
     tx.commit().await?;
     Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{remaining_extension_minutes, ExtendOutcome, MAX_EXTENSION_MINUTES};
+
+    #[test]
+    fn extension_cap_matches_the_check_constraint() {
+        // `live_sessions_extended_minutes_check` is `BETWEEN 0 AND 480`. If the
+        // two ever drift, a legal-looking extend becomes a 500 from Postgres
+        // instead of a 422 from the handler.
+        assert_eq!(MAX_EXTENSION_MINUTES, 480);
+    }
+
+    #[test]
+    fn remaining_extension_minutes_counts_down_from_the_cap() {
+        assert_eq!(remaining_extension_minutes(0), 480);
+        assert_eq!(remaining_extension_minutes(15), 465);
+        assert_eq!(remaining_extension_minutes(479), 1);
+        assert_eq!(remaining_extension_minutes(480), 0);
+    }
+
+    #[test]
+    fn remaining_extension_minutes_never_goes_negative() {
+        // A row above the cap should read as "no head-room", not as a negative
+        // budget the handler would then compare against.
+        assert_eq!(remaining_extension_minutes(481), 0);
+        assert_eq!(remaining_extension_minutes(i32::MAX), 0);
+    }
+
+    #[test]
+    fn extend_outcome_distinguishes_no_deadline_from_a_stamped_one() {
+        // A tenant with auto-end disabled keeps a NULL deadline even after an
+        // extend; the client must render "no countdown", not "ends now".
+        let no_deadline = ExtendOutcome::Extended {
+            auto_end_at: None,
+            extended_minutes: 15,
+        };
+        assert_ne!(
+            no_deadline,
+            ExtendOutcome::Extended {
+                auto_end_at: Some(chrono::Utc::now()),
+                extended_minutes: 15,
+            }
+        );
+        assert!(matches!(
+            no_deadline,
+            ExtendOutcome::Extended {
+                auto_end_at: None,
+                ..
+            }
+        ));
+    }
 }

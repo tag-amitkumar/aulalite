@@ -152,6 +152,23 @@ pub enum ServerEvent {
         user_id: String,
     },
     SessionEnded,
+    /// The auto-end deadline was (re)stamped — almost always a teacher
+    /// extending the class. `auto_end_at` is RFC3339, or `None` when the tenant
+    /// has auto-end turned off, in which case the room shows no countdown.
+    /// Mirrors `backend::services::live_room::BrokerEvent::SessionEndsAt`.
+    SessionEndsAt {
+        #[serde(default)]
+        auto_end_at: Option<String>,
+        #[serde(default)]
+        extended_minutes: i32,
+    },
+    /// The class is approaching its deadline. Broadcast exactly once per
+    /// approach by the backend's 60-second sweep; extending re-arms it.
+    /// Mirrors `backend::services::live_room::BrokerEvent::SessionEndingSoon`.
+    SessionEndingSoon {
+        auto_end_at: String,
+        seconds_remaining: i64,
+    },
     RateLimited {
         retry_after_ms: u64,
     },
@@ -348,6 +365,58 @@ mod tests {
     fn parses_session_ended() {
         match parse_event(r#"{"type":"session_ended"}"#).unwrap() {
             ServerEvent::SessionEnded => {}
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_session_ends_at() {
+        match parse_event(
+            r#"{"type":"session_ends_at","auto_end_at":"2026-09-12T18:30:00Z","extended_minutes":15}"#,
+        )
+        .unwrap()
+        {
+            ServerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            } => {
+                assert_eq!(auto_end_at.as_deref(), Some("2026-09-12T18:30:00Z"));
+                assert_eq!(extended_minutes, 15);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_ends_at_tolerates_a_null_deadline() {
+        // Tenant has auto-end disabled: the room must simply show no countdown
+        // rather than fail to parse the event.
+        match parse_event(r#"{"type":"session_ends_at","auto_end_at":null}"#).unwrap() {
+            ServerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            } => {
+                assert!(auto_end_at.is_none());
+                assert_eq!(extended_minutes, 0);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_session_ending_soon() {
+        match parse_event(
+            r#"{"type":"session_ending_soon","auto_end_at":"2026-09-12T18:30:00Z","seconds_remaining":300}"#,
+        )
+        .unwrap()
+        {
+            ServerEvent::SessionEndingSoon {
+                auto_end_at,
+                seconds_remaining,
+            } => {
+                assert_eq!(auto_end_at, "2026-09-12T18:30:00Z");
+                assert_eq!(seconds_remaining, 300);
+            }
             other => panic!("wrong variant: {other:?}"),
         }
     }

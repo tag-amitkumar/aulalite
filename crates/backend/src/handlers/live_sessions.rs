@@ -1020,6 +1020,13 @@ pub struct GoLiveResponse {
     /// ICE servers (STUN default + optional TURN) for the publisher's
     /// RTCPeerConnection. Additive: older clients ignore it.
     pub ice_servers: Vec<crate::services::ice::IceServer>,
+    /// Authoritative auto-end deadline (RFC3339) stamped by this go-live, so
+    /// the teacher's client can start its countdown without a second round
+    /// trip. `null` when the tenant has auto-end disabled — render no
+    /// countdown. Additive: older clients ignore it.
+    pub auto_end_at: Option<String>,
+    /// Minutes already granted by `POST /v1/sessions/{id}/extend`. Additive.
+    pub extended_minutes: i32,
 }
 
 fn mint_publish_nonce() -> String {
@@ -1152,7 +1159,7 @@ async fn go_live_inner(
         )
         .await?;
     }
-    let _row = match db::live_sessions::go_live(
+    let row = match db::live_sessions::go_live(
         &mut tx,
         session_id,
         &main_path,
@@ -1221,6 +1228,8 @@ async fn go_live_inner(
         publish_password: nonce_plain,
         transport_mode: session.transport_mode,
         ice_servers: crate::services::ice::ice_servers(),
+        auto_end_at: row.auto_end_at.map(|t| t.to_rfc3339()),
+        extended_minutes: row.extended_minutes,
     }))
 }
 
@@ -1405,6 +1414,201 @@ async fn end_class_t(
     .await
 }
 
+// ============================================================================
+// Extend a live class
+// ============================================================================
+
+#[derive(serde::Deserialize)]
+pub struct ExtendSessionBody {
+    pub minutes: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct ExtendSessionResponse {
+    /// RFC3339, or `null` when this session never auto-ends (the tenant has
+    /// `live_auto_end_enabled = false`). Clients render no countdown for null.
+    pub auto_end_at: Option<String>,
+    pub extended_minutes: i32,
+}
+
+/// Machine-readable codes on the 422 body of a rejected extend.
+const EXTEND_MINUTES_INVALID: &str = "extend_minutes_invalid";
+const EXTEND_CAP_EXCEEDED: &str = "extend_cap_exceeded";
+
+/// 422 body for a rejected extend. `code` is the machine-readable half; the
+/// numeric fields let the UI say exactly how much head-room is left instead of
+/// making the teacher guess and retry.
+#[derive(serde::Serialize)]
+struct ExtendRejection {
+    error: String,
+    code: &'static str,
+    extended_minutes: i32,
+    remaining_minutes: i32,
+    max_extension_minutes: i32,
+}
+
+fn extend_rejection(
+    code: &'static str,
+    error: impl Into<String>,
+    extended_minutes: i32,
+) -> Response {
+    let body = ExtendRejection {
+        error: error.into(),
+        code,
+        extended_minutes,
+        remaining_minutes: db::live_sessions::remaining_extension_minutes(extended_minutes),
+        max_extension_minutes: db::live_sessions::MAX_EXTENSION_MINUTES,
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(body)).into_response()
+}
+
+fn extend_cap_message() -> String {
+    format!(
+        "a session may be extended by at most {} minutes in total",
+        db::live_sessions::MAX_EXTENSION_MINUTES
+    )
+}
+
+async fn extend_session_inner(
+    pool: &PgPool,
+    broker: &dyn crate::services::live_room::LiveRoomBroker,
+    ctx: &RequestContext,
+    session_id: Uuid,
+    body: ExtendSessionBody,
+) -> Result<Response, ApiError> {
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
+    // Deliberately the same gate as end-class: whoever may close a class may
+    // also keep it open.
+    require_admin_for_session_course(pool, ctx, session.course_id).await?;
+
+    let minutes = body.minutes;
+    if minutes <= 0 {
+        return Ok(extend_rejection(
+            EXTEND_MINUTES_INVALID,
+            "minutes must be a positive whole number",
+            session.extended_minutes,
+        ));
+    }
+    if minutes > db::live_sessions::remaining_extension_minutes(session.extended_minutes) {
+        return Ok(extend_rejection(
+            EXTEND_CAP_EXCEEDED,
+            extend_cap_message(),
+            session.extended_minutes,
+        ));
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let outcome = db::live_sessions::extend_session(&mut tx, session_id, minutes)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    let (auto_end_at, extended_minutes) = match outcome {
+        db::live_sessions::ExtendOutcome::Extended {
+            auto_end_at,
+            extended_minutes,
+        } => (auto_end_at, extended_minutes),
+        // Lost the race with a concurrent extend between the pre-check above
+        // and the row lock inside `extend_session`. The database is
+        // authoritative, so report the cap rather than the stale read.
+        db::live_sessions::ExtendOutcome::CapExceeded { extended_minutes } => {
+            return Ok(extend_rejection(
+                EXTEND_CAP_EXCEEDED,
+                extend_cap_message(),
+                extended_minutes,
+            ));
+        }
+        db::live_sessions::ExtendOutcome::NotLive { status } => {
+            return Err(ApiError::SessionStateInvalid(format!(
+                "session is {status}; only a live session can be extended"
+            )));
+        }
+        db::live_sessions::ExtendOutcome::InvalidMinutes => {
+            return Ok(extend_rejection(
+                EXTEND_MINUTES_INVALID,
+                "minutes must be a positive whole number",
+                session.extended_minutes,
+            ));
+        }
+    };
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "live_session.extend",
+        "live_session",
+        session_id,
+        Some(serde_json::json!({
+            "minutes": minutes,
+            "extended_minutes": extended_minutes,
+            "auto_end_at": auto_end_at.map(|t| t.to_rfc3339()),
+        })),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Only after the write commits: every socket in the room re-renders its
+    // countdown off the new deadline. Best-effort — the extension is already
+    // durable, and a client that misses this re-reads `auto_end_at` on its
+    // next join.
+    if let Err(e) = broker
+        .publish(
+            session_id,
+            crate::services::live_room::BrokerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            },
+        )
+        .await
+    {
+        tracing::warn!(?e, %session_id, "SessionEndsAt broadcast failed");
+    }
+
+    Ok(axum::Json(ExtendSessionResponse {
+        auto_end_at: auto_end_at.map(|t| t.to_rfc3339()),
+        extended_minutes,
+    })
+    .into_response())
+}
+
+async fn extend_session(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<ExtendSessionBody>,
+) -> Result<Response, ApiError> {
+    extend_session_inner(&s.pool, s.live_room.as_ref(), &ctx, session_id, body).await
+}
+
+async fn extend_session_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<ExtendSessionBody>,
+) -> Result<Response, ApiError> {
+    extend_session_inner(&s.pool, s.broker.as_ref(), &ctx, session_id, body).await
+}
+
 /// Viewer (read) JWT lifetime. Must comfortably cover a full class: MediaMTX
 /// re-validates the token on every HLS segment request and on each WHEP
 /// (re)connect, so a short TTL silently kills playback mid-lecture — students
@@ -1433,6 +1637,15 @@ pub struct JoinResponse {
     /// RTCPeerConnections. Additive: older clients ignore it.
     #[serde(default)]
     pub ice_servers: Vec<crate::services::ice::IceServer>,
+    /// Authoritative auto-end deadline (RFC3339) so a client can render the
+    /// countdown straight off the join response. `null` means this session
+    /// never auto-ends — render no countdown rather than "ends now". Additive:
+    /// older clients ignore it.
+    #[serde(default)]
+    pub auto_end_at: Option<String>,
+    /// Minutes already granted by `POST /v1/sessions/{id}/extend`. Additive.
+    #[serde(default)]
+    pub extended_minutes: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -1863,6 +2076,8 @@ async fn join_inner(
         scheduled_starts_at: session.starts_at,
         has_recording,
         ice_servers: crate::services::ice::ice_servers(),
+        auto_end_at: session.auto_end_at.map(|t| t.to_rfc3339()),
+        extended_minutes: session.extended_minutes,
     }))
 }
 
@@ -2141,6 +2356,7 @@ pub fn live_room_routes() -> Router<AppState> {
         )
         .route("/v1/sessions/{id}/go-live", routing::post(go_live))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class))
+        .route("/v1/sessions/{id}/extend", routing::post(extend_session))
         .route("/v1/sessions/{id}/join", routing::post(join))
         .route("/v1/sessions/{id}/health", routing::get(health))
         .route(
@@ -2250,6 +2466,7 @@ pub fn live_room_router_for_tests(
         )
         .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/{id}/extend", routing::post(extend_session_t))
         .route("/v1/sessions/{id}/join", routing::post(join_t))
         .route("/v1/sessions/{id}/health", routing::get(health_t))
         .route(
@@ -2305,6 +2522,7 @@ pub fn live_room_router_for_tests_with_broker(
         )
         .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/{id}/extend", routing::post(extend_session_t))
         .route("/v1/sessions/{id}/join", routing::post(join_t))
         .route("/v1/sessions/{id}/health", routing::get(health_t))
         .route(
@@ -5232,5 +5450,49 @@ mod health_tests {
         assert!(!error.contains("s3://"));
         assert!(!error.contains("SECRET_INTERNAL_PATH"));
         assert!(error.contains("Recording processor reported a failure"));
+    }
+}
+
+#[cfg(test)]
+mod extend_tests {
+    use axum::http::StatusCode;
+    use http_body_util::BodyExt;
+
+    use super::{extend_rejection, EXTEND_CAP_EXCEEDED, EXTEND_MINUTES_INVALID};
+
+    #[tokio::test]
+    async fn cap_rejection_is_422_with_a_machine_readable_code() {
+        // A session already extended by 470 of its 480 allowed minutes has
+        // exactly 10 left; the body has to say so, or the UI can only offer the
+        // teacher a retry-and-guess loop.
+        let response = extend_rejection(EXTEND_CAP_EXCEEDED, "cap reached", 470);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "extend_cap_exceeded");
+        assert_eq!(body["extended_minutes"], 470);
+        assert_eq!(body["remaining_minutes"], 10);
+        assert_eq!(body["max_extension_minutes"], 480);
+    }
+
+    #[tokio::test]
+    async fn invalid_minutes_rejection_reports_full_head_room() {
+        let response = extend_rejection(EXTEND_MINUTES_INVALID, "not positive", 0);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "extend_minutes_invalid");
+        assert_eq!(body["extended_minutes"], 0);
+        assert_eq!(body["remaining_minutes"], 480);
+    }
+
+    #[tokio::test]
+    async fn a_session_over_the_cap_reports_no_head_room_not_a_negative_one() {
+        let response = extend_rejection(EXTEND_CAP_EXCEEDED, "cap reached", 480);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["remaining_minutes"], 0);
     }
 }

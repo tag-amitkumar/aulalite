@@ -18,7 +18,23 @@ pub enum ProvisionError {
     AccountDisabled,
     #[error("identity_scope_conflict")]
     IdentityScopeConflict,
+    /// A DIFFERENT platform-global account already owns this verified email.
+    /// Merging the two identities is a security decision for an operator (or an
+    /// explicit account-linking flow), never something provisioning may do
+    /// implicitly, so this always fails closed with an actionable code instead
+    /// of surfacing the unique violation as an opaque 500.
+    #[error("email_already_linked")]
+    EmailAlreadyLinked,
 }
+
+/// Machine-readable code the SPA matches on when a second identity presents an
+/// email that already belongs to a platform-global account.
+pub const EMAIL_ALREADY_LINKED: &str = "email_already_linked";
+
+/// Partial unique index enforcing one platform-global account per email
+/// (migration `20260716000075_tenant_scoped_enterprise_identities.sql`).
+/// Tenant-scoped enterprise identities are excluded from it by construction.
+const GLOBAL_EMAIL_UNIQUE_INDEX: &str = "users_global_email_unique";
 
 #[derive(Debug, Clone)]
 pub struct ProvisionedUser {
@@ -78,7 +94,7 @@ pub async fn ensure_user_with_self_service(
     // acceptance sees the just-created user. `email` here comes from the
     // verified token claims (see the `ok_or(MissingEmail)` above).
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+    let upserted = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
         r#"
         INSERT INTO users (firebase_uid, email, display_name, last_seen_at)
         VALUES ($1, $2, $3, now())
@@ -96,7 +112,25 @@ pub async fn ensure_user_with_self_service(
     .bind(&email)
     .bind(claims.name.as_deref())
     .fetch_optional(&mut *tx)
-    .await?;
+    .await;
+
+    // A second Firebase UID presenting an email an existing platform-global
+    // account already owns trips `users_global_email_unique`. That is a real,
+    // permanent conflict — not a transient DB fault — so name it instead of
+    // letting it surface as an unexplained 500 the user can never get past.
+    let row = match upserted {
+        Ok(row) => row,
+        Err(error) if is_global_email_conflict(&error) => {
+            // The failed statement has already aborted `tx`; nothing else can
+            // run inside it, so roll back before resolving the other side of
+            // the conflict on a clean connection.
+            if let Err(rollback_error) = tx.rollback().await {
+                tracing::debug!(error = %rollback_error, "rollback after email conflict failed");
+            }
+            return Err(report_global_email_conflict(pool, &claims.sub, &email).await);
+        }
+        Err(error) => return Err(ProvisionError::Db(error)),
+    };
 
     let Some(row) = row else {
         return Err(classify_identity_conflict(&mut tx, &claims.sub).await?);
@@ -308,6 +342,53 @@ pub async fn ensure_enterprise_user(
     })
 }
 
+/// True when `error` is the unique violation on [`GLOBAL_EMAIL_UNIQUE_INDEX`],
+/// i.e. another platform-global account already owns this email address.
+fn is_global_email_conflict(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db_error) = error else {
+        return false;
+    };
+    if !db_error.is_unique_violation() {
+        return false;
+    }
+    // Postgres reports the index name in the CONSTRAINT field for a unique
+    // violation; fall back to the message for drivers/servers that omit it.
+    db_error.constraint() == Some(GLOBAL_EMAIL_UNIQUE_INDEX)
+        || db_error.message().contains(GLOBAL_EMAIL_UNIQUE_INDEX)
+}
+
+/// Log both sides of a platform-global email collision and classify it. The
+/// lookup is best-effort: the classification must not depend on it.
+async fn report_global_email_conflict(
+    pool: &PgPool,
+    firebase_uid: &str,
+    email: &str,
+) -> ProvisionError {
+    let existing_user_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id
+          FROM users
+         WHERE lower(email::text) = lower($1)
+           AND identity_tenant_id IS NULL
+        "#,
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::debug!(%error, "could not resolve the conflicting account id");
+        None
+    });
+    tracing::warn!(
+        firebase_uid = %firebase_uid,
+        existing_user_id = ?existing_user_id,
+        "JIT provisioning refused: this verified email already belongs to another \
+         platform-global account. Sign in with the original provider, or have an \
+         operator reconcile the two identities; accounts are never merged implicitly."
+    );
+    ProvisionError::EmailAlreadyLinked
+}
+
 async fn classify_identity_conflict(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     firebase_uid: &str,
@@ -349,7 +430,10 @@ fn verified_email(claims: &FirebaseClaims) -> Result<&str, ProvisionError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{verified_email, workspace_name, ProvisionError};
+    use super::{
+        is_global_email_conflict, verified_email, workspace_name, ProvisionError,
+        EMAIL_ALREADY_LINKED,
+    };
     use crate::auth::verify::FirebaseClaims;
 
     fn claims(email: Option<&str>, email_verified: Option<bool>) -> FirebaseClaims {
@@ -397,6 +481,22 @@ mod tests {
             verified_email(&claims(Some("  person@example.test  "), Some(true))).unwrap(),
             "person@example.test"
         );
+    }
+
+    #[test]
+    fn duplicate_email_variant_exposes_a_stable_machine_readable_code() {
+        assert_eq!(
+            ProvisionError::EmailAlreadyLinked.to_string(),
+            EMAIL_ALREADY_LINKED
+        );
+    }
+
+    #[test]
+    fn non_database_errors_are_never_email_conflicts() {
+        assert!(!is_global_email_conflict(&sqlx::Error::RowNotFound));
+        assert!(!is_global_email_conflict(&sqlx::Error::Protocol(
+            "users_global_email_unique".into()
+        )));
     }
 
     #[test]

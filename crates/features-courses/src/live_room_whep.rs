@@ -6,6 +6,16 @@
 /// ergonomic call sites (`live_room_whep::set_ice_servers(...)`).
 pub use crate::live_room_whip::{describe_media_fetch_failure, set_ice_servers, IceServerConfig};
 
+/// The ICE servers the backend issued for the live session currently on screen,
+/// handed down by the route shell as a Dioxus context value.
+///
+/// `LiveRoomShell` sits between the route and `LiveRoomView` and forwards only
+/// the media props it already knew about, so the list travels as context rather
+/// than a prop chain. An empty list means "nothing configured": every peer keeps
+/// the STUN-only defaults it used before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionIceServers(pub Vec<IceServerConfig>);
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use wasm_bindgen::JsCast;
@@ -23,13 +33,24 @@ mod imp {
         "stun:stun1.l.google.com:19302",
     ];
 
-    /// Build an `RtcConfiguration` populated with the public STUN servers in
-    /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
-    fn rtc_config_with_stun() -> RtcConfiguration {
+    /// Build an `RtcConfiguration` from the ICE servers this peer should use.
+    ///
+    /// Preference order: the explicit per-call list (threaded down from the
+    /// join response), then the browser-wide registry installed by
+    /// `live_room_whip::set_ice_servers`, then the hard-coded public STUN
+    /// fallback in `STUN_URLS`. An empty list therefore behaves exactly as it
+    /// did before the list was threaded through.
+    fn rtc_config_with_ice(
+        explicit: &[crate::live_room_whip::IceServerConfig],
+    ) -> RtcConfiguration {
         let cfg = RtcConfiguration::new();
         let servers = js_sys::Array::new();
 
-        let installed = crate::live_room_whip::current_ice_servers();
+        let installed = if explicit.is_empty() {
+            crate::live_room_whip::current_ice_servers()
+        } else {
+            explicit.to_vec()
+        };
         if installed.is_empty() {
             let urls = js_sys::Array::new();
             for u in STUN_URLS {
@@ -66,8 +87,21 @@ mod imp {
         closed: bool,
     }
 
+    /// Subscribe using only the browser-wide ICE registry (or the STUN
+    /// fallback). Kept for call sites that have no session-scoped list on hand;
+    /// prefer [`view_with_ice`] wherever the join response is reachable.
     pub async fn view(whep_url: &str, viewer_jwt: &str) -> Result<WhepViewer, String> {
-        let cfg = rtc_config_with_stun();
+        view_with_ice(whep_url, viewer_jwt, &[]).await
+    }
+
+    /// Subscribe with the ICE servers the backend issued for this session.
+    /// An empty `ice_servers` falls back to the registry / STUN defaults.
+    pub async fn view_with_ice(
+        whep_url: &str,
+        viewer_jwt: &str,
+        ice_servers: &[crate::live_room_whip::IceServerConfig],
+    ) -> Result<WhepViewer, String> {
+        let cfg = rtc_config_with_ice(ice_servers);
         let pc = RtcPeerConnection::new_with_configuration(&cfg)
             .map_err(|e| format!("RtcPeerConnection: {e:?}"))?;
 
@@ -251,7 +285,21 @@ mod imp {
         closed: bool,
     }
 
+    /// Subscribe with no session-scoped ICE list (STUN-only defaults inside the
+    /// WebView). Prefer [`view_with_ice`] wherever the join response is
+    /// reachable, so a configured TURN relay is actually used.
     pub async fn view(url: &str, jwt: &str) -> Result<WhepViewer, String> {
+        view_with_ice(url, jwt, &[]).await
+    }
+
+    /// Subscribe with the ICE servers the backend issued for this session. The
+    /// list is mapped into the bounded WebView-bridge shape; an empty list
+    /// leaves the WebView on its STUN-only defaults.
+    pub async fn view_with_ice(
+        url: &str,
+        jwt: &str,
+        ice_servers: &[crate::live_room_whip::IceServerConfig],
+    ) -> Result<WhepViewer, String> {
         let key = format!("viewer-{}", uuid::Uuid::new_v4());
         let element_id = "live-room-main-video".to_string();
         crate::live_room_native::view(crate::live_room_native::ViewRequest {
@@ -259,7 +307,7 @@ mod imp {
             url: url.to_string(),
             password: jwt.to_string(),
             element_id: element_id.clone(),
-            ice_servers: Vec::new(),
+            ice_servers: crate::live_room_native::map_ice_servers(ice_servers),
         })
         .await?;
         Ok(WhepViewer {

@@ -50,11 +50,23 @@ pub struct AuditEventRow {
 
 /// List audit events for a tenant, most-recent first. Caller is expected to
 /// scope by tenant via the WHERE clause (RLS provides defence in depth).
+///
+/// `before` is a keyset cursor over the FULL `(occurred_at, id)` sort key, not
+/// over `occurred_at` alone. Events sharing a timestamp are routine here (one
+/// transaction emitting several, bulk backfills, coarse clock resolution), and
+/// a timestamp-only keyset drops every event tied with the page boundary —
+/// silently, since the page still looks full. Both the ORDER BY and the
+/// predicate therefore carry the `id` tiebreaker.
+///
+/// A caller holding a legacy timestamp-only cursor passes `Uuid::nil()` as the
+/// id component: `(occurred_at, id) < (ts, nil)` can only be satisfied by
+/// `occurred_at < ts`, which is exactly the old behaviour, so old cursors keep
+/// paging the way they always did instead of repeating or erroring.
 pub async fn list_for_tenant<'e, E>(
     executor: E,
     tenant_id: Uuid,
     limit: i64,
-    before: Option<chrono::DateTime<chrono::Utc>>,
+    before: Option<(chrono::DateTime<chrono::Utc>, Uuid)>,
 ) -> sqlx::Result<Vec<AuditEventRow>>
 where
     E: sqlx::PgExecutor<'e>,
@@ -68,12 +80,14 @@ where
            FROM audit_events e
            LEFT JOIN users u ON u.id = e.actor_user_id
           WHERE e.tenant_id = $1
-            AND ($2::timestamptz IS NULL OR e.occurred_at < $2)
-          ORDER BY e.occurred_at DESC
-          LIMIT $3",
+            AND ($2::timestamptz IS NULL
+                 OR (e.occurred_at, e.id) < ($2::timestamptz, $3::uuid))
+          ORDER BY e.occurred_at DESC, e.id DESC
+          LIMIT $4",
     )
     .bind(tenant_id)
-    .bind(before)
+    .bind(before.map(|(occurred_at, _)| occurred_at))
+    .bind(before.map(|(_, id)| id))
     .bind(limit)
     .fetch_all(executor)
     .await

@@ -559,6 +559,38 @@ pub async fn set_preferences(
     Ok(row)
 }
 
+/// Apply a partial preference patch in a single statement. An absent field
+/// keeps whatever is stored (or the all-on default when the row is being
+/// created), so two concurrent patches of different channels can no longer
+/// clobber one another the way a read-then-write across two pool connections
+/// did. Global table (no tenant GUC needed).
+pub async fn patch_preferences(
+    pool: &PgPool,
+    user_id: Uuid,
+    email_enabled: Option<bool>,
+    push_enabled: Option<bool>,
+    in_app_enabled: Option<bool>,
+) -> sqlx::Result<PrefRow> {
+    let row = sqlx::query_as::<_, PrefRow>(
+        "INSERT INTO notification_preferences
+            (user_id, email_enabled, push_enabled, in_app_enabled, updated_at)
+         VALUES ($1, COALESCE($2, true), COALESCE($3, true), COALESCE($4, true), now())
+         ON CONFLICT (user_id) DO UPDATE
+            SET email_enabled = COALESCE($2, notification_preferences.email_enabled),
+                push_enabled = COALESCE($3, notification_preferences.push_enabled),
+                in_app_enabled = COALESCE($4, notification_preferences.in_app_enabled),
+                updated_at = now()
+         RETURNING user_id, email_enabled, push_enabled, in_app_enabled, updated_at",
+    )
+    .bind(user_id)
+    .bind(email_enabled)
+    .bind(push_enabled)
+    .bind(in_app_enabled)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
 // ===========================================================================
 // helpers used by the notify facade
 // ===========================================================================

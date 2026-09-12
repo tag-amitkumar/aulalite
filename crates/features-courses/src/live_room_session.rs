@@ -76,6 +76,86 @@ pub fn whep_url_for_path(api_origin: &str, path: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// End-of-class control (auto_end_at / extend)
+// ---------------------------------------------------------------------------
+// The server owns the deadline: `live_sessions.auto_end_at` is stamped at
+// go-live from the tenant policy, pushed forward by an extend, and swept by
+// the backend. The client only renders it and asks for more time, so every
+// helper here is pure arithmetic over what the server said.
+
+/// Per-session end-of-class control handed down by the route from the join
+/// response. Travels as a **context value** rather than a prop: `LiveRoomShell`
+/// sits between the route and the room views and forwards only the media props
+/// it already knew about, exactly like
+/// [`crate::live_room_whep::SessionIceServers`].
+///
+/// `auto_end_at == None` means the session never auto-ends (the tenant has
+/// auto-end disabled, or this is an older server that does not send the
+/// field). The room then renders no countdown at all — not a placeholder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionEndControl {
+    /// RFC3339 instant at which the server will auto-end the class.
+    pub auto_end_at: Option<String>,
+    /// Minutes staff have already added to this session; 0 when never
+    /// extended.
+    pub extended_minutes: i32,
+}
+
+/// How many minutes one press of "Extend" adds.
+pub const EXTEND_STEP_MINUTES: i32 = 15;
+
+/// Total minutes a single session may be extended by, mirroring the
+/// `live_sessions.extended_minutes` CHECK (0..480). The UI stops offering the
+/// control at the ceiling so staff see a disabled button rather than a 422.
+pub const MAX_EXTENSION_MINUTES: i32 = 480;
+
+/// Whether another `by`-minute extension still fits under
+/// [`MAX_EXTENSION_MINUTES`]. `by <= 0` is never a valid extension.
+pub fn can_extend(extended_minutes: i32, by: i32) -> bool {
+    by > 0 && extended_minutes.saturating_add(by) <= MAX_EXTENSION_MINUTES
+}
+
+/// Parse an RFC3339 `auto_end_at` into UTC. An absent, blank or malformed
+/// value yields `None`, which callers must treat as "this class never
+/// auto-ends" — the backwards-compatible reading for a session row whose
+/// `auto_end_at` is NULL.
+///
+/// Offsets are honoured, so `2026-09-12T18:30:00+05:30` and
+/// `2026-09-12T13:00:00Z` are the same instant and produce the same
+/// countdown. (This is the "wrong by an hour and nobody notices" hazard: a
+/// naive parse that dropped the offset would be off by 5h30m here.)
+pub fn parse_deadline(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+/// Whole seconds from `now` until `deadline`, clamped at zero so a deadline
+/// that has already passed reads as "00:00" instead of counting upward.
+/// Truncating toward zero is deliberate: with 4m37.6s left the countdown shows
+/// `04:37`, the way every other timer does.
+pub fn seconds_until(
+    deadline: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    (deadline - now).num_seconds().max(0)
+}
+
+/// Render a remaining-seconds count as `MM:SS`, or `H:MM:SS` once an hour or
+/// more is left. Negative input clamps to `00:00`.
+pub fn format_countdown(seconds_remaining: i64) -> String {
+    let total = seconds_remaining.max(0);
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Guard-free async helpers
 // ---------------------------------------------------------------------------
 // Dioxus signal guards must never be held across an `.await`: any other task
@@ -113,9 +193,6 @@ pub async fn subscribe_student(
 /// a session-signal guard across `getUserMedia`.
 #[cfg(target_arch = "wasm32")]
 pub async fn open_camera_stream(device_id: &str) -> Result<web_sys::MediaStream, String> {
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
-
     let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
     let media = win
         .navigator()
@@ -132,16 +209,18 @@ pub async fn open_camera_stream(device_id: &str) -> Result<web_sys::MediaStream,
     constraints.set_video(video_constraints.as_ref());
     constraints.set_audio(&wasm_bindgen::JsValue::FALSE);
 
-    let stream_promise = media
-        .get_user_media_with_constraints(&constraints)
-        .map_err(|e| format!("getUserMedia: {e:?}"))?;
-    let stream_value = JsFuture::from(stream_promise)
-        .await
-        .map_err(|e| format!("getUserMedia await: {e:?}"))?;
-    let stream: web_sys::MediaStream = stream_value
-        .dyn_into()
-        .map_err(|_| "stream cast".to_string())?;
-    Ok(stream)
+    // Bounded like every other capture path. This is the DESKTOP camera-switch
+    // (device-id dropdown), the most common way to change camera mid-class, and
+    // it swaps to a device that may well be the one already wedged or held by
+    // another application — precisely the case that used to hang forever.
+    // A shorter budget than first capture: permission is already granted here,
+    // so a slow answer means the device is not coming.
+    crate::live_room_devices::get_user_media_with_timeout(
+        &media,
+        &constraints,
+        crate::live_room_devices::CAMERA_SWITCH_TIMEOUT_MS,
+    )
+    .await
 }
 
 /// Swap an outbound video track onto the publisher's video `RtcRtpSender`
@@ -562,5 +641,133 @@ mod tests {
     #[test]
     fn session_config_carries_viewer_jwt() {
         assert_eq!(dummy_config().viewer_jwt.as_deref(), Some("viewer.jwt"));
+    }
+
+    // -- End-of-class control -----------------------------------------------
+
+    fn utc(raw: &str) -> chrono::DateTime<chrono::Utc> {
+        parse_deadline(raw).expect("fixture must parse")
+    }
+
+    #[test]
+    fn no_deadline_is_the_default_end_control() {
+        let control = SessionEndControl::default();
+        assert_eq!(control.auto_end_at, None);
+        assert_eq!(control.extended_minutes, 0);
+    }
+
+    #[test]
+    fn parse_deadline_accepts_utc_and_rejects_junk() {
+        assert!(parse_deadline("2026-09-12T13:00:00Z").is_some());
+        assert!(parse_deadline("  2026-09-12T13:00:00Z  ").is_some());
+        assert!(parse_deadline("").is_none());
+        assert!(parse_deadline("not a timestamp").is_none());
+        // A date with no time-of-day is not RFC3339.
+        assert!(parse_deadline("2026-09-12").is_none());
+    }
+
+    /// The offset must be applied, not dropped. `+05:30` is the classic
+    /// off-by-hours trap because it is not a whole number of hours.
+    #[test]
+    fn parse_deadline_normalizes_offsets_to_the_same_instant() {
+        assert_eq!(
+            utc("2026-09-12T18:30:00+05:30"),
+            utc("2026-09-12T13:00:00Z")
+        );
+        assert_eq!(
+            utc("2026-09-12T08:00:00-05:00"),
+            utc("2026-09-12T13:00:00Z")
+        );
+    }
+
+    #[test]
+    fn seconds_until_counts_down_and_clamps_at_zero() {
+        let now = utc("2026-09-12T13:00:00Z");
+        assert_eq!(seconds_until(utc("2026-09-12T13:04:37Z"), now), 277);
+        assert_eq!(seconds_until(now, now), 0);
+        // Already past: clamp instead of counting upward.
+        assert_eq!(seconds_until(utc("2026-09-12T12:59:00Z"), now), 0);
+    }
+
+    /// Sub-second remainders truncate toward zero, so the displayed value never
+    /// jumps ahead of the real deadline.
+    #[test]
+    fn seconds_until_truncates_partial_seconds() {
+        let now = utc("2026-09-12T13:00:00.600Z");
+        assert_eq!(seconds_until(utc("2026-09-12T13:04:38Z"), now), 277);
+    }
+
+    /// A deadline expressed in a non-UTC offset must produce the same
+    /// countdown as its UTC equivalent — an hour of drift here would silently
+    /// end (or fail to end) a class at the wrong time.
+    #[test]
+    fn seconds_until_is_offset_independent() {
+        let now = utc("2026-09-12T13:00:00Z");
+        assert_eq!(
+            seconds_until(utc("2026-09-12T18:35:00+05:30"), now),
+            seconds_until(utc("2026-09-12T13:05:00Z"), now),
+        );
+        assert_eq!(seconds_until(utc("2026-09-12T18:35:00+05:30"), now), 300);
+    }
+
+    #[test]
+    fn format_countdown_pads_minutes_and_seconds() {
+        assert_eq!(format_countdown(0), "00:00");
+        assert_eq!(format_countdown(9), "00:09");
+        assert_eq!(format_countdown(59), "00:59");
+        assert_eq!(format_countdown(60), "01:00");
+        assert_eq!(format_countdown(277), "04:37");
+        assert_eq!(format_countdown(3_599), "59:59");
+    }
+
+    #[test]
+    fn format_countdown_grows_an_hours_field() {
+        assert_eq!(format_countdown(3_600), "1:00:00");
+        assert_eq!(format_countdown(3_661), "1:01:01");
+        assert_eq!(format_countdown(36_000), "10:00:00");
+    }
+
+    #[test]
+    fn format_countdown_clamps_negative_input() {
+        assert_eq!(format_countdown(-1), "00:00");
+        assert_eq!(format_countdown(i64::MIN), "00:00");
+    }
+
+    #[test]
+    fn can_extend_stops_at_the_session_ceiling() {
+        assert!(can_extend(0, EXTEND_STEP_MINUTES));
+        assert!(can_extend(
+            MAX_EXTENSION_MINUTES - EXTEND_STEP_MINUTES,
+            EXTEND_STEP_MINUTES
+        ));
+        assert!(!can_extend(
+            MAX_EXTENSION_MINUTES - EXTEND_STEP_MINUTES + 1,
+            EXTEND_STEP_MINUTES
+        ));
+        assert!(!can_extend(MAX_EXTENSION_MINUTES, EXTEND_STEP_MINUTES));
+    }
+
+    #[test]
+    fn can_extend_rejects_non_positive_and_never_overflows() {
+        assert!(!can_extend(0, 0));
+        assert!(!can_extend(0, -15));
+        assert!(!can_extend(i32::MAX, EXTEND_STEP_MINUTES));
+    }
+
+    /// The step must divide the ceiling exactly, or the last press before the
+    /// limit would be refused with minutes still available.
+    #[test]
+    fn extension_step_divides_the_ceiling() {
+        const { assert!(EXTEND_STEP_MINUTES > 0) };
+        assert_eq!(MAX_EXTENSION_MINUTES % EXTEND_STEP_MINUTES, 0);
+    }
+
+    /// The API client declares the same ceiling (it documents the 422 the
+    /// backend answers with). Two independent `480`s is exactly how the
+    /// disabled-button point and the server's refusal point drift apart, so
+    /// pin them together here.
+    #[test]
+    fn the_extend_ceiling_matches_the_api_client() {
+        assert_eq!(MAX_EXTENSION_MINUTES, crate::api::MAX_EXTENSION_MINUTES);
     }
 }

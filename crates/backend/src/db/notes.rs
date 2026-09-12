@@ -152,13 +152,19 @@ pub async fn delete_note(
 
 // ─── Bookmarks ─────────────────────────────────────────────────────────────
 
-/// List the caller's bookmarks, newest first, joined for slug/title. Lessons (or
-/// courses) the caller can no longer read are still owned rows; visibility of
-/// the deep link is the client's concern. Tenant-scoped under RLS.
+/// List the caller's bookmarks, newest first, joined for slug/title, capped at
+/// `limit` rows. Lessons (or courses) the caller can no longer read are still
+/// owned rows; visibility of the deep link is the client's concern.
+/// Tenant-scoped under RLS.
+///
+/// Bookmarking is one POST per lesson with no ceiling of its own, so a
+/// long-lived account's list grows without bound; the handler clamps `limit`
+/// to a documented range.
 pub async fn list_bookmarks(
     pool: &PgPool,
     tenant_id: Uuid,
     user_id: Uuid,
+    limit: i64,
 ) -> sqlx::Result<Vec<BookmarkRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
@@ -172,10 +178,12 @@ pub async fn list_bookmarks(
            JOIN lessons l ON l.id = b.lesson_id
            JOIN courses c ON c.id = l.course_id
           WHERE b.tenant_id = $1 AND b.user_id = $2
-          ORDER BY b.created_at DESC, b.lesson_id DESC",
+          ORDER BY b.created_at DESC, b.lesson_id DESC
+          LIMIT $3",
     )
     .bind(tenant_id)
     .bind(user_id)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

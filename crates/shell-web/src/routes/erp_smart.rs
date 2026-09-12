@@ -11,6 +11,9 @@ use design_system::{Card, CardDescription, CardHeader, CardTitle, PageHeader};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::erp_smart_ai::AiSmartPanel;
+use features_courses::erp_smart_engage::EngageSmartPanel;
+use features_courses::erp_smart_learn::LearnSmartPanel;
 use features_courses::erp_smart_ops::OpsSmartPanel;
 use features_courses::erp_smart_predict::{PredictSmartPanel, SmartPredictSection};
 
@@ -98,10 +101,10 @@ fn smart_hub_card(href: &str, title: &str, blurb: &str) -> Element {
 pub fn SmartHubGrid() -> Element {
     rsx! {
         div { class: "admin-hub-grid",
-            {smart_hub_card("/admin/erp/smart/ai", "Smart AI", "Prediction suite overview: enrolment, dropout, fees, triage, and OCR intake.")}
-            {smart_hub_card("/admin/erp/smart/predict", "Smart Predict", "Admission-funnel enrolment likelihood and top at-risk leads.")}
-            {smart_hub_card("/admin/erp/smart/learn", "Smart Learn", "Dropout risk board for active students.")}
-            {smart_hub_card("/admin/erp/smart/engage", "Smart Engage", "Grievance triage queue: classify, route, and assign.")}
+            {smart_hub_card("/admin/erp/smart/ai", "Smart AI", "AI studio: providers, feature flags, ingest, tutor, quiz generation, and usage.")}
+            {smart_hub_card("/admin/erp/smart/predict", "Smart Predict", "Enrolment likelihood, dropout risk, fee promise-to-pay, triage, and OCR intake.")}
+            {smart_hub_card("/admin/erp/smart/learn", "Smart Learn", "Feedback drafts, adaptive paths, at-risk board, skills, micro cards, and XP.")}
+            {smart_hub_card("/admin/erp/smart/engage", "Smart Engage", "WhatsApp comms, dunning, period locks, consents, BI dashboards, and DPAs.")}
             {smart_hub_card("/admin/erp/smart/ops", "Smart Ops", "Solver, workload, substitutes, GPS, forecasts, HR signals, family Q&A.")}
         }
     }
@@ -119,32 +122,35 @@ erp_smart_page!(
     ErpSmartAi,
     "Smart AI",
     "ERP · Intelligence",
-    "Prediction suite overview: enrolment, dropout, fees, triage, and OCR intake.",
-    |can_write: bool| rsx! { PredictSmartPanel { can_write, section: SmartPredictSection::All } }
+    "Providers, feature flags, ingest, tutor, quiz generation, recommendations, and usage.",
+    |can_write: bool| rsx! { AiSmartPanel { can_write } }
 );
 
+// The prediction suite now lives entirely on its own page: the focused
+// sections used to be split across the AI / Learn / Engage pages, which are
+// each backed by their own panel again.
 erp_smart_page!(
     ErpSmartPredict,
     "Smart Predict",
     "ERP · Intelligence",
-    "Admission-funnel enrolment likelihood and the top at-risk leads.",
-    |can_write: bool| rsx! { PredictSmartPanel { can_write, section: SmartPredictSection::Enrol } }
+    "Enrolment likelihood, dropout risk, fee promise-to-pay, triage, and OCR intake.",
+    |can_write: bool| rsx! { PredictSmartPanel { can_write, section: SmartPredictSection::All } }
 );
 
 erp_smart_page!(
     ErpSmartLearn,
     "Smart Learn",
     "ERP · Intelligence",
-    "Dropout risk signals computed from attendance, work, and fees.",
-    |can_write: bool| rsx! { PredictSmartPanel { can_write, section: SmartPredictSection::Dropout } }
+    "Feedback drafts, adaptive paths, at-risk board, skills, micro cards, XP, translations.",
+    |can_write: bool| rsx! { LearnSmartPanel { can_write } }
 );
 
 erp_smart_page!(
     ErpSmartEngage,
     "Smart Engage",
     "ERP · Intelligence",
-    "Grievance triage: classify, route, and assign support tickets.",
-    |can_write: bool| rsx! { PredictSmartPanel { can_write, section: SmartPredictSection::Triage } }
+    "WhatsApp comms, dunning, period locks, consents, BI dashboards, vendor DPAs.",
+    |can_write: bool| rsx! { EngageSmartPanel { can_write } }
 );
 
 erp_smart_page!(
@@ -158,6 +164,39 @@ erp_smart_page!(
 #[cfg(test)]
 mod ssr_tests {
     use super::*;
+    use features_courses::api::ApiContext;
+
+    /// Renders one smart panel with the single context the panels read
+    /// (`Signal<ApiContext>`, via `features_courses::api::use_api`) — the same
+    /// context `auth_bootstrap` provides at runtime. Selecting by name keeps
+    /// this a plain props struct instead of a component-pointer generic.
+    #[component]
+    fn PanelHarness(which: String) -> Element {
+        let api_signal = use_signal(|| ApiContext {
+            base_url: "http://localhost:8080".to_string(),
+            id_token: String::new(),
+        });
+        use_context_provider::<Signal<ApiContext>>(|| api_signal);
+
+        match which.as_str() {
+            "ai" => rsx! { AiSmartPanel { can_write: false } },
+            "learn" => rsx! { LearnSmartPanel { can_write: false } },
+            "engage" => rsx! { EngageSmartPanel { can_write: false } },
+            "ops" => rsx! { OpsSmartPanel { can_write: false } },
+            _ => rsx! { PredictSmartPanel { can_write: false, section: SmartPredictSection::All } },
+        }
+    }
+
+    fn panel_html(which: &str) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            PanelHarness,
+            PanelHarnessProps {
+                which: which.to_string(),
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
 
     #[test]
     fn smart_hub_links_every_surface() {
@@ -180,5 +219,46 @@ mod ssr_tests {
             assert!(html.contains(href), "missing {href}: {html}");
         }
         assert!(html.contains("ds-card"), "got: {html}");
+        // Each card advertises what its page actually mounts, so the copy is
+        // checked alongside the link.
+        for title in [
+            "Smart AI",
+            "Smart Predict",
+            "Smart Learn",
+            "Smart Engage",
+            "Smart Ops",
+        ] {
+            assert!(html.contains(title), "missing card title {title}: {html}");
+        }
+    }
+
+    /// Every surface in the hub grid must mount a real panel. This renders the
+    /// panel each page delegates to and asserts on that panel's own root
+    /// class, so a page left wired to the wrong panel fails here.
+    #[test]
+    fn every_smart_surface_mounts_its_own_panel() {
+        for (which, root_class) in [
+            ("ai", "erp-smart-ai"),
+            ("predict", "erp-smart-predict"),
+            ("learn", "erp-smart-learn"),
+            ("engage", "erp-smart-engage"),
+            ("ops", "erp-smart-ops"),
+        ] {
+            let html = panel_html(which);
+            assert!(
+                html.contains(root_class),
+                "{which} page should mount {root_class}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_page_mounts_the_ai_studio_not_the_prediction_suite() {
+        let html = panel_html("ai");
+        assert!(html.contains("AI studio"), "got: {html}");
+        assert!(
+            !html.contains("erp-smart-predict"),
+            "AI page must not fall back to the prediction panel: {html}"
+        );
     }
 }

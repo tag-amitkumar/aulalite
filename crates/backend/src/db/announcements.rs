@@ -84,8 +84,19 @@ pub async fn insert(
     Ok(row)
 }
 
-/// List a course's announcements, newest first. Tenant-scoped under RLS; the
-/// caller has already been authorized to read the course.
+/// Hard ceiling on `list_for_course`. A long-running course accumulates
+/// announcements without bound and each row carries a full `body_md`, so the
+/// listing must not be open-ended; this caps the newest N. The value is a
+/// deliberate product ceiling, not a page size — there is no cursor here yet,
+/// so anything older than the newest `MAX_LIST_ROWS` is simply not listed.
+///
+/// When this endpoint grows a `?limit=`/cursor (see `handlers::discussions`
+/// for the clamp idiom), this becomes the clamp's maximum.
+pub const MAX_LIST_ROWS: i64 = 200;
+
+/// List a course's announcements, newest first, capped at [`MAX_LIST_ROWS`].
+/// Tenant-scoped under RLS; the caller has already been authorized to read the
+/// course.
 pub async fn list_for_course(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -98,9 +109,11 @@ pub async fn list_for_course(
            FROM announcements a
            LEFT JOIN users u ON u.id = a.author_user_id
           WHERE a.course_id = $1
-          ORDER BY a.created_at DESC, a.id DESC"
+          ORDER BY a.created_at DESC, a.id DESC
+          LIMIT $2"
     )))
     .bind(course_id)
+    .bind(MAX_LIST_ROWS)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

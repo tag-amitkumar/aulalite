@@ -284,7 +284,6 @@ mod imp {
     use std::rc::Rc;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast, JsValue};
-    use wasm_bindgen_futures::JsFuture;
 
     /// Per-mount media handles we must release on unmount or device-switch:
     /// the live preview stream, the audio analyser graph, and the interval id
@@ -386,19 +385,27 @@ mod imp {
 
                 // Build constraints honoring any chosen device ids.
                 let constraints = build_constraints(&want_camera, &want_mic);
-                let stream = match media.get_user_media_with_constraints(&constraints) {
-                    Ok(promise) => match JsFuture::from(promise).await {
-                        Ok(v) => v.unchecked_into::<web_sys::MediaStream>(),
-                        Err(e) => {
-                            if !is_stale() {
-                                error.set(Some(humanize_gum_error(&e)));
-                            }
-                            return;
-                        }
-                    },
-                    Err(e) => {
+                // Bounded, exactly like every other capture path. The staleness
+                // guard below only protects against a LATER attempt superseding
+                // this one — on its own it never fires if the promise simply
+                // never settles (permission prompt left open, camera held by
+                // another app), which left the device check spinning forever.
+                // This is the screen most teachers meet the bug on, and routing
+                // it through the shared helper also means the failure is worded
+                // the same here as in the live room.
+                let stream = match crate::live_room_devices::get_user_media_with_timeout(
+                    &media,
+                    &constraints,
+                    crate::live_room_devices::DEFAULT_GET_USER_MEDIA_TIMEOUT_MS,
+                )
+                .await
+                {
+                    Ok(stream) => stream,
+                    Err(message) => {
+                        // Already a teacher-readable sentence from the shared
+                        // helper — do not re-humanize it.
                         if !is_stale() {
-                            error.set(Some(humanize_gum_error(&e)));
+                            error.set(Some(message));
                         }
                         return;
                     }
