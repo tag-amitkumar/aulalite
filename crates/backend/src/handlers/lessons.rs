@@ -474,6 +474,23 @@ async fn patch_inner(
         }
     }
 
+    // Mirror create_inner: sanitize + cap the patched title/body too, and treat
+    // an explicitly blank title as a validation error rather than storing it.
+    let patch_title = match b.title.as_deref() {
+        Some(raw) => {
+            let validated =
+                crate::services::validate::title(raw, crate::services::validate::MAX_TITLE_LEN)?;
+            Some(crate::services::sanitize::clean_text(
+                validated,
+                crate::services::validate::MAX_TITLE_LEN,
+            ))
+        }
+        None => None,
+    };
+    let patch_body = b.body_md.as_deref().map(|m| {
+        crate::services::sanitize::clean_markdown(m, crate::services::validate::MAX_BODY_LEN)
+    });
+
     let mut tx = pool
         .begin()
         .await
@@ -487,8 +504,8 @@ async fn patch_inner(
         course_id,
         module_id,
         lesson_id,
-        b.title.as_deref(),
-        b.body_md.as_deref(),
+        patch_title.as_deref(),
+        patch_body.as_deref(),
         b.video_asset_id,
         b.live_session_id,
         b.release_at,
@@ -585,6 +602,34 @@ async fn get_prereqs_inner(
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
+/// Depth-first walk of the course's prerequisite graph starting at
+/// `lesson_id`: true when `lesson_id` is reachable from its own prerequisites,
+/// i.e. the edge set contains a cycle through it. One query per visited lesson,
+/// bounded by the number of lessons in the course.
+async fn prerequisite_cycle_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    lesson_id: Uuid,
+) -> Result<bool, ApiError> {
+    let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    let mut stack = vec![lesson_id];
+    while let Some(node) = stack.pop() {
+        let rows = db::lessons::list_prerequisites(tx, tenant_id, course_id, node)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        for row in rows {
+            if row.required_lesson_id == lesson_id {
+                return Ok(true);
+            }
+            if seen.insert(row.required_lesson_id) {
+                stack.push(row.required_lesson_id);
+            }
+        }
+    }
+    Ok(false)
+}
+
 async fn put_prereqs_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -650,6 +695,15 @@ async fn put_prereqs_inner(
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Reject cycles (A requires B, B requires A): every lesson in the loop
+    // would report an unmet prerequisite for every student, forever. The new
+    // edges are already written in this uncommitted transaction, so the walk
+    // below sees them; returning here rolls the write back.
+    if prerequisite_cycle_exists(&mut tx, tenant_id, course_id, lesson_id).await? {
+        return Err(ApiError::BadRequest("prerequisite cycle".into()));
+    }
+
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,

@@ -24,7 +24,7 @@
 //! under RLS via `db::begin_with_context`. Offline endpoints are own-user
 //! only by construction — `ctx.user_id` is the only user they ever touch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::extract::{Extension, Query, State};
 use axum::{routing, Json, Router};
@@ -1138,6 +1138,25 @@ async fn sync(
     .await
     .map_err(internal)?;
 
+    // High-water mark per entity key, read once instead of once per queued op.
+    // Ops applied inside this batch update the map in memory, so later ops in
+    // the same run still see the versions their predecessors wrote.
+    let mut high_water: HashMap<String, i32> = sqlx::query_as::<_, (String, Option<i32>)>(
+        "SELECT COALESCE(payload->>'entity_id', '') AS entity_id,
+                MAX(base_version) AS max_version
+           FROM offline_outbox
+          WHERE tenant_id = $1 AND user_id = $2 AND status = 'applied'
+          GROUP BY 1",
+    )
+    .bind(tenant)
+    .bind(ctx.user_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?
+    .into_iter()
+    .map(|(entity, max_version)| (entity, max_version.unwrap_or(0)))
+    .collect();
+
     let mut applied: i64 = 0;
     let mut conflicts: i64 = 0;
     let mut results = Vec::with_capacity(queued.len());
@@ -1147,20 +1166,11 @@ async fn sync(
             .get("entity_id")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let server_version: i32 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(base_version), 0) FROM offline_outbox
-              WHERE tenant_id = $1 AND user_id = $2 AND status = 'applied'
-                AND COALESCE(payload->>'entity_id', '') = $3",
-        )
-        .bind(tenant)
-        .bind(ctx.user_id)
-        .bind(entity)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+        let server_version = high_water.get(entity).copied().unwrap_or(0);
 
         let new_status = if base_version >= server_version {
             applied += 1;
+            high_water.insert(entity.to_string(), base_version);
             "applied"
         } else {
             conflicts += 1;

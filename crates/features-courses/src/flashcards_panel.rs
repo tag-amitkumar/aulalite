@@ -92,6 +92,27 @@ fn DeckList(props: DeckListProps) -> Element {
         }
     };
 
+    // The backend's due-count endpoint is COURSE-scoped (no deck dimension), so
+    // fetch it once here and label it as such, rather than issuing the identical
+    // GET from every deck row and advertising the same number on each.
+    let due = use_resource({
+        let cx = cx.clone();
+        let course_id = course_id.clone();
+        move || {
+            let cx = cx.clone();
+            let course_id = course_id.clone();
+            async move { api::get_flashcards_due_count(&cx, &course_id).await }
+        }
+    });
+    let due_label = {
+        let snap = due.read_unchecked();
+        match snap.as_ref() {
+            Some(Ok(d)) if d.due > 0 => Some(format!("{} card(s) due in this course", d.due)),
+            _ => None,
+        }
+    };
+    let has_due = due_label.is_some();
+
     let snap = decks.read_unchecked();
     let body: Element = match snap.as_ref() {
         Some(Ok(rows)) if rows.is_empty() => rsx! {
@@ -111,7 +132,6 @@ fn DeckList(props: DeckListProps) -> Element {
                         key: "{deck.id}",
                         deck: deck.clone(),
                         can_edit: props.can_edit,
-                        course_id: props.course_id.clone(),
                         view,
                     }
                 }
@@ -124,12 +144,17 @@ fn DeckList(props: DeckListProps) -> Element {
 
     rsx! {
         section { class: "course-flashcards",
-            if props.can_edit {
+            if props.can_edit || has_due {
                 div { class: "flashcards-toolbar",
-                    Button {
-                        label: "+ New deck".to_string(),
-                        variant: ButtonVariant::Primary,
-                        on_click: new_deck,
+                    if props.can_edit {
+                        Button {
+                            label: "+ New deck".to_string(),
+                            variant: ButtonVariant::Primary,
+                            on_click: new_deck,
+                        }
+                    }
+                    if let Some(label) = due_label {
+                        p { class: "muted flashcards-due-summary", "{label}" }
                     }
                 }
             }
@@ -142,32 +167,13 @@ fn DeckList(props: DeckListProps) -> Element {
 struct DeckListRowProps {
     deck: FlashcardDeckDto,
     can_edit: bool,
-    course_id: String,
     view: Signal<View>,
 }
 
 #[component]
 fn DeckListRow(props: DeckListRowProps) -> Element {
-    let cx = api::use_api();
     let deck = props.deck.clone();
     let mut view = props.view;
-    // Due count is decorative; fetched lazily per deck for students.
-    let due = use_resource({
-        let cx = cx.clone();
-        let course_id = props.course_id.clone();
-        move || {
-            let cx = cx.clone();
-            let course_id = course_id.clone();
-            async move { api::get_flashcards_due_count(&cx, &course_id).await }
-        }
-    });
-    let due_label = {
-        let snap = due.read_unchecked();
-        match snap.as_ref() {
-            Some(Ok(d)) if d.due > 0 => format!("Review ({} due)", d.due),
-            _ => "Review".to_string(),
-        }
-    };
 
     let deck_id_review = deck.id.clone();
     let deck_id_edit = deck.id.clone();
@@ -187,7 +193,7 @@ fn DeckListRow(props: DeckListRowProps) -> Element {
                 div { class: "flashcard-deck-actions",
                     if deck.card_count > 0 {
                         Button {
-                            label: due_label.clone(),
+                            label: "Review".to_string(),
                             variant: ButtonVariant::Primary,
                             on_click: move |_| view.set(View::Review(deck_id_review.clone())),
                         }

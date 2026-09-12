@@ -50,8 +50,17 @@ hlsVariant: lowLatency
 
 # --- Recording defaults (fmp4 segments to shared volume) ---
 # MediaMTX v1.18.1+: recording keys live under pathDefaults (top-level record* are deprecated).
+# Recording is OFF by default and enabled only on the teacher's main session
+# path (`aula/<tenant>/<course>/<session>`, exactly four segments). The backend
+# also mints nested paths — `<main>/student/<id>`, `<main>/breakout/<id>` and
+# the `/screen` suffix — and `%path` would write those into SUBDIRECTORIES of
+# the session directory. services/recording.rs::enumerate_session_segments only
+# lists plain files directly under the session directory, so those captures
+# would never be remuxed, uploaded or referenced: promoted-student camera/mic,
+# shared screens and breakout audio would sit unencrypted on the recordings
+# volume as pure garbage. Keep them off disk entirely.
 pathDefaults:
-  record: yes
+  record: no
   recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
   recordFormat: fmp4
   recordPartDuration: 100ms
@@ -59,4 +68,8 @@ pathDefaults:
   recordDeleteAfter: 24h
 
 paths:
+  # `~` marks a regex path. Anchored to exactly four segments so the nested
+  # student/breakout/screen paths do not match.
+  "~^aula/[^/]+/[^/]+/[^/]+$":
+    record: yes
   all_others:

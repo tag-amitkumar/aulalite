@@ -8,11 +8,21 @@
 //!
 //! On POST we fan a "course_announcement" notification out to every enrolled
 //! student via the `services::notifications::notify` facade — mirroring the
-//! grade-release path in `handlers::submissions::notify_grade_released`. The
-//! notify title/body are plain text the facade HTML-escapes on the email path;
-//! the body we pass is a short escaped-safe summary, not the raw markdown.
+//! grade-release path in `handlers::submissions::notify_grade_released` — and
+//! emit the `announcement.created` outbound webhook. The notify title/body are
+//! plain text the facade HTML-escapes on the email path; the body we pass is a
+//! short escaped-safe summary, not the raw markdown.
+//!
+//! Both of those are BACKGROUND work: the announcement row is already committed
+//! when they run, they must never fail the POST, and they must never hold the
+//! request open (a 300-student course would otherwise serialise 300 provider
+//! round trips inside it). `create` therefore hands an owned
+//! `AnnouncementFanout` to `tokio::spawn` and returns immediately.
+use std::sync::Arc;
+
 use axum::extract::{Extension, Path, State};
 use axum::{routing, Json, Router};
+use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,6 +33,10 @@ use crate::AppState;
 
 const MAX_TITLE_LEN: usize = 200;
 const MAX_BODY_LEN: usize = 10_000;
+/// How many per-student `notify` calls the background fan-out runs at once.
+/// Bounded so a large course does not burst hundreds of concurrent provider
+/// requests (and pool connections) at Resend/FCM.
+const NOTIFY_CONCURRENCY: usize = 8;
 
 #[derive(Deserialize)]
 pub struct CreateAnnouncement {
@@ -173,9 +187,10 @@ async fn create(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let dto = AnnouncementDto::from(row);
-    // Best-effort fan-out to enrolled students. The announcement is already
-    // committed; a notify failure must never fail the POST.
-    notify_enrolled_students(&s, tenant, cid, &dto).await;
+    // Best-effort student fan-out + outbound webhook. The announcement is
+    // already committed; neither may fail the POST, and neither runs on the
+    // request path (see the module header).
+    AnnouncementFanout::from_state(&s, tenant, cid, &dto).spawn();
     Ok(Json(dto))
 }
 
@@ -203,52 +218,125 @@ async fn delete_one(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// Best-effort "new announcement" notification to every enrolled student.
-/// Builds a deep link to the course announcements tab and fans out via the
-/// notify facade (in-app + email + push, honoring each user's preferences).
-/// NEVER returns/propagates an error.
-async fn notify_enrolled_students(
-    state: &AppState,
+/// Everything the post-create background work needs, OWNED. Handles are cloned
+/// out of `AppState` (all of them are `PgPool`/`Arc<dyn …>`/`String`) so the
+/// spawned task borrows nothing from the request.
+struct AnnouncementFanout {
+    pool: sqlx::PgPool,
+    email: Arc<dyn crate::services::notifications::EmailNotifier>,
+    push: Arc<dyn crate::services::notifications::PushSender>,
     tenant_id: Uuid,
     course_id: Uuid,
-    dto: &AnnouncementDto,
-) {
-    let student_ids =
-        match db::announcements::list_enrolled_student_ids(&state.pool, tenant_id, course_id).await
+    announcement_id: Uuid,
+    author_user_id: Uuid,
+    /// The announcement title as stored (webhook payload).
+    title: String,
+    /// The same title wrapped for the notification headline.
+    notify_title: String,
+    /// A short plain-text preview of the body for the notification body. The
+    /// notify facade HTML-escapes this on the email path; we pass a collapsed,
+    /// truncated plain-text summary (not the raw markdown) so the in-app/email
+    /// body stays a single tidy line.
+    preview: String,
+    link: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl AnnouncementFanout {
+    fn from_state(
+        state: &AppState,
+        tenant_id: Uuid,
+        course_id: Uuid,
+        dto: &AnnouncementDto,
+    ) -> Self {
+        Self {
+            pool: state.pool.clone(),
+            email: state.email_notifier.clone(),
+            push: state.push_sender.clone(),
+            tenant_id,
+            course_id,
+            announcement_id: dto.id,
+            author_user_id: dto.author_user_id,
+            title: dto.title.clone(),
+            notify_title: format!("New announcement: {}", dto.title),
+            preview: body_preview(&dto.body_md),
+            link: format!(
+                "{}/courses/{}/announcements",
+                state.app_origin.trim_end_matches('/'),
+                course_id
+            ),
+            created_at: dto.created_at,
+        }
+    }
+
+    /// Run the background work detached from the request. NEVER propagates an
+    /// error: every failure is logged and dropped.
+    fn spawn(self) {
+        tokio::spawn(async move {
+            self.emit_webhook().await;
+            self.notify_enrolled_students().await;
+        });
+    }
+
+    /// Enqueue the `announcement.created` outbound webhook for every active
+    /// subscription in the tenant. `emit_event` opens its own tenant-GUC
+    /// transaction, so this runs AFTER the insert has committed.
+    async fn emit_webhook(&self) {
+        let payload = serde_json::json!({
+            "announcement_id": self.announcement_id,
+            "course_id": self.course_id,
+            "author_user_id": self.author_user_id,
+            "title": self.title,
+            "created_at": self.created_at,
+        });
+        if let Err(e) = crate::services::webhook_delivery::emit_event(
+            &self.pool,
+            self.tenant_id,
+            "announcement.created",
+            payload,
+        )
+        .await
+        {
+            tracing::warn!(error = %e, course_id = %self.course_id, "announcement webhook enqueue failed");
+        }
+    }
+
+    /// Best-effort "new announcement" notification to every enrolled student,
+    /// via the notify facade (in-app + email + push, honoring each user's
+    /// preferences), at most `NOTIFY_CONCURRENCY` at a time.
+    async fn notify_enrolled_students(&self) {
+        let student_ids = match db::announcements::list_enrolled_student_ids(
+            &self.pool,
+            self.tenant_id,
+            self.course_id,
+        )
+        .await
         {
             Ok(ids) => ids,
             Err(e) => {
-                tracing::warn!(?e, %course_id, "notify_enrolled_students: student lookup failed");
+                tracing::warn!(?e, course_id = %self.course_id, "notify_enrolled_students: student lookup failed");
                 return;
             }
         };
-    if student_ids.is_empty() {
-        return;
-    }
-    let title = format!("New announcement: {}", dto.title);
-    // A short plain-text preview of the body for the notification body. The
-    // notify facade HTML-escapes this on the email path; we pass a collapsed,
-    // truncated plain-text summary (not the raw markdown) so the in-app/email
-    // body stays a single tidy line.
-    let preview = body_preview(&dto.body_md);
-    let link = format!(
-        "{}/courses/{}/announcements",
-        state.app_origin.trim_end_matches('/'),
-        course_id
-    );
-    for student_id in student_ids {
-        crate::services::notifications::notify(
-            &state.pool,
-            state.email_notifier.as_ref(),
-            state.push_sender.as_ref(),
-            tenant_id,
-            student_id,
-            "course_announcement",
-            &title,
-            Some(&preview),
-            Some(&link),
-        )
-        .await;
+        if student_ids.is_empty() {
+            return;
+        }
+        stream::iter(student_ids)
+            .for_each_concurrent(NOTIFY_CONCURRENCY, |student_id| async move {
+                crate::services::notifications::notify(
+                    &self.pool,
+                    self.email.as_ref(),
+                    self.push.as_ref(),
+                    self.tenant_id,
+                    student_id,
+                    "course_announcement",
+                    &self.notify_title,
+                    Some(&self.preview),
+                    Some(&self.link),
+                )
+                .await;
+            })
+            .await;
     }
 }
 

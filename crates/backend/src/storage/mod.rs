@@ -60,6 +60,20 @@ pub trait S3Client: Send + Sync {
         content_type: &str,
     ) -> Result<(), StorageError>;
 
+    /// Server-side direct upload that STREAMS from a file on disk.
+    ///
+    /// `put_object` takes a `Vec<u8>`, so uploading a recording through it
+    /// holds the entire MP4 in memory. A two-hour class is routinely 1-3 GB,
+    /// and the retention janitor can process several sessions back to back, so
+    /// that path could OOM the backend container. Recording uploads use this
+    /// instead, which hands the object store a streaming body.
+    async fn put_object_file(
+        &self,
+        key: &str,
+        path: &std::path::Path,
+        content_type: &str,
+    ) -> Result<(), StorageError>;
+
     /// Idempotent bucket creation. Called at backend startup.
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError>;
 }

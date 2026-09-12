@@ -78,6 +78,16 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
 }
 
+/// Validate + sanitize a module title the way the lesson and course paths do:
+/// blank/oversized titles are rejected (`title_required` / `title_too_long`,
+/// 422) and control/bidi characters are stripped before persistence.
+fn clean_title(raw: &str) -> Result<String, ApiError> {
+    use crate::services::{sanitize, validate};
+
+    let validated = validate::title(raw, validate::MAX_TITLE_LEN)?;
+    Ok(sanitize::clean_text(validated, validate::MAX_TITLE_LEN))
+}
+
 // Production handlers
 async fn create(
     State(s): State<AppState>,
@@ -166,6 +176,7 @@ async fn create_inner(
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    let title = clean_title(&body.title)?;
     let mut tx = pool
         .begin()
         .await
@@ -175,7 +186,7 @@ async fn create_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     // sort_order is allocated atomically inside the INSERT (see
     // db::modules::insert_module) so concurrent creates cannot tie.
-    let row = db::modules::insert_module(&mut tx, tenant_id, course_id, &body.title)
+    let row = db::modules::insert_module(&mut tx, tenant_id, course_id, &title)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     db::audit::emit_audit_event(
@@ -254,6 +265,7 @@ async fn patch_inner(
     let title = body
         .title
         .ok_or_else(|| ApiError::BadRequest("nothing to update".into()))?;
+    let title = clean_title(&title)?;
     let mut tx = pool
         .begin()
         .await
@@ -309,4 +321,18 @@ async fn delete_inner(
         return Err(ApiError::NotFound);
     }
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title;
+
+    #[test]
+    fn clean_title_trims_strips_control_chars_and_rejects_blank() {
+        let ok = clean_title(" Week \u{0} 1 ").expect("valid title");
+        assert_eq!(ok, "Week  1");
+        assert!(clean_title("   ").is_err());
+        let long = "x".repeat(crate::services::validate::MAX_TITLE_LEN + 1);
+        assert!(clean_title(&long).is_err());
+    }
 }

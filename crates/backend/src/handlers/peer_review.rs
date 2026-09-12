@@ -8,6 +8,7 @@
 //!   * POST /v1/assignments/{id}/peer-review/allocate   — round-robin (staff)
 //!   * GET  /v1/assignments/{id}/peer-review/mine       — reviewer queue (student)
 //!   * POST /v1/peer-review/allocations/{id}            — submit a review (reviewer)
+//!   * GET  /v1/peer-review/allocations/{id}/submission — the reviewed work (reviewer)
 //!   * GET  /v1/assignments/{id}/peer-review/received   — author's received reviews
 //!   * GET  /v1/assignments/{id}/peer-review/summary    — staff aggregate
 //!
@@ -101,6 +102,18 @@ pub struct AllocationDto {
     pub comment_md: Option<String>,
 }
 
+/// The reviewed work as the assigned reviewer sees it: the submitted body and
+/// its attachments only. Deliberately carries NO author identity, grade,
+/// feedback or teacher notes — peer review is single-blind on the reviewer
+/// side, and the reviewer is not staff.
+#[derive(Serialize)]
+pub struct ReviewedSubmissionDto {
+    pub submission_id: Uuid,
+    pub text_answer: Option<String>,
+    pub attachment_asset_ids: Vec<Uuid>,
+    pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/assignments/{id}/peer-review", routing::put(put_config))
@@ -115,6 +128,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/peer-review/allocations/{id}",
             routing::post(submit_review),
+        )
+        .route(
+            "/v1/peer-review/allocations/{id}/submission",
+            routing::get(review_submission),
         )
         .route(
             "/v1/assignments/{id}/peer-review/received",
@@ -434,6 +451,60 @@ async fn submit_review(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(reviewer_view(row)))
+}
+
+/// The work a reviewer has been allocated to review. Without this the reviewer
+/// has no way to read the submission at all: `get_one` on the submissions
+/// router 404s for anyone who is neither the author nor course staff, and the
+/// allocation rows carry no body.
+async fn review_submission(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(allocation_id): Path<Uuid>,
+) -> Result<Json<ReviewedSubmissionDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let alloc = db::peer_review::fetch_allocation(&s.pool, tenant, allocation_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    // Same two guards as submit_review: only the assigned reviewer, and never
+    // a stale author == reviewer allocation.
+    if alloc.reviewer_user_id != ctx.user_id {
+        return Err(ApiError::Forbidden);
+    }
+    if alloc.author_user_id == ctx.user_id {
+        return Err(ApiError::Forbidden);
+    }
+
+    // The reading window closes with the reviewing window.
+    let config = db::peer_review::fetch_config(&s.pool, tenant, alloc.assignment_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::BadRequest("peer_review_not_configured".into()))?;
+    if let Some(due) = config.due_at {
+        if chrono::Utc::now() > due {
+            return Err(ApiError::Validation("peer_review_closed".into()));
+        }
+    }
+
+    let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::submissions::fetch_by_id(&mut tx, alloc.submission_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(ReviewedSubmissionDto {
+        submission_id: row.id,
+        text_answer: row.text_answer,
+        attachment_asset_ids: row.attachment_asset_ids,
+        submitted_at: row.submitted_at,
+    }))
 }
 
 async fn received(

@@ -33,6 +33,20 @@ use crate::AppState;
 /// rejected (network latency, clock skew between tick and submit).
 const TIME_LIMIT_GRACE_SECONDS: i64 = 30;
 
+/// Upper bound on the attempts returned by `GET …/attempts` (newest first).
+/// Practice quizzes are uncapped, so without this the per-attempt answer reads
+/// grow without bound on a single request.
+const MAX_LISTED_ATTEMPTS: usize = 50;
+
+/// Absolute cutoff past which a timed attempt can no longer be submitted.
+/// Shared by the submit guard and the resume path so the two windows agree.
+fn attempt_deadline(
+    started_at: chrono::DateTime<chrono::Utc>,
+    time_limit_seconds: i32,
+) -> chrono::DateTime<chrono::Utc> {
+    started_at + chrono::Duration::seconds(time_limit_seconds as i64 + TIME_LIMIT_GRACE_SECONDS)
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/courses/{cid}/quizzes", routing::post(create).get(list))
@@ -330,6 +344,30 @@ fn validate_status(status: &str) -> Result<(), ApiError> {
     }
 }
 
+/// Reject non-positive limits with a clean 400 before they hit the table's
+/// `CHECK (… > 0)` constraints and surface as opaque 500s. `None` means "no
+/// limit" and is always valid.
+fn validate_quiz_limits(
+    time_limit_seconds: Option<i32>,
+    max_attempts: Option<i32>,
+) -> Result<(), ApiError> {
+    if let Some(v) = time_limit_seconds {
+        if v <= 0 {
+            return Err(ApiError::BadRequest(format!(
+                "invalid time_limit_seconds {v}; expected a positive number of seconds or null"
+            )));
+        }
+    }
+    if let Some(v) = max_attempts {
+        if v <= 0 {
+            return Err(ApiError::BadRequest(format!(
+                "invalid max_attempts {v}; expected a positive count or null"
+            )));
+        }
+    }
+    Ok(())
+}
+
 // --- create / patch / delete ---
 
 async fn create_inner(
@@ -341,6 +379,7 @@ async fn create_inner(
     let tenant_id = require_tenant(ctx)?;
     require_course_author(pool, ctx, course_id).await?;
     validate_mode(&body.mode)?;
+    validate_quiz_limits(body.time_limit_seconds, body.max_attempts)?;
     if body.title.trim().is_empty() {
         return Err(ApiError::BadRequest("title must not be empty".into()));
     }
@@ -380,6 +419,12 @@ async fn patch_inner(
     if let Some(status) = &body.status {
         validate_status(status)?;
     }
+    // Double-options: only an explicitly supplied inner value is checked
+    // (`Some(None)` clears the limit and is always valid).
+    validate_quiz_limits(
+        body.time_limit_seconds.flatten(),
+        body.max_attempts.flatten(),
+    )?;
 
     let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
@@ -595,6 +640,21 @@ async fn replace_questions_inner(
         .map_err(internal)?
         .filter(|q| q.course_id == course_id)
         .ok_or(ApiError::NotFound)?;
+    // Replacing the question set DELETEs the old rows, and
+    // `quiz_attempt_answers.question_id` cascades on delete — so an in-place
+    // edit would silently erase the per-question history of every graded
+    // attempt while leaving its score behind. Once anyone has submitted, the
+    // question set is frozen; the teacher duplicates the quiz instead.
+    let submitted_attempts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM quiz_attempts WHERE quiz_id = $1 AND submitted_at IS NOT NULL",
+    )
+    .bind(quiz_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if submitted_attempts > 0 {
+        return Err(ApiError::Conflict("quiz_has_submitted_attempts".into()));
+    }
     let questions: Vec<(String, QuizPrompt, String, i32)> = body
         .into_iter()
         .map(|q| (q.prompt_text, q.prompt, q.explanation, q.points))
@@ -656,12 +716,31 @@ async fn start_attempt_inner(
         return Err(ApiError::NotFound);
     }
 
-    // Resume an open attempt rather than burning a new one.
+    // Resume an open attempt rather than burning a new one — but only while it
+    // is still inside its time window. An abandoned timed attempt can never be
+    // submitted (submit_attempt_inner rejects past the same deadline), so
+    // handing it back forever would lock the student out of the quiz. Finalize
+    // it at zero instead and fall through to a fresh attempt.
     if let Some(open) = db::quizzes::open_attempt(&mut tx, quiz_id, ctx.user_id)
         .await
         .map_err(internal)?
     {
-        return Ok(Json(attempt_dto(open, quiz.time_limit_seconds)));
+        let expired = match quiz.time_limit_seconds {
+            Some(limit) => chrono::Utc::now() > attempt_deadline(open.started_at, limit),
+            None => false,
+        };
+        if !expired {
+            return Ok(Json(attempt_dto(open, quiz.time_limit_seconds)));
+        }
+        let questions = db::quizzes::list_questions(&mut tx, quiz_id)
+            .await
+            .map_err(internal)?;
+        let max_points: i32 = questions.iter().map(|q| q.points).sum();
+        // A `false` result means a concurrent submit already finalized it;
+        // either way the attempt is no longer open, so we carry on.
+        db::quizzes::submit_attempt(&mut tx, open.id, 0, max_points, &[])
+            .await
+            .map_err(internal)?;
     }
 
     // Graded quizzes enforce the attempt cap; practice is unlimited.
@@ -747,9 +826,7 @@ async fn submit_attempt_inner(
         ));
     }
     if let Some(limit) = quiz.time_limit_seconds {
-        let deadline =
-            attempt.started_at + chrono::Duration::seconds(limit as i64 + TIME_LIMIT_GRACE_SECONDS);
-        if chrono::Utc::now() > deadline {
+        if chrono::Utc::now() > attempt_deadline(attempt.started_at, limit) {
             return Err(ApiError::BadRequest("the time limit has expired".into()));
         }
     }
@@ -875,9 +952,14 @@ async fn my_attempts_inner(
         .map_err(internal)?
         .filter(|q| q.course_id == course_id)
         .ok_or(ApiError::NotFound)?;
-    let rows = db::quizzes::list_my_attempts(&mut tx, quiz_id, ctx.user_id)
+    let mut rows = db::quizzes::list_my_attempts(&mut tx, quiz_id, ctx.user_id)
         .await
         .map_err(internal)?;
+    // Practice quizzes have no attempt cap, so this list is otherwise unbounded
+    // and each row costs one more `attempt_answers` round trip while we hold
+    // the pool connection. The rows arrive newest-first, so this keeps the 50
+    // most recent.
+    rows.truncate(MAX_LISTED_ATTEMPTS);
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let answers = db::quizzes::attempt_answers(&mut tx, row.id)
@@ -1041,4 +1123,32 @@ async fn submit_attempt_t(
     Json(body): Json<SubmitBody>,
 ) -> Result<Json<SubmitResult>, ApiError> {
     submit_attempt_inner(&s.pool, &ctx, cid, qid, aid, body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiz_limits_accept_absent_and_positive_values() {
+        assert!(validate_quiz_limits(None, None).is_ok());
+        assert!(validate_quiz_limits(Some(1), Some(1)).is_ok());
+        assert!(validate_quiz_limits(Some(3_600), None).is_ok());
+        assert!(validate_quiz_limits(None, Some(10)).is_ok());
+    }
+
+    #[test]
+    fn quiz_limits_reject_non_positive_values() {
+        // Zero and negatives would otherwise trip the table CHECK constraints
+        // and surface as an opaque 500.
+        for bad in [0, -1, i32::MIN] {
+            assert!(validate_quiz_limits(Some(bad), None).is_err(), "{bad}");
+            assert!(validate_quiz_limits(None, Some(bad)).is_err(), "{bad}");
+        }
+        // The rejection is a 400, not an opaque 500.
+        assert!(matches!(
+            validate_quiz_limits(Some(0), None),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
 }

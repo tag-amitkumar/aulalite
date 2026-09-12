@@ -554,6 +554,16 @@ pub struct WaOutboxDto {
 const OUTBOX_COLS: &str = "id, to_phone, template, params, event_kind, related_id, status,
     provider_msg_id, scheduled_at, sent_at, created_at, updated_at";
 
+/// Loose E.164 shape guard: a leading `+` then 8-15 digits. Not a full phone
+/// validator — just enough that junk cannot enter the immutable send log.
+fn valid_e164(v: &str) -> bool {
+    let Some(digits) = v.strip_prefix('+') else {
+        return false;
+    };
+    let len = digits.len();
+    (8..=15).contains(&len) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Validate a template + params pair, queue an outbox row, then run the MOCK
 /// provider which immediately flips the row to `sent`. The outbox is the
 /// immutable send log; a real integration later swaps the mock UPDATE for a
@@ -565,6 +575,9 @@ async fn send_wa(
 ) -> Result<Json<WaOutboxDto>, ApiError> {
     let tenant = require_sender(&ctx)?;
     let to = req_text(&body.to, "to", 32)?;
+    if !valid_e164(&to) {
+        return Err(ApiError::Validation("to_invalid_e164".into()));
+    }
     let template_name = req_text(&body.template, "template", 128)?;
 
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
@@ -582,8 +595,10 @@ async fn send_wa(
     let Some((tpl_body, tpl_status)) = tpl else {
         return Err(ApiError::Validation("template_not_found".into()));
     };
-    if tpl_status == "archived" {
-        return Err(ApiError::Validation("template_archived".into()));
+    // Only `active` templates may be sent: a draft is still being written and
+    // an archived one is retired.
+    if tpl_status != "active" {
+        return Err(ApiError::Validation("template_not_active".into()));
     }
     let expected = template_var_count(&tpl_body);
     if body.params.len() != expected {
@@ -593,6 +608,28 @@ async fn send_wa(
         )));
     }
     let params = serde_json::to_value(&body.params).map_err(internal)?;
+
+    // Best-effort opt-out honouring: `to` is a bare phone string, so the only
+    // link back to a user is a reverse lookup through the guardian record. A
+    // number that matches no guardian cannot be checked and is allowed.
+    let opted_out: bool = sqlx::query_scalar(
+        "SELECT COALESCE(bool_or(wp.opted_out), FALSE)
+           FROM student_profiles sp
+           LEFT JOIN wa_prefs wp
+                  ON wp.tenant_id = sp.tenant_id AND wp.user_id = sp.user_id
+          WHERE sp.tenant_id = $1
+            AND (sp.guardian->>'phone' = $2
+                 OR sp.guardian->>'mobile' = $2
+                 OR sp.guardian->>'whatsapp' = $2)",
+    )
+    .bind(tenant)
+    .bind(&to)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if opted_out {
+        return Err(ApiError::Validation("recipient_opted_out".into()));
+    }
 
     let queued: WaOutboxDto = sqlx::query_as::<_, WaOutboxDto>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO wa_outbox (tenant_id, to_phone, template, params, event_kind)
@@ -1003,12 +1040,20 @@ struct OverdueInvoiceRow {
     admission_no: String,
     guardian: Value,
     opted_out: bool,
+    /// This invoice already got a reminder from the same template inside the
+    /// suppression window — re-running the rule must not queue a duplicate.
+    recent_notice: bool,
 }
 
 #[derive(Deserialize)]
 struct RunDunning {
     pub rule_id: Uuid,
 }
+
+/// Hard cap on invoices scanned by one dunning run, so a single request cannot
+/// hold an unbounded write transaction open. `stats.truncated` tells the
+/// operator the cap was hit and the rule should be re-run.
+const MAX_DUNNING_SCAN: i64 = 5_000;
 
 /// Execute a dunning rule: scan overdue invoices
 /// (`status IN ('issued','partial','overdue')`, balance > 0, overdue by at
@@ -1036,21 +1081,41 @@ async fn run_dunning(
     .map_err(internal)?
     .ok_or(ApiError::NotFound)?;
 
+    // Only the WhatsApp transport exists; refuse to record a `completed` run
+    // that promises an sms/e-mail delivery nothing would ever attempt.
+    if rule.channel != "wa" {
+        return Err(ApiError::Validation("channel_not_supported".into()));
+    }
+
     // Template body is optional: the name stored on the rule is FK-less, so a
-    // missing template still lets the run queue rows with full params.
-    let tpl_body: Option<String> =
-        sqlx::query_scalar("SELECT body_text FROM wa_templates WHERE tenant_id = $1 AND name = $2")
-            .bind(tenant)
-            .bind(&rule.template)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(internal)?;
-    let var_count = tpl_body.as_deref().map(template_var_count);
+    // missing template still lets the run queue rows with full params. A
+    // template that DOES exist must be active — a draft/archived one would
+    // otherwise silently fall back to full-param rows.
+    let tpl: Option<(String, String)> = sqlx::query_as(
+        "SELECT body_text, status FROM wa_templates
+          WHERE tenant_id = $1 AND name = $2",
+    )
+    .bind(tenant)
+    .bind(&rule.template)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if tpl.as_ref().is_some_and(|(_, status)| status != "active") {
+        return Err(ApiError::Validation("template_not_active".into()));
+    }
+    let var_count = tpl.as_ref().map(|(body, _)| template_var_count(body));
 
     let overdue: Vec<OverdueInvoiceRow> = sqlx::query_as(
         "SELECT i.id AS invoice_id, i.invoice_no, i.balance, i.due_on,
                 u.display_name, sp.admission_no, sp.guardian,
-                COALESCE(wp.opted_out, FALSE) AS opted_out
+                COALESCE(wp.opted_out, FALSE) AS opted_out,
+                EXISTS (SELECT 1 FROM wa_outbox o
+                         WHERE o.tenant_id = i.tenant_id
+                           AND o.related_id = i.id
+                           AND o.event_kind = 'dunning'
+                           AND o.template = $4
+                           AND o.created_at > now() - interval '1 day')
+                  AS recent_notice
            FROM invoices i
            JOIN student_profiles sp ON sp.id = i.student_profile_id
            LEFT JOIN users u ON u.id = sp.user_id
@@ -1061,21 +1126,33 @@ async fn run_dunning(
             AND i.balance > 0
             AND i.due_on IS NOT NULL
             AND i.due_on <= CURRENT_DATE - $2::int
-            AND ($3::int IS NULL OR (CURRENT_DATE - i.due_on) <= $3)",
+            AND ($3::int IS NULL OR (CURRENT_DATE - i.due_on) <= $3)
+          ORDER BY i.due_on ASC, i.id ASC
+          LIMIT $5",
     )
     .bind(tenant)
     .bind(rule.min_days_overdue)
     .bind(rule.max_days)
+    .bind(&rule.template)
+    .bind(MAX_DUNNING_SCAN)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
 
-    let mut queued = 0i64;
     let mut skipped_no_phone = 0i64;
     let mut skipped_opted_out = 0i64;
+    let mut skipped_recent = 0i64;
+    // Collected for one set-based INSERT instead of N round trips.
+    let mut phones: Vec<String> = Vec::new();
+    let mut payloads: Vec<Value> = Vec::new();
+    let mut invoice_ids: Vec<Uuid> = Vec::new();
     for inv in &overdue {
         if inv.opted_out {
             skipped_opted_out += 1;
+            continue;
+        }
+        if inv.recent_notice {
+            skipped_recent += 1;
             continue;
         }
         let phone = ["phone", "mobile", "whatsapp"].iter().find_map(|k| {
@@ -1105,20 +1182,28 @@ async fn run_dunning(
             params.truncate(n);
             params.resize(n, String::new());
         }
+        phones.push(phone.to_string());
+        payloads.push(serde_json::to_value(&params).map_err(internal)?);
+        invoice_ids.push(inv.invoice_id);
+    }
+
+    let queued = phones.len() as i64;
+    if queued > 0 {
         sqlx::query(
             "INSERT INTO wa_outbox
                 (tenant_id, to_phone, template, params, event_kind, related_id)
-             VALUES ($1, $2, $3, $4, 'dunning', $5)",
+             SELECT $1, t.phone, $2, t.params, 'dunning', t.invoice_id
+               FROM UNNEST($3::text[], $4::jsonb[], $5::uuid[])
+                 AS t(phone, params, invoice_id)",
         )
         .bind(tenant)
-        .bind(phone)
         .bind(&rule.template)
-        .bind(serde_json::to_value(&params).map_err(internal)?)
-        .bind(inv.invoice_id)
+        .bind(phones)
+        .bind(payloads)
+        .bind(invoice_ids)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-        queued += 1;
     }
 
     let stats = serde_json::json!({
@@ -1126,6 +1211,9 @@ async fn run_dunning(
         "queued": queued,
         "skipped_no_phone": skipped_no_phone,
         "skipped_opted_out": skipped_opted_out,
+        "skipped_recent": skipped_recent,
+        "truncated": overdue.len() as i64 >= MAX_DUNNING_SCAN,
+        "channel": rule.channel,
         "min_days_overdue": rule.min_days_overdue,
         "max_days": rule.max_days,
     });
@@ -1961,7 +2049,7 @@ async fn udise_export(
 
 #[cfg(test)]
 mod tests {
-    use super::template_var_count;
+    use super::{template_var_count, valid_e164};
 
     #[test]
     fn counts_positional_vars() {
@@ -1970,5 +2058,20 @@ mod tests {
         assert_eq!(template_var_count("{{1}} used twice {{1}} + {{2}}"), 2);
         assert_eq!(template_var_count("unbalanced {{1"), 0);
         assert_eq!(template_var_count("named {{name}} is not positional"), 0);
+    }
+
+    #[test]
+    fn e164_guard_rejects_junk() {
+        assert!(valid_e164("+919876543210"));
+        assert!(valid_e164("+12345678"));
+        assert!(valid_e164("+123456789012345"));
+        // Missing '+', too short, too long, or non-digits.
+        assert!(!valid_e164("919876543210"));
+        assert!(!valid_e164("+1234567"));
+        assert!(!valid_e164("+1234567890123456"));
+        assert!(!valid_e164("+91 98765 43210"));
+        assert!(!valid_e164("+91-9876543210"));
+        assert!(!valid_e164("+"));
+        assert!(!valid_e164(""));
     }
 }

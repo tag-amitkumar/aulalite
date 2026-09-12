@@ -439,6 +439,28 @@ async fn create_series_inner(
     }))
 }
 
+/// Remove the ad-hoc series `start_now` already committed when the subsequent
+/// go-live transaction cannot succeed. Without this every failed transition
+/// (quota block, lost race, invalid state) strands a ghost `scheduled` class in
+/// the course schedule. Best-effort by design: the caller is already returning
+/// the real error and must not have it masked by a cleanup failure.
+async fn cleanup_adhoc_series(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    tenant_id: Uuid,
+    series_id: Uuid,
+) {
+    let result: sqlx::Result<()> = async {
+        let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id)).await?;
+        db::live_sessions::delete_series(&mut tx, series_id).await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::warn!(error = %e, %series_id, "start_now ad-hoc series cleanup failed");
+    }
+}
+
 async fn start_now_inner(
     state: &impl AppStateOrTest,
     ctx: &RequestContext,
@@ -604,16 +626,7 @@ async fn start_now_inner(
         // class consumed the final allowance, remove this ad-hoc scheduled
         // series so a blocked Start now does not leave a ghost class behind.
         drop(tx);
-        let mut cleanup = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        db::live_sessions::delete_series(&mut cleanup, series_dto.id)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        cleanup
-            .commit()
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        cleanup_adhoc_series(pool, ctx, tenant_id, series_dto.id).await;
         return Err(error);
     }
     let live_row = match db::live_sessions::go_live(
@@ -628,18 +641,24 @@ async fn start_now_inner(
     {
         Ok(Some(row)) => row,
         Ok(None) => {
+            drop(tx);
+            cleanup_adhoc_series(pool, ctx, tenant_id, series_dto.id).await;
             return Err(ApiError::SessionStateInvalid(
                 "session not in scheduled/live state immediately after creation".into(),
             ));
         }
         Err(e) => {
+            // Every exit below is a failure to go live, and the ad-hoc series
+            // was committed in step 4 — drop the transaction and clear the
+            // ghost class once, up front, for all of them.
+            drop(tx);
+            cleanup_adhoc_series(pool, ctx, tenant_id, series_dto.id).await;
             if let sqlx::Error::Database(dbe) = &e {
                 if dbe.is_unique_violation() {
                     match dbe.constraint() {
                         Some("live_sessions_one_live_per_course") => {
                             // Race lost to a concurrent start-now. Re-read the
                             // now-visible active session and return 409.
-                            drop(tx);
                             if let Some(active) =
                                 db::live_sessions::find_live_for_course_with_context(
                                     pool,
@@ -658,7 +677,6 @@ async fn start_now_inner(
                             // a same-tenant race we missed at the preflight
                             // or a cross-tenant session invisible under
                             // RLS. Either way, surface a 409.
-                            drop(tx);
                             if let Some(active) =
                                 db::live_sessions::find_live_for_user_with_context(
                                     pool,
@@ -2968,7 +2986,6 @@ async fn run_socket(
     let _ = broker
         .publish(session_id, BrokerEvent::PresenceCount { count })
         .await;
-
     // Hydrate this socket with the current whiteboard so late joiners and
     // reconnects see existing strokes. Point-to-point (not broadcast): only
     // this socket needs it. Sent even when empty so a reconnecting client
@@ -3029,6 +3046,15 @@ async fn run_socket(
     // ~2/sec refill keeps the UI responsive without letting a buggy client
     // hammer the broker.
     let mut breakout_bucket = TokenBucket::new(10, Duration::from_millis(500));
+    // Participant roster for the teacher panel (and the manual breakout-assign
+    // dropdown). Polled on a timer for teacher sockets instead of being
+    // broadcast from every join/leave: the roster is O(room size) and only
+    // teachers render it, so broadcasting it would push the whole list to every
+    // student socket too — O(n²) fan-out while a class files in. The first tick
+    // fires immediately, so a teacher joining a populated room gets the roster
+    // right away; after that it tracks joins/leaves within one interval.
+    let mut roster_tick = tokio::time::interval(Duration::from_secs(5));
+    roster_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Hydrate the current breakout layout point-to-point so a (re)joining client
     // picks up open breakouts (and a student re-subscribes to their assigned
@@ -3121,6 +3147,21 @@ async fn run_socket(
                         )).await;
                     }
                     None => break,
+                }
+            }
+            // Teacher-only: refresh the participant roster. Disabled entirely
+            // on student sockets, which neither render nor receive it.
+            _ = roster_tick.tick(), if is_teacher => {
+                match broker.presence_list(session_id).await {
+                    Ok(participants) => {
+                        let _ = sender.send(ws_text(
+                            serde_json::to_string(&BrokerEvent::PresenceList { participants })
+                                .expect("BrokerEvent::PresenceList must serialize")
+                        )).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, %session_id, "presence roster refresh failed");
+                    }
                 }
             }
         }
@@ -3395,7 +3436,11 @@ async fn handle_client_envelope(
                 .await;
                 return;
             }
-            let row = match db::live_room::soft_delete(&mut tx, message_id, user_id).await {
+            // Pin the delete to this socket's session: `is_teacher` only proves
+            // the caller administers *this* course, so a message id from
+            // another session in the same tenant must not be deletable here.
+            let res = db::live_room::soft_delete(&mut tx, session_id, message_id, user_id).await;
+            let row = match res {
                 Ok(Some(r)) => r,
                 Ok(None) => {
                     tracing::warn!(
@@ -4614,7 +4659,10 @@ async fn recording_inner(
     Ok(Json(RecordingDto {
         session_id,
         processing_status: row.processing_status,
-        processing_error: row.processing_error,
+        // Sanitized: the raw column carries ffmpeg stderr, host paths and
+        // bucket keys, and this endpoint is readable by every enrolled
+        // student. Same contract as `recording_health_from_parts`.
+        processing_error: summarize_processing_error(row.processing_error.as_deref()),
         duration_seconds: duration,
         started_at: started,
         playback_url,
@@ -4732,6 +4780,9 @@ async fn attendance_t(
 pub struct RecordingChatQuery {
     pub from_seconds: Option<f64>,
     pub to_seconds: Option<f64>,
+    /// Page size. Defaults to 200 and is clamped to 1..=500 — see
+    /// `recording_chat_inner` for why an unbounded window is not offered.
+    pub limit: Option<i64>,
 }
 
 #[derive(serde::Serialize)]
@@ -4747,6 +4798,10 @@ pub struct RecordingChatMessageDto {
 #[derive(serde::Serialize)]
 pub struct RecordingChatWindowResponse {
     pub messages: Vec<RecordingChatMessageDto>,
+    /// True when older messages inside the requested window were dropped by the
+    /// page cap. Narrow `to_seconds` (or raise `limit`, capped at 500) to walk
+    /// further back.
+    pub truncated: bool,
 }
 
 async fn recording_chat_inner(
@@ -4816,29 +4871,45 @@ async fn recording_chat_inner(
     .await
     .unwrap_or(false);
 
-    let rows = {
+    // Page-size guard. `to_seconds` defaults to +∞, so without a cap this
+    // endpoint hands any enrolled student every message of the whole class in
+    // one response (and materializes it three more times below). Mirrors the
+    // clamp in `messages_inner`.
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+
+    let (rows, truncated) = {
         let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        let r = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
+        // Newest-first + LIMIT takes the *tail* of the window; the rows are
+        // reversed back into chronological order below. The replay panel
+        // follows the playhead, so when the cap bites the messages nearest
+        // `to_seconds` are the ones worth keeping. One extra row is fetched to
+        // detect that older messages in the window were dropped.
+        let mut r = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
             "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
                     deleted_at, deleted_by_user_id
                FROM live_room_messages
               WHERE session_id = $1
                 AND created_at >= $2
                 AND created_at <= $3
-              ORDER BY created_at ASC",
+              ORDER BY created_at DESC
+              LIMIT $4",
         )
         .bind(session_id)
         .bind(from_ts)
         .bind(to_ts)
+        .bind(limit + 1)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
         tx.commit()
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        r
+        let truncated = r.len() as i64 > limit;
+        r.truncate(limit as usize);
+        r.reverse();
+        (r, truncated)
     };
 
     use std::collections::HashMap;
@@ -4884,7 +4955,10 @@ async fn recording_chat_inner(
         })
         .collect();
 
-    Ok(Json(RecordingChatWindowResponse { messages }))
+    Ok(Json(RecordingChatWindowResponse {
+        messages,
+        truncated,
+    }))
 }
 
 async fn recording_chat(
@@ -4968,7 +5042,9 @@ async fn recording_retry_inner(
     Ok(Json(RecordingDto {
         session_id,
         processing_status: updated.processing_status,
-        processing_error: updated.processing_error,
+        // Admin-gated, but sanitized for the same reason as `recording_inner`:
+        // the raw column is provider/host detail, never a user-facing message.
+        processing_error: summarize_processing_error(updated.processing_error.as_deref()),
         duration_seconds: None,
         started_at: None,
         playback_url: None,
@@ -5080,6 +5156,30 @@ mod health_tests {
 
         let active = screen_stream_health(Some(Ok(PathStatus::Active)));
         assert_eq!(active.status, LiveHealthStatus::Ok);
+    }
+
+    #[test]
+    fn recording_dto_never_carries_raw_processor_error() {
+        // Mirrors what `recording_inner` (student-readable) and
+        // `recording_retry_inner` put in the DTO for a failed recording.
+        let raw = "ffmpeg: /srv/recordings/t1/s1.mp4 -> s3://aula-prod/rec/s1.mp4 exited 1";
+        let dto = RecordingDto {
+            session_id: Uuid::nil(),
+            processing_status: "failed".into(),
+            processing_error: summarize_processing_error(Some(raw)),
+            duration_seconds: None,
+            started_at: None,
+            playback_url: None,
+            course_title: "Course".into(),
+            instructor_user_id: None,
+        };
+        let error = dto
+            .processing_error
+            .expect("a failed recording still reports a generic detail");
+        assert!(!error.contains("ffmpeg"));
+        assert!(!error.contains("s3://"));
+        assert!(!error.contains("/srv/recordings"));
+        assert!(error.contains("Recording processor reported"));
     }
 
     #[test]

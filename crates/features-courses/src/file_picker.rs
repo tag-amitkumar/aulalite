@@ -154,12 +154,16 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                     };
                     let begin_resp = match api::upload_begin(&cx, &begin_body).await {
                         Ok(r) => r,
+                        // The backend sends a `{"error":"..."}` envelope; render
+                        // the curated message, never the raw JSON body.
                         Err(ApiError::Status(_, body)) => {
-                            state_for_async.set(PickerState::Error(body));
+                            let message = humanize_upload_error(&body);
+                            state_for_async.set(PickerState::Error(message));
                             return;
                         }
                         Err(e) => {
-                            state_for_async.set(PickerState::Error(e.to_string()));
+                            let message = humanize_upload_error(&e.to_string());
+                            state_for_async.set(PickerState::Error(message));
                             return;
                         }
                     };
@@ -184,7 +188,8 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
 
                     state_for_async.set(PickerState::Completing);
                     if let Err(e) = api::upload_complete(&cx, &begin_resp.asset_id).await {
-                        state_for_async.set(PickerState::Error(e.to_string()));
+                        let message = humanize_upload_error(&e.to_string());
+                        state_for_async.set(PickerState::Error(message));
                         return;
                     }
 
@@ -237,7 +242,8 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
                     let begin_resp = match api::upload_begin(&cx, &begin_body).await {
                         Ok(response) => response,
                         Err(error) => {
-                            state_for_async.set(PickerState::Error(error.to_string()));
+                            let message = humanize_upload_error(&error.to_string());
+                            state_for_async.set(PickerState::Error(message));
                             return;
                         }
                     };
@@ -312,7 +318,8 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
 
                     state_for_async.set(PickerState::Completing);
                     if let Err(error) = api::upload_complete(&cx, &begin_resp.asset_id).await {
-                        state_for_async.set(PickerState::Error(error.to_string()));
+                        let message = humanize_upload_error(&error.to_string());
+                        state_for_async.set(PickerState::Error(message));
                         return;
                     }
                     on_uploaded.call(begin_resp.asset_id);
@@ -342,6 +349,16 @@ pub fn FilePicker(props: FilePickerProps) -> Element {
             }
         }
     }
+}
+
+/// Turn a backend failure into copy a person can act on.
+///
+/// `ApiError::Status` carries the response body verbatim — a `{"error":"..."}`
+/// envelope — and `ApiError::to_string()` prefixes it with `status NNN: `. Either
+/// way the raw JSON must never reach the DOM, so route both through the shared
+/// `error_messages` humanizer, which already has arms for the upload failures.
+fn humanize_upload_error(raw: &str) -> String {
+    crate::error_messages::humanize_error(raw).to_string()
 }
 
 fn validate_presigned_put_url(raw: &str) -> Result<(), String> {
@@ -392,7 +409,24 @@ fn content_type_or_guess(reported: Option<&str>, filename: &str) -> String {
 
 #[cfg(test)]
 mod native_upload_tests {
-    use super::validate_presigned_put_url;
+    use super::{humanize_upload_error, validate_presigned_put_url};
+
+    #[test]
+    fn upload_errors_never_leak_the_raw_response_body() {
+        // `ApiError::Status` body, verbatim JSON envelope.
+        let humanized = humanize_upload_error(r#"{"error":"upload validation failed"}"#);
+        assert_eq!(
+            humanized,
+            "Couldn't upload that file. Check the type and size."
+        );
+        // `ApiError::to_string()` shape: "status NNN: {json}".
+        let humanized = humanize_upload_error(r#"status 403: {"error":"forbidden"}"#);
+        assert_eq!(humanized, "You don't have permission to do that.");
+        // Unknown failures fall back to the generic message — never the body.
+        let humanized = humanize_upload_error(r#"status 500: {"error":"internal db pool at 0"}"#);
+        assert_eq!(humanized, "Something went wrong. Please try again.");
+        assert!(!humanized.contains("db pool"));
+    }
 
     #[test]
     fn presigned_upload_destination_rejects_downgrades_and_credentials() {

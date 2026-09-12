@@ -336,18 +336,21 @@ pub async fn process_one_session(
         return Err(RecorderError::Io(e));
     }
 
-    // Step 7: read MP4 + upload.
-    let mp4_bytes = match tokio::fs::read(&tmp_mp4).await {
-        Ok(b) => b,
+    // Step 7: size the MP4, then stream it to the object store.
+    //
+    // Only the metadata is read here. A two-hour class remuxes to 1-3 GB and
+    // the janitor can process several sessions back to back, so buffering the
+    // whole file into a Vec<u8> before uploading risked OOM-ing the container.
+    let mp4_size = match tokio::fs::metadata(&tmp_mp4).await {
+        Ok(m) => m.len() as i64,
         Err(e) => {
-            mark_failed(pool, row.id, tenant_id, &format!("read mp4: {e}")).await;
+            mark_failed(pool, row.id, tenant_id, &format!("stat mp4: {e}")).await;
             return Err(RecorderError::Io(e.to_string()));
         }
     };
 
     let asset_id = uuid::Uuid::new_v4();
     let key = recording_object_key(tenant_id, asset_id, chrono::Utc::now());
-    let mp4_size = mp4_bytes.len() as i64;
 
     // Reserve exact bytes before the object-store write. The reservation is a
     // short DB transaction and prevents concurrent recording workers from both
@@ -374,7 +377,7 @@ pub async fn process_one_session(
         }
     }
 
-    if let Err(e) = storage.put_object(&key, mp4_bytes, "video/mp4").await {
+    if let Err(e) = storage.put_object_file(&key, &tmp_mp4, "video/mp4").await {
         if let Err(release_error) =
             crate::db::usage_limits::release_recording_reservation(pool, tenant_id, row.id).await
         {

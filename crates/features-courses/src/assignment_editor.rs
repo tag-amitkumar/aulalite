@@ -12,10 +12,56 @@ use design_system::{
 };
 use dioxus::prelude::*;
 
+/// Minutes to add to a local wall-clock reading to reach UTC — the browser's
+/// `Date.getTimezoneOffset()` (positive west of UTC, negative east). Off-wasm
+/// (SSR / unit tests) there is no viewer clock, so this is 0 and the helpers
+/// below keep their historical "the value is already UTC" behaviour.
+fn local_utc_offset_minutes() -> i64 {
+    // `#[cfg]` on a block (not on a `let`) mirrors `calendar_view::browser_origin`
+    // and keeps the off-wasm arm from collapsing into a `let x = 0; x` tail that
+    // clippy's `let_and_return` would reject under `-D warnings`.
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::new_0().get_timezone_offset() as i64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
+}
+
+/// Parse a `datetime-local` value (`YYYY-MM-DDTHH:MM` or `…:SS`).
+fn parse_datetime_local(value: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M"))
+        .ok()
+}
+
+/// Shift a local wall-clock reading by `offset_minutes` (minutes to add to reach
+/// UTC) and render the resulting instant as RFC3339. Pure so the offset maths is
+/// unit-testable without a browser clock.
+fn local_wall_clock_to_utc(value: &str, offset_minutes: i64) -> Option<String> {
+    let naive = parse_datetime_local(value)?;
+    let shifted = naive.checked_add_signed(chrono::Duration::try_minutes(offset_minutes)?)?;
+    Some(shifted.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+/// Inverse of `local_wall_clock_to_utc`: render a stored UTC instant as the
+/// `YYYY-MM-DDTHH:MM` local wall clock `<input type=datetime-local>` expects.
+fn utc_to_local_wall_clock(raw: &str, offset_minutes: i64) -> Option<String> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    let offset = chrono::Duration::try_minutes(offset_minutes)?;
+    let shifted = parsed.naive_utc().checked_sub_signed(offset)?;
+    Some(shifted.format("%Y-%m-%dT%H:%M").to_string())
+}
+
 /// Normalize a `<input type=datetime-local>` value (e.g. `2026-05-30T14:30`,
 /// which carries no seconds and no zone) into an RFC3339 UTC timestamp the
-/// backend accepts. Empty input → `None` (clears the due date). Appends `:00`
-/// for missing seconds and a trailing `Z` if no zone is present.
+/// backend accepts. Empty input → `None` (clears the due date).
+///
+/// The picker hands back a bare *local* wall clock, so the viewer's UTC offset
+/// is applied before stamping the instant: simply appending `Z` would move every
+/// deadline — and the late-penalty cut-off derived from it — by that offset.
 fn datetime_local_to_rfc3339(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -25,8 +71,13 @@ fn datetime_local_to_rfc3339(raw: &str) -> Option<String> {
     if trimmed.ends_with('Z') || trimmed.ends_with('z') {
         return Some(trimmed.to_string());
     }
-    // datetime-local is "YYYY-MM-DDTHH:MM" or "YYYY-MM-DDTHH:MM:SS".
-    // Count the colons after the date to decide if seconds are present.
+    if let Some(utc) = local_wall_clock_to_utc(trimmed, local_utc_offset_minutes()) {
+        return Some(utc);
+    }
+    // Unparseable: fall back to the previous best-effort normalization rather
+    // than silently clearing the due date. datetime-local is
+    // "YYYY-MM-DDTHH:MM" or "YYYY-MM-DDTHH:MM:SS"; count the colons after the
+    // date to decide whether seconds are present.
     let time_part = trimmed.split('T').nth(1).unwrap_or("");
     let has_seconds = time_part.matches(':').count() >= 2;
     let with_seconds = if has_seconds {
@@ -38,9 +89,14 @@ fn datetime_local_to_rfc3339(raw: &str) -> Option<String> {
 }
 
 /// Convert a stored RFC3339 `due_at` back into the `datetime-local` value the
-/// picker expects (`YYYY-MM-DDTHH:MM`). Best-effort: trims any seconds/zone.
+/// picker expects (`YYYY-MM-DDTHH:MM`), in the viewer's zone. Best-effort: a
+/// value that is not a full RFC3339 instant is just trimmed to minutes.
 fn rfc3339_to_datetime_local(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('Z').trim_end_matches('z');
+    let raw = raw.trim();
+    if let Some(local) = utc_to_local_wall_clock(raw, local_utc_offset_minutes()) {
+        return local;
+    }
+    let trimmed = raw.trim_end_matches('Z').trim_end_matches('z');
     // Keep date + HH:MM only.
     match trimmed.split_once('T') {
         Some((date, time)) => {
@@ -61,7 +117,9 @@ pub struct AssignmentEditorProps {
 
 pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     let initial = props.initial.clone();
-    use_context_provider(|| props.api.clone());
+    // NB: no `use_context_provider` here. Every API consumer in the tree reads
+    // `Signal<ApiContext>` via `api::use_api()`; publishing a bare `ApiContext`
+    // was inert and only read as though the children resolved their API here.
     let mut title = use_signal(|| {
         initial
             .as_ref()
@@ -124,6 +182,10 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
     let course_id = props.course_id.clone();
     let course_slug = props.course_slug.clone();
     let existing_assignment_id = initial.as_ref().map(|a| a.id.clone());
+    // `UpdateAssignmentBody` sends every field with a definite value, so the
+    // current link has to be echoed back — sending `None` would serialize JSON
+    // `null` and detach the assignment from its lesson on every save.
+    let existing_lesson_id = initial.as_ref().and_then(|a| a.lesson_id.clone());
 
     // Fetch any rubric already attached to this (existing) assignment so the
     // builder can prefill. Only meaningful for a saved assignment; for a fresh
@@ -143,11 +205,13 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
 
     let save_api = api.clone();
     let save_assignment_id = existing_assignment_id.clone();
+    let save_lesson_id = existing_lesson_id.clone();
     let on_save = move |_| {
         let api = save_api.clone();
         let course_id = course_id.clone();
         let course_slug = course_slug.clone();
         let existing_id = save_assignment_id.clone();
+        let existing_lesson = save_lesson_id.clone();
         spawn(async move {
             saving.set(true);
             let title_v = title.read().clone();
@@ -177,7 +241,7 @@ pub fn AssignmentEditor(props: AssignmentEditorProps) -> Element {
                     late_penalty_percent: *late_penalty_percent.read(),
                     max_resubmissions: *max_resubmissions.read(),
                     due_at: due_at_v,
-                    lesson_id: None,
+                    lesson_id: existing_lesson.as_deref(),
                 };
                 match api::update_assignment(&api, &assignment_id, &body).await {
                     Ok(a) => {
@@ -803,5 +867,39 @@ mod tests {
             rfc3339_to_datetime_local("2026-05-30T14:30Z"),
             "2026-05-30T14:30"
         );
+    }
+
+    #[test]
+    fn local_wall_clock_to_utc_applies_the_viewer_offset() {
+        // New York in January: getTimezoneOffset() == 300 (UTC-5).
+        assert_eq!(
+            local_wall_clock_to_utc("2026-01-15T09:00", 300).as_deref(),
+            Some("2026-01-15T14:00:00Z")
+        );
+        // Kolkata: getTimezoneOffset() == -330 (UTC+5:30).
+        assert_eq!(
+            local_wall_clock_to_utc("2026-01-15T09:00", -330).as_deref(),
+            Some("2026-01-15T03:30:00Z")
+        );
+        // Seconds are preserved when the picker supplies them.
+        assert_eq!(
+            local_wall_clock_to_utc("2026-01-15T09:00:45", 0).as_deref(),
+            Some("2026-01-15T09:00:45Z")
+        );
+        assert_eq!(local_wall_clock_to_utc("not a date", 0), None);
+    }
+
+    #[test]
+    fn utc_to_local_wall_clock_is_the_inverse() {
+        assert_eq!(
+            utc_to_local_wall_clock("2026-01-15T14:00:00Z", 300).as_deref(),
+            Some("2026-01-15T09:00")
+        );
+        assert_eq!(
+            utc_to_local_wall_clock("2026-01-15T03:30:00Z", -330).as_deref(),
+            Some("2026-01-15T09:00")
+        );
+        // Not a full RFC3339 instant → the caller falls back to slicing.
+        assert_eq!(utc_to_local_wall_clock("2026-01-15T14:30Z", 0), None);
     }
 }

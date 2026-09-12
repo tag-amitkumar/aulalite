@@ -247,7 +247,9 @@ pub fn QuizTake(props: QuizTakeProps) -> Element {
                     if let (Some(best), Some(max)) = (quiz.quiz.my_best_score, quiz.quiz.my_best_max) {
                         p { class: "quiz-intro-best", "Best score so far: {best}/{max}" }
                     }
-                    if attempts_left {
+                    if questions.is_empty() {
+                        p { class: "quiz-intro-capped", "This quiz has no questions yet." }
+                    } else if attempts_left {
                         Button {
                             label: if quiz.quiz.my_submitted_attempts > 0 { "Retake quiz".to_string() } else { "Start quiz".to_string() },
                             variant: ButtonVariant::Primary,
@@ -262,7 +264,15 @@ pub fn QuizTake(props: QuizTakeProps) -> Element {
         TakeState::Taking { .. } | TakeState::Submitting => {
             let submitting = matches!(*state.read(), TakeState::Submitting);
             let idx = (*current_index.read()).min(questions.len().saturating_sub(1));
-            let question = &questions[idx];
+            // `saturating_sub` yields 0 for an empty Vec, so indexing would panic
+            // and take the whole app down. A published quiz can be stripped back
+            // to zero questions, and staff opening the page get no
+            // `student_questions` at all.
+            let Some(question) = questions.get(idx) else {
+                return rsx! {
+                    p { class: "muted", "This quiz has no questions yet." }
+                };
+            };
             let kinetics_question = to_kinetics_question(question);
             let current_answer = answers.read().get(&question.id).cloned();
             let answered = answers.read().len();

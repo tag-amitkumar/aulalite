@@ -566,6 +566,9 @@ pub fn FinancePanel(can_write: bool) -> Element {
     let mut overdue_only = use_signal(|| false);
     let mut msg = use_signal(|| None::<String>);
     let mut structure_name = use_signal(String::new);
+    let mut selected_structure = use_signal(String::new);
+    let mut component_name = use_signal(String::new);
+    let mut component_amount = use_signal(String::new);
     let mut expense_head = use_signal(String::new);
     let mut expense_amount = use_signal(String::new);
     let mut expense_on = use_signal(String::new);
@@ -592,6 +595,23 @@ pub fn FinancePanel(can_write: bool) -> Element {
         }
     });
     let structures_handle = structures;
+    let components = use_resource({
+        let cx = cx.clone();
+        move || {
+            let cx = cx.clone();
+            // Read inside the closure so picking another structure re-runs it.
+            let sid = selected_structure();
+            async move {
+                let sid = sid.trim().to_string();
+                if sid.is_empty() {
+                    None
+                } else {
+                    Some(list_structure_components(&cx, &sid).await)
+                }
+            }
+        }
+    });
+    let components_handle = components;
     let invoices = use_resource({
         let cx = cx.clone();
         move || {
@@ -645,6 +665,8 @@ pub fn FinancePanel(can_write: bool) -> Element {
             }
         }
     });
+    let detail_handle = detail;
+    let summary_handle = summary;
 
     let summary_body: Element = match &*summary.read() {
         None => rsx! { SkeletonLine { width: "60%".to_string() } },
@@ -717,7 +739,7 @@ pub fn FinancePanel(can_write: bool) -> Element {
                     for s in items {
                         span { key: "{s.id}",
                             Button {
-                                label: "Generate invoices: {s.name}".to_string(),
+                                label: format!("Generate invoices: {}", s.name),
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 on_click: {
@@ -728,13 +750,17 @@ pub fn FinancePanel(can_write: bool) -> Element {
                                         let cx = cx.clone();
                                         let id = id.clone();
                                         let mut invoices_handle = invoices_handle;
+                                        let mut summary_handle = summary_handle;
                                         let (b, p, y, d) = (gen_batch().trim().to_string(), gen_program().trim().to_string(), gen_year().trim().to_string(), gen_draft());
                                         spawn(async move {
                                             let bb = if b.is_empty() { None } else { Some(b.as_str()) };
                                             let pp = if p.is_empty() { None } else { Some(p.as_str()) };
                                             let yy = if y.is_empty() { None } else { Some(y.as_str()) };
                                             match generate_invoices(&cx, &id, bb, pp, yy, d).await {
-                                                Ok(_) => invoices_handle.restart(),
+                                                Ok(_) => {
+                                                    invoices_handle.restart();
+                                                    summary_handle.restart();
+                                                }
                                                 Err(e) => msg.set(Some(format!("Generate failed: {e}"))),
                                             }
                                         });
@@ -747,6 +773,54 @@ pub fn FinancePanel(can_write: bool) -> Element {
             }
         },
     };
+
+    let components_body: Element = match &*components.read() {
+        None => rsx! { SkeletonLine { width: "50%".to_string() } },
+        Some(None) => rsx! {
+            p { class: "muted", "Pick a fee structure to see and edit its line items." }
+        },
+        Some(Some(Err(e))) => rsx! { p { class: "error", "Couldn't load components: {e}" } },
+        Some(Some(Ok(items))) if items.is_empty() => rsx! {
+            EmptyState {
+                title: "No line items".to_string(),
+                description: "Add at least one component — invoice generation rejects a structure with none.".to_string(),
+            }
+        },
+        Some(Some(Ok(items))) => rsx! {
+            DataTable {
+                columns: vec![
+                    DataTableColumn::new("name", "Component"),
+                    DataTableColumn::new("amount", "Amount"),
+                    DataTableColumn::new("due", "Due on"),
+                ],
+                rows: items
+                    .iter()
+                    .map(|c| {
+                        DataTableRow::new(
+                            c.id.clone(),
+                            vec![
+                                c.name.clone(),
+                                c.amount.clone(),
+                                c.due_on.clone().unwrap_or_else(|| "—".to_string()),
+                            ],
+                        )
+                    })
+                    .collect(),
+                caption: "Fee components".to_string(),
+            }
+        },
+    };
+
+    let structure_options: Vec<(String, String)> = match &*structures.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|s| (s.id.clone(), s.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let selected_structure_value = selected_structure();
+    let component_amount_invalid =
+        !component_amount().trim().is_empty() && component_amount().trim().parse::<f64>().is_err();
 
     let status_filter = status();
     let invoices_body: Element = match &*invoices.read() {
@@ -955,6 +1029,67 @@ pub fn FinancePanel(can_write: bool) -> Element {
                 }
             }
             {structures_body}
+            h3 { class: "erp-subhead", "Fee components" }
+            div { class: "erp-filters",
+                label { r#for: "fee-structure", "Structure" }
+                select {
+                    id: "fee-structure",
+                    value: "{selected_structure_value}",
+                    onchange: move |evt| selected_structure.set(evt.value()),
+                    option { value: "", "Pick a structure…" }
+                    for (id, label) in structure_options.iter() {
+                        option { key: "{id}", value: "{id}", "{label}" }
+                    }
+                }
+            }
+            {components_body}
+            if can_write {
+                div { class: "erp-form erp-form--inline",
+                    Input {
+                        value: component_name(),
+                        placeholder: "Component name (e.g. Tuition)".to_string(),
+                        on_input: move |v| component_name.set(v),
+                    }
+                    Input {
+                        value: component_amount(),
+                        placeholder: "Amount".to_string(),
+                        on_input: move |v| component_amount.set(v),
+                    }
+                    if component_amount_invalid {
+                        p { class: "error", "Amount must be a number." }
+                    }
+                    Button {
+                        label: "Add component".to_string(),
+                        disabled: selected_structure().trim().is_empty() || component_name().trim().is_empty() || component_amount().trim().is_empty() || component_amount_invalid,
+                        on_click: {
+                            let cx = cx.clone();
+                            move |_| {
+                                let cx = cx.clone();
+                                let mut components_handle = components_handle;
+                                let mut structures_handle = structures_handle;
+                                let sid = selected_structure().trim().to_string();
+                                let (n, a) = (component_name().trim().to_string(), component_amount().trim().to_string());
+                                if sid.is_empty() || a.parse::<f64>().is_err() {
+                                    msg.set(Some("Pick a structure and enter a numeric amount.".to_string()));
+                                    return;
+                                }
+                                spawn(async move {
+                                    match create_component(&cx, &sid, &n, &a).await {
+                                        Ok(_) => {
+                                            component_name.set(String::new());
+                                            component_amount.set(String::new());
+                                            msg.set(None);
+                                            components_handle.restart();
+                                            structures_handle.restart();
+                                        }
+                                        Err(e) => msg.set(Some(format!("Component create failed: {e}"))),
+                                    }
+                                });
+                            }
+                        },
+                    }
+                }
+            }
             h3 { class: "erp-subhead", "Invoices" }
             div { class: "erp-filters",
                 label { r#for: "inv-status", "Status" }
@@ -1014,6 +1149,8 @@ pub fn FinancePanel(can_write: bool) -> Element {
                             move |_| {
                                 let cx = cx.clone();
                                 let mut invoices_handle = invoices_handle;
+                                let mut detail_handle = detail_handle;
+                                let mut summary_handle = summary_handle;
                                 let (id, amt) = (applied_invoice_id().trim().to_string(), pay_amount().trim().to_string());
                                 spawn(async move {
                                     match record_payment(&cx, &id, &amt, "cash").await {
@@ -1021,6 +1158,10 @@ pub fn FinancePanel(can_write: bool) -> Element {
                                             pay_amount.set(String::new());
                                             msg.set(None);
                                             invoices_handle.restart();
+                                            // The detail card and the KPI tiles
+                                            // both go stale after a payment.
+                                            detail_handle.restart();
+                                            summary_handle.restart();
                                         }
                                         Err(e) => msg.set(Some(format!("Payment failed: {e}"))),
                                     }

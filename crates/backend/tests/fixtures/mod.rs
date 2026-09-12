@@ -129,6 +129,15 @@ pub async fn stub_middleware(
 }
 
 /// Build an axum Router that wraps `app_router` with stub-auth middleware.
+///
+/// NOT AUTHZ COVERAGE. `stub_middleware` injects a fully populated
+/// `RequestContext` directly into the request extensions, so
+/// `auth::middleware::require_auth` never runs — and neither do the CORS,
+/// security-header, x-request-id or rate-limit layers `backend::router`
+/// installs. A test built on this asserts handler behaviour GIVEN an
+/// authenticated caller; it says nothing about whether a route is actually
+/// behind the auth layer in the real composition root. Route-level
+/// auth/middleware wiring needs a test that builds `backend::router(state)`.
 pub fn build_test_app(app_router: Router, stub: StubAuth) -> Router {
     app_router.layer(middleware::from_fn_with_state(stub, stub_middleware))
 }

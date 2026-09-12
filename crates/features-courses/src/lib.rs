@@ -1,10 +1,17 @@
 //! Phase 1a feature crate: courses, modules, lessons, enrollment, schedule.
 //! Real screens added in subsequent tasks.
+// `doc_overindented_list_items` and `too_many_arguments` are allowed here for
+// the same reason they are in `backend`: the crate documents multi-argument
+// hooks with aligned `*` lists, and a few WebRTC/session entry points genuinely
+// take more than seven parameters. Both only surface on the wasm32 target,
+// which CI does not currently lint — see docs/audit-followups.md.
 #![allow(
     dead_code,
     non_snake_case,
     clippy::doc_lazy_continuation,
+    clippy::doc_overindented_list_items,
     clippy::redundant_locals,
+    clippy::too_many_arguments,
     clippy::type_complexity
 )]
 

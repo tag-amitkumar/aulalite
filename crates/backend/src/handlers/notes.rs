@@ -7,6 +7,7 @@
 //!   * PUT    /v1/lessons/{id}/notes     — upsert the caller's note; empty body
 //!                                        deletes the row
 //!   * GET    /v1/me/bookmarks          — the caller's bookmarks, newest-first
+//!   * GET    /v1/lessons/{id}/bookmark  — is this lesson bookmarked?
 //!   * POST   /v1/lessons/{id}/bookmark  — bookmark the lesson (idempotent)
 //!   * DELETE /v1/lessons/{id}/bookmark  — remove the bookmark (idempotent)
 //!
@@ -93,7 +94,9 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/me/bookmarks", routing::get(list_bookmarks))
         .route(
             "/v1/lessons/{id}/bookmark",
-            routing::post(add_bookmark).delete(remove_bookmark),
+            routing::get(get_bookmark)
+                .post(add_bookmark)
+                .delete(remove_bookmark),
         )
 }
 
@@ -197,6 +200,23 @@ async fn list_bookmarks(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(BookmarkDto::from).collect()))
+}
+
+/// Per-lesson bookmark state, so a lesson view does not have to download the
+/// caller's entire bookmark list to render one toggle.
+async fn get_bookmark(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(lesson_id): Path<Uuid>,
+) -> Result<Json<BookmarkStateDto>, ApiError> {
+    let tenant = require_lesson_read(&s, &ctx, lesson_id).await?;
+    let bookmarked = db::notes::is_bookmarked(&s.pool, tenant, ctx.user_id, lesson_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(BookmarkStateDto {
+        lesson_id,
+        bookmarked,
+    }))
 }
 
 async fn add_bookmark(

@@ -159,9 +159,10 @@ pub struct DailyActivityRow {
 
 /// Daily activity counts for the last `days` days (inclusive of today), one
 /// row per day, zero-filled via generate_series. Each metric is a correlated
-/// per-day count backed by the matching expression index
-/// (20260902000001_analytics_daily_activity_indexes) so each day is an index
-/// range scan rather than a full tenant-row scan per table per day.
+/// per-day count expressed as a half-open timestamptz range so the plain
+/// btree indexes from 20260902000001_analytics_daily_activity_indexes are
+/// sargable — each day is an index range scan rather than a full tenant-row
+/// scan per table per day.
 pub async fn daily_activity(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -176,15 +177,23 @@ pub async fn daily_activity(
     let rows = sqlx::query_as::<_, DailyActivityRow>(
         "SELECT d::date AS day,
             (SELECT count(*) FROM live_sessions s
-              WHERE s.tenant_id = $1 AND s.starts_at::date = d::date) AS sessions,
+              WHERE s.tenant_id = $1
+                AND s.starts_at >= d AND s.starts_at < d + interval '1 day')
+                AS sessions,
             (SELECT count(*) FROM attendance a
-              WHERE a.tenant_id = $1 AND a.first_joined_at::date = d::date)
+              WHERE a.tenant_id = $1
+                AND a.first_joined_at >= d
+                AND a.first_joined_at < d + interval '1 day')
                 AS attendance_joins,
             (SELECT count(*) FROM submissions sub
-              WHERE sub.tenant_id = $1 AND sub.submitted_at::date = d::date)
+              WHERE sub.tenant_id = $1
+                AND sub.submitted_at >= d
+                AND sub.submitted_at < d + interval '1 day')
                 AS submissions,
             (SELECT count(*) FROM lesson_completions lc
-              WHERE lc.tenant_id = $1 AND lc.completed_at::date = d::date)
+              WHERE lc.tenant_id = $1
+                AND lc.completed_at >= d
+                AND lc.completed_at < d + interval '1 day')
                 AS lessons_completed
          FROM generate_series(
             CURRENT_DATE - ($2::int - 1) * interval '1 day',

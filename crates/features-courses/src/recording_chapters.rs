@@ -133,34 +133,28 @@ pub fn RecordingChapters(props: RecordingChaptersProps) -> Element {
             let position_seconds = current_video_seconds();
             let cx = cx.clone();
             let session_id = session_id.clone();
-            #[cfg(target_arch = "wasm32")]
-            {
-                let mut new_label = new_label;
-                let mut reload = reload;
-                wasm_bindgen_futures::spawn_local(async move {
-                    let body = CreateChapterBody {
-                        label,
-                        position_seconds,
-                    };
-                    let res: Result<ChapterDto, _> = fetch_json(
-                        &cx,
-                        "POST",
-                        &format!("/v1/sessions/{session_id}/recording/chapters"),
-                        Some(&body),
-                    )
-                    .await;
-                    if res.is_ok() {
-                        new_label.set(String::new());
-                        reload.with_mut(|n| *n += 1);
-                    }
-                });
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let mut new_label = new_label;
-                let _ = (cx, session_id, label, position_seconds, reload);
-                new_label.set(String::new());
-            }
+            let mut new_label = new_label;
+            let mut reload = reload;
+            // Portable: `fetch_json` and `spawn` exist on both targets, and the
+            // desktop shell mounts this very component — cfg-ing the POST away
+            // there made "Add at current time" a silent no-op.
+            spawn(async move {
+                let body = CreateChapterBody {
+                    label,
+                    position_seconds,
+                };
+                let res: Result<ChapterDto, _> = fetch_json(
+                    &cx,
+                    "POST",
+                    &format!("/v1/sessions/{session_id}/recording/chapters"),
+                    Some(&body),
+                )
+                .await;
+                if res.is_ok() {
+                    new_label.set(String::new());
+                    reload.with_mut(|n| *n += 1);
+                }
+            });
         }
     };
 
@@ -249,28 +243,21 @@ fn ChapterRow(props: ChapterRowProps) -> Element {
             let cx = cx.clone();
             let session_id = session_id.clone();
             let chapter_id = chapter_id.clone();
-            #[cfg(target_arch = "wasm32")]
-            {
-                let mut reload = reload;
-                wasm_bindgen_futures::spawn_local(async move {
-                    let res: Result<(), _> = fetch_json(
-                        &cx,
-                        "DELETE",
-                        &format!("/v1/sessions/{session_id}/recording/chapters/{chapter_id}"),
-                        None::<&()>,
-                    )
-                    .await;
-                    if res.is_ok() {
-                        reload.with_mut(|n| *n += 1);
-                    }
-                });
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let mut reload = reload;
-                let _ = (cx, session_id, chapter_id);
-                reload.with_mut(|n| *n += 1);
-            }
+            let mut reload = reload;
+            // Portable: the native arm used to bump `reload` WITHOUT issuing the
+            // DELETE, so the refetch brought the row straight back.
+            spawn(async move {
+                let res: Result<(), _> = fetch_json(
+                    &cx,
+                    "DELETE",
+                    &format!("/v1/sessions/{session_id}/recording/chapters/{chapter_id}"),
+                    None::<&()>,
+                )
+                .await;
+                if res.is_ok() {
+                    reload.with_mut(|n| *n += 1);
+                }
+            });
         }
     };
 

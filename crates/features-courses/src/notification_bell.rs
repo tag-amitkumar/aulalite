@@ -207,8 +207,13 @@ pub fn NotificationBell() -> Element {
                             let title = n.title.clone();
                             // Mark this item read (best-effort); the <a href>
                             // default action handles navigation when a link
-                            // is present.
+                            // is present. Already-read items are skipped: the
+                            // PATCH would succeed and wrongly drop the badge.
+                            let was_unread = unread_item;
                             let on_item_click = move |_| {
+                                if !was_unread {
+                                    return;
+                                }
                                 let id = id.clone();
                                 spawn(async move {
                                     let ctx = api.read().clone();

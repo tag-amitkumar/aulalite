@@ -165,9 +165,16 @@ pub fn kinetics_css() -> &'static str {
         // (scene player, charts, sortable, tour, voice, learn). The facade only
         // exports the aggregate, so strip the `base_css()` prefix to keep the
         // no-global-overrides policy while picking up every family sheet.
+        // Checked strip: a byte-index slice would panic (out of range or off a
+        // char boundary) or silently cut at the wrong offset if a future
+        // kinetics revision reorders the concatenation. Falling back to the
+        // whole sheet only re-adds the base reset, which is harmless.
         let library = kinetics::prelude::library_css();
-        let base_len = kinetics::prelude::base_css().len();
-        let component_css = library[base_len..].trim_start();
+        let base = kinetics::prelude::base_css();
+        let component_css = library
+            .strip_prefix(base.as_str())
+            .unwrap_or(library.as_str())
+            .trim_start();
         let mut s = String::with_capacity(
             KINETICS_TOKEN_BRIDGE.len() + component_css.len() + KINETICS_CHART_BRAND.len() + 2,
         );

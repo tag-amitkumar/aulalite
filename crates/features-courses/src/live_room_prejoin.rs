@@ -2,8 +2,8 @@
 //! Pre-join device test + picker.
 //!
 //! Renders a self-view camera preview, a live mic-level meter, and
-//! camera / mic / speaker `<select>` dropdowns, then fires `on_join` with the
-//! chosen `{ camera_id, mic_id }` when the operator clicks "Go live".
+//! camera / mic `<select>` dropdowns, then fires `on_join` with the chosen
+//! `{ camera_id, mic_id }` when the operator clicks "Go live".
 //!
 //! Browser builds use `web_sys`; native Dioxus renderers run the equivalent
 //! capture/analyser flow inside their WebView through `live_room_native`.
@@ -22,7 +22,6 @@ use dioxus::prelude::*;
 pub struct PrejoinChoice {
     pub camera_id: String,
     pub mic_id: String,
-    pub speaker_id: String,
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -71,10 +70,8 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
     // Device lists + current selections.
     let cameras = use_signal(Vec::<MediaDevice>::new);
     let mics = use_signal(Vec::<MediaDevice>::new);
-    let speakers = use_signal(Vec::<MediaDevice>::new);
     let camera_id = use_signal(String::new);
     let mic_id = use_signal(String::new);
-    let speaker_id = use_signal(String::new);
     // Mic level 0..=100, driven by the analyser RAF/interval loop.
     let mic_level = use_signal(|| 0u32);
     // Surfaced when getUserMedia is blocked/denied.
@@ -82,16 +79,15 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
 
     #[cfg(target_arch = "wasm32")]
     {
-        imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, mic_level, error);
+        imp::use_prejoin_media(cameras, mics, camera_id, mic_id, mic_level, error);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native_imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, error);
+        native_imp::use_prejoin_media(cameras, mics, camera_id, mic_id, error);
     }
 
     let snapshot_cameras = cameras.read().clone();
     let snapshot_mics = mics.read().clone();
-    let snapshot_speakers = speakers.read().clone();
     // Show a one-tap flip control on mobile (or whenever 2+ cameras exist). It
     // cycles `camera_id` to the next enumerated camera, which re-fires the
     // capture effect against the new deviceId. Best-effort: on a phone the
@@ -100,8 +96,6 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
         || crate::live_room_devices::has_multiple_cameras(&snapshot_cameras);
     let camera_opts = device_options(&snapshot_cameras);
     let mic_opts = device_options(&snapshot_mics);
-    let speaker_opts = device_options(&snapshot_speakers);
-    let has_speaker_picker = !speaker_opts.is_empty();
 
     let level = (*mic_level.read()).clamp(0, 100);
     let level_pct = format!("{level}%");
@@ -118,7 +112,6 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
         on_join.call(PrejoinChoice {
             camera_id: camera_id.read().clone(),
             mic_id: mic_id.read().clone(),
-            speaker_id: speaker_id.read().clone(),
         });
     };
 
@@ -186,19 +179,6 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
                         },
                     }
                 }
-                if has_speaker_picker {
-                    label { class: "prejoin-field",
-                        span { class: "prejoin-field-label", "Speaker" }
-                        Select {
-                            value: speaker_id.read().clone(),
-                            options: speaker_opts,
-                            on_change: move |v: String| {
-                                let mut speaker_id = speaker_id;
-                                speaker_id.set(v);
-                            },
-                        }
-                    }
-                }
             }
 
             div { class: "prejoin-actions",
@@ -238,11 +218,9 @@ mod native_imp {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn use_prejoin_media(
         mut cameras: Signal<Vec<MediaDevice>>,
         mut mics: Signal<Vec<MediaDevice>>,
-        mut speakers: Signal<Vec<MediaDevice>>,
         mut camera_id: Signal<String>,
         mut mic_id: Signal<String>,
         mut error: Signal<Option<String>>,
@@ -267,7 +245,10 @@ mod native_imp {
                 match crate::live_room_native::start_prejoin(&selected_camera, &selected_mic).await
                 {
                     Ok(result) if !stopped.get() => {
-                        let (cams, microphones, outputs) =
+                        // Output devices are enumerated by the bridge but not
+                        // surfaced: routing playback needs `setSinkId`, which
+                        // neither renderer wires up yet.
+                        let (cams, microphones, _outputs) =
                             partition_by_kind(&map_devices(result.devices));
                         if camera_id.read().is_empty() {
                             if let Some(first) = cams.first() {
@@ -281,7 +262,6 @@ mod native_imp {
                         }
                         cameras.set(cams);
                         mics.set(microphones);
-                        speakers.set(outputs);
                         error.set(None);
                     }
                     Err(message) if !stopped.get() => error.set(Some(message)),
@@ -342,11 +322,9 @@ mod imp {
     /// Hook orchestrating prejoin media: getUserMedia → preview + analyser,
     /// then enumerate devices into the dropdown signals. Re-opens capture when
     /// `camera_id` / `mic_id` change. Releases everything on unmount.
-    #[allow(clippy::too_many_arguments)]
     pub fn use_prejoin_media(
         mut cameras: Signal<Vec<MediaDevice>>,
         mut mics: Signal<Vec<MediaDevice>>,
-        mut speakers: Signal<Vec<MediaDevice>>,
         mut camera_id: Signal<String>,
         mut mic_id: Signal<String>,
         mic_level: Signal<u32>,
@@ -456,7 +434,9 @@ mod imp {
                     // A newer capture task owns the dropdowns now.
                     return;
                 }
-                let (cams, ms, sps) = partition_by_kind(&devices);
+                // Output devices are dropped: routing playback needs
+                // `setSinkId`, which neither renderer wires up yet.
+                let (cams, ms, _sps) = partition_by_kind(&devices);
 
                 // Default-select the first of each list if nothing chosen yet.
                 if camera_id.read().is_empty() {
@@ -472,7 +452,6 @@ mod imp {
 
                 cameras.set(cams);
                 mics.set(ms);
-                speakers.set(sps);
             });
         });
     }
@@ -676,6 +655,5 @@ mod tests {
         let c = PrejoinChoice::default();
         assert!(c.camera_id.is_empty());
         assert!(c.mic_id.is_empty());
-        assert!(c.speaker_id.is_empty());
     }
 }

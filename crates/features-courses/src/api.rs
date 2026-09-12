@@ -3972,14 +3972,19 @@ pub async fn get_notification_delivery(
 pub const ADMIN_API_KEY_SCOPES: &[&str] =
     &["read", "courses:read", "roster:read", "grades:read", "*"];
 
+/// Must stay in sync with `backend::handlers::webhooks::SUPPORTED_EVENTS`.
+///
+/// The backend rejects a subscription naming an event it cannot emit, so any
+/// name listed here that has no producer would offer the admin a checkbox whose
+/// subscription is refused at save time (and previously, before the event list
+/// was trimmed to its real producers, one that saved fine and then silently
+/// never delivered). Add a name here only when its `emit_event` call site
+/// exists.
 pub const ADMIN_WEBHOOK_EVENTS: &[&str] = &[
-    "course.created",
-    "course.updated",
-    "course.published",
-    "enrollment.created",
-    "assignment.published",
-    "submission.graded",
     "announcement.created",
+    "assignment.published",
+    "course.created",
+    "enrollment.created",
 ];
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]

@@ -19,6 +19,7 @@ pub mod trace_scrub;
 use std::sync::Arc;
 
 use axum::http::{header, HeaderValue, Method};
+use axum::response::IntoResponse;
 use axum::{middleware, routing::get, Router};
 use sqlx::PgPool;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -88,12 +89,46 @@ pub fn router(state: AppState) -> Router {
         super_admins: state.super_admins.clone(),
     };
 
-    let mut public = Router::new()
-        .route("/healthz", get(handlers::health::healthz))
-        // Unauthenticated Prometheus scrape endpoint (network-restricted at the
-        // proxy/firewall, like /healthz). Emits only method/route-template/status
-        // labels — no tenant data or secrets.
-        .route("/metrics", get(crate::services::metrics::metrics_handler));
+    let mut public = Router::new().route("/healthz", get(handlers::health::healthz));
+
+    // Prometheus scrape endpoint. It emits only method/route-template/status
+    // labels — no tenant data or secrets — but it does expose traffic shape and
+    // route inventory, and nothing in the compose/Dokploy deployment actually
+    // firewalls it (an earlier comment here claimed otherwise; it was wrong).
+    //
+    // When AULALITE_METRICS_TOKEN is set, the endpoint requires a matching
+    // `Authorization: Bearer <token>` and 404s otherwise, so an unauthenticated
+    // scan cannot even tell it exists. When the var is unset the endpoint stays
+    // open, which keeps dev, tests and any existing scrape config working;
+    // main.rs warns at boot if it is unset in production.
+    public = match std::env::var("AULALITE_METRICS_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        Some(token) => {
+            let expected = std::sync::Arc::new(token);
+            public.route(
+                "/metrics",
+                get(move |headers: axum::http::HeaderMap| {
+                    let expected = expected.clone();
+                    async move {
+                        let presented = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.strip_prefix("Bearer "))
+                            .unwrap_or("");
+                        if ct_eq(presented.as_bytes(), expected.as_bytes()) {
+                            crate::services::metrics::metrics_handler().await
+                        } else {
+                            axum::http::StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                }),
+            )
+        }
+        None => public.route("/metrics", get(crate::services::metrics::metrics_handler)),
+    };
 
     // Dev-only routes — registered ONLY when their gating flag is true at
     // startup. The handlers also have runtime guards (defence-in-depth), but
@@ -273,19 +308,25 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .merge(public)
         .merge(authed)
-        .merge(mediamtx_callbacks)
-        .layer(cors)
-        .layer(security_headers);
+        .merge(mediamtx_callbacks);
 
-    // Opt-in global API rate limiter (AULALITE_RATE_LIMIT=on). Applied here so
-    // it wraps every route but stays INSIDE the trace layer below, so throttled
-    // (429) requests are still logged. `None` (the default) installs nothing.
+    // Opt-in global API rate limiter (AULALITE_RATE_LIMIT=on). Applied BEFORE
+    // `cors` so that CorsLayer ends up OUTSIDE the limiter. That ordering
+    // matters twice over: CorsLayer short-circuits the browser's OPTIONS
+    // preflight itself, so preflights no longer consume the caller's budget,
+    // and a throttled 429 still travels back out through CorsLayer, so it
+    // carries `Access-Control-Allow-Origin` and the SPA can actually read the
+    // status and `Retry-After` instead of seeing an opaque network error.
+    // Still INSIDE the trace layer below, so throttled requests remain logged.
+    // `None` (the default) installs nothing.
     if let Some(rl) = state.rate_limit.clone() {
         app = app.layer(axum::middleware::from_fn_with_state(
             rl,
             crate::services::rate_limit::rate_limit,
         ));
     }
+
+    app = app.layer(cors).layer(security_headers);
 
     // Metrics timing layer: records per-route request count + duration into the
     // process-global registry exposed at GET /metrics. Installed on the merged
@@ -354,6 +395,20 @@ pub fn parse_browser_origins(raw: &str) -> Result<Vec<String>, String> {
     Ok(origins)
 }
 
+/// Constant-time byte equality for shared secrets. Compares SHA-256 digests so
+/// the fold always runs over a fixed 32 bytes and the loop leaks neither the
+/// secret's length nor the position of the first differing byte.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    let da = Sha256::digest(a);
+    let db = Sha256::digest(b);
+    let mut diff = 0u8;
+    for (x, y) in da.iter().zip(db.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn cors_layer(browser_origins: &[String]) -> CorsLayer {
     let origins: Option<Vec<HeaderValue>> = browser_origins
         .iter()
@@ -378,6 +433,10 @@ fn cors_layer(browser_origins: &[String]) -> CorsLayer {
                 crate::request_trace::request_id_header(),
             ])
             .expose_headers([crate::request_trace::request_id_header()])
+            // Let browsers cache the preflight for 10 minutes. Without this the
+            // browser default is a few seconds, so an active SPA session issues
+            // an OPTIONS for nearly every request.
+            .max_age(std::time::Duration::from_secs(600))
             .allow_credentials(true),
         None => {
             tracing::warn!(

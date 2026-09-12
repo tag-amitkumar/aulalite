@@ -148,6 +148,11 @@ pub fn SubmissionForm(props: SubmissionFormProps) -> Element {
                                     }
                                 },
                             }
+                        }
+                        // Outside the `edit` gate: once the work is locked (or
+                        // graded) the student still needs to see what they
+                        // handed in, read-only.
+                        if accepts_files && !s.attachment_asset_ids.is_empty() {
                             ul { class: "submission-form__attachments",
                                 for id in s.attachment_asset_ids.iter() {
                                     li { key: "{id}",

@@ -777,14 +777,14 @@ pub fn OpsSmartPanel(can_write: bool) -> Element {
     let mut gps_vehicle_applied = use_signal(String::new);
     let mut gps_ingest_text = use_signal(|| GPS_INGEST_EXAMPLE.to_string());
     let mut gps_offset = use_signal(|| 0i64);
-    let vehicle_value = gps_vehicle_applied();
-    let vehicle_ref = vehicle_value.trim().to_string();
+    // The applied filter must be read INSIDE each resource closure, otherwise
+    // the ReactiveContext never subscribes to it and the resource never
+    // re-runs when the vehicle changes.
     let gps_live_handle = use_resource({
         let cx = cx.clone();
-        let vehicle_ref = vehicle_ref.clone();
         move || {
             let cx = cx.clone();
-            let vehicle = vehicle_ref.clone();
+            let vehicle = gps_vehicle_applied().trim().to_string();
             async move {
                 let v = if vehicle.is_empty() {
                     None
@@ -798,10 +798,9 @@ pub fn OpsSmartPanel(can_write: bool) -> Element {
     let gps_ingest_parsed = validate_gps_ingest(&gps_ingest_text());
     let gps_events = use_resource({
         let cx = cx.clone();
-        let vehicle_ref = vehicle_ref.clone();
         move || {
             let cx = cx.clone();
-            let (vehicle, o) = (vehicle_ref.clone(), gps_offset());
+            let (vehicle, o) = (gps_vehicle_applied().trim().to_string(), gps_offset());
             async move {
                 let v = if vehicle.is_empty() {
                     None
@@ -1231,8 +1230,13 @@ pub fn OpsSmartPanel(can_write: bool) -> Element {
                 Input {
                     value: gps_vehicle(),
                     placeholder: "Vehicle id (optional — empty shows the fleet)".to_string(),
-                    on_input: move |v| {
-                        gps_vehicle.set(v);
+                    on_input: move |v| gps_vehicle.set(v),
+                }
+                Button {
+                    label: "Apply".to_string(),
+                    variant: ButtonVariant::Secondary,
+                    size: ButtonSize::Sm,
+                    on_click: move |_| {
                         gps_vehicle_applied.set(gps_vehicle().trim().to_string());
                         gps_offset.set(0);
                     },

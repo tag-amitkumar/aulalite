@@ -133,18 +133,33 @@ fn zero() -> BigDecimal {
     BigDecimal::from(0)
 }
 
+/// Largest magnitude a NUMERIC(12,2) column can hold. Every money column in
+/// `migrations/20260911000003_erp_finance.sql` is NUMERIC(12,2), so a bigger
+/// value raises SQLSTATE 22003 at write time — a 500 for what is really a bad
+/// request.
+const MONEY_ABS_MAX: &str = "9999999999.99";
+
+fn require_in_range(v: &BigDecimal, field: &str) -> Result<(), ApiError> {
+    let max = BigDecimal::from_str(MONEY_ABS_MAX)
+        .map_err(|_| ApiError::Internal("money_bound_unparseable".into()))?;
+    if v.abs() > max {
+        return Err(ApiError::Validation(format!("{field}_out_of_range")));
+    }
+    Ok(())
+}
+
 fn require_non_negative(v: &BigDecimal, field: &str) -> Result<(), ApiError> {
     if *v < zero() {
         return Err(ApiError::Validation(format!("{field}_negative")));
     }
-    Ok(())
+    require_in_range(v, field)
 }
 
 fn require_positive(v: &BigDecimal, field: &str) -> Result<(), ApiError> {
     if *v <= zero() {
         return Err(ApiError::Validation(format!("{field}_must_be_positive")));
     }
-    Ok(())
+    require_in_range(v, field)
 }
 
 /// Accept money as a JSON string ("1200.50") or number (1200.50); always stored
@@ -247,6 +262,10 @@ fn integrity_err(e: sqlx::Error, conflict_code: &str) -> ApiError {
         match dbe.code().as_deref() {
             Some("23505") => return ApiError::Conflict(conflict_code.into()),
             Some("23503") => return ApiError::Validation("reference_not_found".into()),
+            // NUMERIC(12,2) overflow: a bad amount, never a server fault.
+            // `require_in_range` catches this up front; this is the backstop
+            // for derived figures (totals, balances).
+            Some("22003") => return ApiError::Validation("amount_out_of_range".into()),
             _ => {}
         }
     }
@@ -279,6 +298,55 @@ fn non_empty(s: &str, field: &str, max: usize) -> Result<String, ApiError> {
 // ---------------------------------------------------------------------------
 // Fee structures
 // ---------------------------------------------------------------------------
+
+/// Tenant-scoped existence probe for a fee structure's Phase 1 scope columns.
+///
+/// The FKs in `migrations/20260911000003_erp_finance.sql` are single-column and
+/// Postgres referential-integrity checks bypass RLS by design, so a foreign
+/// tenant's `academic_years` / `programs` / `batches` id satisfies the FK. The
+/// structure would then carry a scope no tenant-scoped read can resolve, and
+/// the owning tenant deleting that row would silently NULL this tenant's scope.
+/// Table names come from a closed call-site set, never from user input.
+async fn require_scope(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    table: &'static str,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    debug_assert!(matches!(table, "academic_years" | "programs" | "batches"));
+    let exists: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {table} WHERE id = $1 AND tenant_id = $2"
+    )))
+    .bind(id)
+    .bind(tenant)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if exists.is_none() {
+        return Err(ApiError::Validation(format!("{table}_not_found")));
+    }
+    Ok(())
+}
+
+/// Validate every supplied scope id against the caller's tenant.
+async fn require_structure_scope(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    academic_year_id: Option<Uuid>,
+    program_id: Option<Uuid>,
+    batch_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if let Some(year) = academic_year_id {
+        require_scope(tx, tenant, "academic_years", year).await?;
+    }
+    if let Some(program) = program_id {
+        require_scope(tx, tenant, "programs", program).await?;
+    }
+    if let Some(batch) = batch_id {
+        require_scope(tx, tenant, "batches", batch).await?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct FeeStructureRow {
@@ -392,6 +460,14 @@ async fn create_structure(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    require_structure_scope(
+        &mut tx,
+        tenant,
+        body.academic_year_id,
+        body.program_id,
+        body.batch_id,
+    )
+    .await?;
     let row: FeeStructureRow = sqlx::query_as(
         "INSERT INTO fee_structures \
             (tenant_id, academic_year_id, program_id, batch_id, name, currency, active) \
@@ -484,6 +560,14 @@ async fn patch_structure(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    require_structure_scope(
+        &mut tx,
+        tenant,
+        body.academic_year_id,
+        body.program_id,
+        body.batch_id,
+    )
+    .await?;
     let row: Option<FeeStructureRow> = sqlx::query_as(
         "UPDATE fee_structures SET \
             name = COALESCE($3, name), currency = COALESCE($4, currency), \
@@ -1135,6 +1219,10 @@ pub struct GenerateInvoices {
     pub academic_year_id: Option<Uuid>,
     #[serde(default)]
     pub due_on: Option<chrono::NaiveDate>,
+    /// Reusable concessions/scholarships (`/v1/fee-discounts`) to apply to
+    /// every invoice in this run. Must be active and belong to the tenant.
+    #[serde(default)]
+    pub discount_ids: Vec<Uuid>,
     /// Default false: invoices are issued immediately. Pass true to keep drafts.
     #[serde(default)]
     pub draft: Option<bool>,
@@ -1152,6 +1240,95 @@ pub struct GenerateResult {
     pub created: i64,
     pub existing: i64,
     pub invoices: Vec<GeneratedInvoice>,
+}
+
+const MAX_DISCOUNTS_PER_RUN: usize = 20;
+
+/// Load the concessions named by a generate request. Every id must resolve to
+/// an ACTIVE discount owned by the caller's tenant — a silently-dropped
+/// scholarship would over-bill the student.
+async fn load_run_discounts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<FeeDiscountRow>, ApiError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids.dedup();
+    if ids.len() > MAX_DISCOUNTS_PER_RUN {
+        return Err(ApiError::Validation("too_many_discounts_max_20".into()));
+    }
+    let rows: Vec<FeeDiscountRow> = sqlx::query_as(
+        "SELECT id, name, kind, value, scholarship, criteria, active, \
+                created_at, updated_at \
+           FROM fee_discounts \
+          WHERE tenant_id = $1 AND id = ANY($2) AND active \
+          ORDER BY created_at ASC, id ASC",
+    )
+    .bind(tenant)
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if rows.len() != ids.len() {
+        return Err(ApiError::Validation("unknown_or_inactive_discount".into()));
+    }
+    Ok(rows)
+}
+
+/// Concession granted by each discount against a gross `total`, in load order.
+///
+/// `percent` takes its share of the gross; `fixed` takes its face value. Both
+/// are clamped against what is left, so a stack of concessions can bring the
+/// payable to zero but never below it. Rounded to paise so the header and the
+/// snapshot lines reconcile exactly.
+fn allocate_discounts(total: &BigDecimal, discounts: &[FeeDiscountRow]) -> Vec<BigDecimal> {
+    let hundred = BigDecimal::from(100);
+    let mut applied = zero();
+    let mut out = Vec::with_capacity(discounts.len());
+    for d in discounts {
+        let remaining = (total - &applied).round(2);
+        if remaining <= zero() {
+            out.push(zero());
+            continue;
+        }
+        let raw = if d.kind == "percent" {
+            (total * &d.value / &hundred).round(2)
+        } else {
+            d.value.round(2)
+        };
+        let amount = if raw > remaining { remaining } else { raw };
+        applied += &amount;
+        out.push(amount);
+    }
+    out
+}
+
+/// Spread an invoice-level concession across the component snapshot in
+/// component order: each line absorbs as much as it can until the concession
+/// is used up. The returned figures sum to exactly `discount_total` and no
+/// line exceeds its own amount, so `invoice_lines.discount` always reconciles
+/// with `invoices.discount_total` and both satisfy their `>= 0` CHECKs.
+fn spread_discount(amounts: &[BigDecimal], discount_total: &BigDecimal) -> Vec<BigDecimal> {
+    let mut remaining = discount_total.clone();
+    let mut out = Vec::with_capacity(amounts.len());
+    for amount in amounts {
+        if remaining <= zero() {
+            out.push(zero());
+            continue;
+        }
+        let take = if *amount < remaining {
+            amount.clone()
+        } else {
+            remaining.clone()
+        };
+        remaining -= &take;
+        out.push(take);
+    }
+    out
 }
 
 /// Bulk-issue invoices for one fee structure across many students. Idempotent:
@@ -1256,6 +1433,14 @@ async fn generate_invoices(
         return Err(ApiError::Validation("structure_has_no_components".into()));
     }
     let total: BigDecimal = comps.iter().map(|c| c.amount.clone()).sum();
+    // Concessions resolve once: the same structure and the same discount set
+    // apply to every student in the run.
+    let discounts = load_run_discounts(&mut tx, tenant, &body.discount_ids).await?;
+    let shares = allocate_discounts(&total, &discounts);
+    let discount_total: BigDecimal = shares.iter().cloned().sum::<BigDecimal>().round(2);
+    let payable = (&total - &discount_total).round(2);
+    let comp_amounts: Vec<BigDecimal> = comps.iter().map(|c| c.amount.clone()).collect();
+    let line_discounts = spread_discount(&comp_amounts, &discount_total);
     let issue = !body.draft.unwrap_or(false);
     let now = chrono::Utc::now();
 
@@ -1276,7 +1461,7 @@ async fn generate_invoices(
                     (tenant_id, fee_structure_id, invoice_no, student_profile_id, \
                      academic_year_id, total, discount_total, tax_total, payable, \
                      paid, status, due_on, issued_at) \
-                 VALUES ($1,$2,$3,$4,$5,$6,0,0,$6,0,$7,$8,$9) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,0,$9,$10,$11) \
                  ON CONFLICT (tenant_id, student_profile_id, fee_structure_id) \
                  DO NOTHING RETURNING id",
             )
@@ -1286,6 +1471,8 @@ async fn generate_invoices(
             .bind(student)
             .bind(academic_year_id)
             .bind(&total)
+            .bind(&discount_total)
+            .bind(&payable)
             .bind(if issue { "issued" } else { "draft" })
             .bind(body.due_on)
             .bind(if issue { Some(now) } else { None })
@@ -1331,16 +1518,37 @@ async fn generate_invoices(
             invoice_id.ok_or_else(|| ApiError::Internal("invoice number collision".into()))?;
         if was_created {
             created += 1;
-            for c in &comps {
+            for (c, line_discount) in comps.iter().zip(line_discounts.iter()) {
                 sqlx::query(
                     "INSERT INTO invoice_lines \
-                        (tenant_id, invoice_id, component_name, amount) \
-                     VALUES ($1,$2,$3,$4)",
+                        (tenant_id, invoice_id, component_name, amount, discount) \
+                     VALUES ($1,$2,$3,$4,$5)",
                 )
                 .bind(tenant)
                 .bind(id)
                 .bind(&c.name)
                 .bind(&c.amount)
+                .bind(line_discount)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| integrity_err(e, "already_exists"))?;
+            }
+            // Audit trail for the concessions actually granted — this is what
+            // makes the `delete_discount` in-use guard meaningful.
+            for (d, amount) in discounts.iter().zip(shares.iter()) {
+                if *amount <= zero() {
+                    continue;
+                }
+                sqlx::query(
+                    "INSERT INTO invoice_discounts \
+                        (tenant_id, invoice_id, discount_id, amount) \
+                     VALUES ($1,$2,$3,$4) \
+                     ON CONFLICT (invoice_id, discount_id) DO NOTHING",
+                )
+                .bind(tenant)
+                .bind(id)
+                .bind(d.id)
+                .bind(amount)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| integrity_err(e, "already_exists"))?;
@@ -2147,10 +2355,15 @@ async fn finance_summary(
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    // Windowed cash in (successful receipts only).
-    let collected: Option<BigDecimal> = sqlx::query_scalar(
+    // Windowed cash in, NET of refunds. `refund_payment` leaves a partially
+    // refunded payment at status 'success' with its original amount, so the
+    // gross alone over-reports collections and disagrees with the ledger,
+    // which reads the decremented `invoices.paid`. 'refunded' payments are
+    // kept in the gross so their refund rows have something to subtract from
+    // — otherwise a full refund would be removed twice.
+    let gross: Option<BigDecimal> = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount), 0) FROM payments \
-          WHERE tenant_id = $1 AND status = 'success' \
+          WHERE tenant_id = $1 AND status IN ('success','refunded') \
             AND ($2::timestamptz IS NULL OR received_at >= $2) \
             AND ($3::timestamptz IS NULL OR received_at <= $3)",
     )
@@ -2160,6 +2373,23 @@ async fn finance_summary(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Refunds are attributed to the month the money came IN, so a bucket is
+    // always `receipts - refunds against those receipts`.
+    let refunded: Option<BigDecimal> = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(r.amount), 0) FROM refunds r \
+           JOIN payments p ON p.id = r.payment_id AND p.tenant_id = r.tenant_id \
+          WHERE r.tenant_id = $1 AND r.status IN ('approved','completed') \
+            AND ($2::timestamptz IS NULL OR p.received_at >= $2) \
+            AND ($3::timestamptz IS NULL OR p.received_at <= $3)",
+    )
+    .bind(tenant)
+    .bind(from_start)
+    .bind(to_end)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let collected = gross.unwrap_or_else(zero) - refunded.unwrap_or_else(zero);
 
     let spent: Option<BigDecimal> = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount), 0) FROM expenses \
@@ -2174,14 +2404,31 @@ async fn finance_summary(
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    // Monthly buckets merged in Rust (two small grouped queries).
+    // Monthly buckets merged in Rust (three small grouped queries).
     let coll_rows: Vec<(String, BigDecimal)> = sqlx::query_as(
         "SELECT to_char(date_trunc('month', received_at), 'YYYY-MM'), \
                 COALESCE(SUM(amount), 0) \
            FROM payments \
-          WHERE tenant_id = $1 AND status = 'success' \
+          WHERE tenant_id = $1 AND status IN ('success','refunded') \
             AND ($2::timestamptz IS NULL OR received_at >= $2) \
             AND ($3::timestamptz IS NULL OR received_at <= $3) \
+          GROUP BY 1 ORDER BY 1",
+    )
+    .bind(tenant)
+    .bind(from_start)
+    .bind(to_end)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let refund_rows: Vec<(String, BigDecimal)> = sqlx::query_as(
+        "SELECT to_char(date_trunc('month', p.received_at), 'YYYY-MM'), \
+                COALESCE(SUM(r.amount), 0) \
+           FROM refunds r \
+           JOIN payments p ON p.id = r.payment_id AND p.tenant_id = r.tenant_id \
+          WHERE r.tenant_id = $1 AND r.status IN ('approved','completed') \
+            AND ($2::timestamptz IS NULL OR p.received_at >= $2) \
+            AND ($3::timestamptz IS NULL OR p.received_at <= $3) \
           GROUP BY 1 ORDER BY 1",
     )
     .bind(tenant)
@@ -2214,11 +2461,14 @@ async fn finance_summary(
     for (m, v) in coll_rows {
         months.entry(m).or_insert_with(|| (zero(), zero())).0 = v;
     }
+    for (m, v) in refund_rows {
+        months.entry(m).or_insert_with(|| (zero(), zero())).0 -= v;
+    }
     for (m, v) in exp_rows {
         months.entry(m).or_insert_with(|| (zero(), zero())).1 = v;
     }
     Ok(Json(FinanceSummaryDto {
-        collected: collected.unwrap_or_else(zero),
+        collected,
         due: due.unwrap_or_else(zero),
         overdue: overdue.unwrap_or_else(zero),
         expenses: spent.unwrap_or_else(zero),
@@ -2235,9 +2485,93 @@ async fn finance_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_limit, clamp_offset, gen_invoice_no, gen_receipt_no, validate_discount};
+    use super::{
+        allocate_discounts, clamp_limit, clamp_offset, gen_invoice_no, gen_receipt_no,
+        require_in_range, spread_discount, validate_discount, FeeDiscountRow,
+    };
     use sqlx::types::BigDecimal;
     use std::str::FromStr;
+
+    fn money(v: &str) -> BigDecimal {
+        BigDecimal::from_str(v).expect("test literal is a valid decimal")
+    }
+
+    fn discount(kind: &str, value: &str) -> FeeDiscountRow {
+        let now = chrono::Utc::now();
+        FeeDiscountRow {
+            id: uuid::Uuid::new_v4(),
+            name: "test".to_string(),
+            kind: kind.to_string(),
+            value: money(value),
+            scholarship: false,
+            criteria: serde_json::Value::Null,
+            active: true,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn percent_and_fixed_discounts_apply_to_the_gross_total() {
+        let total = money("10000.00");
+        let applied = allocate_discounts(
+            &total,
+            &[discount("percent", "10"), discount("fixed", "250.50")],
+        );
+        assert_eq!(applied[0], money("1000.00"));
+        assert_eq!(applied[1], money("250.50"));
+    }
+
+    #[test]
+    fn stacked_discounts_never_exceed_the_total() {
+        let total = money("100.00");
+        let shares = allocate_discounts(
+            &total,
+            &[
+                discount("fixed", "80.00"),
+                discount("fixed", "50.00"),
+                discount("percent", "100"),
+            ],
+        );
+        assert_eq!(shares[0], money("80.00"));
+        assert_eq!(shares[1], money("20.00"));
+        assert_eq!(shares[2], money("0"));
+        let applied: BigDecimal = shares.iter().cloned().sum();
+        assert_eq!(applied, total);
+    }
+
+    #[test]
+    fn line_discounts_sum_to_the_invoice_discount_total() {
+        let amounts = vec![money("60.00"), money("40.00"), money("25.00")];
+        let discount_total = money("70.00");
+        let lines = spread_discount(&amounts, &discount_total);
+        assert_eq!(lines[0], money("60.00"));
+        assert_eq!(lines[1], money("10.00"));
+        assert_eq!(lines[2], money("0"));
+        let spread: BigDecimal = lines.iter().cloned().sum();
+        assert_eq!(spread, discount_total);
+        for (line, amount) in lines.iter().zip(amounts.iter()) {
+            assert!(line <= amount, "a line discount may not exceed its amount");
+        }
+    }
+
+    #[test]
+    fn no_discount_leaves_every_line_at_zero() {
+        let amounts = vec![money("60.00"), money("40.00")];
+        let zero = BigDecimal::from(0);
+        let lines = spread_discount(&amounts, &zero);
+        assert!(lines.iter().all(|l| *l == zero));
+        assert_eq!(lines.len(), amounts.len());
+    }
+
+    #[test]
+    fn money_beyond_numeric_12_2_is_a_validation_error() {
+        assert!(require_in_range(&money("9999999999.99"), "amount").is_ok());
+        assert!(require_in_range(&money("-9999999999.99"), "amount").is_ok());
+        assert!(require_in_range(&money("10000000000.00"), "amount").is_err());
+        assert!(require_in_range(&money("-10000000000.00"), "amount").is_err());
+        assert!(require_in_range(&money("0"), "amount").is_ok());
+    }
 
     #[test]
     fn pagination_clamps_to_bounds() {

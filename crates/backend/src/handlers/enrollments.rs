@@ -164,6 +164,19 @@ async fn create_code_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
+    // `redeem_inner` rejects `uses >= max_uses` and `expires_at <= now()`, so a
+    // non-positive cap or a past expiry would create a code that is dead on
+    // arrival (and indistinguishable from a wrong code to the student). `None`
+    // keeps meaning unlimited / never expires.
+    if matches!(b.max_uses, Some(m) if m <= 0) {
+        return Err(ApiError::BadRequest("max_uses must be positive".into()));
+    }
+    if matches!(b.expires_at, Some(e) if e <= chrono::Utc::now()) {
+        return Err(ApiError::BadRequest(
+            "expires_at must be in the future".into(),
+        ));
+    }
+
     let mut last_err: Option<sqlx::Error> = None;
     for _ in 0..5 {
         // A fresh transaction per attempt: a unique-violation aborts the
@@ -406,6 +419,25 @@ async fn redeem_inner(
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Outbound webhook, best-effort and AFTER the commit: `emit_event` opens
+    // its own tenant-GUC transaction, and a subscriber problem must never fail
+    // the student's enrollment.
+    if let Err(e) = crate::services::webhook_delivery::emit_event(
+        pool,
+        looked_up.tenant_id,
+        "enrollment.created",
+        serde_json::json!({
+            "course_id": looked_up.course_id,
+            "user_id": ctx.user_id,
+            "source": "enrollment_code",
+        }),
+    )
+    .await
+    {
+        tracing::warn!(error = %e, course_id = %looked_up.course_id, "enrollment webhook enqueue failed");
+    }
+
     Ok(Json(RedeemedDto {
         course_id: looked_up.course_id,
         course_title,

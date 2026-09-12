@@ -37,15 +37,20 @@ const MAX_DELIVERY_LIMIT: i64 = 500;
 
 /// Event names a subscription may register for. Emitters call
 /// `services::webhook_delivery::emit_event(pool, tenant, <one of these>, payload)`.
-/// Keep this list and the emitter call sites in sync.
+///
+/// THIS LIST IS THE SET OF EVENTS THAT ACTUALLY HAVE A PRODUCER. An event with
+/// no `emit_event` call site must NOT appear here: `validate_events` would then
+/// accept a subscription whose delivery log is structurally guaranteed to stay
+/// empty, which is worse than a rejected subscribe. When you wire a new
+/// producer, add its name here in the same change.
+///
+/// Producers:
+///   * `announcement.created` — `handlers::announcements::create`
 pub const SUPPORTED_EVENTS: &[&str] = &[
-    "course.created",
-    "course.updated",
-    "course.published",
-    "enrollment.created",
-    "assignment.published",
-    "submission.graded",
     "announcement.created",
+    "assignment.published",
+    "course.created",
+    "enrollment.created",
 ];
 
 pub fn routes() -> Router<AppState> {
@@ -346,14 +351,47 @@ mod tests {
     #[test]
     fn validate_events_dedups_and_rejects_unknown() {
         let ok = validate_events(&[
-            "course.created".into(),
-            "course.created".into(),
-            "submission.graded".into(),
+            "announcement.created".into(),
+            "  announcement.created  ".into(),
         ])
         .unwrap();
-        assert_eq!(ok, vec!["course.created", "submission.graded"]);
+        assert_eq!(ok, vec!["announcement.created"]);
         assert!(validate_events(&[]).is_err());
         assert!(validate_events(&["bogus.event".into()]).is_err());
+    }
+
+    #[test]
+    fn validate_events_rejects_events_with_no_producer() {
+        // Subscribing to an event nothing emits would silently never deliver,
+        // so it must be rejected at write time. These names were all offered by
+        // the admin UI at one point but have no `emit_event` call site.
+        for orphan in ["course.updated", "course.published", "submission.graded"] {
+            assert!(
+                validate_events(&[orphan.to_string()]).is_err(),
+                "{orphan} has no producer and must not be subscribable"
+            );
+        }
+    }
+
+    #[test]
+    fn supported_events_are_exactly_the_wired_producers() {
+        // Locked down on purpose: adding a name here without adding its
+        // `emit_event` call site re-opens the silent-never-delivers hole.
+        //
+        // Producers, one per entry:
+        //   announcement.created -> handlers::announcements (post-commit)
+        //   assignment.published -> handlers::assignments::publish_inner
+        //   course.created       -> handlers::courses::create_inner
+        //   enrollment.created   -> handlers::enrollments::redeem_inner
+        assert_eq!(
+            SUPPORTED_EVENTS,
+            &[
+                "announcement.created",
+                "assignment.published",
+                "course.created",
+                "enrollment.created",
+            ]
+        );
     }
 
     #[test]

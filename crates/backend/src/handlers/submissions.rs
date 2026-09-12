@@ -481,6 +481,13 @@ async fn grade_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
     require_course_staff(pool, ctx, row.course_id).await?;
+    // Only work the student has actually turned in can be graded. `save_grade`
+    // forces the row to 'graded', which `patch_inner` treats as un-editable and
+    // `submit_inner` refuses to submit — so grading a draft would silently lock
+    // the student out of ever handing it in.
+    if !matches!(row.status.as_str(), "submitted" | "graded" | "returned") {
+        return Err(ApiError::Conflict("submission_not_submitted".into()));
+    }
     let assn = db::assignments::fetch_by_id(&mut tx, row.assignment_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -512,7 +519,14 @@ async fn grade_inner(
                     .await
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
                 let mut sum = 0.0_f64;
+                // A repeated criterion_id would double-count into `sum` and
+                // then violate the (submission_id, criterion_id) primary key in
+                // replace_scores_tx — a 500 where a 422 belongs.
+                let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
                 for s in &body.criteria {
+                    if !seen.insert(s.criterion_id) {
+                        return Err(ApiError::Validation("duplicate_criterion".into()));
+                    }
                     let crit = criteria
                         .iter()
                         .find(|c| c.id == s.criterion_id)
@@ -810,14 +824,17 @@ async fn grade(
     // Instant-release mode makes the grade student-visible at grade time, so
     // notify on this path too. Best-effort: never fail the grade on notify err.
     if dto.0.released_at.is_some() {
-        notify_grade_released(
-            &s,
-            dto.0.student_user_id,
-            dto.0.course_id,
-            dto.0.assignment_id,
-            dto.0.id,
-        )
-        .await;
+        if let Some(tenant) = ctx.tenant_id {
+            notify_grade_released(
+                &s,
+                tenant,
+                ctx.user_id,
+                dto.0.student_user_id,
+                dto.0.course_id,
+                dto.0.assignment_id,
+            )
+            .await;
+        }
     }
     Ok(dto)
 }
@@ -829,60 +846,66 @@ async fn release(
     let dto = release_inner(&s.pool, &ctx, id).await?;
     // AFTER the release commit: notify the student their grade is released.
     // Best-effort — the release already succeeded; a notify failure is logged.
-    notify_grade_released(
-        &s,
-        dto.0.student_user_id,
-        dto.0.course_id,
-        dto.0.assignment_id,
-        dto.0.id,
-    )
-    .await;
+    if let Some(tenant) = ctx.tenant_id {
+        notify_grade_released(
+            &s,
+            tenant,
+            ctx.user_id,
+            dto.0.student_user_id,
+            dto.0.course_id,
+            dto.0.assignment_id,
+        )
+        .await;
+    }
     Ok(dto)
+}
+
+/// Best-effort assignment-title read for the notification body, run under the
+/// caller's RLS context. Returns `None` on any failure so the caller can fall
+/// back to a generic label.
+async fn assignment_title_for_notify(
+    state: &AppState,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+    assignment_id: Uuid,
+) -> Option<String> {
+    let mut tx = match db::begin_with_context(&state.pool, actor_user_id, Some(tenant_id)).await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(?e, %assignment_id, "notify_grade_released: title tx failed");
+            return None;
+        }
+    };
+    match db::assignments::fetch_by_id(&mut tx, assignment_id).await {
+        Ok(row) => row.map(|a| a.title),
+        Err(e) => {
+            tracing::warn!(?e, %assignment_id, "notify_grade_released: title read failed");
+            None
+        }
+    }
 }
 
 /// Best-effort "grade released" notification to the student. Looks up the
 /// assignment title for a friendly body, builds a deep link to the submission,
 /// and fans out via `state.email_notifier` + `state.push_sender` +
 /// `state.pool` through the notify facade. NEVER returns/propagates an error.
+///
+/// `tenant_id` comes from the caller's request context rather than a lookup:
+/// `assignments` and `submissions` both FORCE row-level security, so a plain
+/// pooled read with no `app.tenant_id` GUC returns zero rows under the
+/// production `aulalite_app` role and the notification would never fire.
 async fn notify_grade_released(
     state: &AppState,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
     student_user_id: Uuid,
     course_id: Uuid,
     assignment_id: Uuid,
-    submission_id: Uuid,
 ) {
-    // The release tx already committed; we need the tenant for the
-    // tenant-scoped notifications/device_tokens writes. Resolve it from the
-    // submission row under its own GUC-scoped tx (the grader's tenant context).
-    // We re-read via the global users table for tenant via the submission's
-    // tenant_id, which we fetch best-effort.
-    let assignment_title = {
-        // Read the assignment title best-effort (tenant GUC not strictly needed
-        // for the title text, but we scope by the submission's tenant below).
-        match sqlx::query_scalar::<_, String>("SELECT title FROM assignments WHERE id = $1")
-            .bind(assignment_id)
-            .fetch_optional(&state.pool)
+    let assignment_title =
+        assignment_title_for_notify(state, tenant_id, actor_user_id, assignment_id)
             .await
-        {
-            Ok(Some(t)) => t,
-            _ => "your assignment".to_string(),
-        }
-    };
-    let tenant_id: Option<Uuid> =
-        match sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM submissions WHERE id = $1")
-            .bind(submission_id)
-            .fetch_optional(&state.pool)
-            .await
-        {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!(?e, %submission_id, "notify_grade_released: tenant lookup failed");
-                None
-            }
-        };
-    let Some(tenant_id) = tenant_id else {
-        return;
-    };
+            .unwrap_or_else(|| "your assignment".to_string());
     let title = "Grade released";
     let body = format!("Your grade for \"{assignment_title}\" has been released.");
     let link = format!(

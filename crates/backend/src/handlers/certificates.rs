@@ -80,6 +80,27 @@ fn require_tenant(ctx: &RequestContext) -> Result<Uuid, ApiError> {
         .ok_or_else(|| ApiError::BadRequest("no active tenant".into()))
 }
 
+/// True when a sqlx error is a unique violation on the public credential id.
+fn is_credential_id_conflict(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.constraint())
+        .is_some_and(|c| c == "certificates_credential_id_key")
+}
+
+/// This student's certificate row for the course, if any. `db::certificates`
+/// exposes no by-(course, user) lookup, so we filter the (staff-only, single
+/// course) list rather than widening the db layer.
+async fn find_certificate(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    course_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<db::certificates::CertificateRow>, ApiError> {
+    let rows = db::certificates::list_for_course(tx, course_id)
+        .await
+        .map_err(internal)?;
+    Ok(rows.into_iter().find(|r| r.user_id == user_id))
+}
+
 /// Course-staff gate shared by the three course-scoped endpoints.
 async fn require_staff(
     pool: &PgPool,
@@ -181,10 +202,42 @@ async fn issue_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(internal)?;
-    let row = db::certificates::issue(&mut tx, course_id, student_id, ctx.user_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| ApiError::BadRequest("student is not eligible".into()))?;
+    // Bound in its own statement so the `&mut tx` borrow ends before the retry
+    // arm below needs to consume `tx`.
+    let first_attempt = db::certificates::issue(&mut tx, course_id, student_id, ctx.user_id).await;
+    let issued = match first_attempt {
+        Ok(row) => row,
+        Err(e) if is_credential_id_conflict(&e) => {
+            // The minted credential id collided with an existing one. The
+            // failed statement aborted the transaction, so start a clean one
+            // and mint again — once — instead of surfacing a 500.
+            tracing::warn!("certificate credential id collision; retrying issue");
+            tx.rollback().await.ok();
+            tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+                .await
+                .map_err(internal)?;
+            db::certificates::issue(&mut tx, course_id, student_id, ctx.user_id)
+                .await
+                .map_err(internal)?
+        }
+        Err(e) => return Err(internal(e)),
+    };
+    let row = match issued {
+        Some(row) => row,
+        None => {
+            // The UPDATE only matches `eligible`/`revoked`, so a miss means
+            // either no certificate row at all or one that is already issued.
+            // Distinguish them: a double-click must not report the student as
+            // having failed the course.
+            let existing = find_certificate(&mut tx, course_id, student_id).await?;
+            let already_issued = existing.is_some_and(|r| r.status == "issued");
+            return if already_issued {
+                Err(ApiError::Conflict("already_issued".into()))
+            } else {
+                Err(ApiError::BadRequest("student is not eligible".into()))
+            };
+        }
+    };
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -211,6 +264,12 @@ async fn revoke_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(internal)?;
+    // Resolve the certificate first so the audit row's resource_id is the
+    // CERTIFICATE id (matching the `certificate.issue` event) rather than the
+    // student's user id.
+    let certificate = find_certificate(&mut tx, course_id, student_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     let revoked = db::certificates::revoke(&mut tx, course_id, student_id)
         .await
         .map_err(internal)?;
@@ -223,8 +282,8 @@ async fn revoke_inner(
         ctx.user_id,
         "certificate.revoke",
         "certificate",
-        student_id,
-        None,
+        certificate.id,
+        Some(serde_json::json!({ "course_id": course_id, "user_id": student_id })),
     )
     .await
     .map_err(internal)?;

@@ -13,7 +13,8 @@
 //!   * PATCH  /v1/leave-types/{id}             — update (members-manage / org-manage)
 //!   * DELETE /v1/leave-types/{id}             — delete (members-manage / org-manage)
 //!   * GET    /v1/leaves                       — list (teach+)
-//!   * POST   /v1/leaves                       — apply (teach+)
+//!   * POST   /v1/leaves                       — apply for self (teach+) /
+//!                                               on behalf (members-manage / org-manage)
 //!   * POST   /v1/leaves/{id}/decision         — approve/reject/cancel (members-manage / org-manage)
 //!   * GET    /v1/staff-attendance             — list (teach+)
 //!   * POST   /v1/staff-attendance             — mark/upsert (members-manage / org-manage)
@@ -855,15 +856,22 @@ async fn apply_leave(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let profile: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM staff_profiles WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        "SELECT user_id FROM staff_profiles WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
     )
     .bind(b.staff_profile_id)
     .bind(tenant)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if profile.is_none() {
+    let Some(profile_user_id) = profile else {
         return Err(ApiError::Validation("staff_profile_not_found".into()));
+    };
+    // Teach-level access is only enough to file one's OWN leave; filing on
+    // behalf of another staff member is an HR-admin action. Without this, any
+    // teacher could both forge and (via the overlap guard below) block a
+    // colleague's application, and only HR can cancel it again.
+    if profile_user_id != ctx.user_id {
+        require_hr_admin(&ctx)?;
     }
     let leave_active: Option<bool> =
         sqlx::query_scalar("SELECT active FROM staff_leave_types WHERE id = $1 AND tenant_id = $2")

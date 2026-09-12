@@ -83,7 +83,9 @@ mod imp {
         let remote_stream_clone = remote_stream.clone();
         let on_track_cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::RtcTrackEvent)>::new(
             move |evt: web_sys::RtcTrackEvent| {
-                let _ = remote_stream_clone.add_track(&evt.track());
+                // `MediaStream::add_track` returns unit; binding it read as if
+                // a failure were being swallowed.
+                remote_stream_clone.add_track(&evt.track());
             },
         );
         pc.set_ontrack(Some(on_track_cb.as_ref().unchecked_ref()));

@@ -34,6 +34,26 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Build the `ILIKE` pattern for a user-supplied term.
+///
+/// Concatenating `'%' || $q || '%'` in SQL is NOT escaping: a `%` or `_` typed
+/// by the user stays a LIKE metacharacter and turns the predicate into a
+/// match-everything scan. We therefore escape the metacharacters (and the
+/// escape character itself) here and bind the finished pattern, relying on
+/// LIKE's default backslash escape character. The RAW term is still bound
+/// separately for the trigram (`%`) operator and `similarity()` ranking, which
+/// must not see the escapes.
+fn ilike_pattern(q: &str) -> String {
+    let mut escaped = String::with_capacity(q.len() + 2);
+    for ch in q.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    format!("%{escaped}%")
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct CourseHitRow {
     pub id: Uuid,
@@ -79,9 +99,11 @@ pub async fn search_courses(
     let mut tx = pool.begin().await?;
     super::set_request_guc(&mut tx, user_id, Some(tenant_id)).await?;
 
-    // `$3` is the raw query string; we build the ILIKE pattern in SQL so the
-    // literal `%`/`_` in the user's input are treated as data (escaped) rather
-    // than wildcards — '%' || $3 || '%' concatenates around the verbatim term.
+    // `$3` is the raw query string, used only by the trigram operator and
+    // `similarity()` ranking. `$5` is the pre-escaped ILIKE pattern from
+    // `ilike_pattern`, so a `%`/`_` typed by the user matches literally.
+    let pattern = ilike_pattern(q);
+
     let visibility = if is_org_admin {
         // org_admin: every course in the active tenant.
         "TRUE"
@@ -101,8 +123,8 @@ pub async fn search_courses(
           WHERE c.tenant_id = $1
             AND {visibility}
             AND (
-                  c.title ILIKE '%' || $3 || '%'
-               OR c.description ILIKE '%' || $3 || '%'
+                  c.title ILIKE $5
+               OR c.description ILIKE $5
                OR c.title % $3
                OR c.description % $3
             )
@@ -115,6 +137,7 @@ pub async fn search_courses(
         .bind(user_id)
         .bind(q)
         .bind(limit)
+        .bind(&pattern)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -136,6 +159,10 @@ pub async fn search_assignments(
 ) -> sqlx::Result<Vec<AssignmentHitRow>> {
     let mut tx = pool.begin().await?;
     super::set_request_guc(&mut tx, user_id, Some(tenant_id)).await?;
+
+    // `$5` is the pre-escaped ILIKE pattern; `$3` stays the raw term for the
+    // trigram operator and `similarity()` ranking.
+    let pattern = ilike_pattern(q);
 
     // Course-read visibility (same expression as search_courses).
     let course_visible = if is_org_admin {
@@ -193,8 +220,8 @@ pub async fn search_assignments(
             AND {course_visible}
             AND (a.status = 'published' OR {draft_ok})
             AND (
-                  a.title ILIKE '%' || $3 || '%'
-               OR a.instructions_md ILIKE '%' || $3 || '%'
+                  a.title ILIKE $5
+               OR a.instructions_md ILIKE $5
                OR a.title % $3
                OR a.instructions_md % $3
             )
@@ -207,6 +234,7 @@ pub async fn search_assignments(
         .bind(user_id)
         .bind(q)
         .bind(limit)
+        .bind(&pattern)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -230,6 +258,10 @@ pub async fn search_lessons(
 ) -> sqlx::Result<Vec<LessonHitRow>> {
     let mut tx = pool.begin().await?;
     super::set_request_guc(&mut tx, user_id, Some(tenant_id)).await?;
+
+    // `$5` is the pre-escaped ILIKE pattern; `$3` stays the raw term for the
+    // trigram operator and `similarity()` ranking.
+    let pattern = ilike_pattern(q);
 
     // Course-read visibility (same expression as search_courses / search_assignments).
     let course_visible = if is_org_admin {
@@ -255,8 +287,8 @@ pub async fn search_lessons(
             AND c.tenant_id = $1
             AND {course_visible}
             AND (
-                  l.title ILIKE '%' || $3 || '%'
-               OR l.body_md ILIKE '%' || $3 || '%'
+                  l.title ILIKE $5
+               OR l.body_md ILIKE $5
                OR l.title % $3
                OR l.body_md % $3
             )
@@ -269,8 +301,30 @@ pub async fn search_lessons(
         .bind(user_id)
         .bind(q)
         .bind(limit)
+        .bind(&pattern)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ilike_pattern;
+
+    #[test]
+    fn wraps_plain_terms_in_wildcards() {
+        assert_eq!(ilike_pattern("algebra"), "%algebra%");
+        assert_eq!(ilike_pattern(""), "%%");
+    }
+
+    #[test]
+    fn escapes_like_metacharacters() {
+        // A bare '%' must match a literal percent sign, not every row.
+        assert_eq!(ilike_pattern("%"), "%\\%%");
+        assert_eq!(ilike_pattern("a_b"), "%a\\_b%");
+        // The escape character itself is escaped so it stays data.
+        assert_eq!(ilike_pattern("a\\b"), "%a\\\\b%");
+        assert_eq!(ilike_pattern("100%_done"), "%100\\%\\_done%");
+    }
 }

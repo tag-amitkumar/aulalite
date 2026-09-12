@@ -422,9 +422,11 @@ pub fn is_valid_rfc3339(s: &str) -> bool {
 
 /// Parse the bulk-marks textarea: `(entries, skipped)`.
 ///
-/// Valid line: `student_profile_id,marks` where marks parses to f64;
-/// unparseable marks become `None` (absent). Lines without a comma or with
-/// an empty id are dropped and counted as `skipped`. Blank lines are ignored.
+/// Valid line: `student_profile_id,marks` where marks parses to f64. An
+/// *empty* marks field means the student was absent (`None`); a non-empty
+/// value that does not parse is a typo, so the line is dropped and counted as
+/// `skipped` rather than silently recorded as an absence. Lines without a
+/// comma or with an empty id are skipped too. Blank lines are ignored.
 pub fn parse_marks_lines(raw: &str) -> (Vec<(String, Option<f64>)>, usize) {
     let mut entries = Vec::new();
     let mut skipped = 0usize;
@@ -442,7 +444,18 @@ pub fn parse_marks_lines(raw: &str) -> (Vec<(String, Option<f64>)>, usize) {
             skipped += 1;
             continue;
         }
-        let m = rest.trim().parse::<f64>().ok();
+        let value = rest.trim();
+        let m = if value.is_empty() {
+            None
+        } else {
+            match value.parse::<f64>() {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            }
+        };
         entries.push((id, m));
     }
     (entries, skipped)
@@ -631,7 +644,7 @@ pub fn ExamsPanel(can_write: bool) -> Element {
                             span { key: "{e.id}",
                                 if e.status == "draft" {
                                     Button {
-                                        label: "Publish {e.name}".to_string(),
+                                        label: format!("Publish {}", e.name),
                                         variant: ButtonVariant::Secondary,
                                         size: ButtonSize::Sm,
                                         on_click: {
@@ -653,7 +666,7 @@ pub fn ExamsPanel(can_write: bool) -> Element {
                                 }
                             }
                             Button {
-                                label: if confirm_armed() == Some(e.id.clone()) { "Click again to confirm".to_string() } else { "Delete {e.name}".to_string() },
+                                label: if confirm_armed() == Some(e.id.clone()) { "Click again to confirm".to_string() } else { format!("Delete {}", e.name) },
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 on_click: {
@@ -988,10 +1001,14 @@ pub fn ExamsPanel(can_write: bool) -> Element {
                     {marks_body}
                     if can_write {
                         div { class: "erp-form",
-                            Input {
-                                value: marks_text(),
-                                placeholder: "One per line: student_profile_id,marks  (e.g. uuid,78)".to_string(),
-                                on_input: move |v| marks_text.set(v),
+                            // A single-line <input> silently drops newlines, so
+                            // "one per line" needs a real textarea here.
+                            textarea {
+                                class: "ds-input erp-json-input",
+                                rows: "8",
+                                placeholder: "One per line: student_profile_id,marks  (e.g. uuid,78). Leave the marks blank to record an absence.",
+                                value: "{marks_text()}",
+                                oninput: move |evt| marks_text.set(evt.value()),
                             }
                             {
                                 let (preview_entries, preview_skipped) = parse_marks_lines(&marks_text());
@@ -1074,6 +1091,17 @@ mod tests {
         assert_eq!(mark_result(&mark(Some(10.0), false), 40.0), "Fail");
         assert_eq!(mark_result(&mark(None, true), 40.0), "Absent");
         assert_eq!(mark_result(&mark(None, false), 40.0), "Ungraded");
+    }
+
+    #[test]
+    fn parse_marks_lines_separates_absent_from_typo() {
+        let (entries, skipped) = parse_marks_lines("a,78\nb,\nc,7O\n,9\nd\n\n");
+        assert_eq!(
+            entries,
+            vec![("a".to_string(), Some(78.0)), ("b".to_string(), None)]
+        );
+        // "c,7O" (letter O), ",9" (no id) and "d" (no comma).
+        assert_eq!(skipped, 3);
     }
 
     #[test]

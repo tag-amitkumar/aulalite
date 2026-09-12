@@ -948,12 +948,22 @@ pub fn LiveRoomWhiteboard(props: LiveRoomWhiteboardProps) -> Element {
     // pointer-move handler can read/update it without borrowing `props`.
     let mut last_cursor_ms = use_signal(|| 0.0_f64);
 
+    // Props are NOT reactive: the effect body reads no signal, so without
+    // `use_reactive` it subscribes to nothing and runs exactly once at mount —
+    // socket-driven strokes (remote drawing, snapshots, undo, clear) would then
+    // never reach the board until the component happened to remount. Wrapping
+    // the incoming state in `use_reactive` mirrors it into a signal the effect
+    // does subscribe to, so every props change re-runs the sync.
     let incoming_state = props.state.clone();
-    use_effect(move || {
-        board.with_mut(|state| {
-            last_props.with_mut(|last| sync_board_from_props(state, last, &incoming_state));
-        });
-    });
+    let sync_from_props = use_reactive(
+        (&incoming_state,),
+        move |(incoming_state,): (WhiteboardState,)| {
+            board.with_mut(|state| {
+                last_props.with_mut(|last| sync_board_from_props(state, last, &incoming_state));
+            });
+        },
+    );
+    use_effect(sync_from_props);
 
     // Re-measure the rendered canvas on window resize. `canvas_size` is captured
     // once at mount (the `onmounted` handler below), but layout changes — opening

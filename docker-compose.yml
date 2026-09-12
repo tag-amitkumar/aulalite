@@ -17,7 +17,10 @@ services:
       # Production requires an explicit value in docker-compose.dokploy.yml.
       POSTGRES_RUNTIME_PASSWORD: ${POSTGRES_RUNTIME_PASSWORD:-local-runtime-change-me}
     ports:
-      - "55432:5432"
+      # Loopback-only: this is a developer datastore, not a LAN service. Without
+      # the 127.0.0.1 prefix Docker binds 0.0.0.0 and anyone on the developer's
+      # network can reach Postgres with the template credentials.
+      - "127.0.0.1:55432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -31,7 +34,9 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      # Loopback-only. This Redis has no `requirepass`, so a 0.0.0.0 bind would
+      # hand every host on the developer's LAN an unauthenticated admin socket.
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -59,8 +64,10 @@ services:
       RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
       RUSTFS_CONSOLE_ENABLE: "true"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      # Loopback-only: the S3 API and the web console both accept the template
+      # root credentials, so neither belongs on the developer's LAN.
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       # Named volume: RustFS runs as the non-root user UID 10001, and a named
       # volume sidesteps the `chown -R 10001:10001` a host bind mount would need.
@@ -263,8 +270,13 @@ services:
       # Without this, the browser cannot reach MediaMTX over UDP, ICE fails
       # silently, and no RTP transits even though WHIP signaling succeeded.
       - "8189:8189/udp"
-      - "9997:9997"
-      - "9998:9998"
+      # 8888/8889/8189 stay on all interfaces so phones and tablets on the same
+      # network can join the live room during testing. The control API and the
+      # metrics endpoint are loopback-only: `action: api` is in authHTTPExclude,
+      # so /v3/config/global/get is unauthenticated and discloses the shared
+      # secret baked into MTX_AUTHHTTPADDRESS.
+      - "127.0.0.1:9997:9997"
+      - "127.0.0.1:9998:9998"
     volumes:
       - mediamtx_recordings:/recordings
 

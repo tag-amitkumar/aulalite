@@ -70,11 +70,18 @@ pub fn clean_text(input: &str, max_chars: usize) -> String {
     cap_chars(trimmed, max_chars)
 }
 
-/// Schemes we refuse to let survive inside markdown link/image targets or raw
-/// HTML attributes. `javascript:`/`vbscript:`/`data:` are the classic
-/// script-execution and data-URI exfil vectors; comparison is
-/// case-insensitive and ignores embedded whitespace (e.g. `java\tscript:`).
-const DANGEROUS_SCHEMES: &[&str] = &["javascript:", "vbscript:", "data:", "file:"];
+/// Schemes that execute wherever they appear, so they are defanged at every
+/// offset. Comparison is case-insensitive and ignores embedded whitespace
+/// (e.g. `java\tscript:`).
+const ANYWHERE_SCHEMES: &[&str] = &["javascript:", "vbscript:"];
+
+/// Schemes that are only dangerous as a *link/image target*. `data:` and
+/// `file:` are also ordinary English (`Exam data: see attached`,
+/// `metadata: below`), so rewriting them at every offset corrupts stored prose.
+/// By the time `defang_schemes` runs, `strip_html_tags` has already removed
+/// every `<...>` construct — autolinks and attributes included — so the only
+/// URL position left in the text is a markdown target opened by `](`.
+const LINK_TARGET_SCHEMES: &[&str] = &["data:", "file:"];
 
 /// HTML element names whose ENTIRE subtree (open tag, contents, close tag) must
 /// be removed — their text content is itself executable or a navigation hijack.
@@ -90,8 +97,10 @@ const DROP_WHOLE_ELEMENT: &[&str] = &[
 ///   3. strip every remaining raw HTML *tag* (markdown needs none) so no
 ///      `onerror=`/`onclick=` event handler or stray `<img>` can survive — the
 ///      tag's visible inner text is preserved;
-///   4. defang dangerous URL schemes (`javascript:`, `data:`, …) wherever they
-///      appear (markdown link targets, autolinks, leftover attributes).
+///   4. defang dangerous URL schemes: `javascript:`/`vbscript:` wherever they
+///      appear, and `data:`/`file:` in a markdown link/image target (the only
+///      URL position that survives step 3), so the same words in ordinary
+///      prose ("Exam data: see attached") are left alone.
 ///
 /// pulldown_cmark on the frontend already escapes raw HTML, so legitimate
 /// formatting (headings, lists, emphasis, code, links, images) is expressed in
@@ -228,46 +237,71 @@ fn strip_html_tags(input: &str) -> String {
     out
 }
 
-/// Neutralize dangerous URL schemes anywhere they appear. We do a
-/// case-insensitive scan and, on a hit, rewrite the scheme prefix to the inert
+/// Neutralize dangerous URL schemes: [`ANYWHERE_SCHEMES`] at any offset and
+/// [`LINK_TARGET_SCHEMES`] only in a markdown link/image target (so the same
+/// words in prose survive). We do a case-insensitive scan and, on a hit,
+/// rewrite the scheme prefix to the inert
 /// `unsafe:` marker (mirroring Angular's well-known sanitizer behavior) so the
 /// link text stays readable but the target can no longer execute or load.
 /// Whitespace and HTML entities embedded inside the scheme (a common bypass,
 /// e.g. `java&#9;script:`) are first squeezed out for the comparison.
 fn defang_schemes(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
-    // Fast path: if no candidate scheme keyword appears at all, return as-is.
-    if !DANGEROUS_SCHEMES
-        .iter()
-        .any(|s| collapse_for_scheme(&lower).contains(s))
-    {
+    // Fast path: collapse once (not once per scheme) and bail when no candidate
+    // keyword appears at all. `data:`/`file:` additionally require a markdown
+    // target opener somewhere in the input.
+    let collapsed = collapse_for_scheme(&lower);
+    let has_anywhere = ANYWHERE_SCHEMES.iter().any(|s| collapsed.contains(s));
+    let has_opener = input.contains("](") || input.contains("]:");
+    let has_link_target = has_opener && LINK_TARGET_SCHEMES.iter().any(|s| collapsed.contains(s));
+    if !has_anywhere && !has_link_target {
         return input.to_string();
     }
     let mut out = String::with_capacity(input.len() + 8);
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        let mut matched = false;
-        for scheme in DANGEROUS_SCHEMES {
-            // Compare the upcoming window with embedded whitespace/control
-            // collapsed out so `java\tscript:` is still caught.
-            if scheme_matches_at(&input[i..], scheme) {
-                out.push_str("unsafe:");
-                // Skip past the matched scheme in the source, including any
-                // interleaved whitespace we collapsed for the comparison.
-                i += consumed_scheme_len(&input[i..], scheme);
-                matched = true;
-                break;
-            }
+        let rest = &input[i..];
+        let in_link_target = at_link_target(bytes, i);
+        // Compare the upcoming window with embedded whitespace/control
+        // collapsed out so `java\tscript:` is still caught.
+        let mut hit = matching_scheme(rest, ANYWHERE_SCHEMES);
+        if hit.is_none() && in_link_target {
+            hit = matching_scheme(rest, LINK_TARGET_SCHEMES);
         }
-        if matched {
+        if let Some(scheme) = hit {
+            out.push_str("unsafe:");
+            // Skip past the matched scheme in the source, including any
+            // interleaved whitespace we collapsed for the comparison.
+            i += consumed_scheme_len(rest, scheme);
             continue;
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else { break };
         out.push(ch);
         i += ch.len_utf8();
     }
     out
+}
+
+/// Is byte offset `i` the start of a markdown link/image destination? Inline
+/// targets open with `](` and reference definitions with `]:`, either one
+/// optionally followed by ASCII whitespace (CommonMark allows
+/// `[x]( https://example.com )` and `[x]: https://example.com`).
+fn at_link_target(bytes: &[u8], i: usize) -> bool {
+    let mut j = i;
+    while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    if j < 2 {
+        return false;
+    }
+    let opener = &bytes[j - 2..j];
+    opener == b"](" || opener == b"]:"
+}
+
+/// First scheme in `schemes` whose head matches `rest`, if any.
+fn matching_scheme(rest: &str, schemes: &'static [&'static str]) -> Option<&'static str> {
+    schemes.iter().copied().find(|s| scheme_matches_at(rest, s))
 }
 
 /// Collapse ASCII whitespace out of a string for scheme comparison.
@@ -421,6 +455,51 @@ mod tests {
         assert!(cleaned.contains("https://example.com"));
         assert!(cleaned.contains("mailto:a@b.com"));
         assert!(!cleaned.contains("unsafe:"));
+    }
+
+    #[test]
+    fn defang_leaves_scheme_words_in_prose_alone() {
+        // `data:`/`file:` are ordinary English outside a link target.
+        assert_eq!(
+            clean_markdown("Exam data: see attached", 10_000),
+            "Exam data: see attached"
+        );
+        assert_eq!(
+            clean_markdown("see metadata: below", 10_000),
+            "see metadata: below"
+        );
+        assert_eq!(
+            clean_markdown("file: cabinet in room 3", 10_000),
+            "file: cabinet in room 3"
+        );
+        // A prose mention alongside a real link target: only the target is hit.
+        let cleaned = clean_markdown("Exam data: [x](data:text/html,hi)", 10_000);
+        assert!(cleaned.starts_with("Exam data: "));
+        assert!(cleaned.contains("unsafe:"));
+    }
+
+    #[test]
+    fn defang_still_neutralizes_data_uri_link_targets() {
+        let cleaned = clean_markdown("[x](data:text/html,payload)", 10_000);
+        assert!(!cleaned.to_ascii_lowercase().contains("data:"));
+        assert!(cleaned.contains("unsafe:"));
+        // Image targets use the same `](` opener.
+        let img = clean_markdown("![x](DATA:text/html,payload)", 10_000);
+        assert!(img.contains("unsafe:"));
+        // CommonMark allows whitespace between `(` and the destination.
+        let spaced = clean_markdown("[x]( data:text/html,payload )", 10_000);
+        assert!(spaced.contains("unsafe:"));
+        // Reference definitions are a link destination too.
+        let reference = clean_markdown("[x]: data:text/html,payload", 10_000);
+        assert!(reference.contains("unsafe:"));
+    }
+
+    #[test]
+    fn defang_neutralizes_javascript_outside_a_link_target() {
+        // Executing schemes stay defanged at every offset.
+        let cleaned = clean_markdown("go to javascript:alert(1) now", 10_000);
+        assert!(!cleaned.to_ascii_lowercase().contains("javascript:"));
+        assert!(cleaned.contains("unsafe:"));
     }
 
     #[test]

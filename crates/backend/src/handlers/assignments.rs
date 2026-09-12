@@ -280,6 +280,32 @@ fn validate_assignment_policy(
     Ok(())
 }
 
+/// An assignment's `lesson_id` must point at a lesson of the SAME course. The
+/// schema only has a bare FK to `lessons(id)`, and `list_by_lesson` authorizes
+/// on the lesson's own course — so an unchecked cross-course id would surface
+/// this assignment's title and instructions on another course's lesson page.
+async fn require_lesson_in_course(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    lesson_id: Uuid,
+    course_id: Uuid,
+    tenant: Uuid,
+) -> Result<(), ApiError> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM lessons WHERE id = $1 AND course_id = $2 AND tenant_id = $3)",
+    )
+    .bind(lesson_id)
+    .bind(course_id)
+    .bind(tenant)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if exists {
+        Ok(())
+    } else {
+        Err(ApiError::Validation("lesson_not_in_course".into()))
+    }
+}
+
 async fn create_inner(
     pool: &PgPool,
     ctx: &RequestContext,
@@ -313,6 +339,9 @@ async fn create_inner(
     set_tenant(&mut tx, ctx.user_id, tenant)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(lesson_id) = body.lesson_id {
+        require_lesson_in_course(&mut tx, lesson_id, cid, tenant).await?;
+    }
     let row = db::assignments::insert(
         &mut tx,
         db::assignments::InsertAssignment {
@@ -498,6 +527,11 @@ async fn patch_inner(
             "at least one accepted submission type required".into(),
         ));
     }
+    // `Some(None)` clears the link and needs no lookup; only an explicitly
+    // supplied lesson id is checked against this assignment's own course.
+    if let Some(lesson_id) = body.lesson_id.flatten() {
+        require_lesson_in_course(&mut tx, lesson_id, existing.course_id, tenant).await?;
+    }
 
     let row = db::assignments::patch(
         &mut tx,
@@ -577,6 +611,25 @@ async fn publish_inner(
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Outbound webhook, best-effort and AFTER the commit: `emit_event` opens
+    // its own tenant-GUC transaction, and a subscriber problem must never fail
+    // the teacher's publish.
+    if let Err(e) = crate::services::webhook_delivery::emit_event(
+        pool,
+        tenant,
+        "assignment.published",
+        serde_json::json!({
+            "assignment_id": row.id,
+            "course_id": row.course_id,
+            "title": row.title,
+            "due_at": row.due_at,
+            "published_at": row.published_at,
+        }),
+    )
+    .await
+    {
+        tracing::warn!(error = %e, assignment_id = %row.id, "assignment webhook enqueue failed");
+    }
     Ok(Json(AssignmentDto::from(row)))
 }
 

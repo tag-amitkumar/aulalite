@@ -1,8 +1,8 @@
 // crates/backend/src/handlers/bulk.rs
 //! Bulk roster + grade import for course staff.
 //!
-//! Routes (course-scoped, staff-only — mirror the gate in
-//! `handlers::announcements::require_course_staff`):
+//! Routes (course-scoped; the roster import requires course ADMIN rights while
+//! the grade import only requires course staff):
 //!   * POST /v1/courses/{cid}/bulk/enroll  — CSV of (email, role) rows. For each
 //!     row we either directly enroll an existing tenant member into the course
 //!     (reusing the role semantics of the single-invite accept path) or, when
@@ -108,6 +108,34 @@ pub fn routes() -> Router<AppState> {
 
 fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
+}
+
+/// Course-scoped ADMIN gate (course owner / assigned course `teacher` /
+/// org_admin / platform_admin). Mirrors `enrollments::create_invitation_inner`:
+/// writing the roster — and especially handing out the course `teacher` role —
+/// must not be available to a course `ta`, which `caller_can_staff_course`
+/// would allow.
+async fn require_course_admin(
+    state: &AppState,
+    ctx: &RequestContext,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    if ctx.can_manage_organization() {
+        return Ok(());
+    }
+    if !db::courses::caller_can_admin_course(
+        &state.pool,
+        course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
 }
 
 /// Course-scoped staff gate (course owner / active teacher-ta member / org_admin
@@ -277,7 +305,7 @@ async fn enroll_inner(
     if !ctx.can_teach() {
         return Err(ApiError::Forbidden);
     }
-    require_course_staff(s, ctx, course_id).await?;
+    require_course_admin(s, ctx, course_id).await?;
 
     let rows = strip_header(parse_csv(csv), &["email", "e-mail"]);
     if rows.len() > MAX_ROWS {
@@ -696,6 +724,15 @@ async fn grade_one(
             let n: f64 = grade_raw
                 .parse()
                 .map_err(|_| ApiError::Validation(format!("grade not numeric: {grade_raw}")))?;
+            // "NaN" parses and then slips through the range check below (every
+            // comparison with NaN is false) and through `f64::max` in the late
+            // penalty, which would store a graded+released row with a NULL
+            // score (or a silent zero). Reject non-finite input up front.
+            if !n.is_finite() {
+                return Err(ApiError::Validation(format!(
+                    "grade not numeric: {grade_raw}"
+                )));
+            }
             let max = assn.max_points.unwrap_or(0);
             if n < 0.0 || n > max as f64 {
                 return Err(ApiError::Validation(format!(
@@ -726,7 +763,14 @@ async fn grade_one(
     }
 
     let release_now = assn.release_mode == "instant";
-    let numeric = effective_numeric.and_then(|f| BigDecimal::from_str(&f.to_string()).ok());
+    // A conversion failure here must never be swallowed: a numeric assignment
+    // would otherwise be written `graded` + released with a NULL score.
+    let numeric = effective_numeric
+        .map(|f| {
+            BigDecimal::from_str(&f.to_string())
+                .map_err(|_| ApiError::Validation(format!("grade not numeric: {f}")))
+        })
+        .transpose()?;
     let updated = db::submissions::save_grade(
         &mut tx,
         submission_id,

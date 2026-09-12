@@ -19,6 +19,8 @@
 //!   * grievances staff actions         — OrganizationManage / MembersManage /
 //!     Teach / Assist (assign, status, internal notes, list-all)
 //!   * vault register                   — any tenant member (own docs)
+//!   * vault read (list/get)            — OrganizationManage / MembersManage
+//!     (everyone else sees only their own docs / own staff-profile docs)
 //!   * vault verify                     — OrganizationManage / MembersManage
 //!   * compliance generate              — OrganizationManage
 //!   * compliance list                  — OrganizationManage / MembersManage
@@ -127,6 +129,13 @@ fn require_vault_verify(ctx: &RequestContext) -> Result<(), ApiError> {
     } else {
         Err(ApiError::Forbidden)
     }
+}
+
+/// Vault reads expose KYC PII (including `storage_key`), so they follow the
+/// verification gate rather than the broad staff gate: Teach/Assist fall
+/// through to the owner / own-staff-profile branches.
+fn is_vault_reader(ctx: &RequestContext) -> bool {
+    require_vault_verify(ctx).is_ok()
 }
 
 fn is_staff(ctx: &RequestContext) -> bool {
@@ -575,6 +584,81 @@ fn visible_audiences(ctx: &RequestContext) -> Vec<String> {
     vec!["all".to_string()]
 }
 
+/// Hard ceiling on a single publish fan-out. A tenant larger than this simply
+/// does not get individually notified past the cap; the notice is still
+/// visible to everyone through the normal list/unread paths.
+const MAX_NOTIFY_RECIPIENTS: i64 = 5_000;
+
+/// Membership-side cohort predicates for the publish fan-out. `tm` is the
+/// `tenant_memberships` row under test and `$2` is the resolved target id
+/// (`batch_id` / `program_id` / `campus_id`). These mirror
+/// `STUDENT_TARGET_SQL` / `PARENT_TARGET_SQL` so a notification never reaches
+/// someone who would be 403'd on the circular itself.
+const NOTIFY_BATCH_SQL: &str = "\
+  (tm.role = 'student' AND ( \
+    EXISTS (SELECT 1 FROM batch_enrollments be WHERE be.tenant_id = tm.tenant_id AND be.user_id = tm.user_id AND be.status = 'active' AND be.batch_id = $2) \
+    OR EXISTS (SELECT 1 FROM student_profiles sp WHERE sp.tenant_id = tm.tenant_id AND sp.user_id = tm.user_id AND sp.batch_id = $2) \
+  )) \
+  OR (tm.role = 'parent' AND ( \
+    EXISTS (SELECT 1 FROM parent_links pl JOIN batch_enrollments be ON be.user_id = pl.student_user_id AND be.tenant_id = pl.tenant_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND be.status = 'active' AND be.batch_id = $2) \
+    OR EXISTS (SELECT 1 FROM parent_links pl JOIN student_profiles sp ON sp.user_id = pl.student_user_id AND sp.tenant_id = pl.tenant_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND sp.batch_id = $2) \
+  ))";
+
+const NOTIFY_PROGRAM_SQL: &str = "\
+  (tm.role = 'student' AND ( \
+    EXISTS (SELECT 1 FROM student_profiles sp WHERE sp.tenant_id = tm.tenant_id AND sp.user_id = tm.user_id AND sp.program_id = $2) \
+    OR EXISTS (SELECT 1 FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id WHERE be.tenant_id = tm.tenant_id AND be.user_id = tm.user_id AND be.status = 'active' AND b.program_id = $2) \
+    OR EXISTS (SELECT 1 FROM student_profiles sp JOIN batches b ON b.id = sp.batch_id WHERE sp.tenant_id = tm.tenant_id AND sp.user_id = tm.user_id AND b.program_id = $2) \
+  )) \
+  OR (tm.role = 'parent' AND ( \
+    EXISTS (SELECT 1 FROM parent_links pl JOIN student_profiles sp ON sp.user_id = pl.student_user_id AND sp.tenant_id = pl.tenant_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND sp.program_id = $2) \
+    OR EXISTS (SELECT 1 FROM parent_links pl JOIN batch_enrollments be ON be.user_id = pl.student_user_id AND be.tenant_id = pl.tenant_id JOIN batches b ON b.id = be.batch_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND be.status = 'active' AND b.program_id = $2) \
+    OR EXISTS (SELECT 1 FROM parent_links pl JOIN student_profiles sp ON sp.user_id = pl.student_user_id AND sp.tenant_id = pl.tenant_id JOIN batches b ON b.id = sp.batch_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND b.program_id = $2) \
+  ))";
+
+const NOTIFY_CAMPUS_SQL: &str = "\
+  (tm.role = 'student' AND ( \
+    EXISTS (SELECT 1 FROM batch_enrollments be JOIN batches b ON b.id = be.batch_id WHERE be.tenant_id = tm.tenant_id AND be.user_id = tm.user_id AND be.status = 'active' AND b.campus_id = $2) \
+    OR EXISTS (SELECT 1 FROM student_profiles sp JOIN batches b ON b.id = sp.batch_id WHERE sp.tenant_id = tm.tenant_id AND sp.user_id = tm.user_id AND b.campus_id = $2) \
+    OR EXISTS (SELECT 1 FROM student_profiles sp JOIN programs p ON p.id = sp.program_id WHERE sp.tenant_id = tm.tenant_id AND sp.user_id = tm.user_id AND p.campus_id = $2) \
+  )) \
+  OR (tm.role = 'parent' AND ( \
+    EXISTS (SELECT 1 FROM parent_links pl JOIN batch_enrollments be ON be.user_id = pl.student_user_id AND be.tenant_id = pl.tenant_id JOIN batches b ON b.id = be.batch_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND be.status = 'active' AND b.campus_id = $2) \
+    OR EXISTS (SELECT 1 FROM parent_links pl JOIN student_profiles sp ON sp.user_id = pl.student_user_id AND sp.tenant_id = pl.tenant_id JOIN batches b ON b.id = sp.batch_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND b.campus_id = $2) \
+    OR EXISTS (SELECT 1 FROM parent_links pl JOIN student_profiles sp ON sp.user_id = pl.student_user_id AND sp.tenant_id = pl.tenant_id JOIN programs p ON p.id = sp.program_id WHERE pl.parent_user_id = tm.user_id AND pl.tenant_id = tm.tenant_id AND p.campus_id = $2) \
+  ))";
+
+/// Membership predicate for a targeted publish fan-out. `None` means "no
+/// cohort predicate applies" — either the audience is role-wide, or it is a
+/// legacy targeted row with no usable filter key, which every read path also
+/// treats as visible to the whole role.
+fn notify_cohort_sql(audience: &str, filter: &Value) -> Option<(&'static str, Uuid)> {
+    let (sql, key): (&'static str, &str) = match audience {
+        "batch" => (NOTIFY_BATCH_SQL, "batch_id"),
+        "program" => (NOTIFY_PROGRAM_SQL, "program_id"),
+        "campus" => (NOTIFY_CAMPUS_SQL, "campus_id"),
+        _ => return None,
+    };
+    circular_filter_uuid(filter, key).map(|target| (sql, target))
+}
+
+/// Is `audience` targeted with a filter key the read paths cannot resolve? The
+/// UUID-shape guard in `STUDENT_TARGET_SQL` / `PARENT_TARGET_SQL` turns a
+/// non-UUID id into NULL, so such a circular is visible to NOBODY — and its
+/// publish must therefore notify nobody either. An absent/empty key is a
+/// different case: that stays visible (and notifiable) to the whole role.
+fn circular_target_unresolvable(audience: &str, filter: &Value) -> bool {
+    let key = match audience {
+        "batch" => "batch_id",
+        "program" => "program_id",
+        "campus" => "campus_id",
+        _ => return false,
+    };
+    let raw = filter.get(key).and_then(Value::as_str);
+    let present = raw.is_some_and(|v| !v.trim().is_empty());
+    present && circular_filter_uuid(filter, key).is_none()
+}
+
 /// Tenant_membership roles to fan a publish notification out to per audience.
 fn audience_roles(audience: &str) -> Vec<String> {
     let roles: &[&str] = match audience {
@@ -987,12 +1071,11 @@ async fn patch_circular(
         .map(|v| req_enum(v, "audience", CIRCULAR_AUDIENCES))
         .transpose()?
         .unwrap_or(cur.audience);
-    let audience_filter = body
-        .audience_filter
-        .as_ref()
-        .map(|v| req_audience_filter(&audience, v))
-        .transpose()?
-        .unwrap_or(cur.audience_filter);
+    // Validate the RESOLVED pair: switching a draft to a targeted audience
+    // without supplying a filter must 422 rather than silently inherit the
+    // previous (untargeted) filter and go tenant-wide.
+    let filter = body.audience_filter.unwrap_or(cur.audience_filter);
+    let audience_filter = req_audience_filter(&audience, &filter)?;
     let priority = body
         .priority
         .as_deref()
@@ -1074,6 +1157,9 @@ async fn publish_circular(
     if cur.status != "draft" {
         return Err(ApiError::Validation("only_drafts_publishable".into()));
     }
+    // A targeted audience must name its target before it goes out — drafts
+    // stored before the PATCH-side check existed cannot be published untargeted.
+    req_audience_filter(&cur.audience, &cur.audience_filter)?;
     let row = sqlx::query_as::<_, CircularDto>(sqlx::AssertSqlSafe(format!(
         "WITH upd AS (
             UPDATE circulars
@@ -1093,9 +1179,13 @@ async fn publish_circular(
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     // Best-effort fan-out to the targeted audience. The circular is already
-    // committed; a notify failure must never fail the POST (mirrors
-    // handlers::announcements).
-    notify_circular_audience(&s, tenant, &row).await;
+    // committed, so a notify failure must never fail the POST — and the loop is
+    // detached so a large audience cannot hold the request (or its pool
+    // connection) open for the whole fan-out.
+    let notice = CircularNotice::from_dto(tenant, &row);
+    tokio::spawn(async move {
+        notify_circular_audience(&s, notice).await;
+    });
     Ok(Json(row))
 }
 
@@ -1176,19 +1266,11 @@ async fn circular_unread_count(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
-    let count: i64 = if is_circular_writer(&ctx) {
-        sqlx::query_scalar(
-            "SELECT COUNT(*) FROM circulars c
-              WHERE c.tenant_id = $1
-                AND NOT EXISTS (SELECT 1 FROM circular_reads r
-                                 WHERE r.circular_id = c.id AND r.user_id = $2)",
-        )
-        .bind(tenant)
-        .bind(ctx.user_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?
-    } else if is_staff(&ctx) || ctx.has_capability(core_types::Capability::Grade) {
+    // Publishers see drafts in the list, but an unpublished (or archived)
+    // notice is not "unread" — every branch counts the same published
+    // population. `is_circular_writer` is a subset of `is_staff`, so the
+    // staff branch already covers publishers.
+    let count: i64 = if is_staff(&ctx) || ctx.has_capability(core_types::Capability::Grade) {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM circulars c
               WHERE c.tenant_id = $1
@@ -1232,27 +1314,90 @@ async fn circular_unread_count(
     Ok(Json(CircularUnreadCount { count }))
 }
 
-/// Best-effort "new circular" notification to every active member of the
-/// targeted audience. NEVER returns/propagates an error.
-async fn notify_circular_audience(state: &AppState, tenant_id: Uuid, dto: &CircularDto) {
-    let roles = audience_roles(&dto.audience);
-    let mut tx = match db::begin_with_context(&state.pool, dto.published_by, Some(tenant_id)).await
-    {
+/// Owned snapshot of a freshly published circular, so the fan-out can run in a
+/// detached task without borrowing the request's DTO.
+struct CircularNotice {
+    tenant_id: Uuid,
+    title: String,
+    body_html: String,
+    audience: String,
+    audience_filter: Value,
+    published_by: Uuid,
+}
+
+impl CircularNotice {
+    fn from_dto(tenant_id: Uuid, dto: &CircularDto) -> Self {
+        Self {
+            tenant_id,
+            title: dto.title.clone(),
+            body_html: dto.body_html.clone(),
+            audience: dto.audience.clone(),
+            audience_filter: dto.audience_filter.clone(),
+            published_by: dto.published_by,
+        }
+    }
+}
+
+/// Best-effort "new circular" notification to the members who can actually see
+/// the notice: role-wide audiences fan out by `tenant_memberships.role`, while
+/// `batch`/`program`/`campus` additionally require the same cohort match the
+/// read paths enforce, so a subject line never reaches a 403'd recipient. The
+/// recipient list is capped at `MAX_NOTIFY_RECIPIENTS`. NEVER returns/
+/// propagates an error.
+async fn notify_circular_audience(state: &AppState, notice: CircularNotice) {
+    let CircularNotice {
+        tenant_id,
+        title,
+        body_html,
+        audience,
+        audience_filter,
+        published_by,
+    } = notice;
+    // A targeted circular whose filter id is not a UUID resolves to NULL in
+    // every read path, so it is visible to nobody: fanning out role-wide here
+    // would push the title + preview to an audience that gets a 403 on it.
+    if circular_target_unresolvable(&audience, &audience_filter) {
+        return;
+    }
+    let mut tx = match db::begin_with_context(&state.pool, published_by, Some(tenant_id)).await {
         Ok(tx) => tx,
         Err(e) => {
             tracing::warn!(error = %e, "notify_circular_audience: tx failed");
             return;
         }
     };
-    let ids: Vec<Uuid> = match sqlx::query_scalar(
-        "SELECT user_id FROM tenant_memberships
-          WHERE tenant_id = $1 AND status = 'active' AND role = ANY($2)",
-    )
-    .bind(tenant_id)
-    .bind(roles)
-    .fetch_all(&mut *tx)
-    .await
-    {
+    let lookup: Result<Vec<Uuid>, sqlx::Error> =
+        match notify_cohort_sql(&audience, &audience_filter) {
+            Some((predicate, target)) => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT tm.user_id FROM tenant_memberships tm
+                      WHERE tm.tenant_id = $1 AND tm.status = 'active'
+                        AND ({predicate})
+                      ORDER BY tm.user_id
+                      LIMIT $3"
+                )))
+                .bind(tenant_id)
+                .bind(target)
+                .bind(MAX_NOTIFY_RECIPIENTS)
+                .fetch_all(&mut *tx)
+                .await
+            }
+            None => {
+                sqlx::query_scalar(
+                    "SELECT tm.user_id FROM tenant_memberships tm
+                      WHERE tm.tenant_id = $1 AND tm.status = 'active'
+                        AND tm.role = ANY($2)
+                      ORDER BY tm.user_id
+                      LIMIT $3",
+                )
+                .bind(tenant_id)
+                .bind(audience_roles(&audience))
+                .bind(MAX_NOTIFY_RECIPIENTS)
+                .fetch_all(&mut *tx)
+                .await
+            }
+        };
+    let ids: Vec<Uuid> = match lookup {
         Ok(ids) => ids,
         Err(e) => {
             tracing::warn!(error = %e, "notify_circular_audience: member lookup failed");
@@ -1262,9 +1407,11 @@ async fn notify_circular_audience(state: &AppState, tenant_id: Uuid, dto: &Circu
     if tx.commit().await.is_err() {
         return;
     }
-    let preview = body_preview(&dto.title);
+    // The body (already `clean_markdown`ed, so plain text) is what a recipient
+    // needs in the preview; the title stays the notification title.
+    let preview = body_preview(&body_html);
     for user_id in ids {
-        if user_id == dto.published_by {
+        if user_id == published_by {
             continue;
         }
         crate::services::notifications::notify(
@@ -1274,7 +1421,7 @@ async fn notify_circular_audience(state: &AppState, tenant_id: Uuid, dto: &Circu
             tenant_id,
             user_id,
             "circular_published",
-            &dto.title,
+            &title,
             Some(&preview),
             None,
         )
@@ -1566,12 +1713,16 @@ async fn patch_slot(
         .map(|v| req_title(v, "title", 300))
         .transpose()?
         .unwrap_or(cur.title);
-    let location = body.location.map(|v| {
-        v.as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| clean_text(s, 300))
-    });
+    // `location` is a double-option: absent keeps the current value, explicit
+    // null (or a blank string) clears it. COALESCE cannot express that, so the
+    // presence flag drives a CASE (mirrors `dunning_rules.max_days`).
+    let location_present = body.location.is_some();
+    let location_raw = body.location.unwrap_or(None);
+    let location = location_raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| clean_text(s, 300));
 
     let row = sqlx::query_as::<_, PtmSlotDto>(sqlx::AssertSqlSafe(format!(
         "WITH upd AS (
@@ -1580,8 +1731,8 @@ async fn patch_slot(
                    slot_on = COALESCE($4, slot_on),
                    duration_mins = COALESCE($5, duration_mins),
                    capacity = COALESCE($6, capacity),
-                   location = COALESCE($7, location),
-                   status = COALESCE($8, status),
+                   location = CASE WHEN $7::bool THEN $8 ELSE location END,
+                   status = COALESCE($9, status),
                    updated_at = now()
              WHERE id = $1 AND tenant_id = $2
             RETURNING id, tenant_id, title, batch_id, teacher_id, slot_on,
@@ -1596,7 +1747,8 @@ async fn patch_slot(
     .bind(body.slot_on)
     .bind(body.duration_mins)
     .bind(body.capacity)
-    .bind(location.unwrap_or(cur.location))
+    .bind(location_present)
+    .bind(location)
     .bind(status.unwrap_or(cur.status))
     .fetch_one(&mut *tx)
     .await
@@ -1634,6 +1786,40 @@ async fn book_slot(
         .ok_or(ApiError::NotFound)?;
     if slot.status != "open" {
         return Err(ApiError::Conflict("slot_not_open".into()));
+    }
+    // Families may only book for a student they ARE or are linked to as a
+    // parent, and (when the slot is batch-scoped) only for a student in that
+    // batch — either via the SIS profile or an active enrolment. Staff book on
+    // anyone's behalf. Mirrors the parent_links probe in `erp_optimize`.
+    if !(is_staff(&ctx) || require_ptm_manage(&ctx).is_ok()) {
+        let owns: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM student_profiles sp
+                 LEFT JOIN parent_links pl
+                        ON pl.tenant_id = sp.tenant_id
+                       AND pl.student_user_id = sp.user_id
+                 WHERE sp.tenant_id = $1
+                   AND sp.id = $2
+                   AND (sp.user_id = $3 OR pl.parent_user_id = $3)
+                   AND ($4::uuid IS NULL
+                        OR sp.batch_id = $4
+                        OR EXISTS (SELECT 1 FROM batch_enrollments be
+                                    WHERE be.tenant_id = sp.tenant_id
+                                      AND be.user_id = sp.user_id
+                                      AND be.status = 'active'
+                                      AND be.batch_id = $4))
+             )",
+        )
+        .bind(tenant)
+        .bind(body.student_profile_id)
+        .bind(ctx.user_id)
+        .bind(slot.batch_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if !owns {
+            return Err(ApiError::Forbidden);
+        }
     }
     // Atomic capacity guard: the slot row is locked (FOR UPDATE) and the
     // INSERT only happens when booked_count < capacity, so concurrent books
@@ -1832,7 +2018,7 @@ fn grievance_transition_ok(from: &str, to: &str) -> bool {
 fn new_ticket_no() -> String {
     format!(
         "GRV-{}",
-        &Uuid::new_v4().simple().to_string()[..8].to_uppercase()
+        &Uuid::new_v4().simple().to_string()[..12].to_uppercase()
     )
 }
 
@@ -1955,16 +2141,18 @@ async fn raise_grievance(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
-    // ticket_no is UNIQUE per tenant; retry on the (unlikely) random collision.
-    let mut attempts = 0;
-    let row = loop {
-        attempts += 1;
+    // ticket_no is UNIQUE per tenant; retry on the (vanishingly unlikely)
+    // random collision. ON CONFLICT DO NOTHING returns zero rows instead of
+    // raising 23505, so a retry does not run inside an aborted transaction.
+    let mut inserted: Option<GrievanceDto> = None;
+    for _ in 0..3 {
         let ticket_no = new_ticket_no();
-        let res = sqlx::query_as::<_, GrievanceDto>(sqlx::AssertSqlSafe(format!(
+        inserted = sqlx::query_as::<_, GrievanceDto>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO grievances
                 (tenant_id, ticket_no, raised_by, category, subject,
                  description, priority, sla_due_on)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (tenant_id, ticket_no) DO NOTHING
              RETURNING {GRIEVANCE_COLS}"
         )))
         .bind(tenant)
@@ -1975,17 +2163,15 @@ async fn raise_grievance(
         .bind(&description)
         .bind(&priority)
         .bind(body.sla_due_on)
-        .fetch_one(&mut *tx)
-        .await;
-        match res {
-            Ok(row) => break row,
-            Err(sqlx::Error::Database(dbe))
-                if dbe.code().as_deref() == Some("23505") && attempts < 3 =>
-            {
-                continue;
-            }
-            Err(e) => return Err(integrity_err(e, false)),
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| integrity_err(e, false))?;
+        if inserted.is_some() {
+            break;
         }
+    }
+    let Some(row) = inserted else {
+        return Err(ApiError::Conflict("ticket_no_unavailable".into()));
     };
     tx.commit().await.map_err(internal)?;
     Ok(Json(row))
@@ -2084,22 +2270,43 @@ async fn patch_grievance(
     {
         return Err(ApiError::Validation("no_changes".into()));
     }
+    // `grievances.assigned_to` references `users(id)` and is NOT tenant-scoped,
+    // so the FK alone would happily accept a user from another tenant.
+    if let Some(Some(assignee)) = body.assigned_to {
+        let member: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM tenant_memberships
+                             WHERE tenant_id = $1 AND user_id = $2
+                               AND status = 'active')",
+        )
+        .bind(tenant)
+        .bind(assignee)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if !member {
+            return Err(ApiError::Validation("assignee_not_a_member".into()));
+        }
+    }
+    // `assigned_to` / `sla_due_on` are double-options: absent keeps the current
+    // value, explicit null clears it. COALESCE cannot express that.
     let row = sqlx::query_as::<_, GrievanceDto>(sqlx::AssertSqlSafe(format!(
         "UPDATE grievances
-            SET assigned_to = COALESCE($3, assigned_to),
-                priority = COALESCE($4, priority),
-                category = COALESCE($5, category),
-                sla_due_on = COALESCE($6, sla_due_on),
+            SET assigned_to = CASE WHEN $3::bool THEN $4 ELSE assigned_to END,
+                priority = COALESCE($5, priority),
+                category = COALESCE($6, category),
+                sla_due_on = CASE WHEN $7::bool THEN $8 ELSE sla_due_on END,
                 updated_at = now()
           WHERE id = $1 AND tenant_id = $2
          RETURNING {GRIEVANCE_COLS}"
     )))
     .bind(id)
     .bind(tenant)
-    .bind(body.assigned_to.unwrap_or(cur.assigned_to))
+    .bind(body.assigned_to.is_some())
+    .bind(body.assigned_to.unwrap_or(None))
     .bind(priority.unwrap_or(cur.priority))
     .bind(category.unwrap_or(cur.category))
-    .bind(body.sla_due_on.unwrap_or(cur.sla_due_on))
+    .bind(body.sla_due_on.is_some())
+    .bind(body.sla_due_on.unwrap_or(None))
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| integrity_err(e, false))?;
@@ -2331,7 +2538,7 @@ fn check_doc_visible(
     d: &VaultDocDto,
     own_staff_profile_ids: &[Uuid],
 ) -> Result<(), ApiError> {
-    if is_staff(ctx) {
+    if is_vault_reader(ctx) {
         return Ok(());
     }
     if d.owner_user_id == Some(ctx.user_id) {
@@ -2416,7 +2623,9 @@ async fn list_docs(
     let tenant = active_tenant(&ctx)?;
     let (limit, offset) = page(&q.page);
     let doc_type = opt_enum(q.doc_type, "doc_type", VAULT_DOC_TYPES)?;
-    let staff = is_staff(&ctx);
+    // Vault listing is front-office only (see `is_vault_reader`); teachers and
+    // TAs get the owner / own-staff-profile branch below.
+    let staff = is_vault_reader(&ctx);
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
@@ -3200,7 +3409,10 @@ mod tests {
         for _ in 0..10 {
             let t = new_ticket_no();
             assert!(t.starts_with("GRV-"), "{t}");
-            assert_eq!(t.len(), 12, "{t}");
+            // 12 hex chars keeps collisions negligible and stays inside the
+            // column's CHECK (1..=32).
+            assert_eq!(t.len(), 16, "{t}");
+            assert!(t[4..].chars().all(|c| c.is_ascii_hexdigit()), "{t}");
         }
     }
 
@@ -3211,6 +3423,26 @@ mod tests {
         assert!(req_audience_filter("program", &ok).is_err());
         assert!(req_audience_filter("all", &Value::Object(Default::default())).is_ok());
         assert!(req_audience_filter("campus", &Value::Null).is_err());
+    }
+
+    #[test]
+    fn notify_cohort_is_role_wide_only_for_untargeted_audiences() {
+        let empty = Value::Object(Default::default());
+        // Role-wide audiences fan out by role, with no cohort predicate.
+        for a in ["all", "staff", "students", "parents"] {
+            assert!(notify_cohort_sql(a, &empty).is_none(), "{a}");
+        }
+        // A targeted audience with a usable filter gets its cohort predicate.
+        let batch = serde_json::json!({"batch_id": "11111111-1111-1111-1111-111111111111"});
+        let (sql, target) = notify_cohort_sql("batch", &batch).expect("batch cohort");
+        assert!(sql.contains("be.batch_id = $2"));
+        assert_eq!(target.to_string(), "11111111-1111-1111-1111-111111111111");
+        // Wrong/missing/malformed key => no cohort predicate (legacy rows stay
+        // role-wide, exactly as the read paths treat them).
+        assert!(notify_cohort_sql("program", &batch).is_none());
+        assert!(notify_cohort_sql("campus", &empty).is_none());
+        let junk = serde_json::json!({"batch_id": "not-a-uuid"});
+        assert!(notify_cohort_sql("batch", &junk).is_none());
     }
 
     #[test]

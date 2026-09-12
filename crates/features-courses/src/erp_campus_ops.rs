@@ -157,6 +157,18 @@ pub struct TransportRouteDto {
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct TransportAssignmentDto {
+    #[serde(default)]
+    pub student_profile_id: String,
+    #[serde(default)]
+    pub route_id: String,
+    #[serde(default)]
+    pub pickup_stop: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
 pub struct HostelBlockDto {
     #[serde(default)]
     pub id: String,
@@ -406,6 +418,26 @@ pub async fn create_transport_route(
     .await
 }
 
+#[derive(serde::Serialize)]
+pub struct CreateAssignmentBody<'a> {
+    pub student_profile_id: &'a str,
+    pub pickup_stop: &'a str,
+}
+
+pub async fn create_assignment(
+    cx: &ApiContext,
+    route_id: &str,
+    body: &CreateAssignmentBody<'_>,
+) -> Result<TransportAssignmentDto, ApiError> {
+    fetch_json(
+        cx,
+        "POST",
+        &format!("/v1/transport-routes/{route_id}/assignments"),
+        Some(body),
+    )
+    .await
+}
+
 pub async fn delete_transport_route(cx: &ApiContext, id: &str) -> Result<(), ApiError> {
     fetch_json(
         cx,
@@ -472,6 +504,22 @@ pub async fn list_allocations(
         None::<&()>,
     )
     .await
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateAllocationBody<'a> {
+    pub block_id: &'a str,
+    pub room_no: &'a str,
+    pub bed_no: &'a str,
+    pub student_profile_id: &'a str,
+    pub from_date: &'a str,
+}
+
+pub async fn create_allocation(
+    cx: &ApiContext,
+    body: &CreateAllocationBody<'_>,
+) -> Result<HostelAllocationDto, ApiError> {
+    fetch_json(cx, "POST", "/v1/hostel-allocations", Some(body)).await
 }
 
 pub async fn list_inventory_items(
@@ -708,7 +756,7 @@ pub fn LibraryPanel(can_write: bool) -> Element {
                         for b in &page_items {
                             span { key: "{b.id}",
                                 Button {
-                                    label: if confirm_armed() == Some(b.id.clone()) { "Click again to confirm".to_string() } else { "Delete {b.title}".to_string() },
+                                    label: if confirm_armed() == Some(b.id.clone()) { "Click again to confirm".to_string() } else { format!("Delete {}", b.title) },
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -929,6 +977,9 @@ pub fn TransportPanel(can_write: bool) -> Element {
     let mut reg_no = use_signal(String::new);
     let mut vehicle_cap = use_signal(|| "40".to_string());
     let mut route_name = use_signal(String::new);
+    let mut rider_route = use_signal(String::new);
+    let mut rider_student = use_signal(String::new);
+    let mut rider_stop = use_signal(String::new);
     let confirm_armed = use_signal(|| None::<String>);
 
     let vehicles = use_resource({
@@ -977,7 +1028,7 @@ pub fn TransportPanel(can_write: bool) -> Element {
                     for v in items {
                         span { key: "{v.id}",
                             Button {
-                                label: if confirm_armed() == Some(format!("vehicle:{}", v.id)) { "Click again to confirm".to_string() } else { "Delete {v.reg_no}".to_string() },
+                                label: if confirm_armed() == Some(format!("vehicle:{}", v.id)) { "Click again to confirm".to_string() } else { format!("Delete {}", v.reg_no) },
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 on_click: {
@@ -1037,7 +1088,7 @@ pub fn TransportPanel(can_write: bool) -> Element {
                     for r in items {
                         span { key: "{r.id}",
                             Button {
-                                label: if confirm_armed() == Some(format!("route:{}", r.id)) { "Click again to confirm".to_string() } else { "Delete {r.name}".to_string() },
+                                label: if confirm_armed() == Some(format!("route:{}", r.id)) { "Click again to confirm".to_string() } else { format!("Delete {}", r.name) },
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 on_click: {
@@ -1070,6 +1121,16 @@ pub fn TransportPanel(can_write: bool) -> Element {
             }
         },
     };
+
+    let route_options: Vec<(String, String)> = match &*routes.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|r| (r.id.clone(), r.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let rider_route_value = rider_route();
+    let rider_form_invalid = rider_route().trim().is_empty() || rider_student().trim().is_empty();
 
     rsx! {
         section { class: "erp-panel erp-transport",
@@ -1149,6 +1210,62 @@ pub fn TransportPanel(can_write: bool) -> Element {
             {vehicles_body}
             h3 { class: "erp-subhead", "Routes" }
             {routes_body}
+            if can_write {
+                h3 { class: "erp-subhead", "Assign a rider" }
+                div { class: "erp-form",
+                    label { r#for: "rider-route", "Route" }
+                    select {
+                        id: "rider-route",
+                        value: "{rider_route_value}",
+                        onchange: move |evt| rider_route.set(evt.value()),
+                        option { value: "", "Pick a route…" }
+                        for (id, label) in route_options.iter() {
+                            option { key: "{id}", value: "{id}", "{label}" }
+                        }
+                    }
+                    Input {
+                        value: rider_student(),
+                        placeholder: "Student profile id (UUID)".to_string(),
+                        on_input: move |v| rider_student.set(v),
+                    }
+                    Input {
+                        value: rider_stop(),
+                        placeholder: "Pickup stop (optional)".to_string(),
+                        on_input: move |v| rider_stop.set(v),
+                    }
+                    Button {
+                        label: "Assign rider".to_string(),
+                        disabled: rider_form_invalid,
+                        on_click: {
+                            let cx = cx.clone();
+                            move |_| {
+                                let cx = cx.clone();
+                                let mut routes_handle = routes_handle;
+                                let (route, student, stop) = (rider_route().trim().to_string(), rider_student().trim().to_string(), rider_stop().trim().to_string());
+                                if route.is_empty() || student.is_empty() {
+                                    msg.set(Some("Pick a route and a student profile id.".to_string()));
+                                    return;
+                                }
+                                spawn(async move {
+                                    let body = CreateAssignmentBody {
+                                        student_profile_id: &student,
+                                        pickup_stop: &stop,
+                                    };
+                                    match create_assignment(&cx, &route, &body).await {
+                                        Ok(_) => {
+                                            rider_student.set(String::new());
+                                            rider_stop.set(String::new());
+                                            msg.set(None);
+                                            routes_handle.restart();
+                                        }
+                                        Err(e) => msg.set(Some(format!("Assign failed: {e}"))),
+                                    }
+                                });
+                            }
+                        },
+                    }
+                }
+            }
         }
     }
 }
@@ -1160,6 +1277,11 @@ pub fn HostelPanel(can_write: bool) -> Element {
     let mut msg = use_signal(|| None::<String>);
     let mut block_name = use_signal(String::new);
     let mut block_cap = use_signal(|| "50".to_string());
+    let mut alloc_block = use_signal(String::new);
+    let mut alloc_room = use_signal(String::new);
+    let mut alloc_bed = use_signal(String::new);
+    let mut alloc_student = use_signal(String::new);
+    let mut alloc_from = use_signal(String::new);
     let confirm_armed = use_signal(|| None::<String>);
 
     let blocks = use_resource({
@@ -1177,6 +1299,7 @@ pub fn HostelPanel(can_write: bool) -> Element {
             async move { list_allocations(&cx, 50, 0).await }
         }
     });
+    let allocations_handle = allocations;
 
     let blocks_body: Element = match &*blocks.read() {
         None => rsx! {
@@ -1214,7 +1337,7 @@ pub fn HostelPanel(can_write: bool) -> Element {
                     for b in items {
                         span { key: "{b.id}",
                             Button {
-                                label: if confirm_armed() == Some(b.id.clone()) { "Click again to confirm".to_string() } else { "Delete {b.name}".to_string() },
+                                label: if confirm_armed() == Some(b.id.clone()) { "Click again to confirm".to_string() } else { format!("Delete {}", b.name) },
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 on_click: {
@@ -1277,6 +1400,19 @@ pub fn HostelPanel(can_write: bool) -> Element {
         },
     };
 
+    let block_options: Vec<(String, String)> = match &*blocks.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let alloc_block_value = alloc_block();
+    let alloc_form_invalid = alloc_block().trim().is_empty()
+        || alloc_room().trim().is_empty()
+        || alloc_student().trim().is_empty()
+        || !is_valid_ymd(&alloc_from());
+
     rsx! {
         section { class: "erp-panel erp-hostel",
             h2 { class: "erp-panel-title", "Hostel" }
@@ -1328,6 +1464,83 @@ pub fn HostelPanel(can_write: bool) -> Element {
             }
             {blocks_body}
             h3 { class: "erp-subhead", "Allocations" }
+            if can_write {
+                div { class: "erp-form",
+                    label { r#for: "alloc-block", "Block" }
+                    select {
+                        id: "alloc-block",
+                        value: "{alloc_block_value}",
+                        onchange: move |evt| alloc_block.set(evt.value()),
+                        option { value: "", "Pick a block…" }
+                        for (id, label) in block_options.iter() {
+                            option { key: "{id}", value: "{id}", "{label}" }
+                        }
+                    }
+                    div { class: "erp-form-row",
+                        Input {
+                            value: alloc_room(),
+                            placeholder: "Room no.".to_string(),
+                            on_input: move |v| alloc_room.set(v),
+                        }
+                        Input {
+                            value: alloc_bed(),
+                            placeholder: "Bed no. (optional)".to_string(),
+                            on_input: move |v| alloc_bed.set(v),
+                        }
+                    }
+                    Input {
+                        value: alloc_student(),
+                        placeholder: "Student profile id (UUID)".to_string(),
+                        on_input: move |v| alloc_student.set(v),
+                    }
+                    Input {
+                        value: alloc_from(),
+                        placeholder: "From date (YYYY-MM-DD)".to_string(),
+                        on_input: move |v| alloc_from.set(v),
+                    }
+                    if !alloc_from().trim().is_empty() && !is_valid_ymd(&alloc_from()) {
+                        p { class: "error", "From date must be YYYY-MM-DD." }
+                    }
+                    Button {
+                        label: "Allocate bed".to_string(),
+                        disabled: alloc_form_invalid,
+                        on_click: {
+                            let cx = cx.clone();
+                            move |_| {
+                                let cx = cx.clone();
+                                let mut allocations_handle = allocations_handle;
+                                let mut blocks_handle = blocks_handle;
+                                let (b, room, bed) = (alloc_block().trim().to_string(), alloc_room().trim().to_string(), alloc_bed().trim().to_string());
+                                let (student, from) = (alloc_student().trim().to_string(), alloc_from().trim().to_string());
+                                if b.is_empty() || student.is_empty() || !is_valid_ymd(&from) {
+                                    msg.set(Some("Pick a block, a student id and a YYYY-MM-DD date.".to_string()));
+                                    return;
+                                }
+                                spawn(async move {
+                                    let body = CreateAllocationBody {
+                                        block_id: &b,
+                                        room_no: &room,
+                                        bed_no: &bed,
+                                        student_profile_id: &student,
+                                        from_date: &from,
+                                    };
+                                    match create_allocation(&cx, &body).await {
+                                        Ok(_) => {
+                                            alloc_room.set(String::new());
+                                            alloc_bed.set(String::new());
+                                            alloc_student.set(String::new());
+                                            msg.set(None);
+                                            allocations_handle.restart();
+                                            blocks_handle.restart();
+                                        }
+                                        Err(e) => msg.set(Some(format!("Allocation failed: {e}"))),
+                                    }
+                                });
+                            }
+                        },
+                    }
+                }
+            }
             {allocations_body}
         }
     }

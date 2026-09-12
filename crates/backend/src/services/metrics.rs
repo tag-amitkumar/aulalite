@@ -53,11 +53,12 @@ const BUCKET_BOUNDS_SECS: &[f64] = &[
 // ── series key ───────────────────────────────────────────────────────────────
 
 /// The label tuple that identifies one request series. Kept small and owned so
-/// it can key a `HashMap`. `status_class` is e.g. `"2xx"`, `method` is the HTTP
-/// verb, `path` is the route template (or `<unmatched>`).
+/// it can key a `HashMap`. `status_class` is e.g. `"2xx"`, `method` is the
+/// normalised HTTP verb (see [`method_label`]), `path` is the route template
+/// (or `<unmatched>`).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct SeriesKey {
-    method: String,
+    method: &'static str,
     path: String,
     status_class: &'static str,
 }
@@ -127,12 +128,14 @@ impl MetricsRegistry {
         }
     }
 
-    /// Record a finished request. `method` and `path` are borrowed; the series
-    /// is created on first sight of a given (method, path, status-class) tuple.
-    pub fn record(&self, method: &str, path: &str, status: u16, secs: f64) {
+    /// Record a finished request. `path` is borrowed; the series is created on
+    /// first sight of a given (method, path, status-class) tuple. `method` is a
+    /// `&'static str` so only the fixed [`method_label`] allowlist can ever
+    /// become a label value.
+    pub fn record(&self, method: &'static str, path: &str, status: u16, secs: f64) {
         self.requests_total.fetch_add(1, Ordering::Relaxed);
         let key = SeriesKey {
-            method: method.to_string(),
+            method,
             path: path.to_string(),
             status_class: status_class(status),
         };
@@ -208,7 +211,7 @@ impl MetricsRegistry {
         for (key, series) in &snapshot {
             out.push_str(&format!(
                 "aulalite_http_requests_total{{method=\"{}\",path=\"{}\",status=\"{}\"}} {}\n",
-                escape_label(&key.method),
+                escape_label(key.method),
                 escape_label(&key.path),
                 key.status_class,
                 series.count.load(Ordering::Relaxed),
@@ -221,7 +224,7 @@ impl MetricsRegistry {
         );
         out.push_str("# TYPE aulalite_http_request_duration_seconds histogram\n");
         for (key, series) in &snapshot {
-            let method = escape_label(&key.method);
+            let method = escape_label(key.method);
             let path = escape_label(&key.path);
             let status = key.status_class;
             let total = series.count.load(Ordering::Relaxed);
@@ -277,6 +280,22 @@ fn status_class(status: u16) -> &'static str {
     }
 }
 
+/// Reduce an HTTP method to a fixed label, bounding cardinality. Any RFC-7230
+/// token is a legal method, so an unauthenticated client could otherwise mint a
+/// new (permanent) series per request with `curl -X WHATEVER`.
+fn method_label(method: &axum::http::Method) -> &'static str {
+    match method.as_str() {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "HEAD" => "HEAD",
+        "OPTIONS" => "OPTIONS",
+        _ => "other",
+    }
+}
+
 /// Escape a label value per the Prometheus text format: backslash, double-quote
 /// and newline are escaped. Route templates and HTTP methods never contain
 /// these in practice, but we escape defensively so a crafted request can't
@@ -323,7 +342,7 @@ fn format_float(v: f64) -> String {
 /// the matched template here. Requests that match no route fall back to
 /// `<unmatched>`.
 pub async fn track_metrics(req: Request, next: Next) -> Response {
-    let method = req.method().as_str().to_owned();
+    let method = method_label(req.method());
     // Route template (low cardinality) rather than the concrete URI path.
     let path = req
         .extensions()
@@ -335,7 +354,7 @@ pub async fn track_metrics(req: Request, next: Next) -> Response {
     let response = next.run(req).await;
     let elapsed = start.elapsed().as_secs_f64();
 
-    registry().record(&method, &path, response.status().as_u16(), elapsed);
+    registry().record(method, &path, response.status().as_u16(), elapsed);
     response
 }
 
@@ -408,6 +427,20 @@ mod tests {
         for b in &s.buckets {
             assert_eq!(b.load(Ordering::Relaxed), 0);
         }
+    }
+
+    #[test]
+    fn method_label_collapses_unknown_verbs() {
+        use axum::http::Method;
+
+        assert_eq!(method_label(&Method::GET), "GET");
+        assert_eq!(method_label(&Method::OPTIONS), "OPTIONS");
+        let odd = Method::from_bytes(b"X-AAAA0001").expect("valid HTTP method token");
+        assert_eq!(
+            method_label(&odd),
+            "other",
+            "arbitrary method tokens must not mint new series"
+        );
     }
 
     #[test]

@@ -547,6 +547,33 @@ async fn active_enrollment_count(
     .map_err(internal)
 }
 
+/// Keep the SIS record in step with the batch roster.
+///
+/// `student_profiles.batch_id` is what billing (`erp_finance::generate_invoices`)
+/// and the student list read, while capacity is counted from
+/// `batch_enrollments`; enrolling or transferring a student without this write
+/// leaves the two views disagreeing. `student_profiles` is
+/// `UNIQUE (tenant_id, user_id)`, so this updates at most one row and is a
+/// no-op for users with no SIS record.
+async fn sync_student_profile_batch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    batch_id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE student_profiles SET batch_id = $1, updated_at = now()
+          WHERE tenant_id = $2 AND user_id = $3",
+    )
+    .bind(batch_id)
+    .bind(tenant_id)
+    .bind(user_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Campuses
 // ---------------------------------------------------------------------------
@@ -849,6 +876,26 @@ async fn patch_year(
     let starts_on = body.starts_on.unwrap_or(current.starts_on);
     let ends_on = body.ends_on.unwrap_or(current.ends_on);
     req_dates(starts_on, ends_on)?;
+    // `create_term` / `patch_term` reject any term outside its year, so a year
+    // narrowed past an existing term would leave that term un-editable (even a
+    // rename re-runs the check). Refuse the narrowing instead.
+    if starts_on != current.starts_on || ends_on != current.ends_on {
+        let outside = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM terms
+              WHERE tenant_id = $1 AND academic_year_id = $2
+                AND (starts_on < $3 OR ends_on > $4)",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(starts_on)
+        .bind(ends_on)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if outside > 0 {
+            return Err(ApiError::Validation("terms_outside_new_year_range".into()));
+        }
+    }
     let status = body
         .status
         .as_deref()
@@ -1652,6 +1699,9 @@ async fn enroll(
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
+        if role == "student" {
+            sync_student_profile_batch(&mut tx, tenant, body.user_id, id).await?;
+        }
         tx.commit().await.map_err(internal)?;
         return Ok(Json(row));
     }
@@ -1672,6 +1722,9 @@ async fn enroll(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| integrity_err(e, false))?;
+    if role == "student" {
+        sync_student_profile_batch(&mut tx, tenant, body.user_id, id).await?;
+    }
     tx.commit().await.map_err(internal)?;
     Ok(Json(row))
 }
@@ -1751,6 +1804,9 @@ async fn transfer(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| integrity_err(e, false))?;
+    if source.role == "student" {
+        sync_student_profile_batch(&mut tx, tenant, body.user_id, body.to_batch_id).await?;
+    }
     tx.commit().await.map_err(internal)?;
     Ok(Json(row))
 }

@@ -41,7 +41,7 @@ jobs:
       # so dtolnay/rust-toolchain auto-honours it. We name the components anyway
       # to be explicit and resilient if the file ever moves.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
           components: rustfmt
@@ -60,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
           components: clippy
@@ -71,6 +71,15 @@ jobs:
           key: clippy
       - name: cargo clippy --workspace -- -D warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The native pass above never type-checks the `cfg(target_arch = "wasm32")`
+      # branches, which is where most of the frontend actually lives — so lints
+      # (and errors) in the real browser build went unseen. `--all-targets` is
+      # omitted deliberately: the frontend crates have no wasm test harness.
+      - name: cargo clippy (wasm32) -- -D warnings
+        run: |
+          cargo clippy --target wasm32-unknown-unknown \
+            -p shell-web -p features-courses -p features-auth \
+            -p design-system -p platform-bridge -- -D warnings
 
   # ---------------------------------------------------------------------------
   # 3a) Fast unit tests — NO Postgres.
@@ -86,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2
@@ -133,7 +142,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2
@@ -265,7 +274,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
           targets: wasm32-unknown-unknown
@@ -362,7 +371,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2
@@ -480,7 +489,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2

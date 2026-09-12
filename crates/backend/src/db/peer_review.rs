@@ -216,17 +216,23 @@ pub async fn replace_allocations(
         .execute(&mut *tx)
         .await?;
 
-    for a in allocations {
+    if !allocations.is_empty() {
+        // One set-based insert rather than a round-trip per pair: the plan size
+        // is enrollment x reviews_per_student and holds a lock on the
+        // assignment's allocations for the whole tx.
+        let reviewers: Vec<Uuid> = allocations.iter().map(|a| a.reviewer_user_id).collect();
+        let submissions: Vec<Uuid> = allocations.iter().map(|a| a.submission_id).collect();
         sqlx::query(
             "INSERT INTO peer_review_allocations
                  (tenant_id, course_id, assignment_id, reviewer_user_id, submission_id, status)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+             SELECT $1::uuid, $2::uuid, $3::uuid, r, s, $6::text
+               FROM unnest($4::uuid[], $5::uuid[]) AS t(r, s)",
         )
         .bind(tenant_id)
         .bind(course_id)
         .bind(assignment_id)
-        .bind(a.reviewer_user_id)
-        .bind(a.submission_id)
+        .bind(&reviewers)
+        .bind(&submissions)
         .bind(STATUS_PENDING)
         .execute(&mut *tx)
         .await?;

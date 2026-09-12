@@ -57,87 +57,84 @@ pub async fn delete_my_account(cx: &ApiContext) -> Result<DeleteAccountResponseD
 /// Trigger an authenticated download of the caller's GDPR data bundle
 /// (`GET /v1/me/export`). The endpoint requires the bearer token, so a plain
 /// `<a href>` can't reach it — fetch with the token, wrap the body in a Blob,
-/// and click a synthetic anchor. wasm-only (no DOM on native).
+/// and click a synthetic anchor.
+///
+/// Returns a short, user-facing reason on failure so the caller can toast it;
+/// every step used to `return` silently, which made a 401/500/network drop look
+/// exactly like a successful download. `Ok(false)` means the save was dismissed
+/// by the user (native only).
 #[cfg(target_arch = "wasm32")]
-fn download_my_export(cx: &ApiContext) {
+async fn download_my_export(cx: &ApiContext) -> Result<bool, String> {
     use wasm_bindgen::{closure::Closure, JsCast};
     use wasm_bindgen_futures::JsFuture;
 
-    let base_url = cx.base_url.clone();
-    let id_token = cx.id_token.clone();
+    let url = format!("{}/v1/me/export", cx.base_url);
+    let opts = web_sys::RequestInit::new();
+    opts.set_method("GET");
+    let req = web_sys::Request::new_with_str_and_init(&url, &opts)
+        .map_err(|_| "Could not build the export request.".to_string())?;
+    if !cx.id_token.is_empty() {
+        let _ = req
+            .headers()
+            .set("authorization", &format!("Bearer {}", cx.id_token));
+    }
+    crate::api::apply_workspace_header(&req.headers());
+    let window = web_sys::window().ok_or_else(|| "No browser window.".to_string())?;
+    let resp_value = JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|_| "The export request could not reach the server.".to_string())?;
+    let resp = resp_value
+        .dyn_into::<web_sys::Response>()
+        .map_err(|_| "Unexpected response from the server.".to_string())?;
+    if !(200..300).contains(&resp.status()) {
+        return Err(format!(
+            "The server returned status {}. Try again in a moment.",
+            resp.status()
+        ));
+    }
+    let blob_promise = resp
+        .blob()
+        .map_err(|_| "Could not read the export file.".to_string())?;
+    let blob_value = JsFuture::from(blob_promise)
+        .await
+        .map_err(|_| "Could not read the export file.".to_string())?;
+    let blob = blob_value
+        .dyn_into::<web_sys::Blob>()
+        .map_err(|_| "Could not read the export file.".to_string())?;
+    let object_url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|_| "Could not prepare the download.".to_string())?;
+    let anchor = window
+        .document()
+        .and_then(|document| document.create_element("a").ok())
+        .and_then(|element| element.dyn_into::<web_sys::HtmlAnchorElement>().ok());
+    let Some(anchor) = anchor else {
+        let _ = web_sys::Url::revoke_object_url(&object_url);
+        return Err("Could not start the download.".to_string());
+    };
+    anchor.set_href(&object_url);
+    anchor.set_download("aulalite-data-export.json");
+    anchor.click();
 
-    wasm_bindgen_futures::spawn_local(async move {
-        let url = format!("{base_url}/v1/me/export");
-        let opts = web_sys::RequestInit::new();
-        opts.set_method("GET");
-        let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &opts) else {
-            return;
-        };
-        if !id_token.is_empty() {
-            let _ = req
-                .headers()
-                .set("authorization", &format!("Bearer {id_token}"));
-        }
-        crate::api::apply_workspace_header(&req.headers());
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let Ok(resp_value) = JsFuture::from(window.fetch_with_request(&req)).await else {
-            return;
-        };
-        let Ok(resp) = resp_value.dyn_into::<web_sys::Response>() else {
-            return;
-        };
-        if !(200..300).contains(&resp.status()) {
-            return;
-        }
-        let Ok(blob_promise) = resp.blob() else {
-            return;
-        };
-        let Ok(blob_value) = JsFuture::from(blob_promise).await else {
-            return;
-        };
-        let Ok(blob) = blob_value.dyn_into::<web_sys::Blob>() else {
-            return;
-        };
-        let Ok(object_url) = web_sys::Url::create_object_url_with_blob(&blob) else {
-            return;
-        };
-        let Some(document) = window.document() else {
-            return;
-        };
-        let Ok(anchor_el) = document.create_element("a") else {
-            let _ = web_sys::Url::revoke_object_url(&object_url);
-            return;
-        };
-        let Ok(anchor) = anchor_el.dyn_into::<web_sys::HtmlAnchorElement>() else {
-            let _ = web_sys::Url::revoke_object_url(&object_url);
-            return;
-        };
-        anchor.set_href(&object_url);
-        anchor.set_download("aulalite-data-export.json");
-        anchor.click();
-
-        let revoke_url = object_url.clone();
-        let cb = Closure::once_into_js(move || {
-            let _ = web_sys::Url::revoke_object_url(&revoke_url);
-        });
-        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
+    let revoke_url = object_url.clone();
+    let cb = Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&revoke_url);
     });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
+    Ok(true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn download_my_export(cx: &ApiContext) {
-    let cx = cx.clone();
-    spawn(async move {
-        let _ = api::save_authenticated_download(
-            &cx,
-            "/v1/me/export",
-            "aulalite-data-export.json",
-            "application/json",
-        )
-        .await;
-    });
+async fn download_my_export(cx: &ApiContext) -> Result<bool, String> {
+    use platform_bridge::native_files::SaveOutcome;
+    let outcome = api::save_authenticated_download(
+        cx,
+        "/v1/me/export",
+        "aulalite-data-export.json",
+        "application/json",
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(!matches!(outcome, SaveOutcome::Cancelled))
 }
 
 // ---------------------------------------------------------------------------
@@ -156,17 +153,27 @@ pub fn PrivacySettings(on_signed_out: EventHandler<()>) -> Element {
     let deleting = use_signal(|| false);
     let revoking = use_signal(|| false);
 
-    // "Download my data"
+    // "Download my data" — report the real outcome instead of an optimistic
+    // "preparing your download" that fires before the fetch has even started.
     let on_download = {
         let api = api.clone();
-        let mut toast = toast;
         move |_| {
-            download_my_export(&api);
-            toast.push(
-                ToastLevel::Info,
-                "Preparing your download",
-                "Your data export will download shortly.",
-            );
+            let api = api.clone();
+            let mut toast = toast;
+            spawn(async move {
+                match download_my_export(&api).await {
+                    Ok(true) => toast.push(
+                        ToastLevel::Success,
+                        "Export ready",
+                        "Your data export has been downloaded.",
+                    ),
+                    // Native save dialog dismissed — nothing to report.
+                    Ok(false) => {}
+                    Err(message) => {
+                        toast.push(ToastLevel::Danger, "Could not export your data", message)
+                    }
+                }
+            });
         }
     };
 

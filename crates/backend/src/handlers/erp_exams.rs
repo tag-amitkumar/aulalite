@@ -23,17 +23,19 @@
 //!   * PUT    /v1/exam-papers/{id}/marks                  — bulk upsert (grade/org)
 //!   * POST   /v1/exams/{id}/publish                     — publish exam (grade/org)
 //!   * GET    /v1/report-cards                           — list (staff all;
-//!     others: published only + `student_profile_id` required)
+//!     others: published only, for an owned `student_profile_id`)
 //!   * GET    /v1/report-cards/{id}                      — detail (staff all;
-//!     others: published only)
+//!     others: published only, and only their own card)
 //!   * POST   /v1/exams/{id}/report-cards/generate       — aggregate (grade/org)
 //!   * POST   /v1/exams/{id}/report-cards/publish        — publish all (grade/org)
 //!
 //! Auth model mirrors `handlers::quizzes` / `handlers::gradebook`: writes need
 //! `Teach`/`Grade`/`OrganizationManage`; marks and report generation need
-//! `Grade` (teachers and TAs hold it) or org management. Students read only
-//! published report cards via the `student_profile_id` filter — `Learn`
-//! callers can never enumerate another student's unpublished results.
+//! `Grade` (teachers and TAs hold it) or org management. Students and parents
+//! read only *published* report cards belonging to a student profile they own
+//! (`student_profiles.user_id = caller`) or are a confirmed parent of via
+//! `parent_links` — `Learn` callers can never read another student's results,
+//! published or not.
 //!
 //! Numeric columns are `NUMERIC` in Postgres (`BigDecimal` on the wire of the
 //! DB layer) and plain `f64` in the JSON API, converted with the same
@@ -137,6 +139,16 @@ fn integrity_err(e: sqlx::Error, conflict_code: &str) -> ApiError {
 
 fn bd_to_f64(v: &BigDecimal) -> f64 {
     v.to_string().parse::<f64>().unwrap_or(0.0)
+}
+
+/// Round to the two decimals the `percentage` column stores, so ranking and
+/// the persisted value can never disagree about a tie.
+fn round2(v: f64) -> f64 {
+    if v.is_finite() {
+        (v * 100.0).round() / 100.0
+    } else {
+        v
+    }
 }
 
 fn f64_to_bd(v: f64) -> Result<BigDecimal, ApiError> {
@@ -407,16 +419,25 @@ async fn list_exams(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
+    // One grouped count for the whole page instead of a round-trip per exam.
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let counts: Vec<(Uuid, i64)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT exam_id, COUNT(*) FROM exam_papers \
+             WHERE exam_id = ANY($1) AND tenant_id = $2 GROUP BY exam_id",
+        )
+        .bind(&ids)
+        .bind(tenant)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?
+    };
+    let count_of: HashMap<Uuid, i64> = counts.into_iter().collect();
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM exam_papers WHERE exam_id = $1 AND tenant_id = $2",
-        )
-        .bind(r.id)
-        .bind(tenant)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+        let count = count_of.get(&r.id).copied().unwrap_or(0);
         out.push(ExamDto {
             id: r.id,
             tenant_id: r.tenant_id,
@@ -896,7 +917,10 @@ async fn patch_paper(
     validate_marks_pair(new_max, new_pass)?;
     // Shrinking max_marks below an already-entered score would silently
     // invalidate stored marks — refuse instead of corrupting history.
-    let entered_max: Option<f64> = sqlx::query_scalar(
+    // `marks_obtained` is NUMERIC, so MAX() must be decoded as `BigDecimal`:
+    // asking sqlx for an `f64` here fails the type-compatibility check and
+    // 500s as soon as a single mark exists.
+    let entered_max: Option<BigDecimal> = sqlx::query_scalar(
         "SELECT MAX(marks_obtained) FROM exam_marks WHERE exam_paper_id = $1 AND tenant_id = $2",
     )
     .bind(id)
@@ -905,8 +929,7 @@ async fn patch_paper(
     .await
     .map_err(internal)?;
     if let Some(top) = entered_max {
-        let top_f = top.to_string().parse::<f64>().unwrap_or(0.0);
-        if new_max < top_f {
+        if new_max < bd_to_f64(&top) {
             return Err(ApiError::Validation("max_below_entered_marks".into()));
         }
     }
@@ -1116,6 +1139,32 @@ fn can_view_all_cards(ctx: &RequestContext) -> bool {
     ctx.can_grade() || ctx.can_teach() || ctx.can_manage_organization()
 }
 
+/// Whether a non-staff caller may read this student's results: they are either
+/// the student themselves or a confirmed parent of that student, in this
+/// tenant. Report-card RLS is tenant-wide, so without this check any member
+/// could read any classmate's published card by id.
+async fn caller_owns_profile(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    user_id: Uuid,
+    student_profile_id: Uuid,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS ( \
+            SELECT 1 FROM student_profiles sp \
+             LEFT JOIN parent_links pl \
+                    ON pl.tenant_id = sp.tenant_id AND pl.student_user_id = sp.user_id \
+            WHERE sp.id = $3 AND sp.tenant_id = $1 \
+              AND (sp.user_id = $2 OR pl.parent_user_id = $2))",
+    )
+    .bind(tenant)
+    .bind(user_id)
+    .bind(student_profile_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)
+}
+
 async fn list_report_cards(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1125,14 +1174,23 @@ async fn list_report_cards(
     let staff = can_view_all_cards(&ctx);
     // Non-staff callers must scope to one student AND only ever see published
     // cards — this is the student/parent report view, not an enumeration API.
-    if !staff && q.student_profile_id.is_none() {
-        return Err(ApiError::Validation("student_profile_id_required".into()));
-    }
+    let scoped_profile = match (staff, q.student_profile_id) {
+        (true, _) => None,
+        (false, Some(sid)) => Some(sid),
+        (false, None) => return Err(ApiError::Validation("student_profile_id_required".into())),
+    };
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let offset = q.offset.unwrap_or(0).max(0);
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
+    // ...and that one student must be the caller themselves or their child.
+    if let Some(sid) = scoped_profile {
+        let owned = caller_owns_profile(&mut tx, tenant, ctx.user_id, sid).await?;
+        if !owned {
+            return Err(ApiError::Forbidden);
+        }
+    }
     let rows: Vec<ReportCardRow> = sqlx::query_as(
         "SELECT id, tenant_id, exam_id, student_profile_id, total_obtained, total_max, \
                  percentage, rank, result, published, published_at, created_at, updated_at \
@@ -1177,13 +1235,18 @@ async fn get_report_card(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
     let r = r.ok_or(ApiError::NotFound)?;
-    // Unpublished cards are invisible to non-staff (404, not 403, so existence
-    // does not leak before results are released).
-    if !staff && !r.published {
-        return Err(ApiError::NotFound);
+    // Non-staff callers see a card only when it is published AND it belongs to
+    // them (or to their child) — 404, not 403, so neither existence nor
+    // ownership leaks before results are released.
+    if !staff {
+        let visible = r.published
+            && caller_owns_profile(&mut tx, tenant, ctx.user_id, r.student_profile_id).await?;
+        if !visible {
+            return Err(ApiError::NotFound);
+        }
     }
+    tx.commit().await.map_err(internal)?;
     Ok(Json(card_dto(r)))
 }
 
@@ -1289,7 +1352,11 @@ async fn generate_report_cards(
     };
     let row_count_of: HashMap<Uuid, i64> = row_counts.into_iter().collect();
 
-    // Dense rank by percentage desc.
+    // Dense rank by percentage desc. Percentages are rounded once, to the two
+    // decimals the `percentage` column actually stores, so the sort key, the
+    // tie test and the stored value all agree: two students whose totals are
+    // mathematically equal but accumulated in a different f64 order must not
+    // land on different ranks.
     let mut pct_of: HashMap<Uuid, f64> = HashMap::new();
     for (sid, a) in &by_student {
         let pct = if a.max > 0.0 {
@@ -1297,7 +1364,7 @@ async fn generate_report_cards(
         } else {
             0.0
         };
-        pct_of.insert(*sid, pct);
+        pct_of.insert(*sid, round2(pct));
     }
     let mut ordered: Vec<Uuid> = by_student.keys().copied().collect();
     ordered.sort_by(|a, b| {
@@ -1310,7 +1377,7 @@ async fn generate_report_cards(
     let mut rank: i32 = 0;
     for sid in ordered {
         let p = pct_of[&sid];
-        if last_pct.is_none_or(|lp| (p - lp).abs() > f64::EPSILON) {
+        if last_pct.is_none_or(|lp| p != lp) {
             rank += 1;
             last_pct = Some(p);
         }
@@ -1402,4 +1469,34 @@ async fn publish_report_cards(
     Ok(Json(
         serde_json::json!({ "published": res.rows_affected() }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::round2;
+
+    #[test]
+    fn round2_collapses_accumulation_order_differences() {
+        // The same marks summed in a different order differ in the last ulp...
+        let a = 0.1_f64 + 0.2 + 0.3;
+        let b = 0.3_f64 + 0.2 + 0.1;
+        assert_ne!(a, b);
+        // ...but both describe the same stored percentage, so the dense-rank
+        // tie test must treat them as equal.
+        assert_eq!(round2(a), round2(b));
+    }
+
+    #[test]
+    fn round2_keeps_two_decimals() {
+        assert_eq!(round2(33.333_333), 33.33);
+        assert_eq!(round2(66.666_666), 66.67);
+        assert_eq!(round2(100.0), 100.0);
+        assert_eq!(round2(0.0), 0.0);
+    }
+
+    #[test]
+    fn round2_passes_through_non_finite() {
+        assert!(round2(f64::NAN).is_nan());
+        assert_eq!(round2(f64::INFINITY), f64::INFINITY);
+    }
 }

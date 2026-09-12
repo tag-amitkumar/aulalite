@@ -435,10 +435,11 @@ pub async fn list_upcoming_schedule_for_student(
     Ok(rows)
 }
 
-/// The student's active tenant id, if they have exactly the tenant we expect.
-/// Used by admin parent-invitation creation to verify the named student is an
-/// ACTIVE member of the caller's tenant before issuing an invite. Runs with the
-/// tenant GUC set so `tenant_memberships` RLS applies.
+/// Whether `student_user_id` is an ACTIVE member of `tenant_id` *with the
+/// student role*. Used by admin parent-invitation creation before issuing an
+/// invite: a parent link must not be minted against a teacher/TA/org_admin
+/// account, since the invited parent would then read a staff member's records.
+/// Runs with the tenant GUC set so `tenant_memberships` RLS applies.
 pub async fn student_is_active_member(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -453,7 +454,8 @@ pub async fn student_is_active_member(
         "SELECT count(*) FROM tenant_memberships
           WHERE tenant_id = $1
             AND user_id = $2
-            AND status = 'active'",
+            AND status = 'active'
+            AND role = 'student'",
     )
     .bind(tenant_id)
     .bind(student_user_id)

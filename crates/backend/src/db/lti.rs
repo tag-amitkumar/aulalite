@@ -160,7 +160,12 @@ pub async fn find_by_issuer(
             .await?
         }
         None => {
-            sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
+            // No client_id to disambiguate. Fetch TWO rows rather than one:
+            // `ORDER BY created_at DESC LIMIT 1` would silently hand the launch
+            // to whichever tenant registered the issuer most recently, so two
+            // tenants using the same LMS could take over each other's launches
+            // just by re-registering. Ambiguity must fail closed instead.
+            let mut rows = sqlx::query_as::<_, LtiPlatformRow>(sqlx::AssertSqlSafe(format!(
                 "SELECT {SELECT_COLS} FROM lti_platforms lp
                   WHERE issuer = $1
                     AND EXISTS (
@@ -168,11 +173,23 @@ pub async fn find_by_issuer(
                          WHERE t.id = lp.tenant_id
                            AND tenant_access_allowed(t.id)
                     )
-                  ORDER BY created_at DESC LIMIT 1"
+                  ORDER BY created_at DESC LIMIT 2"
             )))
             .bind(issuer)
-            .fetch_optional(&mut *tx)
-            .await?
+            .fetch_all(&mut *tx)
+            .await?;
+
+            if rows.len() > 1 {
+                tracing::warn!(
+                    issuer,
+                    "LTI: several tenants registered this issuer and the request carried no \
+                     client_id; refusing to guess. The platform must send client_id in the \
+                     third-party-init request, or the duplicate registrations must be removed."
+                );
+                None
+            } else {
+                rows.pop()
+            }
         }
     };
     tx.commit().await?;

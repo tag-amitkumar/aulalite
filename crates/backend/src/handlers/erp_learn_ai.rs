@@ -11,7 +11,8 @@
 //!   * adaptive paths   — Learn (own) + Teach (any student)
 //!   * at-risk signals  — MembersManage / OrganizationManage
 //!   * skill taxonomy   — Teach
-//!   * micro cards/SRS  — Learn (own schedule)
+//!   * micro cards      — authoring Teach; reading Learn or Teach
+//!   * SRS              — Learn or Teach (own schedule)
 //!   * XP               — any active tenant member
 //!   * a11y alternates  — Teach
 //!   * translations     — Teach
@@ -22,6 +23,7 @@
 //! (20260610000034) — this module only uses the `meta` column added by
 //! migration 20260912000002.
 
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use axum::extract::{Extension, Path, Query, State};
@@ -192,6 +194,40 @@ fn require_learn(ctx: &RequestContext) -> Result<(), ApiError> {
         Ok(())
     } else {
         Err(ApiError::Forbidden)
+    }
+}
+
+/// Micro-card + SRS reads: learners study them, staff need to see the same
+/// deck they author. Mirrors `require_ai_user` in `handlers::erp_ai_gateway`.
+fn require_learn_or_teach(ctx: &RequestContext) -> Result<(), ApiError> {
+    if ctx.has_capability(core_types::Capability::Learn) || ctx.can_teach() {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
+/// Verify that a teacher-supplied target user actually belongs to this tenant.
+/// `users` is a global table, so the FK on `adaptive_paths.student_user_id`
+/// alone would happily accept a foreign-tenant id.
+async fn ensure_tenant_member(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    user_id: Uuid,
+) -> Result<(), ApiError> {
+    let exists: Option<bool> = sqlx::query_scalar(
+        "SELECT true FROM tenant_memberships
+          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+    )
+    .bind(tenant)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if exists.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(ApiError::Validation("student_not_found".into()))
     }
 }
 
@@ -383,6 +419,24 @@ async fn fetch_feedback_draft(
     .map_err(internal)
 }
 
+/// Look the draft up by its natural key `(tenant_id, submission_id)` — the
+/// upsert target — rather than by the draft's own primary key.
+async fn fetch_feedback_draft_by_submission(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    submission_id: Uuid,
+) -> Result<Option<FeedbackDraftRow>, ApiError> {
+    sqlx::query_as::<_, FeedbackDraftRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {FEEDBACK_COLS} FROM rubric_feedback_drafts
+          WHERE submission_id = $1 AND tenant_id = $2"
+    )))
+    .bind(submission_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)
+}
+
 /// POST /v1/learn/feedback/draft — generate (or regenerate) the deterministic
 /// stub draft for a submission's rubric. Finalized (approved/sent) drafts are
 /// never silently overwritten.
@@ -398,11 +452,16 @@ async fn create_feedback_draft(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
-    if let Some(existing) = fetch_feedback_draft(&mut tx, tenant, body.submission_id).await? {
+    if let Some(existing) =
+        fetch_feedback_draft_by_submission(&mut tx, tenant, body.submission_id).await?
+    {
         if existing.status != "draft" {
             return Err(ApiError::Conflict("feedback_already_finalized".into()));
         }
     }
+    // The `WHERE` on the conflict target makes the guard race-proof: a draft
+    // finalized between the check and the upsert matches no row, and the
+    // resulting `None` is reported as the same 409.
     let row = sqlx::query_as::<_, FeedbackDraftRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO rubric_feedback_drafts
             (tenant_id, submission_id, rubric, ai_summary, strengths, gaps, next,
@@ -418,6 +477,7 @@ async fn create_feedback_draft(
              status = 'draft',
              teacher_override = FALSE,
              updated_at = now()
+         WHERE rubric_feedback_drafts.status = 'draft'
          RETURNING {FEEDBACK_COLS}"
     )))
     .bind(tenant)
@@ -429,9 +489,10 @@ async fn create_feedback_draft(
     .bind(&next)
     .bind(f64_to_bd(confidence)?)
     .bind(ctx.user_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(internal)?;
+    .map_err(internal)?
+    .ok_or_else(|| ApiError::Conflict("feedback_already_finalized".into()))?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(row.into()))
 }
@@ -601,6 +662,9 @@ async fn get_adaptive(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
+    if let Some(student_id) = student_filter.filter(|id| *id != ctx.user_id) {
+        ensure_tenant_member(&mut tx, tenant, student_id).await?;
+    }
     let rows = sqlx::query_as::<_, AdaptivePathDto>(sqlx::AssertSqlSafe(format!(
         "SELECT {ADAPTIVE_COLS} FROM adaptive_paths
           WHERE tenant_id = $1
@@ -635,6 +699,9 @@ async fn post_adaptive(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
+    if student != ctx.user_id {
+        ensure_tenant_member(&mut tx, tenant, student).await?;
+    }
 
     let last = last_quiz_pct(&mut tx, tenant, body.course_id, student).await?;
     let (path, mastery, current_step) = match last {
@@ -698,7 +765,7 @@ async fn post_adaptive(
     .bind(&mastery)
     .fetch_one(&mut *tx)
     .await
-    .map_err(internal)?;
+    .map_err(|e| integrity_err(e, false))?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(row))
 }
@@ -802,112 +869,92 @@ pub struct AtRiskRecomputeResult {
     pub signals: Vec<AtRiskSignalDto>,
 }
 
-/// Active courses (student role) for a user.
-async fn student_courses(
+/// Attendance % per student over live sessions held in the last 30 days for
+/// that student's own active courses. Students for whom no session was held
+/// are absent from the map (the rule does not apply to them).
+async fn attendance_pct_batch(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: Uuid,
-    user_id: Uuid,
-) -> Result<Vec<Uuid>, ApiError> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT course_id FROM course_memberships
-          WHERE tenant_id = $1 AND user_id = $2 AND role = 'student' AND status = 'active'",
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, f64>, ApiError> {
+    let rows: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT cm.user_id,
+                COUNT(DISTINCT ls.id) AS held,
+                COUNT(DISTINCT ls.id) FILTER (WHERE a.session_id IS NOT NULL) AS attended
+           FROM course_memberships cm
+           JOIN live_sessions ls
+             ON ls.tenant_id = cm.tenant_id AND ls.course_id = cm.course_id
+            AND ls.status = 'ended'
+            AND ls.starts_at > now() - INTERVAL '30 days'
+           LEFT JOIN attendance a
+             ON a.tenant_id = cm.tenant_id AND a.session_id = ls.id
+            AND a.user_id = cm.user_id AND a.total_seconds > 0
+          WHERE cm.tenant_id = $1 AND cm.user_id = ANY($2)
+            AND cm.role = 'student' AND cm.status = 'active'
+          GROUP BY cm.user_id",
     )
     .bind(tenant)
-    .bind(user_id)
+    .bind(user_ids.to_vec())
     .fetch_all(&mut **tx)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, held, _)| *held > 0)
+        .map(|(user_id, held, attended)| (user_id, attended as f64 / held as f64 * 100.0))
+        .collect())
 }
 
-/// Attendance % over live sessions held in the last 30 days for the student's
-/// courses. `None` when no sessions were held (rule not applicable).
-async fn attendance_pct(
+/// Published quizzes (last 90 days) in each student's active courses with no
+/// submitted attempt by that student. Students with none are absent.
+async fn missed_quiz_batch(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: Uuid,
-    user_id: Uuid,
-    courses: &[Uuid],
-) -> Result<Option<f64>, ApiError> {
-    if courses.is_empty() {
-        return Ok(None);
-    }
-    let held: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM live_sessions
-          WHERE tenant_id = $1 AND status = 'ended'
-            AND starts_at > now() - INTERVAL '30 days'
-            AND course_id = ANY($2)",
-    )
-    .bind(tenant)
-    .bind(courses.to_vec())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(internal)?;
-    if held == 0 {
-        return Ok(None);
-    }
-    let attended: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM attendance a
-          JOIN live_sessions ls ON ls.id = a.session_id
-          WHERE a.tenant_id = $1 AND a.user_id = $2 AND a.total_seconds > 0
-            AND ls.status = 'ended' AND ls.starts_at > now() - INTERVAL '30 days'
-            AND ls.course_id = ANY($3)",
-    )
-    .bind(tenant)
-    .bind(user_id)
-    .bind(courses.to_vec())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(internal)?;
-    Ok(Some(attended as f64 / held as f64 * 100.0))
-}
-
-/// Published quizzes (last 90 days) in the student's courses with no submitted
-/// attempt by the student.
-async fn missed_quiz_count(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    tenant: Uuid,
-    user_id: Uuid,
-    courses: &[Uuid],
-) -> Result<i64, ApiError> {
-    if courses.is_empty() {
-        return Ok(0);
-    }
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM quizzes q
-          WHERE q.tenant_id = $1 AND q.status = 'published'
-            AND q.course_id = ANY($2)
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, i64>, ApiError> {
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT cm.user_id, COUNT(DISTINCT q.id) AS missed
+           FROM course_memberships cm
+           JOIN quizzes q
+             ON q.tenant_id = cm.tenant_id AND q.course_id = cm.course_id
+            AND q.status = 'published'
             AND q.created_at > now() - INTERVAL '90 days'
+          WHERE cm.tenant_id = $1 AND cm.user_id = ANY($2)
+            AND cm.role = 'student' AND cm.status = 'active'
             AND NOT EXISTS (
                 SELECT 1 FROM quiz_attempts qa
-                 WHERE qa.quiz_id = q.id AND qa.user_id = $3
-                   AND qa.submitted_at IS NOT NULL)",
+                 WHERE qa.quiz_id = q.id AND qa.user_id = cm.user_id
+                   AND qa.submitted_at IS NOT NULL)
+          GROUP BY cm.user_id",
     )
     .bind(tenant)
-    .bind(courses.to_vec())
-    .bind(user_id)
-    .fetch_one(&mut **tx)
+    .bind(user_ids.to_vec())
+    .fetch_all(&mut **tx)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    Ok(rows.into_iter().collect())
 }
 
-/// Any overdue invoice (explicit `overdue` status, or past due with balance).
-async fn fees_overdue(
+/// Student profiles carrying an overdue invoice (explicit `overdue` status, or
+/// past due with an outstanding balance).
+async fn fees_overdue_batch(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: Uuid,
-    student_profile_id: Uuid,
-) -> Result<bool, ApiError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM invoices
-             WHERE tenant_id = $1 AND student_profile_id = $2
-               AND (status = 'overdue'
-                    OR (due_on < CURRENT_DATE AND balance > 0
-                        AND status IN ('issued', 'partial'))))",
+    profile_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, ApiError> {
+    let rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT student_profile_id FROM invoices
+          WHERE tenant_id = $1 AND student_profile_id = ANY($2)
+            AND (status = 'overdue'
+                 OR (due_on < CURRENT_DATE AND balance > 0
+                     AND status IN ('issued', 'partial')))",
     )
     .bind(tenant)
-    .bind(student_profile_id)
-    .fetch_one(&mut **tx)
+    .bind(profile_ids.to_vec())
+    .fetch_all(&mut **tx)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    Ok(rows.into_iter().collect())
 }
 
 fn risk_level(score: f64) -> &'static str {
@@ -925,6 +972,10 @@ fn risk_level(score: f64) -> &'static str {
 /// POST /v1/learn/at-risk/recompute — run rules v1 over active student
 /// profiles in batches of 100 (hard cap 1000 students per run):
 /// attendance < 75% (+45), >= 2 missed quizzes (+35), fees overdue (+30).
+///
+/// Each batch is its own short transaction and aggregates the three rule
+/// inputs once for the whole batch, so a full run costs a handful of
+/// statements per 100 students instead of one round-trip per rule per student.
 async fn recompute_at_risk(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -934,48 +985,56 @@ async fn recompute_at_risk(
     const BATCH: i64 = 100;
     const MAX_STUDENTS: i64 = 1000;
 
-    let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
-        .await
-        .map_err(internal)?;
     let mut offset = 0i64;
     let mut recomputed = 0i64;
     let mut truncated = false;
     let mut signals: Vec<AtRiskSignalDto> = Vec::new();
 
     loop {
-        let profiles: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
+            .await
+            .map_err(internal)?;
+        // Read one row past the page: whether students remain is otherwise
+        // unknowable at the cap, and a run over exactly MAX_STUDENTS students
+        // is complete, not truncated.
+        let mut profiles: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT id, user_id FROM student_profiles
               WHERE tenant_id = $1 AND status = 'active'
               ORDER BY created_at, id
               LIMIT $2 OFFSET $3",
         )
         .bind(tenant)
-        .bind(BATCH)
+        .bind(BATCH + 1)
         .bind(offset)
         .fetch_all(&mut *tx)
         .await
         .map_err(internal)?;
+        let has_more = profiles.len() as i64 > BATCH;
+        profiles.truncate(BATCH as usize);
         if profiles.is_empty() {
+            tx.commit().await.map_err(internal)?;
             break;
         }
 
-        for &(profile_id, user_id) in &profiles {
-            let courses = student_courses(&mut tx, tenant, user_id).await?;
-            let attendance = attendance_pct(&mut tx, tenant, user_id, &courses).await?;
-            let missed = missed_quiz_count(&mut tx, tenant, user_id, &courses).await?;
-            let fees = fees_overdue(&mut tx, tenant, profile_id).await?;
+        let profile_ids: Vec<Uuid> = profiles.iter().map(|(id, _)| *id).collect();
+        let user_ids: Vec<Uuid> = profiles.iter().map(|(_, user_id)| *user_id).collect();
+        let attendance = attendance_pct_batch(&mut tx, tenant, &user_ids).await?;
+        let missed_quizzes = missed_quiz_batch(&mut tx, tenant, &user_ids).await?;
+        let overdue = fees_overdue_batch(&mut tx, tenant, &profile_ids).await?;
 
+        for &(profile_id, user_id) in &profiles {
             let mut reasons: Vec<Value> = Vec::new();
             let mut score = 0.0_f64;
-            if let Some(pct) = attendance.filter(|p| *p < 75.0) {
+            if let Some(pct) = attendance.get(&user_id).copied().filter(|p| *p < 75.0) {
                 score += 45.0;
                 reasons.push(json!({ "code": "attendance_low", "attendance_pct": (pct * 10.0).round() / 10.0 }));
             }
+            let missed = missed_quizzes.get(&user_id).copied().unwrap_or(0);
             if missed >= 2 {
                 score += 35.0;
                 reasons.push(json!({ "code": "missed_quizzes", "count": missed }));
             }
-            if fees {
+            if overdue.contains(&profile_id) {
                 score += 30.0;
                 reasons.push(json!({ "code": "fees_overdue" }));
             }
@@ -1005,18 +1064,18 @@ async fn recompute_at_risk(
             signals.push(row.into());
             recomputed += 1;
         }
+        tx.commit().await.map_err(internal)?;
 
         if recomputed >= MAX_STUDENTS {
-            truncated = true;
+            truncated = has_more;
             break;
         }
-        if (profiles.len() as i64) < BATCH {
+        if !has_more {
             break;
         }
         offset += BATCH;
     }
 
-    tx.commit().await.map_err(internal)?;
     Ok(Json(AtRiskRecomputeResult {
         recomputed,
         truncated,
@@ -1405,7 +1464,7 @@ async fn create_micro_card(
     Extension(ctx): Extension<RequestContext>,
     Json(body): Json<CreateMicroCard>,
 ) -> Result<Json<MicroCardDto>, ApiError> {
-    require_learn(&ctx)?;
+    require_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
     let (front, back) = validate_card_sides(&body.front, &body.back)?;
     if body.position < 0 {
@@ -1450,7 +1509,7 @@ async fn list_micro_cards(
     Extension(ctx): Extension<RequestContext>,
     Query(q): Query<CardListQuery>,
 ) -> Result<Json<Vec<MicroCardDto>>, ApiError> {
-    require_learn(&ctx)?;
+    require_learn_or_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
     let (limit, offset) = page_of(q.limit, q.offset);
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
@@ -1481,7 +1540,7 @@ async fn get_micro_card(
     Extension(ctx): Extension<RequestContext>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<MicroCardDto>, ApiError> {
-    require_learn(&ctx)?;
+    require_learn_or_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
@@ -1499,7 +1558,7 @@ async fn patch_micro_card(
     Path(id): Path<Uuid>,
     Json(body): Json<PatchMicroCard>,
 ) -> Result<Json<MicroCardDto>, ApiError> {
-    require_learn(&ctx)?;
+    require_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
 
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
@@ -1544,7 +1603,7 @@ async fn delete_micro_card(
     Extension(ctx): Extension<RequestContext>,
     Path(id): Path<Uuid>,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    require_learn(&ctx)?;
+    require_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
@@ -1670,7 +1729,7 @@ async fn srs_due(
     Extension(ctx): Extension<RequestContext>,
     Query(q): Query<Pagination>,
 ) -> Result<Json<Vec<DueCardDto>>, ApiError> {
-    require_learn(&ctx)?;
+    require_learn_or_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
     let (limit, offset) = page(&q);
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
@@ -1702,7 +1761,7 @@ async fn srs_review(
     Extension(ctx): Extension<RequestContext>,
     Json(body): Json<SrsReviewBody>,
 ) -> Result<Json<SrsScheduleDto>, ApiError> {
-    require_learn(&ctx)?;
+    require_learn_or_teach(&ctx)?;
     let tenant = active_tenant(&ctx)?;
     if !(0..=5).contains(&body.quality) {
         return Err(ApiError::Validation("quality_out_of_range".into()));
@@ -1821,7 +1880,7 @@ pub struct XpBody {
     pub course_id: Option<Uuid>,
     #[serde(default)]
     pub meta: Option<Value>,
-    /// Optional idempotency key (scoped to the tenant internally).
+    /// Optional idempotency key (scoped to the tenant + caller internally).
     #[serde(default)]
     pub dedup_key: Option<String>,
 }
@@ -1848,7 +1907,7 @@ async fn award_xp(
             if k.chars().count() > 200 {
                 return Err(ApiError::Validation("dedup_key_too_long".into()));
             }
-            format!("{tenant}:{k}")
+            format!("learn:{tenant}:{}:{k}", ctx.user_id)
         }
         None => format!("learn:{tenant}:{}:{}:{}", ctx.user_id, kind, Uuid::new_v4()),
     };
@@ -1889,11 +1948,17 @@ async fn award_xp(
     let (row, awarded) = match inserted {
         Some(r) => (r, true),
         None => {
+            // `xp_events.dedup_key` is globally unique, so the tenant/user
+            // predicate is what keeps a key claimed by somebody else from
+            // being reported back as this caller's award.
             let r: XpRow = sqlx::query_as(
                 "SELECT id, tenant_id, user_id, course_id, kind, points, meta, created_at
-                   FROM xp_events WHERE dedup_key = $1",
+                   FROM xp_events
+                  WHERE dedup_key = $1 AND tenant_id = $2 AND user_id = $3",
             )
             .bind(&dedup_key)
+            .bind(tenant)
+            .bind(ctx.user_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(internal)?
@@ -2019,9 +2084,14 @@ struct A11yListQuery {
     offset: Option<i64>,
 }
 
+/// File-name stem of an object key: basename, minus the LAST extension, and
+/// never empty (a dotfile like `.hidden.png` keeps its whole name).
 fn object_stem(object_key: &str) -> String {
     let file = object_key.rsplit('/').next().unwrap_or(object_key);
-    let stem = file.split_once('.').map_or(file, |(stem, _)| stem);
+    let stem = match file.rsplit_once('.') {
+        Some((stem, _)) if !stem.trim().is_empty() => stem,
+        _ => file,
+    };
     stem.trim().to_string()
 }
 
@@ -2058,11 +2128,7 @@ async fn create_a11y_alt(
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .map(|name| {
-            name.split_once('.')
-                .map_or(name, |(stem, _)| stem)
-                .to_string()
-        });
+        .map(object_stem);
     if let Some(asset_id) = file_asset_id {
         let row: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT id, object_key FROM file_assets WHERE id = $1 AND tenant_id = $2",
@@ -2084,7 +2150,7 @@ async fn create_a11y_alt(
     let text = match provided {
         Some(t) => t,
         None => {
-            let stem = stem.as_deref().unwrap_or("asset");
+            let stem = stem.as_deref().filter(|v| !v.is_empty()).unwrap_or("asset");
             a11y_stub(&kind, stem, &lang, body.text.as_deref())
                 .ok_or(ApiError::Validation("text_required".into()))?
         }
@@ -2200,6 +2266,9 @@ pub struct TranslationReadDto {
     #[serde(flatten)]
     pub entry: TranslationDto,
     pub cache_hit: bool,
+    /// True when a teacher-verified row was kept even though it was
+    /// translated from an older `source_version` than the one requested.
+    pub stale: bool,
 }
 
 const TRANSLATION_COLS: &str = "id, tenant_id, source_kind, source_id, source_version,
@@ -2254,9 +2323,12 @@ async fn fetch_translation(
     .map_err(internal)
 }
 
-/// GET /v1/learn/translations — read-through cache: hit -> cached row
-/// (`cache_hit: true`); miss -> deterministic stub translation persisted with
-/// `verified: false`.
+/// GET /v1/learn/translations — read-through cache: a hit for the requested
+/// `source_version` (or newer) returns the cached row (`cache_hit: true`); a
+/// miss — including a row translated from an older source revision —
+/// regenerates the deterministic stub and persists it with `verified: false`.
+/// A teacher-verified row is never regenerated; it comes back flagged
+/// `stale: true` instead so the UI can ask for a re-translation.
 async fn get_translation(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -2274,11 +2346,19 @@ async fn get_translation(
     if let Some(hit) =
         fetch_translation(&mut tx, tenant, &source_kind, q.source_id, &target_lang).await?
     {
-        tx.commit().await.map_err(internal)?;
-        return Ok(Json(TranslationReadDto {
-            entry: hit,
-            cache_hit: true,
-        }));
+        let stale = hit.source_version < source_version;
+        let has_source_text = !q.text.as_deref().unwrap_or("").trim().is_empty();
+        // Regenerate only a stale, unverified row, and only when the caller
+        // supplied the source text the stub needs; otherwise serve the cached
+        // row (flagged `stale`) instead of newly failing with `text_required`.
+        if !stale || hit.verified || !has_source_text {
+            tx.commit().await.map_err(internal)?;
+            return Ok(Json(TranslationReadDto {
+                entry: hit,
+                cache_hit: true,
+                stale,
+            }));
+        }
     }
 
     let text =
@@ -2309,6 +2389,7 @@ async fn get_translation(
     Ok(Json(TranslationReadDto {
         entry: row,
         cache_hit: false,
+        stale: false,
     }))
 }
 
@@ -2428,4 +2509,65 @@ pub fn routes() -> Router<AppState> {
             "/v1/learn/translations",
             routing::get(get_translation).post(put_translation),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_stem_strips_only_the_last_extension() {
+        assert_eq!(object_stem("clips/physics.ch1.mp4"), "physics.ch1");
+        assert_eq!(object_stem("notes.txt"), "notes");
+        assert_eq!(object_stem("lectures/no-extension"), "no-extension");
+    }
+
+    #[test]
+    fn object_stem_never_returns_an_empty_stem() {
+        assert_eq!(object_stem(".hidden.png"), ".hidden");
+        assert_eq!(object_stem("uploads/.env"), ".env");
+    }
+
+    #[test]
+    fn a11y_stub_builds_alt_text_from_the_stem() {
+        let alt = a11y_stub("alttext", "diagram", "en", None);
+        assert_eq!(alt.as_deref(), Some("Image: diagram"));
+        let caption = a11y_stub("caption", "lecture-1", "en", None);
+        assert_eq!(caption.as_deref(), Some("Auto captions for lecture-1"));
+    }
+
+    #[test]
+    fn a11y_stub_translation_needs_source_text() {
+        let hit = a11y_stub("translation", "x", "fr", Some("hello"));
+        assert_eq!(hit.as_deref(), Some("[fr] HELLO"));
+        assert!(a11y_stub("translation", "x", "fr", None).is_none());
+        assert!(a11y_stub("mystery", "x", "en", None).is_none());
+    }
+
+    #[test]
+    fn risk_level_uses_the_documented_thresholds() {
+        assert_eq!(risk_level(0.0), "none");
+        assert_eq!(risk_level(24.9), "none");
+        assert_eq!(risk_level(25.0), "watch");
+        assert_eq!(risk_level(50.0), "support");
+        assert_eq!(risk_level(75.0), "urgent");
+        assert_eq!(risk_level(100.0), "urgent");
+    }
+
+    #[test]
+    fn stub_feedback_splits_strengths_from_gaps() {
+        let rubric = json!({
+            "criteria": [
+                { "name": "clarity", "score": 9.0, "max": 10.0 },
+                { "name": "evidence", "score": 4.0, "max": 10.0 },
+                { "name": "style", "score": 6.0, "max": 10.0 }
+            ]
+        });
+        let (summary, strengths, gaps, next, confidence) = stub_feedback(&rubric);
+        assert_eq!(strengths.as_array().map(|a| a.len()), Some(1));
+        assert_eq!(gaps.as_array().map(|a| a.len()), Some(1));
+        assert_eq!(next.as_array().map(|a| a.len()), Some(1));
+        assert!(summary.contains("3 rubric criteria"), "got {summary}");
+        assert!((confidence - 35.0).abs() < 1e-9);
+    }
 }

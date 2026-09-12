@@ -91,9 +91,11 @@ fn smart_hub_card(href: &str, title: &str, blurb: &str) -> Element {
     }
 }
 
-/// Hub grid linking to every smart-suite surface. Pure so it's SSR-testable.
+/// Hub grid linking to every smart-suite surface. Not a route: the routed
+/// `ErpSmartHub` below wraps it in the same auth/admin guard and `AppShell`
+/// chrome as every other smart page. Context-free so it stays SSR-testable.
 #[component]
-pub fn ErpSmartHub() -> Element {
+pub fn SmartHubGrid() -> Element {
     rsx! {
         div { class: "admin-hub-grid",
             {smart_hub_card("/admin/erp/smart/ai", "Smart AI", "Prediction suite overview: enrolment, dropout, fees, triage, and OCR intake.")}
@@ -104,6 +106,14 @@ pub fn ErpSmartHub() -> Element {
         }
     }
 }
+
+erp_smart_page!(
+    ErpSmartHub,
+    "Smart suite",
+    "ERP · Intelligence",
+    "Prediction, learning, engagement, and operations surfaces.",
+    |_can_write: bool| rsx! { SmartHubGrid {} }
+);
 
 erp_smart_page!(
     ErpSmartAi,
@@ -151,8 +161,11 @@ mod ssr_tests {
 
     #[test]
     fn smart_hub_links_every_surface() {
+        // `SmartHubGrid`, not the routed `ErpSmartHub`: the routed wrapper
+        // reads `UserContextSignal` from context, which a bare `VirtualDom`
+        // does not provide.
         fn app() -> Element {
-            rsx! { ErpSmartHub {} }
+            rsx! { SmartHubGrid {} }
         }
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();

@@ -261,32 +261,40 @@ struct Placement {
 /// yields the same solution.
 fn solve(spec: &SolverInputSpec, days: usize, ppd: usize) -> (Vec<Placement>, Vec<String>) {
     let mut used_rooms: HashSet<(usize, usize, usize)> = HashSet::new();
-    let mut used_keys: HashSet<(String, usize, usize)> = HashSet::new();
+    // Clash keys are interned once, so the hot loop compares small integers
+    // instead of rebuilding and cloning a key vector per candidate room.
+    let mut key_ids: HashMap<&str, usize> = HashMap::new();
+    let mut used_keys: HashSet<(usize, usize, usize)> = HashSet::new();
     let mut placements = Vec::new();
     let mut unassigned = Vec::new();
     for e in &spec.entries {
+        let keys: Vec<usize> = e
+            .group
+            .iter()
+            .chain(e.teacher.iter())
+            .chain(e.subject.iter())
+            .map(|k| {
+                let next = key_ids.len();
+                *key_ids.entry(k.as_str()).or_insert(next)
+            })
+            .collect();
         let mut placed = false;
         'outer: for d in 0..days {
             for p in 0..ppd {
+                // The clash keys do not vary with the room, so a taken
+                // (day, period) is rejected before any room is scanned.
+                if keys.iter().any(|k| used_keys.contains(&(*k, d, p))) {
+                    continue;
+                }
                 let start = (d * ppd + p) % spec.rooms.len();
                 for off in 0..spec.rooms.len() {
                     let ri = (start + off) % spec.rooms.len();
                     if used_rooms.contains(&(d, p, ri)) {
                         continue;
                     }
-                    let keys: Vec<(String, usize, usize)> = e
-                        .group
-                        .iter()
-                        .chain(e.teacher.iter())
-                        .chain(e.subject.iter())
-                        .map(|k| (k.clone(), d, p))
-                        .collect();
-                    if keys.iter().any(|k| used_keys.contains(k)) {
-                        continue;
-                    }
                     used_rooms.insert((d, p, ri));
-                    for k in keys {
-                        used_keys.insert(k);
+                    for k in &keys {
+                        used_keys.insert((*k, d, p));
                     }
                     placements.push(Placement {
                         entry: e.id.clone(),
@@ -489,11 +497,18 @@ async fn recompute_workload(
         .map_err(internal)?;
     // Tolerant aggregation: any active slot with a teacher counts; slots with
     // no teacher, cancelled slots, and malformed rows are simply skipped.
+    // Only slots whose validity window overlaps the requested week count, so
+    // recomputing an older week no longer snapshots today's timetable under
+    // that week's `week_start`.
+    let week_end = week + ChronoDuration::days(6);
     let slots: Vec<SlotLiteRow> = sqlx::query_as(
         "SELECT teacher_id, day_of_week, starts_at, ends_at FROM timetable_slots \
-          WHERE tenant_id = $1 AND status = 'active' AND teacher_id IS NOT NULL",
+          WHERE tenant_id = $1 AND status = 'active' AND teacher_id IS NOT NULL \
+            AND valid_from <= $3 AND (valid_to IS NULL OR valid_to >= $2)",
     )
     .bind(tenant)
+    .bind(week)
+    .bind(week_end)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
@@ -579,6 +594,7 @@ struct SubstituteCandidateRow {
     candidate: Uuid,
     same_subject: bool,
     weekly_load: i64,
+    score: f64,
 }
 
 #[derive(Serialize)]
@@ -631,24 +647,46 @@ async fn list_substitutes(
         .teacher_id
         .ok_or(ApiError::Validation("slot_has_no_teacher".into()))?;
     // Ranking stub: a candidate must be FREE at the slot window (no other
-    // active slot overlapping that day/time); same-subject teachers and
-    // lighter weekly loads score higher. Deterministic: score DESC then
-    // candidate UUID ASC.
+    // active, currently-valid slot overlapping that day/time); same-subject
+    // teachers and lighter weekly loads score higher. The candidate pool is
+    // the active staff roster UNIONed with whoever currently holds a slot, so
+    // a teacher with no slots at all is reachable (and scores load 0), and the
+    // score is computed in SQL so `LIMIT` keeps the best candidates rather
+    // than the lowest UUIDs. Deterministic: score DESC then candidate UUID
+    // ASC.
     let candidates: Vec<SubstituteCandidateRow> = sqlx::query_as(
-        "SELECT ts.teacher_id AS candidate, \
-                BOOL_OR(ts.subject IS NOT NULL AND ts.subject = $3) AS same_subject, \
-                COUNT(*) AS weekly_load \
-           FROM timetable_slots ts \
-          WHERE ts.tenant_id = $1 AND ts.status = 'active' \
-            AND ts.teacher_id IS NOT NULL AND ts.teacher_id <> $2 \
+        "WITH pool AS ( \
+             SELECT sp.user_id AS teacher FROM staff_profiles sp \
+              WHERE sp.tenant_id = $1 AND sp.status = 'active' \
+              UNION \
+             SELECT ts.teacher_id FROM timetable_slots ts \
+              WHERE ts.tenant_id = $1 AND ts.status = 'active' \
+                AND ts.teacher_id IS NOT NULL AND ts.valid_from <= CURRENT_DATE \
+                AND (ts.valid_to IS NULL OR ts.valid_to >= CURRENT_DATE)) \
+         SELECT c.teacher AS candidate, \
+                COALESCE(BOOL_OR(ts.subject IS NOT NULL AND ts.subject = $3), false) \
+                    AS same_subject, \
+                COUNT(ts.id) AS weekly_load, \
+                ((CASE WHEN COALESCE(BOOL_OR(ts.subject IS NOT NULL AND ts.subject = $3), \
+                                     false) \
+                       THEN 2.0 ELSE 0.0 END) \
+                 + (10 - LEAST(COUNT(ts.id), 10)) / 10.0)::float8 AS score \
+           FROM pool c \
+           LEFT JOIN timetable_slots ts \
+             ON ts.tenant_id = $1 AND ts.teacher_id = c.teacher \
+            AND ts.status = 'active' AND ts.valid_from <= CURRENT_DATE \
+            AND (ts.valid_to IS NULL OR ts.valid_to >= CURRENT_DATE) \
+          WHERE c.teacher <> $2 \
             AND NOT EXISTS ( \
                 SELECT 1 FROM timetable_slots s2 \
-                 WHERE s2.tenant_id = ts.tenant_id AND s2.status = 'active' \
-                   AND s2.teacher_id = ts.teacher_id AND s2.day_of_week = $4 \
+                 WHERE s2.tenant_id = $1 AND s2.status = 'active' \
+                   AND s2.teacher_id = c.teacher AND s2.day_of_week = $4 \
+                   AND s2.valid_from <= CURRENT_DATE \
+                   AND (s2.valid_to IS NULL OR s2.valid_to >= CURRENT_DATE) \
                    AND s2.starts_at < $6 AND s2.ends_at > $5) \
-          GROUP BY ts.teacher_id \
-          ORDER BY ts.teacher_id ASC \
-          LIMIT 50",
+          GROUP BY c.teacher \
+          ORDER BY score DESC, candidate ASC \
+          LIMIT $7",
     )
     .bind(tenant)
     .bind(absent)
@@ -656,25 +694,10 @@ async fn list_substitutes(
     .bind(slot.day_of_week)
     .bind(slot.starts_at)
     .bind(slot.ends_at)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
-    let mut ranked: Vec<(f64, SubstituteCandidateRow)> = candidates
-        .into_iter()
-        .map(|c| {
-            let score = round2(
-                if c.same_subject { 2.0 } else { 0.0 }
-                    + (10 - c.weekly_load.clamp(0, 10)) as f64 / 10.0,
-            );
-            (score, c)
-        })
-        .collect();
-    ranked.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.1.candidate.cmp(&b.1.candidate))
-    });
-    ranked.truncate(limit as usize);
     sqlx::query(
         "DELETE FROM substitute_offers WHERE tenant_id = $1 AND slot = $2 AND status = 'proposed'",
     )
@@ -683,8 +706,9 @@ async fn list_substitutes(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
-    let mut out = Vec::with_capacity(ranked.len());
-    for (score, c) in &ranked {
+    let mut out = Vec::with_capacity(candidates.len());
+    for c in &candidates {
+        let score = round2(c.score);
         sqlx::query(
             "INSERT INTO substitute_offers (tenant_id, slot, absent_teacher, candidate, score) \
              VALUES ($1, $2, $3, $4, $5)",
@@ -693,7 +717,7 @@ async fn list_substitutes(
         .bind(slot_id)
         .bind(absent)
         .bind(c.candidate)
-        .bind(f64_to_bd(*score)?)
+        .bind(f64_to_bd(score)?)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
@@ -703,7 +727,7 @@ async fn list_substitutes(
             candidate: c.candidate,
             same_subject: c.same_subject,
             weekly_load: c.weekly_load,
-            score: *score,
+            score,
             status: "proposed".into(),
         });
     }
@@ -766,40 +790,61 @@ async fn gps_ingest(
             }
         }
     }
+    // Build column vectors up front (so a bad element still fails the whole
+    // batch before any transaction opens) and write the batch with one
+    // statement per table instead of one round-trip per position.
+    let mut vehicles: Vec<Uuid> = Vec::with_capacity(body.positions.len());
+    let mut lats: Vec<BigDecimal> = Vec::with_capacity(body.positions.len());
+    let mut lons: Vec<BigDecimal> = Vec::with_capacity(body.positions.len());
+    let mut speeds: Vec<i32> = Vec::with_capacity(body.positions.len());
+    let mut recorded_ats: Vec<DateTime<Utc>> = Vec::with_capacity(body.positions.len());
+    let mut event_vehicles: Vec<Uuid> = Vec::new();
+    let mut event_metas: Vec<serde_json::Value> = Vec::new();
+    for p in &body.positions {
+        vehicles.push(p.vehicle);
+        lats.push(f64_to_bd(p.lat)?);
+        lons.push(f64_to_bd(p.lon)?);
+        speeds.push(p.speed.unwrap_or(0));
+        recorded_ats.push(p.recorded_at.unwrap_or_else(Utc::now));
+        if let Some(sp) = p.speed {
+            if sp > limit {
+                event_vehicles.push(p.vehicle);
+                event_metas.push(serde_json::json!({ "speed": sp, "limit": limit }));
+            }
+        }
+    }
+    let events = event_vehicles.len();
+
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
-    let mut events = 0usize;
-    for p in &body.positions {
-        let recorded = p.recorded_at.unwrap_or_else(Utc::now);
+    sqlx::query(
+        "INSERT INTO gps_positions (tenant_id, vehicle, lat, lon, speed, recorded_at) \
+         SELECT $1::uuid, v, la, lo, sp, ra \
+           FROM UNNEST($2::uuid[], $3::numeric[], $4::numeric[], $5::int[], $6::timestamptz[]) \
+                AS t(v, la, lo, sp, ra)",
+    )
+    .bind(tenant)
+    .bind(&vehicles)
+    .bind(&lats)
+    .bind(&lons)
+    .bind(&speeds)
+    .bind(&recorded_ats)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if !event_vehicles.is_empty() {
         sqlx::query(
-            "INSERT INTO gps_positions (tenant_id, vehicle, lat, lon, speed, recorded_at) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO geofence_events (tenant_id, vehicle, kind, meta) \
+             SELECT $1::uuid, v, 'overspeed'::text, m \
+               FROM UNNEST($2::uuid[], $3::jsonb[]) AS t(v, m)",
         )
         .bind(tenant)
-        .bind(p.vehicle)
-        .bind(f64_to_bd(p.lat)?)
-        .bind(f64_to_bd(p.lon)?)
-        .bind(p.speed.unwrap_or(0))
-        .bind(recorded)
+        .bind(&event_vehicles)
+        .bind(&event_metas)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-        if let Some(sp) = p.speed {
-            if sp > limit {
-                sqlx::query(
-                    "INSERT INTO geofence_events (tenant_id, vehicle, kind, meta) \
-                     VALUES ($1, $2, 'overspeed', $3)",
-                )
-                .bind(tenant)
-                .bind(p.vehicle)
-                .bind(serde_json::json!({ "speed": sp, "limit": limit }))
-                .execute(&mut *tx)
-                .await
-                .map_err(internal)?;
-                events += 1;
-            }
-        }
     }
     tx.commit().await.map_err(internal)?;
     Ok(Json(GpsIngestResult {
@@ -1156,19 +1201,27 @@ async fn recompute_hr_signals(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
-    // Leave-spike stub: >= 3 approved leave days overlapping the last 30
-    // days. Overload stub: >= 25 active timetable periods assigned this
-    // term. Both thresholds are fixed so recompute is deterministic.
+    // Leave-spike stub: >= 3 approved leave DAYS overlapping the last 30 days
+    // — the overlap of each approved leave with that window is clipped and
+    // summed, so one 21-day leave counts as 21 and not as 1. Overload stub:
+    // >= 25 active timetable periods currently in their validity window. Both
+    // thresholds are fixed so recompute is deterministic.
     let probes: Vec<HrProbeRow> = sqlx::query_as(
         "SELECT sp.id AS staff, \
-                (SELECT COUNT(*) FROM staff_leaves l \
+                (SELECT COALESCE(SUM(GREATEST(0, \
+                            (LEAST(l.ends_on, CURRENT_DATE) \
+                             - GREATEST(l.starts_on, \
+                                        (CURRENT_DATE - INTERVAL '30 days')::date)) + 1)), 0) \
+                   FROM staff_leaves l \
                   WHERE l.tenant_id = sp.tenant_id AND l.staff_profile_id = sp.id \
                     AND l.status = 'approved' \
                     AND l.starts_on <= CURRENT_DATE \
-                    AND l.ends_on >= CURRENT_DATE - INTERVAL '30 days') AS leaves_30d, \
+                    AND l.ends_on >= CURRENT_DATE - INTERVAL '30 days')::bigint \
+                    AS leaves_30d, \
                 (SELECT COUNT(*) FROM timetable_slots ts \
                   WHERE ts.tenant_id = sp.tenant_id AND ts.teacher_id = sp.user_id \
-                    AND ts.status = 'active') AS periods \
+                    AND ts.status = 'active' AND ts.valid_from <= CURRENT_DATE \
+                    AND (ts.valid_to IS NULL OR ts.valid_to >= CURRENT_DATE)) AS periods \
            FROM staff_profiles sp \
           WHERE sp.tenant_id = $1 AND sp.status = 'active' \
           ORDER BY sp.id ASC",
@@ -1295,7 +1348,6 @@ struct OpenInvoiceRow {
     invoice_no: String,
     status: String,
     balance: f64,
-    due_on: Option<NaiveDate>,
 }
 
 async fn family_ask(
@@ -1360,12 +1412,18 @@ async fn family_ask(
         .filter(|w| w.chars().count() >= 3)
         .map(|w| w.to_string())
         .collect();
+    // A non-staff caller must not be able to enumerate notices it could not
+    // fetch from /v1/comms/circulars, so parents see only the audience-wide
+    // and parent notices. batch/program/campus rows need the per-cohort
+    // checks `handlers::erp_comms` performs and are therefore left out here.
     let circulars: Vec<CircularRefRow> = sqlx::query_as(
         "SELECT id, title FROM circulars \
           WHERE tenant_id = $1 AND status = 'published' \
+            AND ($2::boolean OR audience IN ('all', 'parents')) \
           ORDER BY published_at DESC NULLS LAST, created_at DESC LIMIT 25",
     )
     .bind(tenant)
+    .bind(staff)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
@@ -1384,8 +1442,21 @@ async fn family_ask(
     scored_circulars.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
     scored_circulars.truncate(3);
 
+    // The count/balance/next-due sentence must describe EVERY open invoice,
+    // not just the three that get cited below.
+    let (open_count, open_balance, next_due_on): (i64, f64, Option<NaiveDate>) = sqlx::query_as(
+        "SELECT COUNT(*)::int8, COALESCE(SUM(balance), 0)::float8, MIN(due_on) FROM invoices \
+          WHERE tenant_id = $1 AND student_profile_id = $2 \
+            AND status IN ('issued', 'partial', 'overdue')",
+    )
+    .bind(tenant)
+    .bind(body.student_profile_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+
     let invoices: Vec<OpenInvoiceRow> = sqlx::query_as(
-        "SELECT id, invoice_no, status, balance::float8 AS balance, due_on FROM invoices \
+        "SELECT id, invoice_no, status, balance::float8 AS balance FROM invoices \
           WHERE tenant_id = $1 AND student_profile_id = $2 \
             AND status IN ('issued', 'partial', 'overdue') \
           ORDER BY due_on ASC NULLS LAST, invoice_no ASC LIMIT 3",
@@ -1408,21 +1479,22 @@ async fn family_ask(
 
     let mut citations: Vec<Citation> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
-    if invoices.is_empty() {
+    if open_count == 0 {
         parts.push("No open fee dues were found for this student.".into());
     } else {
-        let total: f64 = invoices.iter().map(|i| i.balance).sum();
-        let next_due = invoices
-            .iter()
-            .filter_map(|i| i.due_on)
-            .min()
+        let next_due = next_due_on
             .map(|d| d.to_string())
             .unwrap_or_else(|| "no due date".into());
         parts.push(format!(
-            "{} open invoice(s) with a balance of {:.2}; next due {next_due}.",
-            invoices.len(),
-            total
+            "{open_count} open invoice(s) with a balance of {open_balance:.2}; \
+             next due {next_due}."
         ));
+        if open_count > invoices.len() as i64 {
+            let shown = invoices.len();
+            parts.push(format!(
+                "Showing the {shown} earliest of {open_count} invoice(s)."
+            ));
+        }
         for inv in &invoices {
             citations.push(Citation {
                 kind: "invoice".into(),
@@ -1474,47 +1546,28 @@ async fn family_ask(
         "citations": citations,
         "at": Utc::now().to_rfc3339(),
     });
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM family_threads \
-          WHERE tenant_id = $1 AND parent = $2 AND student_profile = $3 AND channel = $4 \
-          FOR UPDATE",
+    // Upsert rather than SELECT-then-INSERT: `FOR UPDATE` cannot lock a row
+    // that does not exist yet, so two concurrent first-asks for the same
+    // (parent, child, channel) would both take the INSERT branch and the
+    // loser would abort the whole transaction on the unique key.
+    let thread_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO family_threads \
+            (tenant_id, parent, student_profile, channel, messages, last_inbound_at) \
+         VALUES ($1, $2, $3, $4, jsonb_build_array($5::jsonb), now()) \
+         ON CONFLICT (tenant_id, parent, student_profile, channel) DO UPDATE \
+            SET messages = family_threads.messages || $5::jsonb, \
+                last_inbound_at = now(), \
+                updated_at = now() \
+         RETURNING id",
     )
     .bind(tenant)
     .bind(ctx.user_id)
     .bind(body.student_profile_id)
     .bind(&channel)
-    .fetch_optional(&mut *tx)
+    .bind(&message)
+    .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
-    let thread_id: Uuid = match existing {
-        Some(id) => {
-            sqlx::query_scalar(
-                "UPDATE family_threads \
-                    SET messages = messages || $2::jsonb, last_inbound_at = now(), updated_at = now() \
-                  WHERE id = $1 RETURNING id",
-            )
-            .bind(id)
-            .bind(message)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(internal)?
-        }
-        None => {
-            sqlx::query_scalar(
-                "INSERT INTO family_threads \
-                    (tenant_id, parent, student_profile, channel, messages, last_inbound_at) \
-                 VALUES ($1, $2, $3, $4, $5, now()) RETURNING id",
-            )
-            .bind(tenant)
-            .bind(ctx.user_id)
-            .bind(body.student_profile_id)
-            .bind(&channel)
-            .bind(serde_json::json!([message]))
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(internal)?
-        }
-    };
     tx.commit().await.map_err(internal)?;
     Ok(Json(FamilyAskResponse {
         thread_id,
@@ -1551,4 +1604,61 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/optimize/hr", routing::get(list_hr_signals))
         .route("/v1/family/ask", routing::post(family_ask))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, teacher: Option<&str>) -> SolverEntry {
+        SolverEntry {
+            id: id.to_string(),
+            group: None,
+            teacher: teacher.map(str::to_string),
+            subject: None,
+        }
+    }
+
+    #[test]
+    fn solve_never_double_books_a_clash_key_or_a_room() {
+        let spec = SolverInputSpec {
+            entries: vec![
+                entry("a", Some("t1")),
+                entry("b", Some("t1")),
+                entry("c", Some("t2")),
+            ],
+            rooms: vec!["r1".into(), "r2".into()],
+            days: Some(1),
+            periods_per_day: Some(2),
+        };
+        let (placements, unassigned) = solve(&spec, 1, 2);
+        assert!(unassigned.is_empty());
+        assert_eq!(placements.len(), 3);
+        // The two entries sharing teacher "t1" must land in different periods.
+        let t1: Vec<usize> = placements
+            .iter()
+            .filter(|p| p.entry == "a" || p.entry == "b")
+            .map(|p| p.period)
+            .collect();
+        assert_eq!(t1.len(), 2);
+        assert_ne!(t1[0], t1[1]);
+        // No room is reused within the same (day, period).
+        let mut seen: HashSet<(usize, usize, &str)> = HashSet::new();
+        for p in &placements {
+            assert!(seen.insert((p.day, p.period, p.room.as_str())));
+        }
+    }
+
+    #[test]
+    fn solve_reports_entries_it_cannot_place() {
+        let spec = SolverInputSpec {
+            entries: vec![entry("a", Some("t1")), entry("b", Some("t1"))],
+            rooms: vec!["r1".into()],
+            days: Some(1),
+            periods_per_day: Some(1),
+        };
+        let (placements, unassigned) = solve(&spec, 1, 1);
+        assert_eq!(placements.len(), 1);
+        assert_eq!(unassigned, vec!["b".to_string()]);
+    }
 }

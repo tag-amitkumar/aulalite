@@ -26,7 +26,7 @@ use fred::prelude::{
 use fred::types::config::Config;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
 // ── key helpers ────────────────────────────────────────────────────────────────
@@ -145,9 +145,13 @@ redis.call('HDEL', KEYS[2], unpack(members))
 return #members
 "#;
 
+/// ARGV[3] is a TTL in seconds. Without it an abandoned room (teacher closes
+/// the tab, or the session is ended by the auto-end sweep, which never calls
+/// `clear_room_state`) strands the whole stroke history in Redis forever.
 const WHITEBOARD_APPEND_SCRIPT: &str = r#"
 redis.call('RPUSH', KEYS[1], ARGV[1])
 redis.call('LTRIM', KEYS[1], -tonumber(ARGV[2]), -1)
+redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1
 "#;
 
@@ -295,7 +299,20 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         tokio::spawn(async move {
             // Keep the subscriber alive as long as the pump task runs
             let _sub = sub;
-            while let Ok(msg) = msg_rx.recv().await {
+            loop {
+                let msg = match msg_rx.recv().await {
+                    Ok(msg) => msg,
+                    // Lagging is recoverable: the broadcast channel dropped `n`
+                    // events because this consumer fell behind. Keep pumping —
+                    // treating it as terminal would silently kill the socket's
+                    // entire event feed for the rest of the class.
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(dropped = n, %session_id, "live-room subscriber lagged");
+                        continue;
+                    }
+                    // Only a closed channel ends the pump.
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 let s: String = match msg.value.into_string() {
                     Some(s) => s,
                     None => continue,
@@ -448,9 +465,14 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         let key = queue_key(session_id);
         let new_len: i64 = self
             .client
-            .rpush(key, payload)
+            .rpush(key.clone(), payload)
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        // Bound the queue's lifetime. `clear_room_state` only runs on an
+        // explicit end-class, so without a TTL a room that is auto-ended (or
+        // simply abandoned) strands its hand queue forever. Best-effort: the
+        // push already succeeded, so an EXPIRE failure must not fail the raise.
+        let _: Result<i64, _> = self.client.expire(key, PRESENCE_TTL_SECS, None).await;
         Ok(new_len as u32)
     }
 
@@ -536,6 +558,7 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
                 vec![
                     payload,
                     crate::services::live_room::MAX_WHITEBOARD_STROKES.to_string(),
+                    PRESENCE_TTL_SECS.to_string(),
                 ],
             )
             .await
@@ -678,10 +701,18 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
 
     async fn set_draw_open(&self, session_id: Uuid, open: bool) -> Result<(), BrokerError> {
         let key = draw_open_key(session_id);
-        // Store "1"/"0" with no expiry; cleared by clear_room_state on end.
+        // Store "1"/"0" under the same 24h guard as presence. `clear_room_state`
+        // normally deletes it on end-class, but an auto-ended or abandoned room
+        // never gets that call, so an unexpiring flag would leak forever.
         let _: fred::prelude::Value = self
             .client
-            .set(key, if open { "1" } else { "0" }, None, None, false)
+            .set(
+                key,
+                if open { "1" } else { "0" },
+                Some(Expiration::EX(PRESENCE_TTL_SECS)),
+                None,
+                false,
+            )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())

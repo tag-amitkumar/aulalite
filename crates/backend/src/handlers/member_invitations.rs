@@ -58,6 +58,34 @@ fn valid_role(role: &str) -> bool {
     matches!(role, "org_admin" | "teacher" | "ta" | "student" | "parent")
 }
 
+/// Trim + lowercase the invited address and reject an implausible one. The
+/// column is CITEXT with no format CHECK and the pending row RESERVES A SEAT,
+/// so an unsendable address would otherwise consume a seat until an admin
+/// noticed and revoked it.
+fn normalize_email(raw: &str) -> Result<String, ApiError> {
+    let email = raw.trim().to_lowercase();
+    let bad_chars = email
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+    if email.is_empty() || email.len() > 254 || bad_chars {
+        return Err(ApiError::Validation("email_invalid".into()));
+    }
+    let mut parts = email.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    let shaped = !local.is_empty()
+        && local.len() <= 64
+        && domain.len() <= 253
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && parts.next().is_none();
+    if !shaped {
+        return Err(ApiError::Validation("email_invalid".into()));
+    }
+    Ok(email)
+}
+
 // ===========================================================================
 // Routers
 // ===========================================================================
@@ -183,6 +211,9 @@ async fn create_inner(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
+    // Validate the address BEFORE the seat is reserved.
+    let email = normalize_email(&b.email)?;
+
     // Validate the role against the CHECK constraint.
     if !valid_role(&b.role) {
         return Err(ApiError::BadRequest(format!("invalid role: {}", b.role)));
@@ -194,7 +225,7 @@ async fn create_inner(
     let invitation = match db::member_invitations::create_invitation_with_seat_reservation(
         pool,
         tenant_id,
-        &b.email,
+        &email,
         &b.role,
         ctx.user_id,
     )
@@ -236,10 +267,31 @@ async fn create_inner(
     // Send the Firebase email-link sign-in, mirroring parent/course invitations:
     // the continue URL is built from `app_origin`.
     let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
-    sender
-        .send_invite(&b.email, &continue_url)
-        .await
-        .map_err(|e| ApiError::Internal(format!("email send failed: {e}")))?;
+    if let Err(send_err) = sender.send_invite(&email, &continue_url).await {
+        // The pending row reserved a seat; release it rather than leaving the
+        // admin with a silently consumed seat and an opaque 500.
+        tracing::error!(
+            invitation_id = %invitation.id,
+            error = %send_err,
+            "member invitation email send failed; releasing the reserved seat"
+        );
+        match db::member_invitations::revoke_invitation(pool, tenant_id, invitation.id, ctx.user_id)
+            .await
+        {
+            Ok(db::member_invitations::RevokeInvitationOutcome::Revoked) => {}
+            Ok(other) => tracing::error!(
+                invitation_id = %invitation.id,
+                outcome = ?other,
+                "could not release the seat reserved by an unsent invitation"
+            ),
+            Err(revoke_err) => tracing::error!(
+                invitation_id = %invitation.id,
+                error = %revoke_err,
+                "could not release the seat reserved by an unsent invitation"
+            ),
+        }
+        return Err(ApiError::Conflict("invite_email_send_failed".into()));
+    }
 
     Ok(Json(InvitationDto {
         id: invitation.id,
@@ -322,7 +374,29 @@ async fn revoke_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_role;
+    use super::{normalize_email, valid_role};
+
+    #[test]
+    fn normalize_email_trims_lowercases_and_rejects_junk() {
+        let ok = normalize_email("  Ada@Example.COM ").expect("plain address");
+        assert_eq!(ok, "ada@example.com");
+
+        for bad in [
+            "",
+            "   ",
+            "no-at-sign",
+            "@example.com",
+            "ada@localhost",
+            "ada@@example.com",
+            "ada example@example.com",
+            "ada@.com",
+        ] {
+            assert!(
+                normalize_email(bad).is_err(),
+                "{bad:?} should be rejected before a seat is reserved"
+            );
+        }
+    }
 
     #[test]
     fn valid_role_accepts_known_roles() {

@@ -260,7 +260,10 @@ pub struct SetCurrentYearBody<'a> {
     pub id: &'a str,
 }
 
-pub async fn set_current_year(cx: &ApiContext, id: &str) -> Result<(), ApiError> {
+/// The backend answers with the updated year (`Json<AcademicYearDto>`), so this
+/// must decode into the DTO — deserializing into `()` fails with a decode error
+/// even though the write committed.
+pub async fn set_current_year(cx: &ApiContext, id: &str) -> Result<AcademicYearDto, ApiError> {
     fetch_json(
         cx,
         "PUT",
@@ -351,6 +354,22 @@ pub async fn list_batches(
 
 pub async fn delete_batch(cx: &ApiContext, id: &str) -> Result<(), ApiError> {
     fetch_json(cx, "DELETE", &format!("/v1/batches/{id}"), None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+pub struct CreateBatchBody<'a> {
+    pub program_id: &'a str,
+    pub academic_year_id: &'a str,
+    pub campus_id: &'a str,
+    pub name: &'a str,
+    pub capacity: i32,
+}
+
+pub async fn create_batch(
+    cx: &ApiContext,
+    body: &CreateBatchBody<'_>,
+) -> Result<BatchDto, ApiError> {
+    fetch_json(cx, "POST", "/v1/batches", Some(body)).await
 }
 
 // ---------------------------------------------------------------------------
@@ -657,6 +676,10 @@ pub fn YearsPanel(can_write: bool) -> Element {
     let mut starts_on = use_signal(String::new);
     let mut ends_on = use_signal(String::new);
     let mut msg = use_signal(|| None::<String>);
+    let mut term_year = use_signal(String::new);
+    let mut term_name = use_signal(String::new);
+    let mut term_starts_on = use_signal(String::new);
+    let mut term_ends_on = use_signal(String::new);
 
     let list = use_resource({
         let cx = cx.clone();
@@ -672,9 +695,20 @@ pub fn YearsPanel(can_write: bool) -> Element {
         let cx = cx.clone();
         move || {
             let cx = cx.clone();
-            async move { list_terms(&cx, 50, 0).await }
+            // Read inside the closure so the resource re-runs when the picker
+            // changes (dioxus-hooks only subscribes to signals read here).
+            let year_filter = term_year();
+            async move {
+                let year_filter = year_filter.trim().to_string();
+                if year_filter.is_empty() {
+                    list_terms(&cx, 50, 0).await
+                } else {
+                    list_terms_for_year(&cx, &year_filter).await
+                }
+            }
         }
     });
+    let terms_handle = terms;
 
     let body: Element = match &*list.read() {
         None => rsx! {
@@ -728,7 +762,7 @@ pub fn YearsPanel(can_write: bool) -> Element {
                             if !y.is_current {
                                 span { key: "{y.id}",
                                     Button {
-                                        label: "Set current: {y.name}".to_string(),
+                                        label: format!("Set current: {}", y.name),
                                         variant: ButtonVariant::Ghost,
                                         size: ButtonSize::Sm,
                                         on_click: {
@@ -796,6 +830,20 @@ pub fn YearsPanel(can_write: bool) -> Element {
         }
     };
 
+    // Year picker options for the terms filter + create form.
+    let year_options: Vec<(String, String)> = match &*list.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|y| (y.id.clone(), y.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let term_year_value = term_year();
+    let term_form_invalid = term_year().trim().is_empty()
+        || term_name().trim().is_empty()
+        || !is_valid_ymd(&term_starts_on())
+        || !is_valid_ymd(&term_ends_on());
+
     rsx! {
         section { class: "erp-panel erp-years",
             h2 { class: "erp-panel-title", "Academic years & terms" }
@@ -860,6 +908,84 @@ pub fn YearsPanel(can_write: bool) -> Element {
             }
             {body}
             h3 { class: "erp-subhead", "Terms" }
+            div { class: "erp-filters",
+                label { r#for: "term-year", "Academic year" }
+                select {
+                    id: "term-year",
+                    value: "{term_year_value}",
+                    onchange: move |evt| term_year.set(evt.value()),
+                    option { value: "", "All years" }
+                    for (id, label) in year_options.iter() {
+                        option { key: "{id}", value: "{id}", "{label}" }
+                    }
+                }
+            }
+            if can_write {
+                Card {
+                    div { class: "erp-form",
+                        Input {
+                            value: term_name(),
+                            placeholder: "Term name (e.g. Term 1)".to_string(),
+                            on_input: move |v| term_name.set(v),
+                        }
+                        Input {
+                            value: term_starts_on(),
+                            placeholder: "Starts on (YYYY-MM-DD)".to_string(),
+                            on_input: move |v| term_starts_on.set(v),
+                        }
+                        if !term_starts_on().trim().is_empty() && !is_valid_ymd(&term_starts_on()) {
+                            p { class: "error", "Starts date must be YYYY-MM-DD." }
+                        }
+                        Input {
+                            value: term_ends_on(),
+                            placeholder: "Ends on (YYYY-MM-DD)".to_string(),
+                            on_input: move |v| term_ends_on.set(v),
+                        }
+                        if !term_ends_on().trim().is_empty() && !is_valid_ymd(&term_ends_on()) {
+                            p { class: "error", "Ends date must be YYYY-MM-DD." }
+                        }
+                        if term_year().trim().is_empty() {
+                            p { class: "muted", "Pick an academic year above to add a term." }
+                        }
+                        Button {
+                            label: "Add term".to_string(),
+                            disabled: term_form_invalid,
+                            on_click: {
+                                let cx = cx.clone();
+                                let terms_handle = terms_handle;
+                                move |_| {
+                                    let cx = cx.clone();
+                                    let mut terms_handle = terms_handle;
+                                    let (y, n) = (term_year().trim().to_string(), term_name().trim().to_string());
+                                    let (s, e) = (term_starts_on().trim().to_string(), term_ends_on().trim().to_string());
+                                    if y.is_empty() || !is_valid_ymd(&s) || !is_valid_ymd(&e) {
+                                        msg.set(Some("Pick a year and use YYYY-MM-DD dates.".to_string()));
+                                        return;
+                                    }
+                                    spawn(async move {
+                                        let body = CreateTermBody {
+                                            academic_year_id: &y,
+                                            name: &n,
+                                            starts_on: &s,
+                                            ends_on: &e,
+                                        };
+                                        match create_term(&cx, &body).await {
+                                            Ok(_) => {
+                                                term_name.set(String::new());
+                                                term_starts_on.set(String::new());
+                                                term_ends_on.set(String::new());
+                                                msg.set(None);
+                                                terms_handle.restart();
+                                            }
+                                            Err(err) => msg.set(Some(format!("Term create failed: {err}"))),
+                                        }
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
             {terms_body}
         }
     }
@@ -876,6 +1002,11 @@ pub fn ProgramsPanel(can_write: bool) -> Element {
     let mut pdur = use_signal(|| "12".to_string());
     let mut msg = use_signal(|| None::<String>);
     let confirm_armed = use_signal(|| None::<String>);
+    let mut bname = use_signal(String::new);
+    let mut bprogram = use_signal(String::new);
+    let mut byear = use_signal(String::new);
+    let mut bcampus = use_signal(String::new);
+    let mut bcap = use_signal(|| "60".to_string());
 
     let programs = use_resource({
         let cx = cx.clone();
@@ -895,6 +1026,21 @@ pub fn ProgramsPanel(can_write: bool) -> Element {
         }
     });
     let batches_handle = batches;
+    // Pickers for the batch create form.
+    let years = use_resource({
+        let cx = cx.clone();
+        move || {
+            let cx = cx.clone();
+            async move { list_academic_years(&cx, 100, 0).await }
+        }
+    });
+    let campuses = use_resource({
+        let cx = cx.clone();
+        move || {
+            let cx = cx.clone();
+            async move { list_campuses(&cx, 100, 0).await }
+        }
+    });
 
     let programs_body: Element = match &*programs.read() {
         None => rsx! { SkeletonLine { width: "65%".to_string() } },
@@ -991,7 +1137,7 @@ pub fn ProgramsPanel(can_write: bool) -> Element {
                         for b in items {
                             span { key: "{b.id}",
                                 Button {
-                                    label: if confirm_armed() == Some(b.id.clone()) { "Click again to confirm".to_string() } else { "Delete {b.name}".to_string() },
+                                    label: if confirm_armed() == Some(b.id.clone()) { "Click again to confirm".to_string() } else { format!("Delete {}", b.name) },
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -1024,6 +1170,37 @@ pub fn ProgramsPanel(can_write: bool) -> Element {
             }
         }
     };
+
+    let program_options: Vec<(String, String)> = match &*programs.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let year_options: Vec<(String, String)> = match &*years.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|y| (y.id.clone(), y.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let campus_options: Vec<(String, String)> = match &*campuses.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let bprogram_value = bprogram();
+    let byear_value = byear();
+    let bcampus_value = bcampus();
+    let batch_cap_invalid = !bcap().trim().is_empty() && bcap().trim().parse::<i32>().is_err();
+    let batch_form_invalid = bname().trim().is_empty()
+        || bprogram().trim().is_empty()
+        || byear().trim().is_empty()
+        || bcampus().trim().is_empty()
+        || batch_cap_invalid;
 
     rsx! {
         section { class: "erp-panel erp-programs",
@@ -1093,6 +1270,98 @@ pub fn ProgramsPanel(can_write: bool) -> Element {
             }
             {programs_body}
             h3 { class: "erp-subhead", "Batches" }
+            if can_write {
+                Card {
+                    div { class: "erp-form",
+                        label { r#for: "batch-program", "Program" }
+                        select {
+                            id: "batch-program",
+                            value: "{bprogram_value}",
+                            onchange: move |evt| bprogram.set(evt.value()),
+                            option { value: "", "Pick a program…" }
+                            for (id, label) in program_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        label { r#for: "batch-year", "Academic year" }
+                        select {
+                            id: "batch-year",
+                            value: "{byear_value}",
+                            onchange: move |evt| byear.set(evt.value()),
+                            option { value: "", "Pick a year…" }
+                            for (id, label) in year_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        label { r#for: "batch-campus", "Campus" }
+                        select {
+                            id: "batch-campus",
+                            value: "{bcampus_value}",
+                            onchange: move |evt| bcampus.set(evt.value()),
+                            option { value: "", "Pick a campus…" }
+                            for (id, label) in campus_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        Input {
+                            value: bname(),
+                            placeholder: "Batch name (e.g. Grade 10-A)".to_string(),
+                            on_input: move |v| bname.set(v),
+                        }
+                        Input {
+                            value: bcap(),
+                            placeholder: "Capacity (default 60)".to_string(),
+                            on_input: move |v| bcap.set(v),
+                        }
+                        if batch_cap_invalid {
+                            p { class: "error", "Capacity must be a whole number." }
+                        }
+                        Button {
+                            label: "Add batch".to_string(),
+                            disabled: batch_form_invalid,
+                            on_click: {
+                                let cx = cx.clone();
+                                let batches_handle = batches_handle;
+                                move |_| {
+                                    let cx = cx.clone();
+                                    let mut batches_handle = batches_handle;
+                                    let (p, y, c) = (bprogram().trim().to_string(), byear().trim().to_string(), bcampus().trim().to_string());
+                                    let n = bname().trim().to_string();
+                                    let cap_raw = bcap().trim().to_string();
+                                    let cap: i32 = if cap_raw.is_empty() {
+                                        60
+                                    } else {
+                                        match cap_raw.parse() {
+                                            Ok(v) => v,
+                                            Err(_) => {
+                                                msg.set(Some("Capacity must be a whole number.".to_string()));
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    spawn(async move {
+                                        let body = CreateBatchBody {
+                                            program_id: &p,
+                                            academic_year_id: &y,
+                                            campus_id: &c,
+                                            name: &n,
+                                            capacity: cap,
+                                        };
+                                        match create_batch(&cx, &body).await {
+                                            Ok(_) => {
+                                                bname.set(String::new());
+                                                msg.set(None);
+                                                batches_handle.restart();
+                                            }
+                                            Err(e) => msg.set(Some(format!("Batch create failed: {e}"))),
+                                        }
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
             {batches_body}
         }
     }

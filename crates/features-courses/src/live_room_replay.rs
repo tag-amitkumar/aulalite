@@ -39,6 +39,38 @@ struct RecordingChatWindow {
     pub messages: Vec<RecordingChatMessageDto>,
 }
 
+/// Width, in playback seconds, of one replay-chat refetch window. The
+/// `currentTime` poll only publishes a new value when the playhead crosses a
+/// bucket boundary, which is what bounds the transcript refetch rate.
+pub const CHAT_BUCKET_SECONDS: f64 = 30.0;
+
+/// How far the playhead may move between two 500ms polls before the jump is
+/// read as a SEEK rather than ordinary playback. Ordinary playback advances
+/// ~0.5s per tick (at most ~1s at 2x), so 2s never misfires. A seek bypasses
+/// the bucket throttle: without it, scrubbing forward inside the current
+/// bucket would leave the chat pane up to [`CHAT_BUCKET_SECONDS`] behind the
+/// new position, which the pre-throttle 2 Hz poll never did.
+pub const SEEK_JUMP_SECONDS: f64 = 2.0;
+
+/// The refetch bucket a playhead position falls into. Pure so the throttle is
+/// unit-testable on host. Negative / non-finite positions clamp to bucket 0.
+pub fn chat_bucket(seconds: f64) -> i64 {
+    if seconds.is_nan() || seconds <= 0.0 {
+        return 0;
+    }
+    (seconds / CHAT_BUCKET_SECONDS) as i64
+}
+
+/// Whether the playhead moved further between two polls than playback alone
+/// could explain — i.e. the viewer scrubbed. Pure so it is testable on host.
+/// A non-finite `previous` (the initial sentinel) always counts as a seek.
+pub fn is_seek(previous: f64, current: f64) -> bool {
+    if !previous.is_finite() || !current.is_finite() {
+        return true;
+    }
+    (current - previous).abs() > SEEK_JUMP_SECONDS
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomReplayProps {
     pub session_id: String,
@@ -131,23 +163,64 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     let video_seconds = use_signal(|| 0.0_f64);
     let chat_window = use_signal(Vec::<ChatMessage>::new);
 
-    // 500ms polling effect: reads video.currentTime and drives video_seconds signal.
+    // 500ms polling effect: reads video.currentTime and drives video_seconds.
+    // The signal is only written when the playhead crosses a
+    // `CHAT_BUCKET_SECONDS` boundary, so the chat effect below (which
+    // subscribes to it) wakes at most once per bucket instead of twice a
+    // second — `Signal::set` notifies unconditionally, so writing the raw
+    // seconds refetched the whole transcript ~2x/second for the entire
+    // playback, even while paused.
     #[cfg(target_arch = "wasm32")]
     let mut video_seconds_for_poll = video_seconds;
     #[cfg(not(target_arch = "wasm32"))]
     let video_seconds_for_poll = video_seconds;
+    // `spawn_local` tasks are not scope-scoped: without a stop flag the 500ms
+    // timer outlives unmount and a later write would land in a dropped
+    // generational-box slot. Mirrors the network-quality poll in
+    // `live_room_broadcast`.
+    let stop: std::rc::Rc<std::cell::Cell<bool>> =
+        use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+    {
+        let stop_on_drop = stop.clone();
+        use_drop(move || stop_on_drop.set(true));
+    }
+    let started: std::rc::Rc<std::cell::Cell<bool>> =
+        use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     use_effect(move || {
+        if started.get() {
+            return;
+        }
+        started.set(true);
         #[cfg(target_arch = "wasm32")]
         {
+            let stop = stop.clone();
             wasm_bindgen_futures::spawn_local(async move {
+                let mut last_bucket: i64 = -1;
+                let mut last_position = f64::NEG_INFINITY;
                 loop {
+                    if stop.get() {
+                        break;
+                    }
                     if let Some(win) = web_sys::window() {
                         if let Some(doc) = win.document() {
                             if let Some(el) = doc.get_element_by_id("live-room-replay-video") {
                                 use wasm_bindgen::JsCast;
                                 if let Ok(media) = el.dyn_into::<web_sys::HtmlMediaElement>() {
                                     let t = media.current_time();
-                                    video_seconds_for_poll.set(t);
+                                    let bucket = chat_bucket(t);
+                                    // Steady-state: one write per bucket. A
+                                    // seek also writes, so scrubbing inside
+                                    // the current bucket still refreshes the
+                                    // pane immediately.
+                                    let seeked = is_seek(last_position, t);
+                                    last_position = t;
+                                    if bucket != last_bucket || seeked {
+                                        last_bucket = bucket;
+                                        if stop.get() {
+                                            break;
+                                        }
+                                        video_seconds_for_poll.set(t);
+                                    }
                                 }
                             }
                         }
@@ -168,9 +241,11 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     use_effect(move || {
         #[cfg(target_arch = "wasm32")]
         {
+            // Throttling lives in the poll above: this effect only wakes when
+            // the playhead crosses a `CHAT_BUCKET_SECONDS` boundary. The
+            // window still starts at 0 so the pane shows the full transcript
+            // up to the playhead (plus a small lookahead), as it always has.
             let secs = *video_seconds.read();
-            // Bucket at 30s boundaries to limit refetch frequency.
-            let _bucket = (secs / 30.0) as i64;
             let to_secs = secs + 5.0;
             let cx = cx_for_effect.clone();
             let session_id = session_id_for_effect.clone();
@@ -327,5 +402,54 @@ fn render_failed(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_bucket_advances_every_thirty_seconds() {
+        assert_eq!(chat_bucket(0.0), 0);
+        assert_eq!(chat_bucket(29.9), 0);
+        assert_eq!(chat_bucket(30.0), 1);
+        assert_eq!(chat_bucket(59.9), 1);
+        assert_eq!(chat_bucket(90.0), 3);
+    }
+
+    #[test]
+    fn chat_bucket_clamps_non_positive_and_nan_positions() {
+        assert_eq!(chat_bucket(-5.0), 0);
+        assert_eq!(chat_bucket(f64::NAN), 0);
+    }
+
+    #[test]
+    fn is_seek_ignores_ordinary_playback_but_catches_a_scrub() {
+        assert!(!is_seek(10.0, 10.5));
+        assert!(!is_seek(10.0, 12.0));
+        assert!(is_seek(10.0, 25.0));
+        assert!(is_seek(25.0, 10.0));
+        // The initial sentinel forces the very first write.
+        assert!(is_seek(f64::NEG_INFINITY, 0.0));
+        assert!(is_seek(f64::NAN, 0.0));
+    }
+
+    #[test]
+    fn chat_bucket_is_stable_across_a_half_second_poll_window() {
+        // The poll ticks twice a second; within one bucket every tick must map
+        // to the same value so the chat effect is not re-woken.
+        let mut t = 0.0_f64;
+        let mut changes = 0;
+        let mut last = -1_i64;
+        while t < 30.0 {
+            let bucket = chat_bucket(t);
+            if bucket != last {
+                last = bucket;
+                changes += 1;
+            }
+            t += 0.5;
+        }
+        assert_eq!(changes, 1, "one write per bucket, not one per tick");
     }
 }

@@ -241,16 +241,23 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 
     // A freshly captured stream starts with all tracks enabled — reflect that
     // in the toggle state (e.g. after re-entering Live for a new class).
+    // Only the None -> Some transition counts as a NEW capture session: any
+    // other write to `self_stream` (an in-call camera switch swaps its video
+    // track) must not silently relabel a muted mic as live.
     #[cfg(target_arch = "wasm32")]
     {
         let stream_eff = self_stream;
         let mut mic = mic_enabled;
         let mut cam = cam_enabled;
+        let had_stream: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
         use_effect(move || {
-            if stream_eff.read().is_some() {
+            let has_stream = stream_eff.read().is_some();
+            if has_stream && !had_stream.get() {
                 mic.set(true);
                 cam.set(true);
             }
+            had_stream.set(has_stream);
         });
     }
 
@@ -583,20 +590,6 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
             let payload = serde_json::json!({
                 "type": "auto_split_breakouts",
                 "room_count": room_count,
-            })
-            .to_string();
-            if let Some(s) = socket.borrow().as_ref() {
-                let _ = s.send_text(&payload);
-            }
-        }
-    };
-
-    let on_breakout_create = {
-        let socket = socket.clone();
-        move |names: Vec<String>| {
-            let payload = serde_json::json!({
-                "type": "create_breakouts",
-                "names": names,
             })
             .to_string();
             if let Some(s) = socket.borrow().as_ref() {
@@ -1809,13 +1802,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         "aria-labelledby": "dock-tab-breakout",
                         // Teacher breakout-room panel. Participants come from the
                         // presence list (students only — the teacher manages, isn't
-                        // assigned). Auto-split / create / assign / open / close all
-                        // forward onto the live-room socket.
+                        // assigned). Auto-split / assign / open / close all forward
+                        // onto the live-room socket.
                         crate::breakout_rooms::BreakoutPanel {
                             state: sidebar_state.read().breakout.clone(),
                             participants: breakout_participants(&sidebar_state.read().participants),
                             on_auto_split: EventHandler::new(on_breakout_auto_split),
-                            on_create: EventHandler::new(on_breakout_create),
                             on_assign: EventHandler::new(on_breakout_assign),
                             on_open: EventHandler::new(on_breakout_open),
                             on_close: EventHandler::new(on_breakout_close),
@@ -2034,6 +2026,7 @@ fn apply_event_to_broadcast_state(
                 created_at,
                 deleted: false,
             });
+            crate::live_room_view::trim_chat_messages(&mut state.messages);
         }
         ServerEvent::ChatDeleted { id } => {
             for m in state.messages.iter_mut() {
@@ -2487,6 +2480,39 @@ fn stop_media_stream_tracks(stream: &web_sys::MediaStream) {
     }
 }
 
+/// Point the stable self-preview handle at a freshly opened camera track.
+///
+/// `self_stream` is what the mic/camera toggles drive (`set_tracks_enabled`
+/// reads its audio tracks) and what the WHIP publish previewed, so an in-call
+/// camera switch must NOT replace it with the video-only capture: doing that
+/// drops the audio track and turns the mic toggle into a silent no-op. Instead
+/// the existing MediaStream keeps its audio track (and that track's `enabled`
+/// flag) and only its video track is swapped. Falls back to adopting
+/// `fallback` wholesale when nothing has been captured yet.
+#[cfg(target_arch = "wasm32")]
+fn swap_self_preview_video(
+    self_stream: &mut Signal<Option<web_sys::MediaStream>>,
+    fallback: &web_sys::MediaStream,
+    track: &web_sys::MediaStreamTrack,
+) {
+    use wasm_bindgen::JsCast;
+    let current = self_stream.read().clone();
+    let Some(current) = current else {
+        self_stream.set(Some(fallback.clone()));
+        return;
+    };
+    let old_video = current.get_video_tracks();
+    for i in 0..old_video.length() {
+        if let Ok(t) = old_video.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+            current.remove_track(&t);
+        }
+    }
+    current.add_track(track);
+    // Re-fires the self-preview effect so `#broadcast-self-video` re-attaches
+    // the (same) handle now carrying the new camera track.
+    self_stream.set(Some(current));
+}
+
 /// In-call camera switch. Opens the chosen camera, then either feeds it INTO the
 /// blur bridge (FX active → published canvas track unchanged, no renegotiation,
 /// blur preserved) or replaces the publisher's outbound video track (FX off).
@@ -2513,7 +2539,12 @@ async fn switch_camera_flow(
         }
     };
 
-    let prev_camera = camera_stream.read().clone();
+    // Snapshot the OUTGOING camera's video tracks before anything is swapped.
+    // With FX off, `self_stream` and `camera_stream` can be the SAME JS
+    // MediaStream, so reading the track list after the swap would hand back the
+    // new track and stop the camera we just switched to. `getVideoTracks`
+    // returns a fresh array, so this snapshot is stable.
+    let prev_video_tracks = camera_stream.read().clone().map(|s| s.get_video_tracks());
 
     if crate::live_room_video_fx::is_active() {
         // FX path: swap the bridge's INPUT camera; published canvas track stays.
@@ -2547,14 +2578,14 @@ async fn switch_camera_flow(
             return;
         }
         camera_stream.set(Some(new_stream.clone()));
-        // Re-fires the self-preview effect (depends on self_stream) to attach
-        // the new feed to #broadcast-self-video.
-        self_stream.set(Some(new_stream));
+        // Swap the video track INTO the published handle so the mic track (and
+        // its mute state) survives; this also re-fires the self-preview effect
+        // so #broadcast-self-video shows the new feed.
+        swap_self_preview_video(&mut self_stream, &new_stream, &track);
     }
 
     // Stop ONLY the previous camera's VIDEO track(s); leave audio alone.
-    if let Some(old) = prev_camera {
-        let vtracks = old.get_video_tracks();
+    if let Some(vtracks) = prev_video_tracks {
         for i in 0..vtracks.length() {
             if let Ok(t) = vtracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
                 t.stop();
@@ -2588,7 +2619,12 @@ async fn flip_camera_flow(
         }
     };
 
-    let prev_camera = camera_stream.read().clone();
+    // Snapshot the OUTGOING camera's video tracks before anything is swapped.
+    // With FX off, `self_stream` and `camera_stream` can be the SAME JS
+    // MediaStream, so reading the track list after the swap would hand back the
+    // new track and stop the camera we just switched to. `getVideoTracks`
+    // returns a fresh array, so this snapshot is stable.
+    let prev_video_tracks = camera_stream.read().clone().map(|s| s.get_video_tracks());
 
     if crate::live_room_video_fx::is_active() {
         // FX path: swap the bridge's INPUT camera; published canvas track stays.
@@ -2628,13 +2664,13 @@ async fn flip_camera_flow(
             return;
         }
         camera_stream.set(Some(new_stream.clone()));
-        // Re-fires the self-preview effect (depends on self_stream).
-        self_stream.set(Some(new_stream));
+        // Swap the video track INTO the published handle so the mic track (and
+        // its mute state) survives; this also re-fires the self-preview effect.
+        swap_self_preview_video(&mut self_stream, &new_stream, &track);
     }
 
     // Stop ONLY the previous camera's VIDEO track(s); leave audio alone.
-    if let Some(old) = prev_camera {
-        let vtracks = old.get_video_tracks();
+    if let Some(vtracks) = prev_video_tracks {
         for i in 0..vtracks.length() {
             if let Ok(t) = vtracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
                 t.stop();

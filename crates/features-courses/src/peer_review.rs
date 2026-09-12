@@ -587,10 +587,14 @@ fn ReviewerQueueItem(props: ReviewerQueueItemProps) -> Element {
                         Badge { label: "To do".to_string(), tone: BadgeTone::Warning }
                     }
                 }
-                a {
-                    class: "peer-review-row__open",
-                    href: "/submissions/{alloc.submission_id}",
-                    "Open the submission"
+                // The old "Open the submission" anchor pointed at
+                // `/submissions/{id}`, a route that does not exist (it fell
+                // through to the not-found catch-all), and even a real route
+                // would 403: `GET /v1/submissions/{id}` only authorizes the
+                // author or course staff. Rendering the work here needs a
+                // peer-review-scoped read on the backend first.
+                p { class: "peer-review-row__open muted",
+                    "The submission text isn't available in the reviewer queue yet."
                 }
                 label { class: "peer-review__field",
                     span { "Overall score" }

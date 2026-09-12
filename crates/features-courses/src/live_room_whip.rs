@@ -42,6 +42,39 @@ pub fn current_ice_servers() -> Vec<IceServerConfig> {
     Vec::new()
 }
 
+/// The `Authorization` header value MediaMTX expects for a WHIP/WHEP request,
+/// or `None` when no publish/viewer password was issued.
+///
+/// MediaMTX's `authMethod: http` hook runs for the session `DELETE` as well as
+/// the initial `POST`, so every request against a WHIP/WHEP resource has to
+/// carry this — a teardown without it is rejected and the server keeps the
+/// stale session until its own timeout.
+pub fn basic_auth_header(password: &str) -> Option<String> {
+    use base64::Engine;
+    if password.is_empty() {
+        return None;
+    }
+    let token = base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
+    Some(format!("Basic {token}"))
+}
+
+/// Resolve a WHIP/WHEP `Location` header against the URL the offer was POSTed
+/// to, rejecting a cross-origin target.
+///
+/// The header is frequently a relative path (`/whip/session/abc`), and browsers
+/// resolve a relative `Request` URL against the *document* base — the app
+/// origin, not the media origin — so storing it verbatim points the teardown
+/// DELETE at the wrong host. Mirrors `resolveLocation` in the native bridge
+/// (`live_room_native.rs`), including its cross-origin rejection.
+pub fn resolve_resource_url(post_url: &str, location: &str) -> Option<String> {
+    let base = url::Url::parse(post_url).ok()?;
+    let resolved = base.join(location).ok()?;
+    if resolved.origin() != base.origin() {
+        return None;
+    }
+    Some(resolved.to_string())
+}
+
 /// Explain a media-signalling fetch rejection in deployment terms.
 ///
 /// Browsers collapse every network-level failure — unresolvable DNS,
@@ -224,9 +257,27 @@ mod imp {
         let _ = pc.add_transceiver_with_media_stream_track_and_init(track, &init);
     }
 
+    /// `RequestInit` for a WHIP/WHEP resource teardown: `DELETE` plus the same
+    /// `Authorization` header the POST carried, when there is one.
+    pub(crate) fn delete_init(authorization: Option<&str>) -> web_sys::RequestInit {
+        let init = web_sys::RequestInit::new();
+        init.set_method("DELETE");
+        if let Some(auth) = authorization {
+            if let Ok(headers) = web_sys::Headers::new() {
+                if headers.set("Authorization", auth).is_ok() {
+                    init.set_headers(&headers);
+                }
+            }
+        }
+        init
+    }
+
     pub struct WhipPublisher {
         pub pc: RtcPeerConnection,
         pub resource_url: Option<String>,
+        /// `Authorization` header used for the WHIP POST, replayed on the
+        /// teardown DELETE (MediaMTX authenticates that request too).
+        authorization: Option<String>,
         closed: bool,
     }
 
@@ -288,12 +339,10 @@ mod imp {
             headers
                 .set("Content-Type", "application/sdp")
                 .map_err(|e| format!("set Content-Type: {e:?}"))?;
-            if !password.is_empty() {
-                use base64::Engine;
-                let token =
-                    base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
+            let authorization = super::basic_auth_header(password);
+            if let Some(auth) = authorization.as_deref() {
                 headers
-                    .set("Authorization", &format!("Basic {token}"))
+                    .set("Authorization", auth)
                     .map_err(|e| format!("set Authorization: {e:?}"))?;
             }
             init.set_headers(&headers);
@@ -309,7 +358,15 @@ mod imp {
             if !resp.ok() {
                 return Err(format!("WHIP returned {}", resp.status()));
             }
-            let location = resp.headers().get("Location").ok().flatten();
+            // Resolve the (often relative) Location against the POST URL, and
+            // drop a cross-origin target: a bare relative path would otherwise
+            // resolve against the app origin when the DELETE is issued.
+            let location = resp
+                .headers()
+                .get("Location")
+                .ok()
+                .flatten()
+                .and_then(|loc| super::resolve_resource_url(whip_url, &loc));
             let answer_text_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
             let answer_text_value = JsFuture::from(answer_text_promise)
                 .await
@@ -327,6 +384,7 @@ mod imp {
             Ok(WhipPublisher {
                 pc: pc_for_publisher,
                 resource_url: location,
+                authorization,
                 closed: false,
             })
         }
@@ -418,10 +476,10 @@ mod imp {
             // 2. Close the peer connection.
             self.pc.close();
 
-            // 3. Best-effort DELETE on the WHIP resource URL.
+            // 3. Best-effort DELETE on the WHIP resource URL, carrying the same
+            // Basic credential as the POST (MediaMTX authenticates it too).
             if let Some(url) = self.resource_url.take() {
-                let init = web_sys::RequestInit::new();
-                init.set_method("DELETE");
+                let init = delete_init(self.authorization.as_deref());
                 if let Some(win) = web_sys::window() {
                     if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                         let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -458,9 +516,9 @@ mod imp {
 
             // Best-effort DELETE in a detached task.
             if let Some(url) = self.resource_url.take() {
+                let authorization = self.authorization.take();
                 wasm_bindgen_futures::spawn_local(async move {
-                    let init = web_sys::RequestInit::new();
-                    init.set_method("DELETE");
+                    let init = delete_init(authorization.as_deref());
                     if let Some(win) = web_sys::window() {
                         if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                             let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -555,6 +613,59 @@ mod tests {
                 assert_ne!(tiers[i].rid, tiers[j].rid, "rids must be distinct");
             }
         }
+    }
+
+    #[test]
+    fn basic_auth_header_encodes_an_empty_username() {
+        // MediaMTX expects `:<password>` base64-encoded, matching the POST.
+        assert_eq!(
+            basic_auth_header("s3cret").as_deref(),
+            Some("Basic OnMzY3JldA==")
+        );
+    }
+
+    #[test]
+    fn basic_auth_header_is_none_without_a_password() {
+        assert!(basic_auth_header("").is_none());
+    }
+
+    #[test]
+    fn resolve_resource_url_joins_a_relative_location() {
+        let resolved = resolve_resource_url(
+            "https://live.example.test/aula/t/c/s/whip",
+            "/aula/t/c/s/whip/session/abc",
+        );
+        assert_eq!(
+            resolved.as_deref(),
+            Some("https://live.example.test/aula/t/c/s/whip/session/abc")
+        );
+    }
+
+    #[test]
+    fn resolve_resource_url_keeps_a_same_origin_absolute_location() {
+        let resolved = resolve_resource_url(
+            "https://live.example.test/whip",
+            "https://live.example.test/whip/session/abc",
+        );
+        assert_eq!(
+            resolved.as_deref(),
+            Some("https://live.example.test/whip/session/abc")
+        );
+    }
+
+    #[test]
+    fn resolve_resource_url_rejects_a_cross_origin_location() {
+        // The teardown must never be aimed at another host.
+        let resolved = resolve_resource_url(
+            "https://live.example.test/whip",
+            "https://attacker.example/whip/session/abc",
+        );
+        assert!(resolved.is_none());
+    }
+
+    #[test]
+    fn resolve_resource_url_rejects_an_unparseable_post_url() {
+        assert!(resolve_resource_url("not a url", "/session/abc").is_none());
     }
 
     #[test]

@@ -205,6 +205,33 @@ impl S3Client for S3CompatClient {
         Ok(())
     }
 
+    async fn put_object_file(
+        &self,
+        key: &str,
+        path: &std::path::Path,
+        content_type: &str,
+    ) -> Result<(), StorageError> {
+        // ByteStream::from_path streams the file off disk in chunks and sets
+        // Content-Length from its metadata, so peak memory stays flat no matter
+        // how large the recording is.
+        let body = ByteStream::from_path(path).await.map_err(|e| {
+            StorageError::S3(format!(
+                "put_object_file: cannot read {}: {e}",
+                path.display()
+            ))
+        })?;
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .body(body)
+            .content_type(content_type)
+            .send()
+            .await
+            .map_err(|e| map_err("put_object_file", e))?;
+        Ok(())
+    }
+
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError> {
         // HEAD bucket; if 404, create. Do not return early for an existing
         // bucket: its browser CORS policy is part of the deploy contract and

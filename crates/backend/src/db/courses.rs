@@ -238,7 +238,7 @@ pub async fn list_catalog(
     sqlx::query_as(
         "SELECT c.id, c.slug, c.title, c.description, c.cover_asset_id,
                 u.display_name AS owner_name,
-                (cm.status = 'active') AS enrolled
+                COALESCE(cm.status = 'active', false) AS enrolled
            FROM courses c
            LEFT JOIN users u ON u.id = c.owner_user_id
            LEFT JOIN course_memberships cm
@@ -564,13 +564,17 @@ async fn selected_tenant_for_user_tx(
 /// Deep-copy a course into a brand-new DRAFT course owned by `owner_user_id`.
 ///
 /// Copies (with fresh UUIDs + remapped FKs): the course row, its modules, its
-/// lessons (including video/file-bundle asset references and lesson body), its
-/// assignments (course- and lesson-attached), and its quizzes + quiz_questions.
+/// lessons (body, video asset reference, drip `release_at`) and their
+/// prerequisite edges, its assignments (course- and lesson-attached), and its
+/// quizzes + quiz_questions.
 /// RESETS everything learner-scoped: NO enrollments/memberships (only the new
 /// owner is added by the caller), NO submissions, NO grades, NO quiz attempts,
 /// NO lesson progress, NO certificates. The new course is always `draft` and
 /// every assignment/quiz is reset to `draft` (unpublished) so the teacher can
-/// re-publish deliberately.
+/// re-publish deliberately. Lesson-attached `file_assets` bundles are NOT
+/// copied either: those rows own a storage object each, and re-pointing a
+/// second row at the same key would make either course's delete orphan or
+/// destroy the other's download. The teacher re-uploads them on the copy.
 ///
 /// Runs entirely inside the caller's tenant-scoped tx; the caller must have set
 /// `app.tenant_id`/`app.user_id` first (RLS). Returns the new `CourseRow`.
@@ -630,9 +634,10 @@ pub async fn duplicate_course(
         module_remap.insert(*old_id, new_id);
     }
 
-    // 3) Lessons — remap module_id; carry body, asset refs, sort, type, and
-    //    published_at. live_session_id is intentionally DROPPED (live sessions
-    //    belong to the original course's schedule, not the copy).
+    // 3) Lessons — remap module_id; carry body, asset refs, sort, type,
+    //    published_at and the drip gate (release_at). live_session_id is
+    //    intentionally DROPPED (live sessions belong to the original course's
+    //    schedule, not the copy).
     #[allow(clippy::type_complexity)]
     let source_lessons: Vec<(
         Uuid,
@@ -643,8 +648,10 @@ pub async fn duplicate_course(
         Option<Uuid>,
         i32,
         Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
     )> = sqlx::query_as(
-        "SELECT id, module_id, type, title, body_md, video_asset_id, sort_order, published_at
+        "SELECT id, module_id, type, title, body_md, video_asset_id, sort_order,
+                published_at, release_at
            FROM lessons WHERE course_id = $1 ORDER BY module_id, sort_order",
     )
     .bind(source_course_id)
@@ -653,8 +660,17 @@ pub async fn duplicate_course(
 
     let mut lesson_remap: std::collections::HashMap<Uuid, Uuid> =
         std::collections::HashMap::with_capacity(source_lessons.len());
-    for (old_id, old_module_id, type_, title, body_md, video_asset_id, sort_order, published_at) in
-        &source_lessons
+    for (
+        old_id,
+        old_module_id,
+        type_,
+        title,
+        body_md,
+        video_asset_id,
+        sort_order,
+        published_at,
+        release_at,
+    ) in &source_lessons
     {
         // A lesson's module must have been copied above; skip orphans defensively.
         let Some(&new_module_id) = module_remap.get(old_module_id) else {
@@ -663,8 +679,8 @@ pub async fn duplicate_course(
         let new_id: Uuid = sqlx::query_scalar(
             "INSERT INTO lessons
                 (tenant_id, course_id, module_id, type, title, body_md,
-                 video_asset_id, sort_order, published_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+                 video_asset_id, sort_order, published_at, release_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
         )
         .bind(tenant_id)
         .bind(new_course_id)
@@ -675,9 +691,53 @@ pub async fn duplicate_course(
         .bind(video_asset_id)
         .bind(sort_order)
         .bind(published_at)
+        .bind(release_at)
         .fetch_one(&mut **tx)
         .await?;
         lesson_remap.insert(*old_id, new_id);
+    }
+
+    // 3b) Prerequisite edges between copied lessons. Both endpoints must have
+    //     been copied; edges pointing at a lesson outside this course (or at a
+    //     skipped orphan) are dropped rather than left dangling. One set-based
+    //     INSERT ... SELECT unnest() so a large course stays a single
+    //     round-trip.
+    if !lesson_remap.is_empty() {
+        let source_lesson_ids: Vec<Uuid> = lesson_remap.keys().copied().collect();
+        let source_edges: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT lesson_id, required_lesson_id
+               FROM lesson_prerequisites
+              WHERE lesson_id = ANY($1::uuid[])",
+        )
+        .bind(&source_lesson_ids)
+        .fetch_all(&mut **tx)
+        .await?;
+
+        let mut edge_lessons: Vec<Uuid> = Vec::with_capacity(source_edges.len());
+        let mut edge_required: Vec<Uuid> = Vec::with_capacity(source_edges.len());
+        for (lesson_id, required_lesson_id) in &source_edges {
+            let Some(&new_lesson_id) = lesson_remap.get(lesson_id) else {
+                continue;
+            };
+            let Some(&new_required_id) = lesson_remap.get(required_lesson_id) else {
+                continue;
+            };
+            edge_lessons.push(new_lesson_id);
+            edge_required.push(new_required_id);
+        }
+
+        if !edge_lessons.is_empty() {
+            sqlx::query(
+                "INSERT INTO lesson_prerequisites (tenant_id, lesson_id, required_lesson_id)
+                 SELECT $1::uuid, l, r
+                   FROM unnest($2::uuid[], $3::uuid[]) AS t(l, r)",
+            )
+            .bind(tenant_id)
+            .bind(&edge_lessons)
+            .bind(&edge_required)
+            .execute(&mut **tx)
+            .await?;
+        }
     }
 
     // 4) Assignments — remap optional lesson_id; reset status to draft

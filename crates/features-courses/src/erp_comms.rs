@@ -490,15 +490,32 @@ pub fn slot_fill_label(s: &PtmSlotDto) -> String {
 }
 
 /// Next-legal grievance transitions for the action row.
+///
+/// Mirrors the backend `grievance_transition_ok` table exactly; offering any
+/// other pair only produces a 422 when the button is clicked.
 pub fn next_grievance_statuses(status: &str) -> Vec<&'static str> {
     match status {
-        "open" => vec!["in_review", "resolved"],
-        "in_review" => vec!["resolved", "open"],
-        "resolved" => vec!["closed", "open"],
-        "closed" => vec!["open"],
+        "open" => vec!["in_review", "closed"],
+        "in_review" => vec!["open", "resolved", "closed"],
+        "resolved" => vec!["closed", "reopened"],
+        "closed" => vec!["reopened"],
+        "reopened" => vec!["in_review", "closed"],
         _ => vec![],
     }
 }
+
+/// Grievance categories accepted by the backend `GRIEVANCE_CATEGORIES` enum.
+pub const GRIEVANCE_CATEGORIES: &[&str] = &[
+    "academic",
+    "fees",
+    "transport",
+    "bullying",
+    "facility",
+    "other",
+];
+
+/// Compliance report types accepted by the backend `COMPLIANCE_TYPES` enum.
+pub const COMPLIANCE_TYPES: &[&str] = &["udise", "aishe", "board", "gst", "audit"];
 
 pub fn circular_table_rows(items: &[CircularDto]) -> Vec<DataTableRow> {
     items
@@ -640,7 +657,7 @@ pub fn CircularsPanel(can_write: bool) -> Element {
                             span { key: "{c.id}",
                                 if c.status == "draft" {
                                     Button {
-                                        label: "Publish {c.title}".to_string(),
+                                        label: format!("Publish {}", c.title),
                                         variant: ButtonVariant::Secondary,
                                         size: ButtonSize::Sm,
                                         on_click: {
@@ -663,7 +680,7 @@ pub fn CircularsPanel(can_write: bool) -> Element {
                                 }
                                 if c.status == "published" {
                                     Button {
-                                        label: if confirm_armed() == Some(c.id.clone()) { "Click again to confirm".to_string() } else { "Archive {c.title}".to_string() },
+                                        label: if confirm_armed() == Some(c.id.clone()) { "Click again to confirm".to_string() } else { format!("Archive {}", c.title) },
                                         variant: ButtonVariant::Ghost,
                                         size: ButtonSize::Sm,
                                         on_click: {
@@ -724,7 +741,7 @@ pub fn CircularsPanel(can_write: bool) -> Element {
                     for s in items {
                         span { key: "{s.id}",
                             Button {
-                                label: "Book {s.title}".to_string(),
+                                label: format!("Book {}", s.title),
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 disabled: book_student().trim().is_empty(),
@@ -904,6 +921,7 @@ pub fn GrievancesPanel(can_write: bool) -> Element {
     let mut msg = use_signal(|| None::<String>);
     let mut subject = use_signal(String::new);
     let mut description = use_signal(String::new);
+    let mut category = use_signal(|| "other".to_string());
     let mut selected = use_signal(|| None::<String>);
     let mut comment = use_signal(String::new);
 
@@ -943,6 +961,7 @@ pub fn GrievancesPanel(can_write: bool) -> Element {
     let comments_handle = comments;
 
     let status_filter = status();
+    let category_value = category();
     let tickets_body: Element = match &*tickets.read() {
         None => rsx! {
             div { class: "erp-loading",
@@ -1012,7 +1031,7 @@ pub fn GrievancesPanel(can_write: bool) -> Element {
                                 for next in next_grievance_statuses(&g.status) {
                                     Button {
                                         key: "{g.id}-{next}",
-                                        label: "{g.ticket_no} → {next}".to_string(),
+                                        label: format!("{} → {}", g.ticket_no, next),
                                         variant: ButtonVariant::Ghost,
                                         size: ButtonSize::Sm,
                                         on_click: {
@@ -1076,10 +1095,20 @@ pub fn GrievancesPanel(can_write: bool) -> Element {
                     option { value: "in_review", "In review" }
                     option { value: "resolved", "Resolved" }
                     option { value: "closed", "Closed" }
+                    option { value: "reopened", "Reopened" }
                 }
             }
             Card {
                 div { class: "erp-form",
+                    label { r#for: "grievance-category", "Category" }
+                    select {
+                        id: "grievance-category",
+                        value: "{category_value}",
+                        onchange: move |evt| category.set(evt.value()),
+                        for c in GRIEVANCE_CATEGORIES {
+                            option { key: "{c}", value: "{c}", "{c}" }
+                        }
+                    }
                     Input {
                         value: subject(),
                         placeholder: "Subject".to_string(),
@@ -1099,8 +1128,9 @@ pub fn GrievancesPanel(can_write: bool) -> Element {
                                 let cx = cx.clone();
                                 let mut tickets_handle = tickets_handle;
                                 let (s, d) = (subject().trim().to_string(), description().trim().to_string());
+                                let c = category();
                                 spawn(async move {
-                                    let body = RaiseGrievanceBody { category: "general", subject: &s, description: &d };
+                                    let body = RaiseGrievanceBody { category: &c, subject: &s, description: &d };
                                     match raise_grievance(&cx, &body).await {
                                         Ok(_) => {
                                             subject.set(String::new());
@@ -1157,7 +1187,7 @@ pub fn GrievancesPanel(can_write: bool) -> Element {
 pub fn CompliancePanel(can_write: bool) -> Element {
     let cx = use_api();
     let mut msg = use_signal(|| None::<String>);
-    let mut report_type = use_signal(|| "enrollment".to_string());
+    let mut report_type = use_signal(|| "udise".to_string());
 
     let docs = use_resource({
         let cx = cx.clone();
@@ -1212,7 +1242,7 @@ pub fn CompliancePanel(can_write: bool) -> Element {
                         if !d.verified {
                             span { key: "{d.id}",
                                 Button {
-                                    label: "Verify {d.doc_type}".to_string(),
+                                    label: format!("Verify {}", d.doc_type),
                                     variant: ButtonVariant::Secondary,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -1270,6 +1300,8 @@ pub fn CompliancePanel(can_write: bool) -> Element {
         },
     };
 
+    let report_type_value = report_type();
+
     rsx! {
         section { class: "erp-panel erp-compliance",
             h2 { class: "erp-panel-title", "Vault & compliance" }
@@ -1281,10 +1313,14 @@ pub fn CompliancePanel(can_write: bool) -> Element {
             h3 { class: "erp-subhead", "Compliance reports" }
             if can_write {
                 div { class: "erp-form erp-form--inline",
-                    Input {
-                        value: report_type(),
-                        placeholder: "Report type".to_string(),
-                        on_input: move |v| report_type.set(v),
+                    label { r#for: "compliance-report-type", "Report type" }
+                    select {
+                        id: "compliance-report-type",
+                        value: "{report_type_value}",
+                        onchange: move |evt| report_type.set(evt.value()),
+                        for t in COMPLIANCE_TYPES {
+                            option { key: "{t}", value: "{t}", "{t}" }
+                        }
                     }
                     Button {
                         label: "Generate report".to_string(),
@@ -1352,7 +1388,9 @@ mod tests {
         };
         assert_eq!(slot_fill_label(&s), "3/10");
         assert!(next_grievance_statuses("open").contains(&"in_review"));
-        assert!(next_grievance_statuses("closed").contains(&"open"));
+        assert!(!next_grievance_statuses("open").contains(&"resolved"));
+        assert!(next_grievance_statuses("closed").contains(&"reopened"));
+        assert!(next_grievance_statuses("reopened").contains(&"in_review"));
         assert!(next_grievance_statuses("bogus").is_empty());
     }
 

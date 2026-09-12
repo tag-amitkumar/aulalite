@@ -1,6 +1,10 @@
 target
 dist
 .git
+# ops/backup/postgres-backup.sh writes pg_dump archives to ./backups/postgres by
+# default (umask 077). They are gitignored; keep them out of the build context
+# too so customer data never reaches the BuildKit daemon.
+backups
 .env
 .env.*
 *.env

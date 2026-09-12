@@ -19,6 +19,14 @@ use crate::AppState;
 
 const DEFAULT_LIMIT: u32 = 20;
 const MAX_LIMIT: u32 = 50;
+/// Shortest term we will run. Every `db::search` query pairs `ILIKE '%term%'`
+/// with the pg_trgm `%` operator, and a 1-2 character pattern contains no whole
+/// trigram, so the ILIKE branch cannot be served from the trigram GIN index and
+/// degrades into a heap scan that detoasts `body_md`. Shorter terms return the
+/// same empty response an empty query does, so no client has to change.
+const MIN_TERM_CHARS: usize = 3;
+/// Longest term we will run; anything beyond this is not a real search.
+const MAX_TERM_CHARS: usize = 100;
 
 #[derive(Deserialize)]
 pub struct SearchQuery {
@@ -131,10 +139,13 @@ async fn search_inner(
     q: SearchQuery,
 ) -> Result<Json<SearchResponseDto>, ApiError> {
     let term = q.q.trim();
-    // Empty query is not an error — return empty results. Also require an active
-    // tenant; without one there is nothing the caller can see.
+    if term.chars().count() > MAX_TERM_CHARS {
+        return Err(ApiError::Validation("query_too_long".into()));
+    }
+    // Empty (or too-short) query is not an error — return empty results. Also
+    // require an active tenant; without one there is nothing the caller can see.
     let tenant_id = match ctx.tenant_id {
-        Some(t) if !term.is_empty() => t,
+        Some(t) if term.chars().count() >= MIN_TERM_CHARS => t,
         _ => {
             return Ok(Json(SearchResponseDto {
                 courses: Vec::new(),

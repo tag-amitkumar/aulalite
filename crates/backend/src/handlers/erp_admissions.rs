@@ -246,23 +246,26 @@ async fn check_seat_available(
 /// run [`check_seat_available`] first in the same tx (tenant row lock held to
 /// commit) so direct creates/conversions cannot bypass the plan cap enforced
 /// by the member-invitation flow.
+///
+/// Delegates to the shared [`crate::db::seats::ensure_active_tenant_membership`]
+/// so admissions obeys the same rules as invitation redemption — in particular
+/// a `suspended` membership is an administrative decision and is never
+/// silently reactivated here.
 async fn ensure_student_membership(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: Uuid,
     user_id: Uuid,
 ) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
-         VALUES ($1, $2, 'student', 'active')
-         ON CONFLICT (tenant_id, user_id)
-         DO UPDATE SET status = 'active', updated_at = now()",
-    )
-    .bind(tenant)
-    .bind(user_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(internal)?;
-    Ok(())
+    use crate::db::seats::{self, MembershipActivationOutcome as Outcome};
+
+    let outcome = seats::ensure_active_tenant_membership(tx, tenant, user_id, "student")
+        .await
+        .map_err(internal)?;
+    match outcome {
+        Outcome::AlreadyActive | Outcome::Activated => Ok(()),
+        Outcome::Suspended => Err(ApiError::Conflict("membership_suspended".into())),
+        Outcome::SeatLimitReached => Err(ApiError::Conflict(seats::SEAT_LIMIT_REACHED.into())),
+    }
 }
 
 #[allow(dead_code)]
@@ -311,6 +314,45 @@ async fn batch_has_space_locked(
     Ok(row.is_some_and(|(capacity, active)| active < i64::from(capacity)))
 }
 
+/// The `batch_enrollments.status` a roster row is parked on when the student
+/// stops attending the batch. Must stay inside the CHECK in
+/// `migrations/20260911000001_erp_foundation.sql`
+/// (`active | completed | dropped | transferred`).
+fn roster_exit_status(profile_status: &str) -> &'static str {
+    match profile_status {
+        "alumni" => "completed",
+        "dropped" => "dropped",
+        // `tc_issued`, and a still-`active` student un-assigned from their
+        // batch, both mean "no longer on this roster".
+        _ => "transferred",
+    }
+}
+
+/// Release every active roster row held by `user_id`.
+///
+/// `batch_has_space_locked` / `erp_foundation::active_enrollment_count` count
+/// `batch_enrollments` rows with no join to `student_profiles.status`, so a
+/// departed or un-assigned student who keeps an `active` row keeps occupying
+/// batch capacity forever.
+async fn release_active_enrollments(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    user_id: Uuid,
+    status: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE batch_enrollments SET status = $3, updated_at = now()
+          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+    )
+    .bind(tenant)
+    .bind(user_id)
+    .bind(status)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(())
+}
+
 fn is_tc_profile_duplicate(e: &sqlx::Error) -> bool {
     // Backstop for the TC double-issue race: UNIQUE(student_profile_id) maps
     // to 409 `tc_already_issued` (not generic `already_exists`). Matched on
@@ -331,8 +373,8 @@ fn is_tc_profile_duplicate(e: &sqlx::Error) -> bool {
 }
 
 /// Per-tenant human-readable number series (`APP-2026-0001`, `ADM-2026-0001`,
-/// `TC-2026-0001`). Count-based, so callers MUST retry the whole transaction
-/// on unique violation (see the convert/TC loops below).
+/// `TC-2026-0001`). Allocated from the current MAX, so callers MUST retry the
+/// whole transaction on unique violation (see the convert/TC loops below).
 enum SeriesKind {
     Application,
     Admission,
@@ -351,16 +393,25 @@ async fn next_series_no(
         SeriesKind::Admission => ("student_profiles", "admission_no", "ADM"),
         SeriesKind::Tc => ("tc_certificates", "tc_no", "TC"),
     };
-    let like = format!("{prefix}-{year}-%");
-    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM {table} WHERE tenant_id = $1 AND {column} LIKE $2"
+    // MAX of the numeric suffix, not COUNT: a gap (lost race, rolled-back tx,
+    // or a caller-supplied explicit number above the series) must not make
+    // every later allocation collide again. `prefix`/`year` contain no regex
+    // metacharacters, and the anchored digit class guarantees the SUBSTRING
+    // cast always sees digits. The 18-digit bound keeps `::bigint` inside
+    // range: `admission_no` / `tc_no` may be caller-supplied, so an absurd
+    // 30-digit suffix would otherwise raise 22003 and 500 every later
+    // allocation for that tenant forever.
+    let pattern = format!("^{prefix}-{year}-[0-9]{{1,18}}$");
+    let highest: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(MAX(SUBSTRING({column} FROM '[0-9]+$')::bigint), 0)
+           FROM {table} WHERE tenant_id = $1 AND {column} ~ $2"
     )))
     .bind(tenant)
-    .bind(&like)
+    .bind(&pattern)
     .fetch_one(&mut **tx)
     .await
     .map_err(internal)?;
-    Ok(format!("{prefix}-{year}-{:04}", count + 1 + attempt))
+    Ok(format!("{prefix}-{year}-{:04}", highest + 1 + attempt))
 }
 
 fn current_year() -> i32 {
@@ -1390,6 +1441,28 @@ async fn convert_application(
         if app.status != "accepted" {
             return Err(ApiError::Conflict("application_not_accepted".into()));
         }
+        // One application converts to exactly one student. The duplicate probe
+        // below only catches a repeat for the SAME user, so without this a
+        // second call with a different `user_id`/`email` would mint another
+        // profile, another admission number and another seat off the same
+        // application. `applications` has no `converted_*` column yet, and the
+        // audit row is written in the same tx as the conversion, so it is the
+        // authoritative marker; the `FOR UPDATE` on the application row above
+        // serializes concurrent calls.
+        let converted: Option<Uuid> = sqlx::query_scalar(
+            "SELECT resource_id FROM audit_events
+              WHERE tenant_id = $1 AND resource_type = 'application'
+                AND resource_id = $2 AND action = 'application.convert'
+              LIMIT 1",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if converted.is_some() {
+            return Err(ApiError::Conflict("application_already_converted".into()));
+        }
         let student_user_id =
             resolve_student_user(&mut tx, body.user_id, body.email.as_deref()).await?;
         let already: Option<Uuid> = sqlx::query_scalar(
@@ -1810,39 +1883,50 @@ async fn patch_student(
         require_parent(&mut tx, tenant, "academic_years", academic_year_id).await?;
     }
     let batch_id = body.batch_id.unwrap_or(current.batch_id);
-    if batch_id != current.batch_id {
-        if let Some(batch_id) = batch_id {
-            require_parent(&mut tx, tenant, "batches", batch_id).await?;
-            // Batch row locked here and held to commit so the space check
-            // cannot race a concurrent convert/create/patch.
-            if !batch_has_space_locked(&mut tx, tenant, batch_id).await? {
-                return Err(ApiError::Conflict("batch_full".into()));
+    // Roster maintenance. `batch_enrollments` has to follow BOTH the profile's
+    // batch and its status, otherwise a student un-assigned with
+    // `{"batch_id": null}` or marked `alumni`/`dropped` keeps an `active`
+    // roster row and goes on consuming the batch's capacity.
+    let departed = matches!(status.as_str(), "alumni" | "dropped");
+    if batch_id != current.batch_id || status != current.status {
+        match batch_id.filter(|_| !departed) {
+            Some(target) => {
+                require_parent(&mut tx, tenant, "batches", target).await?;
+                // Batch row locked here and held to commit so the space check
+                // cannot race a concurrent convert/create/patch.
+                if !batch_has_space_locked(&mut tx, tenant, target).await? {
+                    return Err(ApiError::Conflict("batch_full".into()));
+                }
+                // Move the roster row: prior active batch enrollments for this
+                // user flip to `transferred`, the new batch becomes `active`.
+                sqlx::query(
+                    "UPDATE batch_enrollments SET status = 'transferred', updated_at = now()
+                      WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'
+                        AND batch_id <> $3",
+                )
+                .bind(tenant)
+                .bind(current.user_id)
+                .bind(target)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+                sqlx::query(
+                    "INSERT INTO batch_enrollments (tenant_id, batch_id, user_id, role, status)
+                     VALUES ($1, $2, $3, 'student', 'active')
+                     ON CONFLICT (batch_id, user_id)
+                     DO UPDATE SET status = 'active', role = 'student', updated_at = now()",
+                )
+                .bind(tenant)
+                .bind(target)
+                .bind(current.user_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| integrity_err(e, false))?;
             }
-            // Move the roster row: prior active batch enrollments for this user
-            // flip to `transferred`, the new batch becomes `active`.
-            sqlx::query(
-                "UPDATE batch_enrollments SET status = 'transferred', updated_at = now()
-                  WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'
-                    AND batch_id <> $3",
-            )
-            .bind(tenant)
-            .bind(current.user_id)
-            .bind(batch_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-            sqlx::query(
-                "INSERT INTO batch_enrollments (tenant_id, batch_id, user_id, role, status)
-                 VALUES ($1, $2, $3, 'student', 'active')
-                 ON CONFLICT (batch_id, user_id)
-                 DO UPDATE SET status = 'active', role = 'student', updated_at = now()",
-            )
-            .bind(tenant)
-            .bind(batch_id)
-            .bind(current.user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| integrity_err(e, false))?;
+            None => {
+                let exit = roster_exit_status(&status);
+                release_active_enrollments(&mut tx, tenant, current.user_id, exit).await?;
+            }
         }
     }
 
@@ -2098,6 +2182,11 @@ async fn issue_tc(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+        // A student who has been issued a TC has left: free the batch seat,
+        // otherwise the roster row stays `active` forever and the batch can
+        // never be refilled.
+        let exit = roster_exit_status("tc_issued");
+        release_active_enrollments(&mut tx, tenant, profile.user_id, exit).await?;
         audit(
             &mut tx,
             tenant,
@@ -2114,4 +2203,41 @@ async fn issue_tc(
     Err(internal(format!(
         "could not allocate tc_no after 5 retries: {last_err:?}"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_profile_transition, roster_exit_status};
+
+    /// Every value returned here must satisfy the `batch_enrollments.status`
+    /// CHECK in `migrations/20260911000001_erp_foundation.sql`.
+    const ENROLLMENT_STATUSES: &[&str] = &["active", "completed", "dropped", "transferred"];
+
+    #[test]
+    fn roster_exit_status_stays_within_the_enrollment_check() {
+        for profile_status in ["active", "alumni", "tc_issued", "dropped"] {
+            let exit = roster_exit_status(profile_status);
+            assert!(
+                ENROLLMENT_STATUSES.contains(&exit),
+                "{profile_status} mapped to unsupported enrollment status {exit}"
+            );
+            assert_ne!(exit, "active", "{profile_status} must free the batch seat");
+        }
+    }
+
+    #[test]
+    fn roster_exit_status_maps_each_departure_reason() {
+        assert_eq!(roster_exit_status("alumni"), "completed");
+        assert_eq!(roster_exit_status("dropped"), "dropped");
+        assert_eq!(roster_exit_status("tc_issued"), "transferred");
+        // A still-active student simply un-assigned from their batch.
+        assert_eq!(roster_exit_status("active"), "transferred");
+    }
+
+    #[test]
+    fn departing_statuses_are_reachable_from_active() {
+        assert!(check_profile_transition("active", "alumni").is_ok());
+        assert!(check_profile_transition("active", "dropped").is_ok());
+        assert!(check_profile_transition("active", "tc_issued").is_err());
+    }
 }

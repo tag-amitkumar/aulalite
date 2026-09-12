@@ -24,11 +24,18 @@ pub struct FileAssetImageProps {
 #[component]
 pub fn FileAssetImage(props: FileAssetImageProps) -> Element {
     let cx = api::use_api();
-    let asset_id = props.asset_id.clone();
+    // Mirror the prop into a signal and READ IT INSIDE the resource closure:
+    // `use_resource` only restarts when a signal read inside the future changes,
+    // so cloning the prop into a plain String would pin the first asset forever
+    // and leave a recycled component instance showing the previous image.
+    let mut asset_id = use_signal(|| props.asset_id.clone());
+    if *asset_id.peek() != props.asset_id {
+        asset_id.set(props.asset_id.clone());
+    }
 
     let url_resource = use_resource(move || {
         let cx = cx.clone();
-        let asset_id = asset_id.clone();
+        let asset_id = asset_id();
         async move {
             let path = format!("/v1/file-assets/{asset_id}/url");
             fetch_json::<UrlResponse>(&cx, "GET", &path, None::<&()>)

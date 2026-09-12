@@ -95,11 +95,14 @@ fn internal(e: impl ToString) -> ApiError {
 }
 
 /// FK-less writes can only violate the users(id) reference (23503); map that
-/// to a stable 422 like `handlers::erp_foundation`.
+/// to a stable 422 like `handlers::erp_foundation`. A unique violation (23505)
+/// means a concurrent request already created the row and is a 409, not a 500.
 fn integrity_err(e: sqlx::Error) -> ApiError {
     if let sqlx::Error::Database(dbe) = &e {
-        if dbe.code().as_deref() == Some("23503") {
-            return ApiError::Validation("reference_not_found".into());
+        match dbe.code().as_deref() {
+            Some("23503") => return ApiError::Validation("reference_not_found".into()),
+            Some("23505") => return ApiError::Conflict("already_exists".into()),
+            _ => {}
         }
     }
     internal(e)
@@ -107,7 +110,9 @@ fn integrity_err(e: sqlx::Error) -> ApiError {
 
 const DEFAULT_LIMIT: i64 = 20;
 const MAX_LIMIT: i64 = 100;
-/// Deterministic batch cap per recompute run (re-run until stable).
+/// Rows fetched per keyset page inside a recompute. The handlers page through
+/// the whole tenant with `id > <last id of the previous page>`, so this is a
+/// batch size, not a cap on how many rows get scored.
 const MAX_RECOMPUTE: i64 = 500;
 const TOP_RISKS: i64 = 10;
 
@@ -194,6 +199,7 @@ const ENROL_FEATURES_SQL: &str = "
       ON f.tenant_id = l.tenant_id AND f.lead_id = l.id
    WHERE l.tenant_id = $1
      AND l.stage IN ('new', 'contacted', 'counselled', 'applied', 'offered')
+     AND l.id > $3
    GROUP BY l.id
    ORDER BY l.id
    LIMIT $2";
@@ -270,33 +276,49 @@ async fn enrol_recompute(
         .await
         .map_err(internal)?;
 
-    let leads =
-        sqlx::query_as::<_, LeadFeatureRow>(sqlx::AssertSqlSafe(ENROL_FEATURES_SQL.to_string()))
+    // Keyset paging over the whole open pipeline: every page picks up where
+    // the previous one stopped, so tenants with more than MAX_RECOMPUTE leads
+    // are fully scored instead of silently truncated to the lowest ids.
+    let mut recomputed: i64 = 0;
+    let mut cursor = Uuid::nil();
+    loop {
+        let page_sql = sqlx::AssertSqlSafe(ENROL_FEATURES_SQL.to_string());
+        let leads = sqlx::query_as::<_, LeadFeatureRow>(page_sql)
             .bind(tenant)
             .bind(MAX_RECOMPUTE)
+            .bind(cursor)
             .fetch_all(&mut *tx)
             .await
             .map_err(internal)?;
-
-    let mut recomputed: i64 = 0;
-    for l in &leads {
-        let (p, band, drivers) = enrol_score(l);
-        sqlx::query(sqlx::AssertSqlSafe(ENROL_UPSERT_SQL.to_string()))
-            .bind(tenant)
-            .bind(l.lead_id)
-            .bind(p)
-            .bind(band)
-            .bind(drivers)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        recomputed += 1;
+        let fetched = leads.len() as i64;
+        for l in &leads {
+            let (p, band, drivers) = enrol_score(l);
+            sqlx::query(sqlx::AssertSqlSafe(ENROL_UPSERT_SQL.to_string()))
+                .bind(tenant)
+                .bind(l.lead_id)
+                .bind(p)
+                .bind(band)
+                .bind(drivers)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+            recomputed += 1;
+        }
+        match leads.last() {
+            Some(last) if fetched >= MAX_RECOMPUTE => cursor = last.lead_id,
+            _ => break,
+        }
     }
 
     // "Top risks" = open pipeline leads LEAST likely to enrol (p ascending).
+    // Joined back to the live pipeline so a lead that has since been won or
+    // lost cannot keep a stale (and, ordered ascending, top-ranked) score.
     let top_risks = sqlx::query_as::<_, EnrolScoreDto>(sqlx::AssertSqlSafe(format!(
         "SELECT {ENROL_COLS}
            FROM enrol_scores e
+           JOIN admission_leads l
+             ON l.tenant_id = e.tenant_id AND l.id = e.lead_id
+            AND l.stage IN ('new', 'contacted', 'counselled', 'applied', 'offered')
           WHERE e.tenant_id = $1
           ORDER BY e.p_enrol ASC, e.lead_id ASC
           LIMIT {TOP_RISKS}"
@@ -334,6 +356,9 @@ async fn enrol_list(
     let rows = sqlx::query_as::<_, EnrolScoreDto>(sqlx::AssertSqlSafe(format!(
         "SELECT {ENROL_COLS}
            FROM enrol_scores e
+           JOIN admission_leads l
+             ON l.tenant_id = e.tenant_id AND l.id = e.lead_id
+            AND l.stage IN ('new', 'contacted', 'counselled', 'applied', 'offered')
           WHERE e.tenant_id = $1
             AND ($2::text IS NULL OR e.band = $2)
           ORDER BY e.p_enrol ASC, e.lead_id ASC
@@ -390,14 +415,22 @@ const DROPOUT_FEATURES_SQL: &str = "
          COALESCE(inv.overdue, 0)::bigint AS overdue_invoices
     FROM student_profiles sp
     LEFT JOIN LATERAL (
-        SELECT COUNT(a.session_id)::bigint AS attended,
-               (SELECT COUNT(*)::bigint
-                  FROM live_sessions ls
-                 WHERE ls.tenant_id = sp.tenant_id
-                   AND ls.status = 'ended'
-                   AND ls.actual_started_at IS NOT NULL) AS total_sessions
-          FROM attendance a
-         WHERE a.tenant_id = sp.tenant_id AND a.user_id = sp.user_id
+        -- Numerator and denominator must describe the SAME population: the
+        -- ended sessions of the courses this student is actively enrolled in.
+        SELECT COUNT(*) FILTER (WHERE a.session_id IS NOT NULL)::bigint AS attended,
+               COUNT(*)::bigint AS total_sessions
+          FROM live_sessions ls
+          LEFT JOIN attendance a
+            ON a.tenant_id = ls.tenant_id AND a.session_id = ls.id
+           AND a.user_id = sp.user_id
+         WHERE ls.tenant_id = sp.tenant_id
+           AND ls.status = 'ended'
+           AND ls.actual_started_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM course_memberships cm
+                        WHERE cm.tenant_id = sp.tenant_id
+                          AND cm.user_id = sp.user_id
+                          AND cm.course_id = ls.course_id
+                          AND cm.status = 'active')
     ) att ON TRUE
     LEFT JOIN LATERAL (
         SELECT COUNT(*)::bigint AS missed
@@ -424,6 +457,7 @@ const DROPOUT_FEATURES_SQL: &str = "
                 OR (i.status IN ('issued', 'partial') AND i.due_on < CURRENT_DATE))
     ) inv ON TRUE
    WHERE sp.tenant_id = $1 AND sp.status = 'active'
+     AND sp.id > $3
    ORDER BY sp.id
    LIMIT $2";
 
@@ -492,32 +526,46 @@ async fn dropout_recompute(
         .await
         .map_err(internal)?;
 
-    let students = sqlx::query_as::<_, StudentFeatureRow>(sqlx::AssertSqlSafe(
-        DROPOUT_FEATURES_SQL.to_string(),
-    ))
-    .bind(tenant)
-    .bind(MAX_RECOMPUTE)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(internal)?;
-
+    // Keyset paging (see `enrol_recompute`): score every active student, not
+    // just the MAX_RECOMPUTE lowest profile ids.
     let mut recomputed: i64 = 0;
-    for r in &students {
-        let (risk, drivers) = dropout_score(r);
-        sqlx::query(sqlx::AssertSqlSafe(DROPOUT_UPSERT_SQL.to_string()))
+    let mut cursor = Uuid::nil();
+    loop {
+        let page_sql = sqlx::AssertSqlSafe(DROPOUT_FEATURES_SQL.to_string());
+        let students = sqlx::query_as::<_, StudentFeatureRow>(page_sql)
             .bind(tenant)
-            .bind(r.student_profile_id)
-            .bind(risk)
-            .bind(drivers)
-            .execute(&mut *tx)
+            .bind(MAX_RECOMPUTE)
+            .bind(cursor)
+            .fetch_all(&mut *tx)
             .await
             .map_err(internal)?;
-        recomputed += 1;
+        let fetched = students.len() as i64;
+        for r in &students {
+            let (risk, drivers) = dropout_score(r);
+            sqlx::query(sqlx::AssertSqlSafe(DROPOUT_UPSERT_SQL.to_string()))
+                .bind(tenant)
+                .bind(r.student_profile_id)
+                .bind(risk)
+                .bind(drivers)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+            recomputed += 1;
+        }
+        match students.last() {
+            Some(last) if fetched >= MAX_RECOMPUTE => cursor = last.student_profile_id,
+            _ => break,
+        }
     }
 
+    // Joined back to the live roster so an exited student cannot keep a stale
+    // (and, ordered by risk DESC, top-ranked) score.
     let top_risks = sqlx::query_as::<_, DropoutScoreDto>(sqlx::AssertSqlSafe(format!(
         "SELECT {DROPOUT_COLS}
            FROM dropout_scores d
+           JOIN student_profiles sp
+             ON sp.tenant_id = d.tenant_id AND sp.id = d.student_profile_id
+            AND sp.status = 'active'
           WHERE d.tenant_id = $1
           ORDER BY d.risk DESC, d.student_profile_id ASC
           LIMIT {TOP_RISKS}"
@@ -559,6 +607,9 @@ async fn dropout_list(
     let rows = sqlx::query_as::<_, DropoutScoreDto>(sqlx::AssertSqlSafe(format!(
         "SELECT {DROPOUT_COLS}
            FROM dropout_scores d
+           JOIN student_profiles sp
+             ON sp.tenant_id = d.tenant_id AND sp.id = d.student_profile_id
+            AND sp.status = 'active'
           WHERE d.tenant_id = $1
             AND ($2::numeric IS NULL OR d.risk >= $2)
           ORDER BY d.risk DESC, d.student_profile_id ASC
@@ -618,6 +669,7 @@ const PTP_FEATURES_SQL: &str = "
     FROM invoices i
    WHERE i.tenant_id = $1
      AND i.status IN ('issued', 'partial', 'paid', 'overdue')
+     AND i.student_profile_id > $3
    GROUP BY i.student_profile_id
    ORDER BY i.student_profile_id
    LIMIT $2";
@@ -687,34 +739,50 @@ async fn ptp_recompute(
         .await
         .map_err(internal)?;
 
-    let rows_in =
-        sqlx::query_as::<_, PtpFeatureRow>(sqlx::AssertSqlSafe(PTP_FEATURES_SQL.to_string()))
+    // Keyset paging (see `enrol_recompute`): score every payer, not just the
+    // MAX_RECOMPUTE lowest profile ids.
+    let mut recomputed: i64 = 0;
+    let mut cursor = Uuid::nil();
+    loop {
+        let page_sql = sqlx::AssertSqlSafe(PTP_FEATURES_SQL.to_string());
+        let rows_in = sqlx::query_as::<_, PtpFeatureRow>(page_sql)
             .bind(tenant)
             .bind(MAX_RECOMPUTE)
+            .bind(cursor)
             .fetch_all(&mut *tx)
             .await
             .map_err(internal)?;
-
-    let mut recomputed: i64 = 0;
-    for r in &rows_in {
-        let (ptp, segment, drivers) = ptp_score(r);
-        sqlx::query(sqlx::AssertSqlSafe(PTP_UPSERT_SQL.to_string()))
-            .bind(tenant)
-            .bind(r.student_profile_id)
-            .bind(ptp)
-            .bind(segment)
-            .bind(drivers)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        recomputed += 1;
+        let fetched = rows_in.len() as i64;
+        for r in &rows_in {
+            let (ptp, segment, drivers) = ptp_score(r);
+            sqlx::query(sqlx::AssertSqlSafe(PTP_UPSERT_SQL.to_string()))
+                .bind(tenant)
+                .bind(r.student_profile_id)
+                .bind(ptp)
+                .bind(segment)
+                .bind(drivers)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+            recomputed += 1;
+        }
+        match rows_in.last() {
+            Some(last) if fetched >= MAX_RECOMPUTE => cursor = last.student_profile_id,
+            _ => break,
+        }
     }
 
     // "Top risks" = payers LEAST likely to pay on time (ptp ascending).
+    // Restricted to profiles that still have invoices in the scored statuses,
+    // so a pruned payer cannot keep a stale (top-ranked) low ptp.
     let top_risks = sqlx::query_as::<_, FeePtpDto>(sqlx::AssertSqlSafe(format!(
         "SELECT {PTP_COLS}
            FROM fee_ptp f
           WHERE f.tenant_id = $1
+            AND EXISTS (SELECT 1 FROM invoices i
+                         WHERE i.tenant_id = f.tenant_id
+                           AND i.student_profile_id = f.student_profile_id
+                           AND i.status IN ('issued', 'partial', 'paid', 'overdue'))
           ORDER BY f.ptp ASC, f.student_profile_id ASC
           LIMIT {TOP_RISKS}"
     )))
@@ -753,6 +821,10 @@ async fn ptp_list(
            FROM fee_ptp f
           WHERE f.tenant_id = $1
             AND ($2::text IS NULL OR f.segment = $2)
+            AND EXISTS (SELECT 1 FROM invoices i
+                         WHERE i.tenant_id = f.tenant_id
+                           AND i.student_profile_id = f.student_profile_id
+                           AND i.status IN ('issued', 'partial', 'paid', 'overdue'))
           ORDER BY f.ptp ASC, f.student_profile_id ASC
           LIMIT $3 OFFSET $4"
     )))
@@ -976,23 +1048,66 @@ async fn triage_classify(
                         WHEN 'norm' THEN CURRENT_DATE + 7
                         ELSE NULL END";
 
+    // Only the text-only branch persists its input (and it is validated to
+    // <= 5000 chars above). A grievance-sourced row leaves source_text NULL:
+    // the grievance stays authoritative, the text is not duplicated, and an
+    // over-long grievance can no longer trip the column's CHECK constraint.
+    let stored_source_text: Option<String> = match grievance_id {
+        Some(_) => None,
+        None => source_text,
+    };
+
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
         .await
         .map_err(internal)?;
-    let queue = sqlx::query_as::<_, TriageQueueDto>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO triage_queue
-             (tenant_id, grievance_id, category, urgency, sla_due, status, source_text)
-         VALUES ($1, $2, $3, $4, {sla_due_sql}, 'open', $5)
-         RETURNING {QUEUE_COLS}"
-    )))
-    .bind(tenant)
-    .bind(grievance_id)
-    .bind(&category)
-    .bind(urgency)
-    .bind(source_text.clone())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(integrity_err)?;
+    // Re-classifying the same grievance must refresh its open queue row
+    // rather than pile up a second, independently-SLA'd duplicate.
+    let mut existing_id: Option<Uuid> = None;
+    if let Some(gid) = grievance_id {
+        existing_id = sqlx::query_scalar(sqlx::AssertSqlSafe(
+            "SELECT q.id FROM triage_queue q
+              WHERE q.tenant_id = $1 AND q.grievance_id = $2 AND q.status <> 'resolved'
+              ORDER BY q.created_at ASC, q.id ASC
+              LIMIT 1
+              FOR UPDATE OF q"
+                .to_string(),
+        ))
+        .bind(tenant)
+        .bind(gid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+    }
+    let queue = if let Some(qid) = existing_id {
+        sqlx::query_as::<_, TriageQueueDto>(sqlx::AssertSqlSafe(format!(
+            "UPDATE triage_queue AS q
+                SET category = $3, urgency = $4, sla_due = {sla_due_sql}, updated_at = now()
+              WHERE q.id = $1 AND q.tenant_id = $2
+             RETURNING {QUEUE_COLS}"
+        )))
+        .bind(qid)
+        .bind(tenant)
+        .bind(&category)
+        .bind(urgency)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(integrity_err)?
+    } else {
+        sqlx::query_as::<_, TriageQueueDto>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO triage_queue AS q
+                 (tenant_id, grievance_id, category, urgency, sla_due, status, source_text)
+             VALUES ($1, $2, $3, $4, {sla_due_sql}, 'open', $5)
+             RETURNING {QUEUE_COLS}"
+        )))
+        .bind(tenant)
+        .bind(grievance_id)
+        .bind(&category)
+        .bind(urgency)
+        .bind(stored_source_text)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(integrity_err)?
+    };
     tx.commit().await.map_err(internal)?;
 
     Ok(Json(TriageClassifyDto {
@@ -1099,9 +1214,9 @@ async fn triage_assign(
     }
 
     let updated = sqlx::query_as::<_, TriageQueueDto>(sqlx::AssertSqlSafe(format!(
-        "UPDATE triage_queue
+        "UPDATE triage_queue AS q
             SET assignee = $3, status = $4, updated_at = now()
-          WHERE id = $1 AND tenant_id = $2
+          WHERE q.id = $1 AND q.tenant_id = $2
          RETURNING {QUEUE_COLS}"
     )))
     .bind(id)
@@ -1269,14 +1384,20 @@ fn stub_extract(file_key: &str) -> Value {
     })
 }
 
-fn doc_fingerprint(extracted: &Value) -> String {
-    let name = extracted["full_name"]
-        .as_str()
-        .unwrap_or("-")
-        .to_lowercase();
-    let dob = extracted["dob"].as_str().unwrap_or("-");
+/// Identity fingerprint for duplicate detection, or `None` when the stub
+/// recognised no identity at all. Without this guard every unrecognised upload
+/// collapses onto the same `<type>|-|-` key and the duplicates console reports
+/// unrelated files (`scan1.pdf`, `photo.jpg`) as a duplicate group.
+fn doc_fingerprint(extracted: &Value) -> Option<String> {
+    let name = extracted["full_name"].as_str();
+    let dob = extracted["dob"].as_str();
+    if name.is_none() && dob.is_none() {
+        return None;
+    }
+    let name = name.unwrap_or("-").to_lowercase();
+    let dob = dob.unwrap_or("-");
     let doc_type = extracted["doc_type"].as_str().unwrap_or("other");
-    format!("{doc_type}|{name}|{dob}")
+    Some(format!("{doc_type}|{name}|{dob}"))
 }
 
 fn normalize_cmp(v: &str) -> String {
@@ -1386,7 +1507,7 @@ async fn ocr_create(
     };
 
     let job = sqlx::query_as::<_, OcrJobDto>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO ocr_jobs
+        "INSERT INTO ocr_jobs AS o
              (tenant_id, vault_doc_id, file_key, status, extracted, mismatches, requested_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING {OCR_COLS}"
@@ -1402,17 +1523,21 @@ async fn ocr_create(
     .await
     .map_err(integrity_err)?;
 
-    sqlx::query(sqlx::AssertSqlSafe(
-        "INSERT INTO ocr_duplicates (tenant_id, fingerprint, student_profile_id)
-         VALUES ($1, $2, $3)"
-            .to_string(),
-    ))
-    .bind(tenant)
-    .bind(&fingerprint)
-    .bind(student_profile_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
+    // Only fingerprintable extractions join the duplicate index; the ocr_jobs
+    // row is written either way.
+    if let Some(fp) = &fingerprint {
+        sqlx::query(sqlx::AssertSqlSafe(
+            "INSERT INTO ocr_duplicates (tenant_id, fingerprint, student_profile_id)
+             VALUES ($1, $2, $3)"
+                .to_string(),
+        ))
+        .bind(tenant)
+        .bind(fp)
+        .bind(student_profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    }
 
     tx.commit().await.map_err(internal)?;
     Ok(Json(job))
@@ -1489,9 +1614,9 @@ async fn ocr_review(
     };
 
     let updated = sqlx::query_as::<_, OcrJobDto>(sqlx::AssertSqlSafe(format!(
-        "UPDATE ocr_jobs
+        "UPDATE ocr_jobs AS o
             SET status = $3, reviewed_by = $4, reviewed_at = now(), updated_at = now()
-          WHERE id = $1 AND tenant_id = $2
+          WHERE o.id = $1 AND o.tenant_id = $2
          RETURNING {OCR_COLS}"
     )))
     .bind(id)
@@ -1546,4 +1671,27 @@ async fn ocr_duplicates_list(
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrecognised_documents_have_no_fingerprint() {
+        // No date in the filename stem -> no name and no dob -> nothing that
+        // could identify the document, so it must not join a duplicate group.
+        assert_eq!(doc_fingerprint(&stub_extract("uploads/scan1.pdf")), None);
+        assert_eq!(doc_fingerprint(&stub_extract("uploads/photo.jpg")), None);
+        // A recognised doc_type on its own is still not an identity.
+        assert_eq!(doc_fingerprint(&stub_extract("uploads/aadhaar.pdf")), None);
+    }
+
+    #[test]
+    fn recognised_documents_fingerprint_by_identity() {
+        let a = doc_fingerprint(&stub_extract("uploads/Ravi_Kumar_2005-03-01_aadhaar.pdf"));
+        let b = doc_fingerprint(&stub_extract("scans/ravi_kumar_2005-03-01_aadhaar.pdf"));
+        assert_eq!(a, b);
+        assert_eq!(a.as_deref(), Some("aadhaar|ravi kumar|2005-03-01"));
+    }
 }

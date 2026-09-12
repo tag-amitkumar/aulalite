@@ -4,10 +4,12 @@
 //! room or assignment page. Plus a "Download .ics" / "Subscribe" affordance.
 //!
 //! Reads `use_api()` and calls `api::list_my_calendar`. Timestamps are rendered
-//! in the browser's LOCAL timezone (see `format_local_ts`): on wasm we convert
-//! the UTC instant with `js_sys::Date`; off-wasm (SSR tests) we fall back to the
-//! shared UTC humanizer so the markup is still meaningful.
-use design_system::{Badge, BadgeTone, Button, ButtonVariant, Card, EmptyState};
+//! through the shared `schedule_view::format_session_ts`, which is local-time on
+//! wasm and the UTC humanizer off-wasm (SSR tests), so every session surface
+//! agrees on the hour.
+use design_system::{
+    use_toast_sender, Badge, BadgeTone, Button, ButtonVariant, Card, EmptyState, ToastLevel,
+};
 use dioxus::prelude::*;
 
 use crate::api::{fetch_json, ApiContext, ApiError};
@@ -55,32 +57,13 @@ pub async fn list_my_calendar(
 }
 
 /// Humanize an RFC3339 UTC timestamp into the browser's LOCAL timezone, e.g.
-/// "Jun 17, 2026, 10:39 PM". On wasm we parse the instant and format via
-/// `js_sys::Date::to_locale_string` so the user sees their own clock. Off-wasm
-/// (SSR/tests) we fall back to the UTC humanizer from `schedule_view` so the
-/// output is still a friendly string (parity with `parent_home::format_ts`).
+/// "Jun 17, 2026 10:39 PM".
+///
+/// The local/UTC split now lives in `schedule_view::format_session_ts`, which
+/// every session-time surface shares, so this is a thin alias kept for the
+/// calendar's own call sites and docs.
 pub(crate) fn format_local_ts(raw: &str) -> String {
-    #[cfg(target_arch = "wasm32")]
-    {
-        // js_sys::Date parses an RFC3339/ISO-8601 string; toLocaleString renders
-        // in the runtime's local zone. Empty/garbage input → NaN date, whose
-        // locale string is "Invalid Date" — fall back to the raw string then.
-        let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(raw));
-        if d.get_time().is_nan() {
-            return crate::schedule_view::format_session_ts(raw);
-        }
-        let s = d.to_locale_string("en-US", &wasm_bindgen::JsValue::UNDEFINED);
-        let s = String::from(s);
-        if s.is_empty() {
-            crate::schedule_view::format_session_ts(raw)
-        } else {
-            s
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::schedule_view::format_session_ts(raw)
-    }
+    crate::schedule_view::format_session_ts(raw)
 }
 
 /// Local-date "day key" used to group events into agenda sections. On wasm this
@@ -137,51 +120,39 @@ pub struct CalendarViewProps {
 pub fn CalendarView(props: CalendarViewProps) -> Element {
     // Read the live ApiContext so the component can self-serve the .ics
     // download (the endpoint is Bearer-authed, so a plain <a href> won't carry
-    // the token). Resolved defensively via `try_consume_context` — mirroring
-    // `app_shell` — so the component stays panic-free in SSR tests / unusual
-    // mount sites where the signal isn't provided. The base_url is "" on web
-    // (same origin), an absolute URL on native.
-    let api = use_hook(|| {
-        try_consume_context::<Signal<ApiContext>>()
-            .map(|s| s.read().clone())
-            .unwrap_or_else(|| ApiContext {
-                base_url: String::new(),
-                id_token: String::new(),
-            })
-    });
-    let ics_endpoint = format!("{}/v1/me/calendar.ics", api.base_url);
+    // the token). `use_api()` re-reads the signal on every render, so a token
+    // rotated by `auth_bootstrap` after mount is picked up — a `use_hook`
+    // snapshot would keep fetching with the stale bearer and silently 401.
+    let api = crate::api::use_api();
+    let toast = use_toast_sender();
     // A best-effort webcal:// subscribe link for desktop calendar apps. The feed
     // requires auth, so this only works where the client can supply credentials;
     // it is surfaced as a secondary affordance next to the (always-working)
-    // authenticated Download button.
-    let subscribe_url = ics_endpoint
-        .strip_prefix("https://")
-        .map(|rest| format!("webcal://{rest}"))
-        .or_else(|| {
-            ics_endpoint
-                .strip_prefix("http://")
-                .map(|rest| format!("webcal://{rest}"))
-        })
-        .unwrap_or_else(|| ics_endpoint.clone());
+    // authenticated Download button. `None` when no absolute origin resolves, so
+    // a relative href — which can never be a subscribable feed — is never emitted.
+    let subscribe_url = webcal_subscribe_url(&api.base_url);
 
-    let download = move |_| {
+    let download = {
         let api = api.clone();
-        #[cfg(target_arch = "wasm32")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                download_ics(&api).await;
-            });
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
+        move |_| {
+            let api = api.clone();
+            let mut toast = toast;
             spawn(async move {
-                let _ = crate::api::save_authenticated_download(
-                    &api,
-                    "/v1/me/calendar.ics",
-                    "aulalite.ics",
-                    "text/calendar",
-                )
-                .await;
+                match download_calendar(&api).await {
+                    Ok(true) => toast.push(
+                        ToastLevel::Success,
+                        "Calendar downloaded",
+                        "Your .ics file is ready.",
+                    ),
+                    // Native save dialog dismissed: nothing failed and nothing
+                    // was written, so claiming "downloaded" would be a lie.
+                    Ok(false) => {}
+                    Err(message) => toast.push(
+                        ToastLevel::Danger,
+                        "Could not download your calendar",
+                        message,
+                    ),
+                }
             });
         }
     };
@@ -193,10 +164,12 @@ pub fn CalendarView(props: CalendarViewProps) -> Element {
                 variant: ButtonVariant::Secondary,
                 on_click: download,
             }
-            a {
-                class: "ds-button ds-button--ghost ds-button--sm calendar-subscribe",
-                href: "{subscribe_url}",
-                "Subscribe"
+            if let Some(url) = subscribe_url.clone() {
+                a {
+                    class: "ds-button ds-button--ghost ds-button--sm calendar-subscribe",
+                    href: "{url}",
+                    "Subscribe"
+                }
             }
         }
     };
@@ -267,64 +240,98 @@ pub fn CalendarView(props: CalendarViewProps) -> Element {
     }
 }
 
-/// Fetch `/v1/me/calendar.ics` WITH the bearer token and trigger a browser
-/// download via an object URL. Mirrors the authenticated fetch → Blob → synthetic
-/// anchor pattern in `attendance_panel` / `gradebook_panel` (reads the body via
-/// `Response::blob()` so the Content-Type rides along and we avoid constructing a
-/// Blob ourselves). Wasm-only; a no-op anywhere else.
+/// Build the `webcal://` subscribe URL for the calendar feed.
+///
+/// `base_url` is an absolute API origin on native and on split-origin web
+/// deployments, and EMPTY on same-origin web builds — in which case the browsing
+/// context's own origin is used. Returns `None` when no absolute `http(s)` origin
+/// can be resolved (SSR, native without a base URL), so callers omit the anchor
+/// instead of emitting a relative href that is not a subscribable feed.
+fn webcal_subscribe_url(base_url: &str) -> Option<String> {
+    let origin = if base_url.is_empty() {
+        browser_origin()?
+    } else {
+        base_url.to_string()
+    };
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))?
+        .trim_end_matches('/');
+    if rest.is_empty() {
+        return None;
+    }
+    Some(format!("webcal://{rest}/v1/me/calendar.ics"))
+}
+
+/// The browsing context's origin (e.g. `https://app.example.com`), when there is
+/// one. Always `None` off wasm.
+fn browser_origin() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .filter(|origin| !origin.is_empty())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+/// Fetch `/v1/me/calendar.ics` WITH the bearer token and save it, reporting the
+/// outcome so the caller can toast a real failure instead of pretending success.
+/// `Ok(false)` means the save was dismissed by the user (native only).
 #[cfg(target_arch = "wasm32")]
-async fn download_ics(ctx: &ApiContext) {
+async fn download_calendar(ctx: &ApiContext) -> Result<bool, String> {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
+    // Mirrors the authenticated fetch → Blob → synthetic anchor pattern in
+    // `attendance_panel` / `gradebook_panel` (reads the body via `Response::blob()`
+    // so the Content-Type rides along and we avoid constructing a Blob ourselves).
     let url = format!("{}/v1/me/calendar.ics", ctx.base_url);
     let opts = web_sys::RequestInit::new();
     opts.set_method("GET");
-    let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &opts) else {
-        return;
-    };
+    let req = web_sys::Request::new_with_str_and_init(&url, &opts)
+        .map_err(|_| "Could not build the calendar request.".to_string())?;
     if !ctx.id_token.is_empty() {
         let _ = req
             .headers()
             .set("authorization", &format!("Bearer {}", ctx.id_token));
     }
     crate::api::apply_workspace_header(&req.headers());
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Ok(resp_value) = JsFuture::from(window.fetch_with_request(&req)).await else {
-        return;
-    };
-    let Ok(resp) = resp_value.dyn_into::<web_sys::Response>() else {
-        return;
-    };
+    let window = web_sys::window().ok_or_else(|| "No browser window.".to_string())?;
+    let resp_value = JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|_| "The calendar feed could not be reached.".to_string())?;
+    let resp = resp_value
+        .dyn_into::<web_sys::Response>()
+        .map_err(|_| "Unexpected response from the calendar feed.".to_string())?;
     if !(200..300).contains(&resp.status()) {
-        return;
+        return Err(format!(
+            "The server returned status {}. Try again in a moment.",
+            resp.status()
+        ));
     }
-    let Ok(blob_promise) = resp.blob() else {
-        return;
-    };
-    let Ok(blob_value) = JsFuture::from(blob_promise).await else {
-        return;
-    };
-    let Ok(blob) = blob_value.dyn_into::<web_sys::Blob>() else {
-        return;
-    };
-    let Ok(object_url) = web_sys::Url::create_object_url_with_blob(&blob) else {
-        return;
-    };
-    let Some(document) = window.document() else {
+    let blob_promise = resp
+        .blob()
+        .map_err(|_| "Could not read the calendar file.".to_string())?;
+    let blob_value = JsFuture::from(blob_promise)
+        .await
+        .map_err(|_| "Could not read the calendar file.".to_string())?;
+    let blob = blob_value
+        .dyn_into::<web_sys::Blob>()
+        .map_err(|_| "Could not read the calendar file.".to_string())?;
+    let object_url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|_| "Could not prepare the download.".to_string())?;
+    let anchor = window
+        .document()
+        .and_then(|document| document.create_element("a").ok())
+        .and_then(|element| element.dyn_into::<web_sys::HtmlAnchorElement>().ok());
+    let Some(anchor) = anchor else {
         let _ = web_sys::Url::revoke_object_url(&object_url);
-        return;
-    };
-    let Ok(anchor_el) = document.create_element("a") else {
-        let _ = web_sys::Url::revoke_object_url(&object_url);
-        return;
-    };
-    let Ok(anchor) = anchor_el.dyn_into::<web_sys::HtmlAnchorElement>() else {
-        let _ = web_sys::Url::revoke_object_url(&object_url);
-        return;
+        return Err("Could not start the download.".to_string());
     };
     anchor.set_href(&object_url);
     anchor.set_download("aulalite.ics");
@@ -335,6 +342,24 @@ async fn download_ics(ctx: &ApiContext) {
         let _ = web_sys::Url::revoke_object_url(&revoke_url);
     });
     let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
+    Ok(true)
+}
+
+/// Native/desktop counterpart: save the authenticated feed through the platform
+/// file bridge, surfacing the error instead of swallowing it. `Ok(false)` when
+/// the user dismissed the save dialog — not a failure, but not a download either.
+#[cfg(not(target_arch = "wasm32"))]
+async fn download_calendar(ctx: &ApiContext) -> Result<bool, String> {
+    use platform_bridge::native_files::SaveOutcome;
+    let outcome = crate::api::save_authenticated_download(
+        ctx,
+        "/v1/me/calendar.ics",
+        "aulalite.ics",
+        "text/calendar",
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(!matches!(outcome, SaveOutcome::Cancelled))
 }
 
 #[cfg(test)]
@@ -389,11 +414,22 @@ mod tests {
         assert_eq!(day_key("2026-06-20T23:59:00Z"), "2026-06-20");
     }
 
+    /// `CalendarView` reads the live `ApiContext` signal and the toast queue, so
+    /// SSR harnesses must provide both (same pattern as `privacy_settings`).
+    fn provide_contexts() {
+        use_context_provider(|| {
+            Signal::new(ApiContext {
+                base_url: "https://api.example.test".to_string(),
+                id_token: String::new(),
+            })
+        });
+        use_context_provider(|| Signal::new(design_system::ToastQueue::new()));
+    }
+
     #[test]
     fn empty_calendar_renders_empty_state_and_toolbar() {
-        // No ApiContext provided in SSR → the component falls back to an empty
-        // base_url and still renders the toolbar + empty state (panic-free).
         fn app() -> Element {
+            provide_contexts();
             rsx! { CalendarView { events: vec![] } }
         }
         let mut vdom = VirtualDom::new(app);
@@ -417,19 +453,26 @@ mod tests {
 
     #[test]
     fn subscribe_url_rewrites_https_to_webcal() {
-        // The webcal rewrite is pure string logic; assert it directly so the
-        // test does not depend on a live ApiContext base_url in SSR.
-        let https = "https://app.example.com/v1/me/calendar.ics";
-        let webcal = https
-            .strip_prefix("https://")
-            .map(|rest| format!("webcal://{rest}"))
-            .unwrap();
-        assert_eq!(webcal, "webcal://app.example.com/v1/me/calendar.ics");
+        assert_eq!(
+            webcal_subscribe_url("https://app.example.com").as_deref(),
+            Some("webcal://app.example.com/v1/me/calendar.ics")
+        );
+        // A trailing slash on the configured origin must not double up.
+        assert_eq!(
+            webcal_subscribe_url("http://localhost:18080/").as_deref(),
+            Some("webcal://localhost:18080/v1/me/calendar.ics")
+        );
+        // No absolute origin resolves off-wasm with an empty base_url, and a
+        // non-http(s) origin is never rewritten — the anchor is omitted instead
+        // of emitting a relative href.
+        assert_eq!(webcal_subscribe_url(""), None);
+        assert_eq!(webcal_subscribe_url("ftp://example.com"), None);
     }
 
     #[test]
     fn agenda_groups_by_day_and_links_out() {
         fn app() -> Element {
+            provide_contexts();
             rsx! {
                 CalendarView {
                     events: vec![
@@ -461,6 +504,7 @@ mod tests {
     #[test]
     fn same_day_events_share_a_group() {
         fn app() -> Element {
+            provide_contexts();
             rsx! {
                 CalendarView {
                     events: vec![

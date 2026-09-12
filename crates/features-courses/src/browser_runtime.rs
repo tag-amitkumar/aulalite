@@ -5,10 +5,10 @@
 pub fn page_is_hidden() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        return web_sys::window()
+        web_sys::window()
             .and_then(|window| window.document())
             .map(|document| document.hidden())
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

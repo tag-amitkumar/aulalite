@@ -674,6 +674,7 @@ pub mod conn {
         // can still invoke it; on `close()` we drop them, which unregisters
         // them on the JS side.
         on_message: Option<Closure<dyn FnMut(MessageEvent)>>,
+        on_open: Option<Closure<dyn FnMut(web_sys::Event)>>,
         on_close: Option<Closure<dyn FnMut(CloseEvent)>>,
         closed: bool,
     }
@@ -706,6 +707,7 @@ pub mod conn {
             Ok(Self {
                 ws,
                 on_message: Some(on_message),
+                on_open: None,
                 on_close: None,
                 closed: false,
             })
@@ -715,6 +717,24 @@ pub mod conn {
             self.ws
                 .send_with_str(text)
                 .map_err(|e| format!("ws send: {e:?}"))
+        }
+
+        /// Register an open-event listener, fired once the WebSocket upgrade
+        /// handshake actually completes.
+        ///
+        /// `WebSocket::new` only CONSTRUCTS the object — it returns `Ok` for a
+        /// host that is unreachable or refuses the upgrade — so this is the
+        /// only signal that the connection is really up.
+        ///
+        /// Replacing the open handler drops any previously registered one,
+        /// which unregisters it on the JS side.
+        pub fn set_onopen(&mut self, mut handler: impl FnMut() + 'static) {
+            let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_evt: web_sys::Event| {
+                handler();
+            });
+            self.ws.set_onopen(Some(closure.as_ref().unchecked_ref()));
+            // Drop the previous closure (if any) by overwriting.
+            self.on_open = Some(closure);
         }
 
         /// Register a close-event listener. The callback receives the
@@ -744,11 +764,13 @@ pub mod conn {
             // Detach handlers from the JS side first so a final close
             // event cannot fire into a freed closure.
             self.ws.set_onmessage(None);
+            self.ws.set_onopen(None);
             self.ws.set_onclose(None);
             let _ = self.ws.close();
             // Drop the closures — this also unregisters them on the JS
             // side if any reference still lingered.
             self.on_message.take();
+            self.on_open.take();
             self.on_close.take();
         }
     }
@@ -818,6 +840,7 @@ pub mod conn {
                 }
                 let url = make_url(next_token.take());
                 let (tx, rx) = futures_channel::oneshot::channel::<(CloseAction, u16)>();
+                let (open_tx, open_rx) = futures_channel::oneshot::channel::<()>();
                 let on_event_cb = on_event.clone();
                 match LiveRoomSocket::connect(&url, move |evt| on_event_cb(evt)) {
                     Ok(mut s) => {
@@ -829,14 +852,68 @@ pub mod conn {
                                 let _ = tx.send((action, code));
                             }
                         });
+                        // Same contract for the open event: `connect` only
+                        // constructed the object, so the handshake may still
+                        // fail. The attempt counter is reset ONLY once this
+                        // fires — otherwise a server that refuses every
+                        // upgrade resets it on each pass, the backoff never
+                        // escalates, and the UI never reaches `Disconnected`.
+                        let mut open_once = Some(open_tx);
+                        s.set_onopen(move || {
+                            if let Some(tx) = open_once.take() {
+                                let _ = tx.send(());
+                            }
+                        });
                         *socket.borrow_mut() = Some(s);
-                        attempt = 0;
-                        on_status(ConnStatus::Connected);
+                        on_status(if attempt == 0 {
+                            ConnStatus::Connecting
+                        } else {
+                            ConnStatus::Reconnecting
+                        });
 
-                        // Block until this connection closes — or the caller
+                        // Race the handshake against the close event, then
+                        // block until this connection closes — or the caller
                         // drops the socket on unmount (Sender dropped →
                         // `Canceled`).
-                        let outcome = rx.await;
+                        let mut close_rx = rx;
+                        let outcome = {
+                            let mut open_rx = Some(open_rx);
+                            let opened = {
+                                let open_slot = &mut open_rx;
+                                let close_slot = &mut close_rx;
+                                std::future::poll_fn(|cx| {
+                                    use std::future::Future;
+                                    use std::pin::Pin;
+                                    use std::task::Poll;
+                                    let mut open_gone = false;
+                                    if let Some(open) = open_slot.as_mut() {
+                                        match Pin::new(open).poll(cx) {
+                                            Poll::Ready(Ok(())) => return Poll::Ready(None),
+                                            // Sender dropped before opening:
+                                            // fall through to the close event.
+                                            Poll::Ready(Err(_)) => open_gone = true,
+                                            Poll::Pending => {}
+                                        }
+                                    }
+                                    if open_gone {
+                                        // Never poll a completed oneshot again.
+                                        *open_slot = None;
+                                    }
+                                    Pin::new(&mut *close_slot).poll(cx).map(Some)
+                                })
+                                .await
+                            };
+                            match opened {
+                                // Handshake completed: the room is really live.
+                                None => {
+                                    attempt = 0;
+                                    on_status(ConnStatus::Connected);
+                                    close_rx.await
+                                }
+                                // Closed before it ever opened.
+                                Some(outcome) => outcome,
+                            }
+                        };
                         if closed.get() {
                             break;
                         }

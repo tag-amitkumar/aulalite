@@ -287,13 +287,15 @@ async fn create_post(
     // Any enrolled member of the thread's course may reply.
     require_course_read(&s, &ctx, thread.course_id).await?;
     // A locked thread accepts no new replies — except from course staff (so
-    // teachers can still post a closing note). Students get a clear 403.
-    if thread.locked
-        && require_course_staff(&s, &ctx, thread.course_id)
-            .await
-            .is_err()
-    {
-        return Err(ApiError::Validation("thread_locked".into()));
+    // teachers can still post a closing note). Students get a clear 422 with
+    // the `thread_locked` code clients key off. A DB failure inside the staff
+    // check must surface as itself, NOT as "locked".
+    if thread.locked {
+        match require_course_staff(&s, &ctx, thread.course_id).await {
+            Ok(()) => {}
+            Err(ApiError::Forbidden) => return Err(ApiError::Validation("thread_locked".into())),
+            Err(e) => return Err(e),
+        }
     }
 
     let body_md = body.body_md.trim();

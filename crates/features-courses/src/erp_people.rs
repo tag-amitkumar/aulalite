@@ -28,6 +28,15 @@ pub fn q(v: &str) -> String {
     out
 }
 
+/// Client-side YYYY-MM-DD check for leave ranges and attendance dates.
+pub fn is_valid_ymd(s: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok()
+}
+
+/// Staff attendance statuses the backend accepts
+/// (`validate_staff_attendance_status` in `erp_hr.rs`).
+pub const ATTENDANCE_STATUSES: &[&str] = &["present", "absent", "half_day", "on_leave", "holiday"];
+
 /// Lenient Option<f64>: accepts string/number/null/missing (NUMERIC compat).
 fn de_opt_money_f64<'de, D>(d: D) -> Result<Option<f64>, D::Error>
 where
@@ -384,7 +393,8 @@ pub fn attendance_totals_text(t: &StatusCountsDto) -> String {
 // ---------------------------------------------------------------------------
 
 /// Staff hub: directory + detail + gated create/delete, leave types, leave
-/// inbox with approve/reject, attendance log + mark form + summary strip.
+/// inbox with apply + approve/reject, attendance log + mark form + summary
+/// strip.
 #[component]
 pub fn StaffPanel(can_write: bool) -> Element {
     let cx = use_api();
@@ -400,6 +410,13 @@ pub fn StaffPanel(can_write: bool) -> Element {
     let mut leave_status = use_signal(String::new);
     let mut lt_name = use_signal(String::new);
     let mut lt_days = use_signal(|| "12".to_string());
+    let mut leave_staff = use_signal(String::new);
+    let mut leave_type = use_signal(String::new);
+    let mut leave_from = use_signal(String::new);
+    let mut leave_to = use_signal(String::new);
+    let mut att_staff = use_signal(String::new);
+    let mut att_on = use_signal(String::new);
+    let mut att_status = use_signal(|| "present".to_string());
     let confirm_armed = use_signal(|| None::<String>);
 
     let staff = use_resource({
@@ -472,6 +489,8 @@ pub fn StaffPanel(can_write: bool) -> Element {
             async move { staff_attendance_summary(&cx).await }
         }
     });
+    let attendance_handle = attendance;
+    let summary_handle = summary;
 
     let status_filter = status();
     let staff_body: Element = match &*staff.read() {
@@ -612,7 +631,7 @@ pub fn StaffPanel(can_write: bool) -> Element {
                         if l.status == "pending" {
                             span { key: "{l.id}",
                                 Button {
-                                    label: "Approve {l.starts_on}".to_string(),
+                                    label: format!("Approve {}", l.starts_on),
                                     variant: ButtonVariant::Secondary,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -633,7 +652,7 @@ pub fn StaffPanel(can_write: bool) -> Element {
                                     },
                                 }
                                 Button {
-                                    label: "Reject {l.starts_on}".to_string(),
+                                    label: format!("Reject {}", l.starts_on),
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -654,7 +673,7 @@ pub fn StaffPanel(can_write: bool) -> Element {
                                     },
                                 }
                                 Button {
-                                    label: "Cancel {l.starts_on}".to_string(),
+                                    label: format!("Cancel {}", l.starts_on),
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -738,6 +757,33 @@ pub fn StaffPanel(can_write: bool) -> Element {
             }
         },
     };
+
+    // Pickers for the leave-apply and attendance-mark forms.
+    let staff_options: Vec<(String, String)> = match &*staff.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .take(limit as usize)
+            .map(|s| (s.id.clone(), staff_label(s)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let leave_type_options: Vec<(String, String)> = match &*leave_types.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .filter(|t| t.active)
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let leave_staff_value = leave_staff();
+    let leave_type_value = leave_type();
+    let att_staff_value = att_staff();
+    let att_status_value = att_status();
+    let leave_form_invalid = leave_staff().trim().is_empty()
+        || leave_type().trim().is_empty()
+        || !is_valid_ymd(&leave_from())
+        || !is_valid_ymd(&leave_to());
+    let att_form_invalid = att_staff().trim().is_empty() || !is_valid_ymd(&att_on());
 
     rsx! {
         section { class: "erp-panel erp-staff",
@@ -878,8 +924,152 @@ pub fn StaffPanel(can_write: bool) -> Element {
                     option { value: "cancelled", "Cancelled" }
                 }
             }
+            if can_write {
+                Card {
+                    div { class: "erp-form",
+                        label { r#for: "leave-staff", "Staff" }
+                        select {
+                            id: "leave-staff",
+                            value: "{leave_staff_value}",
+                            onchange: move |evt| leave_staff.set(evt.value()),
+                            option { value: "", "Pick a staff member…" }
+                            for (id, label) in staff_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        label { r#for: "leave-type", "Leave type" }
+                        select {
+                            id: "leave-type",
+                            value: "{leave_type_value}",
+                            onchange: move |evt| leave_type.set(evt.value()),
+                            option { value: "", "Pick a leave type…" }
+                            for (id, label) in leave_type_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        div { class: "erp-form-row",
+                            Input {
+                                value: leave_from(),
+                                placeholder: "Starts on (YYYY-MM-DD)".to_string(),
+                                on_input: move |v| leave_from.set(v),
+                            }
+                            Input {
+                                value: leave_to(),
+                                placeholder: "Ends on (YYYY-MM-DD)".to_string(),
+                                on_input: move |v| leave_to.set(v),
+                            }
+                        }
+                        if !leave_from().trim().is_empty() && !is_valid_ymd(&leave_from()) {
+                            p { class: "error", "Starts date must be YYYY-MM-DD." }
+                        }
+                        if !leave_to().trim().is_empty() && !is_valid_ymd(&leave_to()) {
+                            p { class: "error", "Ends date must be YYYY-MM-DD." }
+                        }
+                        Button {
+                            label: "Apply for leave".to_string(),
+                            disabled: leave_form_invalid,
+                            on_click: {
+                                let cx = cx.clone();
+                                move |_| {
+                                    let cx = cx.clone();
+                                    let mut leaves_handle = leaves_handle;
+                                    let (sid, tid) = (leave_staff().trim().to_string(), leave_type().trim().to_string());
+                                    let (from, to) = (leave_from().trim().to_string(), leave_to().trim().to_string());
+                                    if sid.is_empty() || tid.is_empty() || !is_valid_ymd(&from) || !is_valid_ymd(&to) {
+                                        msg.set(Some("Pick a staff member, a leave type and YYYY-MM-DD dates.".to_string()));
+                                        return;
+                                    }
+                                    spawn(async move {
+                                        let body = ApplyLeaveBody {
+                                            staff_profile_id: &sid,
+                                            leave_type_id: &tid,
+                                            starts_on: &from,
+                                            ends_on: &to,
+                                        };
+                                        match apply_leave(&cx, &body).await {
+                                            Ok(_) => {
+                                                leave_from.set(String::new());
+                                                leave_to.set(String::new());
+                                                msg.set(None);
+                                                leaves_handle.restart();
+                                            }
+                                            Err(e) => msg.set(Some(format!("Leave apply failed: {e}"))),
+                                        }
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
             {leaves_body}
             h3 { class: "erp-subhead", "Attendance" }
+            if can_write {
+                Card {
+                    div { class: "erp-form",
+                        label { r#for: "att-staff", "Staff" }
+                        select {
+                            id: "att-staff",
+                            value: "{att_staff_value}",
+                            onchange: move |evt| att_staff.set(evt.value()),
+                            option { value: "", "Pick a staff member…" }
+                            for (id, label) in staff_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        label { r#for: "att-status", "Status" }
+                        select {
+                            id: "att-status",
+                            value: "{att_status_value}",
+                            onchange: move |evt| att_status.set(evt.value()),
+                            for s in ATTENDANCE_STATUSES {
+                                option { key: "{s}", value: "{s}", "{s}" }
+                            }
+                        }
+                        Input {
+                            value: att_on(),
+                            placeholder: "Marked on (YYYY-MM-DD)".to_string(),
+                            on_input: move |v| att_on.set(v),
+                        }
+                        if !att_on().trim().is_empty() && !is_valid_ymd(&att_on()) {
+                            p { class: "error", "Marked-on date must be YYYY-MM-DD." }
+                        }
+                        Button {
+                            label: "Mark attendance".to_string(),
+                            disabled: att_form_invalid,
+                            on_click: {
+                                let cx = cx.clone();
+                                move |_| {
+                                    let cx = cx.clone();
+                                    let mut attendance_handle = attendance_handle;
+                                    let mut summary_handle = summary_handle;
+                                    let (sid, on) = (att_staff().trim().to_string(), att_on().trim().to_string());
+                                    let st = att_status().trim().to_string();
+                                    if sid.is_empty() || !is_valid_ymd(&on) {
+                                        msg.set(Some("Pick a staff member and a YYYY-MM-DD date.".to_string()));
+                                        return;
+                                    }
+                                    spawn(async move {
+                                        let body = MarkAttendanceBody {
+                                            staff_profile_id: &sid,
+                                            marked_on: &on,
+                                            status: &st,
+                                        };
+                                        match mark_staff_attendance(&cx, &body).await {
+                                            Ok(_) => {
+                                                msg.set(None);
+                                                attendance_handle.restart();
+                                                summary_handle.restart();
+                                            }
+                                            Err(e) => msg.set(Some(format!("Mark failed: {e}"))),
+                                        }
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
             {summary_body}
             {attendance_body}
         }

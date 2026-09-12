@@ -1094,77 +1094,79 @@ pub fn EngageSmartPanel(can_write: bool) -> Element {
                         .collect(),
                     caption: "Dunning rules".to_string(),
                 }
-                div { class: "erp-inline-actions",
-                    for r in items {
-                        span { key: "{r.id}",
-                            Button {
-                                label: if confirm_armed() == Some(format!("rule:{}", r.id)) {
-                                    "Click again to confirm".to_string()
-                                } else {
-                                    format!("Delete {}", r.name)
-                                },
-                                variant: ButtonVariant::Ghost,
-                                size: ButtonSize::Sm,
-                                on_click: {
-                                    let cx = cx.clone();
-                                    let key = format!("rule:{}", r.id);
-                                    let id = r.id.clone();
-                                    move |_| {
+                if can_write {
+                    div { class: "erp-inline-actions",
+                        for r in items {
+                            span { key: "{r.id}",
+                                Button {
+                                    label: if confirm_armed() == Some(format!("rule:{}", r.id)) {
+                                        "Click again to confirm".to_string()
+                                    } else {
+                                        format!("Delete {}", r.name)
+                                    },
+                                    variant: ButtonVariant::Ghost,
+                                    size: ButtonSize::Sm,
+                                    on_click: {
                                         let cx = cx.clone();
-                                        let id = id.clone();
-                                        let mut rules_handle = rules_handle;
-                                        let mut runs_handle = runs_handle;
-                                        if confirm_armed() != Some(key.clone()) {
-                                            confirm_armed.set(Some(key.clone()));
-                                            return;
-                                        }
-                                        confirm_armed.set(None);
-                                        spawn(async move {
-                                            match delete_dunning_rule(&cx, &id).await {
-                                                Ok(_) => {
-                                                    rules_handle.restart();
-                                                    runs_handle.restart();
-                                                }
-                                                Err(e) => msg.set(Some(format!("Rule delete failed: {e}"))),
+                                        let key = format!("rule:{}", r.id);
+                                        let id = r.id.clone();
+                                        move |_| {
+                                            let cx = cx.clone();
+                                            let id = id.clone();
+                                            let mut rules_handle = rules_handle;
+                                            let mut runs_handle = runs_handle;
+                                            if confirm_armed() != Some(key.clone()) {
+                                                confirm_armed.set(Some(key.clone()));
+                                                return;
                                             }
-                                        });
-                                    }
-                                },
-                            }
-                        }
-                    }
-                }
-                div { class: "erp-form erp-form--inline",
-                    label { r#for: "run-rule", "Run rule" }
-                    select {
-                        id: "run-rule",
-                        value: "{run_rule()}",
-                        onchange: move |evt| run_rule.set(evt.value()),
-                        option { value: "", "Select a rule" }
-                        for (id, name) in rule_options {
-                            option { value: "{id}", "{name}" }
-                        }
-                    }
-                    Button {
-                        label: "Run dunning scan".to_string(),
-                        disabled: !is_valid_uuid(&run_rule()),
-                        on_click: {
-                            let cx = cx.clone();
-                            move |_| {
-                                let cx = cx.clone();
-                                let rule_id = run_rule().trim().to_string();
-                                let mut runs_handle = runs_handle;
-                                spawn(async move {
-                                    match run_dunning(&cx, &rule_id).await {
-                                        Ok(run) => {
-                                            run_result.set(Some(run));
-                                            runs_handle.restart();
+                                            confirm_armed.set(None);
+                                            spawn(async move {
+                                                match delete_dunning_rule(&cx, &id).await {
+                                                    Ok(_) => {
+                                                        rules_handle.restart();
+                                                        runs_handle.restart();
+                                                    }
+                                                    Err(e) => msg.set(Some(format!("Rule delete failed: {e}"))),
+                                                }
+                                            });
                                         }
-                                        Err(e) => msg.set(Some(format!("Dunning run failed: {e}"))),
-                                    }
-                                });
+                                    },
+                                }
                             }
-                        },
+                        }
+                    }
+                    div { class: "erp-form erp-form--inline",
+                        label { r#for: "run-rule", "Run rule" }
+                        select {
+                            id: "run-rule",
+                            value: "{run_rule()}",
+                            onchange: move |evt| run_rule.set(evt.value()),
+                            option { value: "", "Select a rule" }
+                            for (id, name) in rule_options {
+                                option { value: "{id}", "{name}" }
+                            }
+                        }
+                        Button {
+                            label: "Run dunning scan".to_string(),
+                            disabled: !is_valid_uuid(&run_rule()),
+                            on_click: {
+                                let cx = cx.clone();
+                                move |_| {
+                                    let cx = cx.clone();
+                                    let rule_id = run_rule().trim().to_string();
+                                    let mut runs_handle = runs_handle;
+                                    spawn(async move {
+                                        match run_dunning(&cx, &rule_id).await {
+                                            Ok(run) => {
+                                                run_result.set(Some(run));
+                                                runs_handle.restart();
+                                            }
+                                            Err(e) => msg.set(Some(format!("Dunning run failed: {e}"))),
+                                        }
+                                    });
+                                }
+                            },
+                        }
                     }
                 }
             }
@@ -1261,29 +1263,31 @@ pub fn EngageSmartPanel(can_write: bool) -> Element {
                     .collect(),
                 caption: "Finance period locks".to_string(),
             }
-            div { class: "erp-inline-actions",
-                for l in items {
-                    span { key: "{l.id}",
-                        Button {
-                            label: if l.locked { "Unlock".to_string() } else { "Lock".to_string() },
-                            variant: ButtonVariant::Secondary,
-                            size: ButtonSize::Sm,
-                            on_click: {
-                                let cx = cx.clone();
-                                let id = l.id.clone();
-                                let target = !l.locked;
-                                move |_| {
+            if can_write {
+                div { class: "erp-inline-actions",
+                    for l in items {
+                        span { key: "{l.id}",
+                            Button {
+                                label: if l.locked { "Unlock".to_string() } else { "Lock".to_string() },
+                                variant: ButtonVariant::Secondary,
+                                size: ButtonSize::Sm,
+                                on_click: {
                                     let cx = cx.clone();
-                                    let id = id.clone();
-                                    let mut locks_handle = locks_handle;
-                                    spawn(async move {
-                                        match set_period_lock(&cx, &id, target).await {
-                                            Ok(_) => locks_handle.restart(),
-                                            Err(e) => msg.set(Some(format!("Lock toggle failed: {e}"))),
-                                        }
-                                    });
-                                }
-                            },
+                                    let id = l.id.clone();
+                                    let target = !l.locked;
+                                    move |_| {
+                                        let cx = cx.clone();
+                                        let id = id.clone();
+                                        let mut locks_handle = locks_handle;
+                                        spawn(async move {
+                                            match set_period_lock(&cx, &id, target).await {
+                                                Ok(_) => locks_handle.restart(),
+                                                Err(e) => msg.set(Some(format!("Lock toggle failed: {e}"))),
+                                            }
+                                        });
+                                    }
+                                },
+                            }
                         }
                     }
                 }
@@ -1863,50 +1867,52 @@ pub fn EngageSmartPanel(can_write: bool) -> Element {
                     disabled: !consent_user().trim().is_empty() && !is_valid_uuid(&consent_user()),
                     on_click: move |_| consent_user_applied.set(consent_user().trim().to_string()),
                 }
-                Button {
-                    label: "Grant".to_string(),
-                    size: ButtonSize::Sm,
-                    disabled: consent_purpose().trim().is_empty()
-                        || (!consent_user().trim().is_empty() && !is_valid_uuid(&consent_user())),
-                    on_click: {
-                        let cx = cx.clone();
-                        move |_| {
+                if can_write {
+                    Button {
+                        label: "Grant".to_string(),
+                        size: ButtonSize::Sm,
+                        disabled: consent_purpose().trim().is_empty()
+                            || (!consent_user().trim().is_empty() && !is_valid_uuid(&consent_user())),
+                        on_click: {
                             let cx = cx.clone();
-                            let purpose = consent_purpose().trim().to_string();
-                            let user = consent_user().trim().to_string();
-                            let mut consents_handle = consents_handle;
-                            spawn(async move {
-                                let u = if user.is_empty() { None } else { Some(user.as_str()) };
-                                match upsert_consent(&cx, &purpose, "granted", u).await {
-                                    Ok(_) => consents_handle.restart(),
-                                    Err(e) => msg.set(Some(format!("Grant failed: {e}"))),
-                                }
-                            });
-                        }
-                    },
-                }
-                Button {
-                    label: "Withdraw".to_string(),
-                    variant: ButtonVariant::Secondary,
-                    size: ButtonSize::Sm,
-                    disabled: consent_purpose().trim().is_empty()
-                        || (!consent_user().trim().is_empty() && !is_valid_uuid(&consent_user())),
-                    on_click: {
-                        let cx = cx.clone();
-                        move |_| {
+                            move |_| {
+                                let cx = cx.clone();
+                                let purpose = consent_purpose().trim().to_string();
+                                let user = consent_user().trim().to_string();
+                                let mut consents_handle = consents_handle;
+                                spawn(async move {
+                                    let u = if user.is_empty() { None } else { Some(user.as_str()) };
+                                    match upsert_consent(&cx, &purpose, "granted", u).await {
+                                        Ok(_) => consents_handle.restart(),
+                                        Err(e) => msg.set(Some(format!("Grant failed: {e}"))),
+                                    }
+                                });
+                            }
+                        },
+                    }
+                    Button {
+                        label: "Withdraw".to_string(),
+                        variant: ButtonVariant::Secondary,
+                        size: ButtonSize::Sm,
+                        disabled: consent_purpose().trim().is_empty()
+                            || (!consent_user().trim().is_empty() && !is_valid_uuid(&consent_user())),
+                        on_click: {
                             let cx = cx.clone();
-                            let purpose = consent_purpose().trim().to_string();
-                            let user = consent_user().trim().to_string();
-                            let mut consents_handle = consents_handle;
-                            spawn(async move {
-                                let u = if user.is_empty() { None } else { Some(user.as_str()) };
-                                match upsert_consent(&cx, &purpose, "withdrawn", u).await {
-                                    Ok(_) => consents_handle.restart(),
-                                    Err(e) => msg.set(Some(format!("Withdraw failed: {e}"))),
-                                }
-                            });
-                        }
-                    },
+                            move |_| {
+                                let cx = cx.clone();
+                                let purpose = consent_purpose().trim().to_string();
+                                let user = consent_user().trim().to_string();
+                                let mut consents_handle = consents_handle;
+                                spawn(async move {
+                                    let u = if user.is_empty() { None } else { Some(user.as_str()) };
+                                    match upsert_consent(&cx, &purpose, "withdrawn", u).await {
+                                        Ok(_) => consents_handle.restart(),
+                                        Err(e) => msg.set(Some(format!("Withdraw failed: {e}"))),
+                                    }
+                                });
+                            }
+                        },
+                    }
                 }
             }
             {consents_body}

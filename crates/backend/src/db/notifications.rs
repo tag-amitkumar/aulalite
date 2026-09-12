@@ -226,9 +226,20 @@ pub struct DeliveryFilter {
 }
 
 /// Register (or refresh) a push device token for `user_id` in `tenant_id`.
-/// `token` is globally UNIQUE: a re-register upserts in place, refreshing
-/// `last_seen_at` and re-homing the token to the current (user, tenant) so a
-/// shared device that switches accounts is handled cleanly.
+/// `token` is globally UNIQUE, so a re-register upserts in place and refreshes
+/// `last_seen_at`; a shared device that switches USERS within the same tenant
+/// is re-homed cleanly.
+///
+/// LIMITATION: re-homing across TENANTS does not work. The `tenant_isolation`
+/// policy on `device_tokens` keys solely on `app.tenant_id` and has no
+/// `WITH CHECK`, so the conflicting row owned by the previous tenant is
+/// invisible to this tx and the `ON CONFLICT (token) DO UPDATE` cannot see or
+/// update it. Registering the same browser subscription from a second
+/// workspace therefore surfaces as a 500 rather than moving the token; the
+/// workaround is to revoke it from the first workspace. The real fix is a
+/// migration replacing the global `device_tokens_token_key` with
+/// `UNIQUE (tenant_id, token)` and a matching `ON CONFLICT (tenant_id, token)`
+/// target here.
 pub async fn register_device_token(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -243,9 +254,8 @@ pub async fn register_device_token(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO device_tokens (tenant_id, user_id, token, platform, label, user_agent, revoked_at)
          VALUES ($1, $2, $3, $4, $5, $6, NULL)
-         ON CONFLICT (token) DO UPDATE
-            SET tenant_id = EXCLUDED.tenant_id,
-                user_id = EXCLUDED.user_id,
+         ON CONFLICT (tenant_id, token) DO UPDATE
+            SET user_id = EXCLUDED.user_id,
                 platform = EXCLUDED.platform,
                 label = EXCLUDED.label,
                 user_agent = EXCLUDED.user_agent,

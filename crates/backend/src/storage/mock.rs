@@ -138,6 +138,35 @@ impl S3Client for MockS3Client {
         Ok(())
     }
 
+    async fn put_object_file(
+        &self,
+        key: &str,
+        path: &std::path::Path,
+        content_type: &str,
+    ) -> Result<(), StorageError> {
+        // The mock records the same call shape as put_object so existing
+        // assertions keep working; it reads the file only to learn its size.
+        let size = tokio::fs::metadata(path)
+            .await
+            .map_err(|e| {
+                StorageError::S3(format!(
+                    "put_object_file: cannot stat {}: {e}",
+                    path.display()
+                ))
+            })?
+            .len() as usize;
+        self.record(S3Call::PutObject {
+            key: key.to_string(),
+            size,
+            content_type: content_type.to_string(),
+        });
+        self.objects
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), (size as i64, content_type.to_string()));
+        Ok(())
+    }
+
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError> {
         self.record(S3Call::EnsureBucket {
             name: name.to_string(),

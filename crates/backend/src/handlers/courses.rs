@@ -386,6 +386,30 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
 }
 
+/// Validate + sanitize a patched title exactly as `create_inner` does, so a
+/// rename cannot store a blank or oversized course name. `None` (field absent)
+/// leaves the stored title untouched.
+fn sanitize_title_patch(value: Option<&str>) -> Result<Option<String>, ApiError> {
+    use crate::services::{sanitize, validate};
+
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let validated = validate::title(raw, validate::MAX_TITLE_LEN)?;
+    Ok(Some(sanitize::clean_text(
+        validated,
+        validate::MAX_TITLE_LEN,
+    )))
+}
+
+/// Sanitize a description with the same markdown cleaner the syllabus fields
+/// use. `None` (field absent) leaves the stored description untouched.
+fn sanitize_description(value: Option<&str>) -> Option<String> {
+    use crate::services::{sanitize, validate};
+
+    value.map(|raw| sanitize::clean_markdown(raw, validate::MAX_BODY_LEN))
+}
+
 fn sanitize_optional_markdown_patch(value: Option<&Option<String>>) -> Option<Option<String>> {
     value.map(|maybe_raw| {
         maybe_raw.as_ref().and_then(|raw| {
@@ -485,6 +509,7 @@ async fn create_inner(
         &body.title,
         crate::services::validate::MAX_TITLE_LEN,
     );
+    let clean_description = sanitize_description(body.description.as_deref());
     let base = slugger::slugify(&clean_title);
     if base.is_empty() {
         return Err(ApiError::BadRequest("title produces empty slug".into()));
@@ -506,7 +531,7 @@ async fn create_inner(
         tenant_id,
         &slug,
         &clean_title,
-        body.description.as_deref(),
+        clean_description.as_deref(),
         ctx.user_id,
     )
     .await
@@ -531,6 +556,26 @@ async fn create_inner(
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Outbound webhook, best-effort and AFTER the commit: `emit_event` opens
+    // its own tenant-GUC transaction, and a subscriber problem must never fail
+    // course creation.
+    if let Err(e) = crate::services::webhook_delivery::emit_event(
+        pool,
+        tenant_id,
+        "course.created",
+        serde_json::json!({
+            "course_id": row.id,
+            "slug": row.slug,
+            "title": row.title,
+            "status": row.status,
+            "created_at": row.created_at,
+        }),
+    )
+    .await
+    {
+        tracing::warn!(error = %e, course_id = %row.id, "course webhook enqueue failed");
+    }
 
     Ok(Json(row.into()))
 }
@@ -732,6 +777,8 @@ async fn patch_inner(
         }
     }
 
+    let title = sanitize_title_patch(body.title.as_deref())?;
+    let description = sanitize_description(body.description.as_deref());
     let syllabus_md = sanitize_optional_markdown_patch(body.syllabus_md.as_ref());
     let grading_policy_md = sanitize_optional_markdown_patch(body.grading_policy_md.as_ref());
 
@@ -746,8 +793,8 @@ async fn patch_inner(
         &mut tx,
         id,
         db::courses::UpdateCourse {
-            title: body.title.as_deref(),
-            description: body.description.as_deref(),
+            title: title.as_deref(),
+            description: description.as_deref(),
             status: body.status.as_deref(),
             cover_asset_id: body.cover_asset_id,
             // Map Option<Option<String>> -> Option<Option<&str>> per element.
@@ -944,4 +991,30 @@ async fn syllabus_inner(
         syllabus_md: row.syllabus_md,
         grading_policy_md: row.grading_policy_md,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_description, sanitize_title_patch};
+
+    #[test]
+    fn title_patch_rejects_blank_and_trims() {
+        let absent = sanitize_title_patch(None).expect("absent title is fine");
+        assert_eq!(absent, None);
+
+        let renamed = sanitize_title_patch(Some("  Algebra  "));
+        assert_eq!(renamed.expect("valid title"), Some("Algebra".to_string()));
+
+        // A blank rename is a 422, not a silently blanked course name.
+        assert!(sanitize_title_patch(Some("   ")).is_err());
+        let long = "x".repeat(crate::services::validate::MAX_TITLE_LEN + 1);
+        assert!(sanitize_title_patch(Some(long.as_str())).is_err());
+    }
+
+    #[test]
+    fn description_patch_strips_dangerous_html() {
+        let dirty = "hi <script>alert(1)</script>";
+        assert_eq!(sanitize_description(Some(dirty)), Some("hi".to_string()));
+        assert_eq!(sanitize_description(None), None);
+    }
 }

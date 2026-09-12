@@ -123,8 +123,12 @@ pub async fn award(
     let mut unlocked = Vec::new();
     for achievement_id in candidates {
         let fresh = sqlx::query(
+            // Conflict target must match achievement_unlocks_pkey, which
+            // 20260912000007 widened to include tenant_id so a user in two
+            // tenants can unlock the same badge in each.
             "INSERT INTO achievement_unlocks (tenant_id, user_id, achievement_id) \
-             VALUES ($1, $2, $3) ON CONFLICT (user_id, achievement_id) DO NOTHING",
+             VALUES ($1, $2, $3) \
+             ON CONFLICT (tenant_id, user_id, achievement_id) DO NOTHING",
         )
         .bind(tenant_id)
         .bind(user_id)

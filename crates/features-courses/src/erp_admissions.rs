@@ -327,6 +327,9 @@ pub async fn decide_application(
 
 #[derive(serde::Serialize, Default)]
 pub struct ConvertApplicationBody<'a> {
+    /// Existing account to convert. The backend requires exactly one of
+    /// `user_id` / `email`; sending neither is a 422.
+    pub user_id: Option<&'a str>,
     pub email: Option<&'a str>,
     pub admission_no: Option<&'a str>,
 }
@@ -407,6 +410,23 @@ pub fn next_decisions(status: &str) -> Vec<&'static str> {
         "offered" => vec!["accept", "reject", "withdraw"],
         "accepted" => vec!["withdraw"],
         _ => vec![],
+    }
+}
+
+/// Split the convert-to-student identity box into the backend's two fields.
+///
+/// The backend needs exactly one of `user_id` / `email`, so anything that
+/// looks like an address (contains `@`) is sent as `email` and everything else
+/// as `user_id`. A blank box yields `(None, None)` — the caller must keep the
+/// Convert button disabled in that case.
+pub fn split_convert_identity(raw: &str) -> (Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        (None, None)
+    } else if trimmed.contains('@') {
+        (None, Some(trimmed.to_string()))
+    } else {
+        (Some(trimmed.to_string()), None)
     }
 }
 
@@ -595,7 +615,7 @@ pub fn AdmissionsPanel(can_write: bool, academic_year_id: String) -> Element {
                                 for next in next_stages(&l.stage) {
                                     Button {
                                         key: "{l.id}-{next}",
-                                        label: "{l.applicant_name}: → {next}".to_string(),
+                                        label: format!("{}: → {}", l.applicant_name, next),
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -772,6 +792,7 @@ pub fn StudentsPanel(can_write: bool) -> Element {
     let mut applied_search = use_signal(String::new);
     let mut msg = use_signal(|| None::<String>);
     let mut convert_msg = use_signal(|| None::<String>);
+    let mut convert_identity = use_signal(String::new);
     let mut student_id = use_signal(String::new);
     let mut applied_student_id = use_signal(String::new);
 
@@ -896,7 +917,7 @@ pub fn StudentsPanel(can_write: bool) -> Element {
                                 for d in next_decisions(&a.status) {
                                     Button {
                                         key: "{a.id}-{d}",
-                                        label: "{a.application_no}: {d}".to_string(),
+                                        label: format!("{}: {}", a.application_no, d),
                                         variant: ButtonVariant::Ghost,
                                         size: ButtonSize::Sm,
                                         on_click: {
@@ -917,41 +938,48 @@ pub fn StudentsPanel(can_write: bool) -> Element {
                                         },
                                     }
                                 }
-                                Button {
-                                    label: "Convert {a.application_no}".to_string(),
-                                    variant: ButtonVariant::Secondary,
-                                    size: ButtonSize::Sm,
-                                    on_click: {
-                                        let cx = cx.clone();
-                                        let id = a.id.clone();
-                                        let apps_handle = apps_handle;
-                                        let students_handle = students_handle;
-                                        move |_| {
+                                // The backend rejects a convert for any other
+                                // status with 409 `application_not_accepted`.
+                                if a.status == "accepted" {
+                                    Button {
+                                        label: format!("Convert {}", a.application_no),
+                                        variant: ButtonVariant::Secondary,
+                                        size: ButtonSize::Sm,
+                                        disabled: convert_identity().trim().is_empty(),
+                                        on_click: {
                                             let cx = cx.clone();
-                                            let id = id.clone();
-                                            let mut apps_handle = apps_handle;
-                                            let mut students_handle = students_handle;
-                                            spawn(async move {
-                                                let body = ConvertApplicationBody {
-                                                    email: None,
-                                                    admission_no: None,
-                                                };
-                                                match convert_application(&cx, &id, &body).await {
-                                                    Ok(s) => {
-                                                        convert_msg.set(Some(format!(
-                                                            "Converted to student {} ({})",
-                                                            s.admission_no, s.id
-                                                        )));
-                                                        apps_handle.restart();
-                                                        students_handle.restart();
+                                            let id = a.id.clone();
+                                            let apps_handle = apps_handle;
+                                            let students_handle = students_handle;
+                                            move |_| {
+                                                let cx = cx.clone();
+                                                let id = id.clone();
+                                                let mut apps_handle = apps_handle;
+                                                let mut students_handle = students_handle;
+                                                let (uid, email) = split_convert_identity(&convert_identity());
+                                                spawn(async move {
+                                                    let body = ConvertApplicationBody {
+                                                        user_id: uid.as_deref(),
+                                                        email: email.as_deref(),
+                                                        admission_no: None,
+                                                    };
+                                                    match convert_application(&cx, &id, &body).await {
+                                                        Ok(s) => {
+                                                            convert_msg.set(Some(format!(
+                                                                "Converted to student {} ({})",
+                                                                s.admission_no, s.id
+                                                            )));
+                                                            apps_handle.restart();
+                                                            students_handle.restart();
+                                                        }
+                                                        Err(e) => convert_msg.set(Some(format!(
+                                                            "Convert failed: {e}"
+                                                        ))),
                                                     }
-                                                    Err(e) => convert_msg.set(Some(format!(
-                                                        "Convert failed: {e}"
-                                                    ))),
-                                                }
-                                            });
-                                        }
-                                    },
+                                                });
+                                            }
+                                        },
+                                    }
                                 }
                             }
                         }
@@ -1027,6 +1055,17 @@ pub fn StudentsPanel(can_write: bool) -> Element {
             }
             if let Some(m) = convert_msg() {
                 p { class: "muted", "{m}" }
+            }
+            if can_write {
+                div { class: "erp-form erp-form--inline",
+                    Input {
+                        value: convert_identity(),
+                        placeholder: "Convert as: account email or user id".to_string(),
+                        on_input: move |v| convert_identity.set(v),
+                    }
+                    span { class: "muted",
+                        "Needed before Convert — the student account must already exist." }
+                }
             }
             {apps_body}
             h3 { class: "erp-subhead", "Students" }
@@ -1105,6 +1144,22 @@ mod tests {
         assert!(next_decisions("submitted").contains(&"offer"));
         assert!(next_decisions("offered").contains(&"accept"));
         assert!(next_decisions("rejected").is_empty());
+    }
+
+    #[test]
+    fn convert_identity_routes_email_and_user_id() {
+        assert_eq!(split_convert_identity("  "), (None, None));
+        assert_eq!(
+            split_convert_identity(" ada@example.com "),
+            (None, Some("ada@example.com".to_string()))
+        );
+        assert_eq!(
+            split_convert_identity("0b6b9e4e-1f1a-4b0e-9d9f-2b4d6e8a1c33"),
+            (
+                Some("0b6b9e4e-1f1a-4b0e-9d9f-2b4d6e8a1c33".to_string()),
+                None
+            )
+        );
     }
 
     #[test]

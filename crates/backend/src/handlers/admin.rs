@@ -976,11 +976,27 @@ pub struct MembershipDto {
 #[derive(Serialize)]
 pub struct MembershipListResponse {
     pub memberships: Vec<MembershipDto>,
+    /// Cursor for the next page: the last row's `joined_at`, present only when
+    /// this page was full. `None` means the roster is exhausted.
+    pub next_after: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Pagination for the tenant roster. Mirrors [`AuditQuery`], but pages FORWARD
+/// (the roster is ordered oldest-first), so the cursor is `after`, not `before`.
+#[derive(Deserialize, Default)]
+pub struct MembershipQuery {
+    /// Maximum rows to return. Clamped to [1, 500].
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Cursor: return memberships that joined strictly after this timestamp.
+    #[serde(default)]
+    pub after: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 async fn list_memberships(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
+    Query(q): Query<MembershipQuery>,
 ) -> Result<Json<MembershipListResponse>, ApiError> {
     if !ctx.can_manage_members() {
         return Err(ApiError::Forbidden);
@@ -988,6 +1004,9 @@ async fn list_memberships(
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    // Default generously so a caller that ignores the cursor still sees a
+    // normal tenant's whole roster in one page.
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
 
     let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
         .await
@@ -1004,9 +1023,13 @@ async fn list_memberships(
            FROM tenant_memberships tm
            JOIN users u ON u.id = tm.user_id
           WHERE tm.tenant_id = $1
-          ORDER BY tm.joined_at ASC",
+            AND ($2::timestamptz IS NULL OR tm.joined_at > $2)
+          ORDER BY tm.joined_at ASC
+          LIMIT $3",
     )
     .bind(tenant_id)
+    .bind(q.after)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1014,6 +1037,11 @@ async fn list_memberships(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    let next_after = if rows.len() as i64 == limit {
+        rows.last().map(|r| r.5)
+    } else {
+        None
+    };
     let memberships = rows
         .into_iter()
         .map(
@@ -1027,7 +1055,10 @@ async fn list_memberships(
             },
         )
         .collect();
-    Ok(Json(MembershipListResponse { memberships }))
+    Ok(Json(MembershipListResponse {
+        memberships,
+        next_after,
+    }))
 }
 
 async fn list_audit(

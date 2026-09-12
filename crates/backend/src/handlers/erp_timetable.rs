@@ -677,11 +677,17 @@ async fn verify_slot_refs(
         }
     }
     if let Some(tid) = teacher_id {
-        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
-            .bind(tid)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        // Membership, not bare existence: `users` is global and carries no RLS
+        // policy, so `SELECT id FROM users` would accept another tenant's id.
+        let found: Option<bool> = sqlx::query_scalar(
+            "SELECT true FROM tenant_memberships
+              WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+        )
+        .bind(tenant)
+        .bind(tid)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
         if found.is_none() {
             return Err(ApiError::Validation("teacher_not_found".into()));
         }
@@ -783,15 +789,22 @@ async fn create_slot(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     verify_slot_refs(&mut tx, tenant, b.course_id, b.teacher_id, b.room_id).await?;
-    // Lock the batch row being written (if it exists; FK guards otherwise)
-    // so concurrent slot inserts for the same batch serialize alongside the
-    // room lock above and the FOR UPDATE conflict probes below.
-    sqlx::query("SELECT id FROM batches WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
-        .bind(b.batch_id)
-        .bind(tenant)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Lock the batch row being written so concurrent slot inserts for the same
+    // batch serialize alongside the room lock above and the FOR UPDATE conflict
+    // probes below — and reject an unknown or foreign batch outright:
+    // `timetable_slots.batch_id` is a bare UUID with *no* foreign key at all,
+    // so this probe is the only thing between the caller and a slot pinned to
+    // another tenant's batch (or to a batch id that never existed).
+    let batch: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM batches WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+            .bind(b.batch_id)
+            .bind(tenant)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if batch.is_none() {
+        return Err(ApiError::Validation("batch_not_found".into()));
+    }
     let resolved = ResolvedSlot {
         day_of_week: b.day_of_week,
         starts_at,
@@ -878,6 +891,12 @@ async fn patch_slot(
     }
     if let Some(ref v) = b.status {
         validate_slot_status(v)?;
+    }
+    // Same ceiling create_slot applies — `subject` is plain TEXT in the DB.
+    if let Some(ref subject) = b.subject {
+        if subject.chars().count() > 200 {
+            return Err(ApiError::Validation("subject_too_long".into()));
+        }
     }
     let starts_at = b.starts_at.as_deref().map(parse_time).transpose()?;
     let ends_at = b.ends_at.as_deref().map(parse_time).transpose()?;
@@ -1304,7 +1323,12 @@ async fn patch_booking(
         return Err(ApiError::Validation("ends_at_before_starts_at".into()));
     }
     let new_status = b.status.as_deref().unwrap_or(&current.status);
-    if new_status == "booked" && (b.starts_at.is_some() || b.ends_at.is_some()) {
+    // Any transition *into* `booked` has to re-probe the room, not just a
+    // window edit: reviving a cancelled booking is exactly how a room gets
+    // double-booked, and there is no EXCLUDE constraint to catch it.
+    if new_status == "booked"
+        && (b.starts_at.is_some() || b.ends_at.is_some() || current.status != "booked")
+    {
         check_booking_overlap(
             &mut tx,
             tenant,

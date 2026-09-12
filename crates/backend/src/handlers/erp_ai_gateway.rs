@@ -1192,20 +1192,46 @@ fn tokenize(text: &str) -> HashSet<String> {
         .collect()
 }
 
-fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
-    let union = a.union(b).count();
-    if union == 0 {
-        return 0.0;
-    }
-    let inter = a.intersection(b).count();
-    inter as f64 / union as f64
-}
-
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct UnitKey {
     course_id: Option<Uuid>,
     lesson_id: Option<Uuid>,
     source_uri: Option<String>,
+}
+
+/// Score every lesson-unit against the union of all the OTHER units, and
+/// return the tokens it shares with them (at most 5, sorted).
+///
+/// That union plus the unit itself is exactly the corpus, so
+/// `jaccard(unit, rest)` collapses to `shared / corpus`, where `shared` counts
+/// the unit's tokens that occur in at least one other unit. A single document
+/// frequency pass therefore yields both the score and the overlap tags without
+/// materialising a comparison set per unit.
+fn score_units(units: BTreeMap<UnitKey, HashSet<String>>) -> Vec<(UnitKey, f64, Vec<String>)> {
+    let mut doc_freq: HashMap<String, usize> = HashMap::new();
+    for tokens in units.values() {
+        for token in tokens {
+            *doc_freq.entry(token.clone()).or_insert(0) += 1;
+        }
+    }
+    let corpus = doc_freq.len() as f64;
+    units
+        .into_iter()
+        .map(|(key, tokens)| {
+            let mut shared: Vec<String> = tokens
+                .into_iter()
+                .filter(|t| doc_freq.get(t).is_some_and(|n| *n > 1))
+                .collect();
+            shared.sort();
+            let score = if corpus > 0.0 {
+                shared.len() as f64 / corpus
+            } else {
+                0.0
+            };
+            shared.truncate(5);
+            (key, score, shared)
+        })
+        .collect()
 }
 
 async fn recommendations(
@@ -1264,25 +1290,14 @@ async fn recommendations(
             .extend(tokenize(&chunk.chunk_text));
     }
 
-    let corpus: HashSet<String> = units
-        .values()
-        .fold(HashSet::new(), |acc, u| acc.union(u).cloned().collect());
-
-    let mut recs: Vec<RecommendationDto> = units
+    let mut recs: Vec<RecommendationDto> = score_units(units)
         .into_iter()
-        .map(|(key, unit_tokens)| {
-            let rest: HashSet<String> = corpus.difference(&unit_tokens).cloned().collect();
-            let score = jaccard(&unit_tokens, &rest);
-            let mut overlap_tags: Vec<String> = unit_tokens.intersection(&rest).cloned().collect();
-            overlap_tags.sort();
-            overlap_tags.truncate(5);
-            RecommendationDto {
-                course_id: key.course_id,
-                lesson_id: key.lesson_id,
-                source_uri: key.source_uri,
-                score,
-                overlap_tags,
-            }
+        .map(|(key, score, overlap_tags)| RecommendationDto {
+            course_id: key.course_id,
+            lesson_id: key.lesson_id,
+            source_uri: key.source_uri,
+            score,
+            overlap_tags,
         })
         .collect();
     recs.sort_by(|a, b| {
@@ -1329,4 +1344,68 @@ async fn usage(
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(tokens: &[&str]) -> HashSet<String> {
+        tokens.iter().map(|t| (*t).to_string()).collect()
+    }
+
+    fn unit_key(n: u8) -> UnitKey {
+        UnitKey {
+            course_id: None,
+            lesson_id: None,
+            source_uri: Some(format!("unit-{n}")),
+        }
+    }
+
+    #[test]
+    fn score_units_counts_tokens_shared_with_other_units() {
+        let mut units = BTreeMap::new();
+        units.insert(unit_key(1), unit(&["alpha", "beta", "gamma"]));
+        units.insert(unit_key(2), unit(&["beta", "delta"]));
+
+        let scored = score_units(units);
+
+        // Corpus holds 4 distinct tokens and only "beta" occurs in both units,
+        // so each unit scores 1/4 and reports "beta" as its overlap tag.
+        assert_eq!(scored.len(), 2);
+        for (_, score, tags) in &scored {
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0], "beta");
+            assert!((score - 0.25).abs() < 1e-9, "unexpected score {score}");
+        }
+    }
+
+    #[test]
+    fn score_units_scores_a_lone_unit_zero() {
+        let mut units = BTreeMap::new();
+        units.insert(unit_key(1), unit(&["alpha", "beta"]));
+
+        let scored = score_units(units);
+
+        assert_eq!(scored.len(), 1);
+        assert!(scored[0].1.abs() < 1e-9);
+        assert!(scored[0].2.is_empty());
+    }
+
+    #[test]
+    fn score_units_caps_overlap_tags_at_five() {
+        let shared = ["aaa", "bbb", "ccc", "ddd", "eee", "fff", "ggg"];
+        let mut units = BTreeMap::new();
+        units.insert(unit_key(1), unit(&shared));
+        units.insert(unit_key(2), unit(&shared));
+
+        let scored = score_units(units);
+
+        for (_, score, tags) in &scored {
+            assert_eq!(tags.len(), 5);
+            assert_eq!(tags[0], "aaa");
+            // Every token is shared, so the score is a perfect 1.0.
+            assert!((score - 1.0).abs() < 1e-9, "unexpected score {score}");
+        }
+    }
 }

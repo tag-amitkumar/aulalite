@@ -28,8 +28,18 @@ pub fn use_active_session_poll(course_id: String) -> Signal<PollState> {
     let api = use_context::<Signal<ApiContext>>();
     let mut state = use_signal(|| PollState::Loading);
 
+    // `use_future` creates its task once and never restarts it, so a
+    // `course_id` captured by value would keep being polled after the caller
+    // navigates to a different course (client-side routing can diff the
+    // component in place instead of remounting it). Mirror the current
+    // argument into a signal the loop re-reads before every request.
+    let mut course = use_signal(|| course_id.clone());
+    if *course.peek() != course_id {
+        course.set(course_id.clone());
+        state.set(PollState::Loading);
+    }
+
     use_future(move || {
-        let course_id = course_id.clone();
         let api = api;
         async move {
             loop {
@@ -43,6 +53,9 @@ pub fn use_active_session_poll(course_id: String) -> Signal<PollState> {
                 }
 
                 let ctx = api.read().clone();
+                // Re-read on every tick so a course change is picked up by the
+                // next request instead of the first render's value.
+                let course_id = course.peek().clone();
                 let delay_ms = match api::get_active_session(&ctx, &course_id).await {
                     Ok(resp) => {
                         let new_state = match resp.active {

@@ -186,6 +186,18 @@ async fn set_completion(
         return Err(ApiError::NotFound);
     }
     if completed {
+        // Drip/prerequisite gating is enforced on the write path too: without
+        // this a student can POST completions for locked lessons and cascade
+        // their way through the whole course (the lesson-content read path
+        // strips locked bodies for exactly this threat model). Only students
+        // reach here — the membership check above requires the student role —
+        // so no staff carve-out is needed.
+        let locks = db::lessons::course_lock_state_for_user(&mut tx, course_id, ctx.user_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if locks.iter().any(|s| s.lesson_id == lesson_id && s.locked) {
+            return Err(ApiError::Forbidden);
+        }
         let newly =
             db::progress::mark_complete(&mut tx, tenant_id, course_id, lesson_id, ctx.user_id)
                 .await

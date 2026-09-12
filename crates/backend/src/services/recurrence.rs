@@ -37,6 +37,12 @@ pub struct NewOccurrence {
 
 pub const OPEN_SERIES_CAP: usize = 52;
 
+/// Hard ceiling on the occurrences one `expand` call may produce, whatever the
+/// frequency or `until`. Every arm goes through it, so a weekly series with all
+/// seven weekdays and a far-future `until` can no longer emit thousands of rows
+/// where daily/monthly stop at 400.
+pub const MAX_OCCURRENCES: usize = 400;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExpandError {
     #[error("byweekday is required for weekly/biweekly")]
@@ -71,6 +77,9 @@ pub fn expand(spec: &SeriesSpec) -> Result<Vec<NewOccurrence>, ExpandError> {
         EndKind::Until(_) => usize::MAX,
         EndKind::Open => OPEN_SERIES_CAP,
     };
+    // One clamp for every frequency (the daily/monthly arms used to carry their
+    // own `.min(400)` while weekly/biweekly had none).
+    let cap = cap.min(MAX_OCCURRENCES);
     let until = match &spec.end_kind {
         EndKind::Until(t) => Some(*t),
         _ => None,
@@ -78,10 +87,10 @@ pub fn expand(spec: &SeriesSpec) -> Result<Vec<NewOccurrence>, ExpandError> {
 
     let starts: Vec<DateTime<Utc>> = match spec.frequency {
         Frequency::None => vec![spec.starts_at],
-        Frequency::Daily => daily_iter(spec.starts_at).take(cap.min(400)).collect(),
+        Frequency::Daily => daily_iter(spec.starts_at).take(cap).collect(),
         Frequency::Weekly => weekly_iter(spec.starts_at, &spec.byweekday, 1, cap),
         Frequency::Biweekly => weekly_iter(spec.starts_at, &spec.byweekday, 2, cap),
-        Frequency::Monthly => monthly_iter(spec.starts_at).take(cap.min(400)).collect(),
+        Frequency::Monthly => monthly_iter(spec.starts_at).take(cap).collect(),
     };
 
     let mut out = Vec::new();
@@ -273,6 +282,22 @@ mod tests {
         };
         let out = expand(&spec).unwrap();
         assert_eq!(out.len(), OPEN_SERIES_CAP);
+    }
+
+    #[test]
+    fn weekly_until_far_future_caps_at_max_occurrences() {
+        // All seven weekdays until 2045 used to expand to ~7000 occurrences
+        // (weekly_iter's only ceiling was 1000 weeks); every frequency now
+        // shares the same clamp.
+        let spec = SeriesSpec {
+            starts_at: dt(2026, 5, 12, 17, 0),
+            duration_minutes: 30,
+            frequency: Frequency::Weekly,
+            byweekday: vec![Mon, Tue, Wed, Thu, Fri, Sat, Sun],
+            end_kind: EndKind::Until(dt(2045, 1, 1, 0, 0)),
+        };
+        let out = expand(&spec).unwrap();
+        assert_eq!(out.len(), MAX_OCCURRENCES);
     }
 
     #[test]

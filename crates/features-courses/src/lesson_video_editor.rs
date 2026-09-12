@@ -20,45 +20,18 @@ pub struct LessonVideoEditorProps {
 #[component]
 pub fn LessonVideoEditor(props: LessonVideoEditorProps) -> Element {
     let mut replacing = use_signal(|| false);
-    let cx = api::use_api();
 
     let asset_present = props.current_video_asset_id.is_some() && !*replacing.read();
+    // Empty only when `asset_present` is false, in which case it is never read.
+    let current_asset_id = props.current_video_asset_id.clone().unwrap_or_default();
 
     rsx! {
         div { class: "lesson-video-editor",
             if asset_present {
-                {
-                    let asset_id = props.current_video_asset_id.clone().unwrap();
-                    let cx_inner = cx.clone();
-                    let url_resource = use_resource(move || {
-                        let cx = cx_inner.clone();
-                        let asset_id = asset_id.clone();
-                        async move {
-                            let path = format!("/v1/file-assets/{asset_id}/url");
-                            fetch_json::<UrlResponse>(&cx, "GET", &path, None::<&()>)
-                                .await
-                                .map(|r| r.url)
-                        }
-                    });
-                    match &*url_resource.read_unchecked() {
-                        Some(Ok(url)) => rsx! {
-                            video { controls: true, src: "{url}", class: "lesson-video" }
-                            Button {
-                                label: "Replace video".to_string(),
-                                variant: ButtonVariant::Secondary,
-                                on_click: move |_| replacing.set(true),
-                            }
-                        },
-                        Some(Err(_)) => rsx! {
-                            div { class: "form-error", "Couldn't load video." }
-                            Button {
-                                label: "Replace video".to_string(),
-                                variant: ButtonVariant::Secondary,
-                                on_click: move |_| replacing.set(true),
-                            }
-                        },
-                        None => rsx! { div { "Loading…" } },
-                    }
+                LessonVideoPreview {
+                    key: "{current_asset_id}",
+                    asset_id: current_asset_id.clone(),
+                    on_replace: move |_| replacing.set(true),
                 }
             } else {
                 FilePicker {
@@ -75,5 +48,44 @@ pub fn LessonVideoEditor(props: LessonVideoEditorProps) -> Element {
                 }
             }
         }
+    }
+}
+
+/// The preview lives in its own component so its `use_resource` is unconditional
+/// inside its own scope. Sitting in the `if asset_present` branch of the parent
+/// it silently reused the *previous* asset's presigned URL after a replace: the
+/// hook slot's type matched, so the old resource was handed back, and nothing
+/// reactive was read inside the future to make it re-run.
+#[component]
+fn LessonVideoPreview(asset_id: String, on_replace: EventHandler<()>) -> Element {
+    let cx = api::use_api();
+    let url_resource = use_resource(use_reactive!(|asset_id| {
+        let cx = cx.clone();
+        async move {
+            let path = format!("/v1/file-assets/{asset_id}/url");
+            fetch_json::<UrlResponse>(&cx, "GET", &path, None::<&()>)
+                .await
+                .map(|r| r.url)
+        }
+    }));
+
+    match &*url_resource.read_unchecked() {
+        Some(Ok(url)) => rsx! {
+            video { controls: true, src: "{url}", class: "lesson-video" }
+            Button {
+                label: "Replace video".to_string(),
+                variant: ButtonVariant::Secondary,
+                on_click: move |_| on_replace.call(()),
+            }
+        },
+        Some(Err(_)) => rsx! {
+            div { class: "form-error", "Couldn't load video." }
+            Button {
+                label: "Replace video".to_string(),
+                variant: ButtonVariant::Secondary,
+                on_click: move |_| on_replace.call(()),
+            }
+        },
+        None => rsx! { div { "Loading…" } },
     }
 }

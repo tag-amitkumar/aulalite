@@ -6,6 +6,7 @@
 //! treats them opaquely and never parses them except for display.
 
 use crate::api::{fetch_json, use_api, ApiContext, ApiError};
+use crate::erp_foundation::list_batches;
 use design_system::kinetics_ui::{DataTable, DataTableColumn, DataTableRow};
 use design_system::{Button, ButtonSize, ButtonVariant, Card, EmptyState, Input, SkeletonLine};
 use dioxus::prelude::*;
@@ -38,6 +39,12 @@ pub fn is_valid_hm(s: &str) -> bool {
 /// Client-side day 0–6 check.
 pub fn is_valid_dow(s: &str) -> bool {
     matches!(s.trim().parse::<i16>(), Ok(0..=6))
+}
+
+/// Client-side RFC3339 check for ad-hoc room bookings (the backend parses
+/// `starts_at` / `ends_at` as `DateTime<Utc>`).
+pub fn is_valid_rfc3339(s: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(s.trim()).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -350,6 +357,10 @@ pub fn TimetablePanel(can_write: bool) -> Element {
     let mut slot_start = use_signal(|| "09:00".to_string());
     let mut slot_end = use_signal(|| "09:45".to_string());
     let mut slot_subject = use_signal(String::new);
+    let mut booking_room = use_signal(String::new);
+    let mut booking_title = use_signal(String::new);
+    let mut booking_start = use_signal(String::new);
+    let mut booking_end = use_signal(String::new);
     let confirm_armed = use_signal(|| None::<String>);
 
     let rooms = use_resource({
@@ -379,6 +390,15 @@ pub fn TimetablePanel(can_write: bool) -> Element {
         }
     });
     let bookings_handle = bookings;
+    // Batch picker for the slot form — a raw UUID box is unusable because no
+    // screen surfaces batch ids.
+    let batches = use_resource({
+        let cx = cx.clone();
+        move || {
+            let cx = cx.clone();
+            async move { list_batches(&cx, 100, 0).await }
+        }
+    });
     let slot_detail = use_resource({
         let cx = cx.clone();
         move || {
@@ -447,7 +467,7 @@ pub fn TimetablePanel(can_write: bool) -> Element {
                         for r in &page_items {
                             span { key: "{r.id}",
                                 Button {
-                                    label: if confirm_armed() == Some(format!("room:{}", r.id)) { "Click again to confirm".to_string() } else { "Delete {r.code}".to_string() },
+                                    label: if confirm_armed() == Some(format!("room:{}", r.id)) { "Click again to confirm".to_string() } else { format!("Delete {}", r.code) },
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -597,7 +617,7 @@ pub fn TimetablePanel(can_write: bool) -> Element {
                     for b in items {
                         span { key: "{b.id}",
                             Button {
-                                label: if confirm_armed() == Some(format!("booking:{}", b.id)) { "Click again to confirm".to_string() } else { "Cancel {b.title}".to_string() },
+                                label: if confirm_armed() == Some(format!("booking:{}", b.id)) { "Click again to confirm".to_string() } else { format!("Cancel {}", b.title) },
                                 variant: ButtonVariant::Ghost,
                                 size: ButtonSize::Sm,
                                 on_click: {
@@ -630,6 +650,29 @@ pub fn TimetablePanel(can_write: bool) -> Element {
             }
         },
     };
+
+    // Room picker for the ad-hoc booking form.
+    let room_options: Vec<(String, String)> = match &*rooms.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .take(limit as usize)
+            .map(|r| (r.id.clone(), format!("{} ({})", r.name, r.code)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let batch_options: Vec<(String, String)> = match &*batches.read() {
+        Some(Ok(items)) => items
+            .iter()
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let slot_batch_value = slot_batch();
+    let booking_room_value = booking_room();
+    let booking_form_invalid = booking_room().trim().is_empty()
+        || booking_title().trim().is_empty()
+        || !is_valid_rfc3339(&booking_start())
+        || !is_valid_rfc3339(&booking_end());
 
     rsx! {
         section { class: "erp-panel erp-timetable",
@@ -711,10 +754,15 @@ pub fn TimetablePanel(can_write: bool) -> Element {
             if can_write {
                 Card {
                     div { class: "erp-form",
-                        Input {
-                            value: slot_batch(),
-                            placeholder: "Batch id".to_string(),
-                            on_input: move |v| slot_batch.set(v),
+                        label { r#for: "slot-batch", "Batch" }
+                        select {
+                            id: "slot-batch",
+                            value: "{slot_batch_value}",
+                            onchange: move |evt| slot_batch.set(evt.value()),
+                            option { value: "", "Pick a batch…" }
+                            for (id, label) in batch_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
                         }
                         div { class: "erp-form-row",
                             Input {
@@ -791,6 +839,80 @@ pub fn TimetablePanel(can_write: bool) -> Element {
             {slots_body}
             {slot_detail_body}
             h3 { class: "erp-subhead", "Room bookings" }
+            if can_write {
+                Card {
+                    div { class: "erp-form",
+                        label { r#for: "booking-room", "Room" }
+                        select {
+                            id: "booking-room",
+                            value: "{booking_room_value}",
+                            onchange: move |evt| booking_room.set(evt.value()),
+                            option { value: "", "Pick a room…" }
+                            for (id, label) in room_options.iter() {
+                                option { key: "{id}", value: "{id}", "{label}" }
+                            }
+                        }
+                        Input {
+                            value: booking_title(),
+                            placeholder: "Booking title".to_string(),
+                            on_input: move |v| booking_title.set(v),
+                        }
+                        div { class: "erp-form-row",
+                            Input {
+                                value: booking_start(),
+                                placeholder: "Starts at (2026-09-12T09:00:00Z)".to_string(),
+                                on_input: move |v| booking_start.set(v),
+                            }
+                            Input {
+                                value: booking_end(),
+                                placeholder: "Ends at (2026-09-12T10:00:00Z)".to_string(),
+                                on_input: move |v| booking_end.set(v),
+                            }
+                        }
+                        if !booking_start().trim().is_empty() && !is_valid_rfc3339(&booking_start()) {
+                            p { class: "error", "Starts at must be RFC3339 (e.g. 2026-09-12T09:00:00Z)." }
+                        }
+                        if !booking_end().trim().is_empty() && !is_valid_rfc3339(&booking_end()) {
+                            p { class: "error", "Ends at must be RFC3339 (e.g. 2026-09-12T10:00:00Z)." }
+                        }
+                        Button {
+                            label: "Add booking".to_string(),
+                            disabled: booking_form_invalid,
+                            on_click: {
+                                let cx = cx.clone();
+                                move |_| {
+                                    let cx = cx.clone();
+                                    let mut bookings_handle = bookings_handle;
+                                    let (room, title) = (booking_room().trim().to_string(), booking_title().trim().to_string());
+                                    let (start, end) = (booking_start().trim().to_string(), booking_end().trim().to_string());
+                                    if room.is_empty() || !is_valid_rfc3339(&start) || !is_valid_rfc3339(&end) {
+                                        msg.set(Some("Pick a room and use RFC3339 timestamps.".to_string()));
+                                        return;
+                                    }
+                                    spawn(async move {
+                                        let body = CreateBookingBody {
+                                            room_id: &room,
+                                            title: &title,
+                                            starts_at: &start,
+                                            ends_at: &end,
+                                        };
+                                        match create_booking(&cx, &body).await {
+                                            Ok(_) => {
+                                                booking_title.set(String::new());
+                                                booking_start.set(String::new());
+                                                booking_end.set(String::new());
+                                                msg.set(None);
+                                                bookings_handle.restart();
+                                            }
+                                            Err(e) => msg.set(Some(format!("Booking failed: {e}"))),
+                                        }
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
             {bookings_body}
         }
     }
@@ -827,6 +949,14 @@ mod tests {
         assert_eq!(weekday_label(0), "Mon");
         assert_eq!(weekday_label(6), "Sun");
         assert_eq!(weekday_label(9), "?");
+    }
+
+    #[test]
+    fn booking_timestamps_need_rfc3339() {
+        assert!(is_valid_rfc3339(" 2026-09-12T09:00:00Z "));
+        assert!(is_valid_rfc3339("2026-09-12T09:00:00+05:30"));
+        assert!(!is_valid_rfc3339("2026-09-12 09:00"));
+        assert!(!is_valid_rfc3339(""));
     }
 
     #[test]

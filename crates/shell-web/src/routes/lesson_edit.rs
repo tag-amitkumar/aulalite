@@ -132,18 +132,29 @@ pub fn LessonEdit(slug: String, module_id: String, lesson_id: String) -> Element
                             available_sessions: Vec::new(),
                             on_save: {
                                 let api = api.clone();
+                                let lesson_type = l.r#type.clone();
                                 move |req: SaveLessonRequest| {
                                     let api = api.clone();
                                     let course_id = course_id.clone();
                                     let mod_id = mod_id.clone();
                                     let les_id = les_id.clone();
                                     let course_slug = course_slug.clone();
+                                    let lesson_type = lesson_type.clone();
                                     let mut toast = toast;
                                     spawn(async move {
-                                        let live_session_id = req
-                                            .linked_session_id
-                                            .as_deref()
-                                            .map(Some);
+                                        // `live_session_id` is a double option:
+                                        // omitted leaves the column alone, an
+                                        // explicit null clears it. Only a
+                                        // live_session lesson may send a value,
+                                        // because the editor forces the link to
+                                        // `None` for every other type and an
+                                        // unconditional `Some(..)` would wipe a
+                                        // stored id on an unrelated save.
+                                        let live_session_id = if lesson_type == "live_session" {
+                                            Some(req.linked_session_id.as_deref())
+                                        } else {
+                                            None
+                                        };
                                         let body = api::PatchLessonBody {
                                             title: Some(req.title.as_str()),
                                             body_md: req.body_md.as_deref(),

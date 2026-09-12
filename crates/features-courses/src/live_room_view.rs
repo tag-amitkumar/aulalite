@@ -54,6 +54,21 @@ pub enum DockTab {
 // State shared across sidebars
 // ---------------------------------------------------------------------------
 
+/// Maximum chat messages retained client-side. A long class would otherwise
+/// grow the buffer without bound (every neighbouring collection — reactions,
+/// cursors, strokes — is already capped) and every socket event re-clones the
+/// whole `LiveRoomState` on render. Oldest messages are dropped first.
+pub const MAX_CHAT_MESSAGES: usize = 500;
+
+/// Drop the oldest chat messages once the buffer exceeds [`MAX_CHAT_MESSAGES`].
+/// Pure so the cap is unit-testable on host.
+pub fn trim_chat_messages(messages: &mut Vec<ChatMessage>) {
+    let len = messages.len();
+    if len > MAX_CHAT_MESSAGES {
+        messages.drain(..len - MAX_CHAT_MESSAGES);
+    }
+}
+
 /// State driving the live-room sidebars (chat / presence / hand-raise) plus
 /// the inline toasts (`banner`, `command_error`). Made public so SSR tests
 /// can seed state and render `LiveRoomSidebars` directly.
@@ -176,6 +191,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     let socket = use_persistent_socket(
         props.session_id.clone(),
         props.viewer_jwt.clone().unwrap_or_default(),
+        local_user_id.clone(),
         state,
         publisher,
         banner,
@@ -205,7 +221,12 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
 
     let on_raise = {
         let socket = socket.clone();
+        let mut state_raise = state;
         move |raise: bool| {
+            // Optimistic local flip so the control can toggle back to "Lower
+            // hand". The server echo (`HandRaiseChanged` for this user id)
+            // reconciles it, including a teacher-side dismiss.
+            state_raise.write().my_hand_raised = raise;
             let payload = serde_json::json!({"type": "hand_raise", "raise": raise}).to_string();
             if let Some(s) = socket.borrow().as_ref() {
                 let _ = s.send_text(&payload);
@@ -617,6 +638,7 @@ pub fn LiveRoomSidebars(props: LiveRoomSidebarsProps) -> Element {
 fn use_persistent_socket(
     session_id: String,
     viewer_jwt: String,
+    local_user_id: String,
     state: Signal<LiveRoomState>,
     publisher: Signal<Option<crate::live_room_whip::WhipPublisher>>,
     banner: Signal<Option<String>>,
@@ -705,6 +727,7 @@ fn use_persistent_socket(
         let banner_cb = banner;
         let session_cb = session;
         let viewer_jwt_cb = viewer_jwt.clone();
+        let local_user_id_cb = local_user_id.clone();
         let socket_evt = socket_for_effect.clone();
         let closed_cb = closed_for_effect.clone();
         let on_event: Rc<dyn Fn(crate::live_room_socket::ServerEvent)> = Rc::new(move |evt| {
@@ -720,6 +743,7 @@ fn use_persistent_socket(
                     banner_cb,
                     session_cb,
                     viewer_jwt_cb.clone(),
+                    &local_user_id_cb,
                 );
             }
             // The class ended on purpose — stop the reconnect loop so the
@@ -772,6 +796,7 @@ fn use_persistent_socket(
 // Event → state mutation
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn apply_event_to_state(
     state: &mut LiveRoomState,
     evt: crate::live_room_socket::ServerEvent,
@@ -782,6 +807,7 @@ fn apply_event_to_state(
     mut banner: Signal<Option<String>>,
     session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
     viewer_jwt: String,
+    local_user_id: &str,
 ) {
     use crate::live_room_socket::ServerEvent;
     match evt {
@@ -799,6 +825,7 @@ fn apply_event_to_state(
                 created_at,
                 deleted: false,
             });
+            trim_chat_messages(&mut state.messages);
         }
         ServerEvent::ChatDeleted { id } => {
             for m in state.messages.iter_mut() {
@@ -829,6 +856,12 @@ fn apply_event_to_state(
             display_name,
             queue_position,
         } => {
+            // Reconcile the local button with the server's view of THIS user's
+            // hand, so a teacher-side dismiss (or a promote that lowers it)
+            // flips the control back. Empty id = SSR/tests: skip.
+            if !local_user_id.is_empty() && user_id == local_user_id {
+                state.my_hand_raised = raised;
+            }
             if raised && queue_position.is_some() {
                 if !state.queue.iter().any(|e| e.user_id == user_id) {
                     // Prefer the server-supplied display_name; fall back to a
@@ -1685,6 +1718,38 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
 mod tests {
     use super::*;
     use crate::live_room_socket::BreakoutRoom as WireRoom;
+
+    fn chat_message(id: usize) -> ChatMessage {
+        ChatMessage {
+            id: id.to_string(),
+            sender_display_name: "u".into(),
+            body: "hello".into(),
+            created_at: "now".into(),
+            deleted: false,
+        }
+    }
+
+    #[test]
+    fn trim_chat_messages_is_a_noop_under_the_cap() {
+        let mut messages: Vec<ChatMessage> = (0..MAX_CHAT_MESSAGES).map(chat_message).collect();
+        trim_chat_messages(&mut messages);
+        assert_eq!(messages.len(), MAX_CHAT_MESSAGES);
+        assert_eq!(messages[0].id, "0");
+    }
+
+    #[test]
+    fn trim_chat_messages_drops_the_oldest_over_the_cap() {
+        let mut messages: Vec<ChatMessage> =
+            (0..MAX_CHAT_MESSAGES + 10).map(chat_message).collect();
+        trim_chat_messages(&mut messages);
+        assert_eq!(messages.len(), MAX_CHAT_MESSAGES);
+        // The ten oldest are gone; the newest is still last.
+        assert_eq!(messages[0].id, "10");
+        assert_eq!(
+            messages[MAX_CHAT_MESSAGES - 1].id,
+            (MAX_CHAT_MESSAGES + 9).to_string()
+        );
+    }
 
     #[test]
     fn map_socket_breakout_rooms_preserves_fields() {

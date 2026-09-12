@@ -54,6 +54,26 @@ pub async fn ensure_user_with_self_service(
     // cannot create/update a user or mutate any invitation state.
     let email = verified_email(claims)?.to_string();
 
+    // Fast path. Provisioning runs in middleware on EVERY authenticated
+    // request, and the full path below is a users UPDATE plus two invitation
+    // sweeps that filter on `lower(email)` (no index serves that predicate).
+    // When the identity is already provisioned, unchanged and recently seen,
+    // none of that work can change anything, so one SELECT is enough.
+    //
+    // Tradeoff: an invitation created while its recipient is already signed in
+    // is picked up on their next request after the freshness window rather than
+    // immediately. Any change to the token's email or display name, a disabled
+    // account, or a scope conflict all fall through to the full path below,
+    // which keeps the refresh and the AccountDisabled/IdentityScopeConflict
+    // classification intact. The self-service signup path is excluded: it also
+    // has a workspace to provision.
+    if !self_service_enabled {
+        let cached = fresh_global_user(pool, &claims.sub, &email, claims.name.as_deref()).await?;
+        if let Some(user) = cached {
+            return Ok(user);
+        }
+    }
+
     // The user upsert and the parent-invitation acceptance share one tx so the
     // acceptance sees the just-created user. `email` here comes from the
     // verified token claims (see the `ok_or(MissingEmail)` above).
@@ -193,6 +213,47 @@ pub async fn ensure_user_with_self_service(
         email: row.2,
         display_name: row.3,
     })
+}
+
+/// How long a `last_seen_at` stamp keeps the fast path in
+/// [`ensure_user_with_self_service`] eligible.
+const PROVISION_FRESHNESS: &str = "5 minutes";
+
+/// The already-provisioned global identity for `firebase_uid`, but ONLY when it
+/// is live, recently seen, and its email/display name already match the token —
+/// i.e. when the full provisioning transaction would be a no-op.
+async fn fresh_global_user(
+    pool: &PgPool,
+    firebase_uid: &str,
+    email: &str,
+    display_name: Option<&str>,
+) -> Result<Option<ProvisionedUser>, ProvisionError> {
+    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, firebase_uid, email::text, display_name
+          FROM users
+         WHERE firebase_uid = $1
+           AND deleted_at IS NULL
+           AND identity_kind = 'global'
+           AND identity_tenant_id IS NULL
+           AND email::text = $2
+           AND ($3::text IS NULL OR display_name = $3)
+           AND last_seen_at > now() - $4::interval
+        "#,
+    )
+    .bind(firebase_uid)
+    .bind(email)
+    .bind(display_name)
+    .bind(PROVISION_FRESHNESS)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|row| ProvisionedUser {
+        user_id: row.0,
+        firebase_uid: row.1,
+        email: row.2,
+        display_name: row.3,
+    }))
 }
 
 /// Provision an identity asserted by an organization-controlled OIDC or LTI

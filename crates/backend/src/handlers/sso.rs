@@ -251,11 +251,26 @@ async fn callback(
     .await
     {
         Ok(user) => user,
-        Err(crate::auth::jit_provision::ProvisionError::MissingEmail)
-        | Err(crate::auth::jit_provision::ProvisionError::EmailNotVerified) => {
+        Err(crate::auth::jit_provision::ProvisionError::MissingEmail) => {
             return Ok(sso_error_redirect(
                 &state.app_origin,
                 "sso_verified_email_required",
+            ));
+        }
+        Err(crate::auth::jit_provision::ProvisionError::EmailNotVerified) => {
+            // The IdP asserted an address but did not assert
+            // `email_verified: true` (some IdPs omit the claim entirely). Name
+            // it in the log and in a distinct SPA code, otherwise an admin's
+            // test login fails with no way to tell which claim was missing.
+            tracing::warn!(
+                tenant_id = %login.tenant_id,
+                issuer = %cfg.issuer,
+                email_verified = ?claims.email_verified,
+                "SSO id_token carries no email_verified:true claim; rejecting sign-in"
+            );
+            return Ok(sso_error_redirect(
+                &state.app_origin,
+                "sso_email_not_verified",
             ));
         }
         Err(crate::auth::jit_provision::ProvisionError::SeatLimitReached) => {

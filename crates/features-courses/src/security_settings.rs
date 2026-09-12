@@ -77,8 +77,10 @@ pub async fn revoke_trusted_device(cx: &ApiContext, id: &str) -> Result<(), ApiE
     api::revoke_mfa_trusted_device(cx, id).await
 }
 
+/// Put `text` on the system clipboard. Used by the recovery-code panel and by
+/// the enrollment panel's setup-key / otpauth copy affordances.
 #[cfg(target_arch = "wasm32")]
-fn copy_recovery_codes(codes: &[String]) {
+fn copy_text(text: &str) {
     use wasm_bindgen::{JsCast, JsValue};
     let Some(window) = web_sys::window() else {
         return;
@@ -92,15 +94,20 @@ fn copy_recovery_codes(codes: &[String]) {
         return;
     };
     if let Some(write_text) = write_text.dyn_ref::<js_sys::Function>() {
-        let _ = write_text.call1(&clipboard, &JsValue::from_str(&codes.join("\n")));
+        let _ = write_text.call1(&clipboard, &JsValue::from_str(text));
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn copy_recovery_codes(_codes: &[String]) {}
+fn copy_text(_text: &str) {}
+
+fn copy_recovery_codes(codes: &[String]) {
+    copy_text(&codes.join("\n"));
+}
 
 #[cfg(target_arch = "wasm32")]
 fn download_recovery_codes(codes: &[String]) {
+    use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
     let Some(window) = web_sys::window() else {
         return;
@@ -117,6 +124,7 @@ fn download_recovery_codes(codes: &[String]) {
         return;
     };
     let Ok(a) = document.create_element("a") else {
+        let _ = web_sys::Url::revoke_object_url(&url);
         return;
     };
     let _ = a.set_attribute("href", &url);
@@ -124,7 +132,14 @@ fn download_recovery_codes(codes: &[String]) {
     if let Some(a) = a.dyn_ref::<web_sys::HtmlElement>() {
         a.click();
     }
-    let _ = web_sys::Url::revoke_object_url(&url);
+    // Revoke on the next tick so the click can start the save first — revoking
+    // synchronously can abort a download that hasn't been handed to the browser
+    // yet (same deferral as `privacy_settings` / `calendar_view`).
+    let revoke_url = url.clone();
+    let cb = Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&revoke_url);
+    });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -307,16 +322,35 @@ pub fn SecuritySettings() -> Element {
     } else if let Some(enr) = pending {
         rsx! {
             div { class: "security-mfa-enroll",
+                // No QR is rendered here by design, so don't tell the user to
+                // scan one: manual setup-key entry is a first-class flow in
+                // every TOTP app, and the otpauth link opens one directly.
                 p { class: "security-mfa-row-help",
-                    "Scan this in your authenticator app, or enter the secret manually, then type the 6-digit code to confirm."
+                    "Enter this setup key in your authenticator app, or copy the otpauth link and open it on this device, then type the 6-digit code to confirm."
                 }
                 div { class: "security-mfa-secret",
                     span { class: "security-mfa-secret-label", "Setup key" }
                     code { class: "security-mfa-secret-value", "{enr.secret_base32}" }
+                    Button {
+                        label: "Copy key".to_string(),
+                        variant: ButtonVariant::Ghost,
+                        on_click: {
+                            let secret = enr.secret_base32.clone();
+                            move |_| copy_text(&secret)
+                        },
+                    }
                 }
                 div { class: "security-mfa-uri",
                     span { class: "security-mfa-secret-label", "otpauth URI" }
                     code { class: "security-mfa-uri-value", "{enr.otpauth_uri}" }
+                    Button {
+                        label: "Copy link".to_string(),
+                        variant: ButtonVariant::Ghost,
+                        on_click: {
+                            let uri = enr.otpauth_uri.clone();
+                            move |_| copy_text(&uri)
+                        },
+                    }
                 }
                 div { class: "security-mfa-verify",
                     Input {

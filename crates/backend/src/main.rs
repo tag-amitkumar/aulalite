@@ -9,6 +9,25 @@ use backend::auth::super_admin::SuperAdminConfig;
 use backend::auth::verify::Verifier;
 use backend::AppState;
 
+/// Read a required environment variable, naming it in the error.
+///
+/// `std::env::var(..)?` bubbles up a bare `environment variable not found`,
+/// which is identical for all ten required vars and tells an operator nothing
+/// about which one is missing.
+fn required_env(name: &str) -> anyhow::Result<String> {
+    std::env::var(name).map_err(|_| anyhow::anyhow!("{name} must be set"))
+}
+
+/// Strip whitespace and any trailing `/` from a configured origin.
+///
+/// `APP_ORIGIN=https://app.example.com/` passes the `https://` checks but then
+/// fails the `browser_origins.contains(..)` membership test, because
+/// `parse_browser_origins` canonicalizes its entries and this one was never
+/// canonicalized. Normalizing at the read site makes both sides comparable.
+fn normalize_origin(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Local development reads the repository's ignored `.env`; pre-existing
@@ -150,18 +169,21 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let project_id = std::env::var("FIREBASE_PROJECT_ID")?;
-    let issuer = std::env::var("FIREBASE_TOKEN_ISSUER")?;
-    let jwks_url = std::env::var("FIREBASE_JWKS_URL")?;
+    let project_id = required_env("FIREBASE_PROJECT_ID")?;
+    let issuer = required_env("FIREBASE_TOKEN_ISSUER")?;
+    let jwks_url = required_env("FIREBASE_JWKS_URL")?;
     let jwks = JwksCache::new(jwks_url, Duration::from_secs(3600));
     let verifier = Arc::new(Verifier::new(jwks, project_id, issuer));
 
-    let firebase_web_api_key = std::env::var("FIREBASE_WEB_API_KEY")?;
-    let app_origin = std::env::var("APP_ORIGIN")?;
-    let api_origin = std::env::var("API_ORIGIN").unwrap_or_else(|_| app_origin.clone());
+    let firebase_web_api_key = required_env("FIREBASE_WEB_API_KEY")?;
+    let app_origin = normalize_origin(&required_env("APP_ORIGIN")?);
+    let api_origin = std::env::var("API_ORIGIN")
+        .map(|o| normalize_origin(&o))
+        .unwrap_or_else(|_| app_origin.clone());
     let admin_origin = std::env::var("AULALITE_ADMIN_ORIGIN")
         .ok()
-        .filter(|origin| !origin.trim().is_empty());
+        .map(|origin| normalize_origin(&origin))
+        .filter(|origin| !origin.is_empty());
     let browser_origins = backend::parse_browser_origins(
         &std::env::var("AULALITE_BROWSER_ORIGINS").unwrap_or_else(|_| app_origin.clone()),
     )
@@ -211,6 +233,16 @@ async fn main() -> anyhow::Result<()> {
                 "AULALITE_SUPER_ADMIN_EMAILS must name at least one verified global identity in production"
             );
         }
+        if std::env::var("AULALITE_METRICS_TOKEN")
+            .ok()
+            .is_none_or(|t| t.trim().is_empty())
+        {
+            tracing::warn!(
+                "AULALITE_METRICS_TOKEN is unset: GET /metrics is served unauthenticated. \
+                 Set it (and send `Authorization: Bearer <token>` from the scraper) or \
+                 restrict the route at the proxy."
+            );
+        }
     }
     let promoted_super_admins = super_admins.promote_existing(&pool).await?;
     tracing::info!(
@@ -225,13 +257,13 @@ async fn main() -> anyhow::Result<()> {
     // Use separate object-store endpoints: server-side traffic stays on the
     // private Compose network, while presigned URLs must contain the public
     // browser-reachable host because that host is covered by the signature.
-    let s3_endpoint_url = std::env::var("S3_ENDPOINT_URL")?;
+    let s3_endpoint_url = required_env("S3_ENDPOINT_URL")?;
     let s3_internal_endpoint_url =
         std::env::var("S3_INTERNAL_ENDPOINT_URL").unwrap_or_else(|_| s3_endpoint_url.clone());
-    let s3_region = std::env::var("S3_REGION")?;
-    let bucket_name = std::env::var("S3_BUCKET")?;
-    let aws_access_key_id = std::env::var("AWS_ACCESS_KEY_ID")?;
-    let aws_secret_access_key = std::env::var("AWS_SECRET_ACCESS_KEY")?;
+    let s3_region = required_env("S3_REGION")?;
+    let bucket_name = required_env("S3_BUCKET")?;
+    let aws_access_key_id = required_env("AWS_ACCESS_KEY_ID")?;
+    let aws_secret_access_key = required_env("AWS_SECRET_ACCESS_KEY")?;
 
     // In production, refuse to boot with the shipped default object-store
     // credentials. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY double as RustFS's
@@ -364,12 +396,28 @@ async fn main() -> anyhow::Result<()> {
     //   the secret rotates on every restart, so operators must keep
     //   MediaMTX's `serverApiKey` in sync (or set MEDIAMTX_AUTH_SHARED_HEADER
     //   explicitly for stable local runs).
+    // The placeholder shipped in .env.example and as the docker-compose default.
+    const MEDIAMTX_PLACEHOLDER_SECRET: &str = "changeme-mediamtx-auth-shared-secret";
+
     let mediamtx_auth_shared_secret: Option<String> =
         match std::env::var("MEDIAMTX_AUTH_SHARED_HEADER")
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s != "changeme-mediamtx-auth-shared-secret")
+            .filter(|s| !s.is_empty())
         {
+            // Production: the shipped placeholder is public, so it is not a
+            // secret. Refuse to boot rather than accept it.
+            Some(s) if is_production && s == MEDIAMTX_PLACEHOLDER_SECRET => {
+                anyhow::bail!(
+                    "MEDIAMTX_AUTH_SHARED_HEADER must be set to a non-default value in production"
+                );
+            }
+            // Outside production the placeholder must be HONOURED, not rejected:
+            // docker-compose.yml hands MediaMTX that same literal in
+            // MTX_AUTHHTTPADDRESS (`?shared=...`). Filtering it out here made the
+            // backend mint a random per-process secret that MediaMTX could never
+            // match, so every publish auth callback 403'd and live classes did
+            // not work at all in the default local stack.
             Some(s) => Some(s),
             None if is_production => {
                 anyhow::bail!(
@@ -383,9 +431,10 @@ async fn main() -> anyhow::Result<()> {
                 rand::rng().fill_bytes(&mut buf);
                 let generated = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
                 tracing::warn!(
-                    "MEDIAMTX_AUTH_SHARED_HEADER unset/default; generated an ephemeral \
+                    "MEDIAMTX_AUTH_SHARED_HEADER unset; generated an ephemeral \
                  random secret for this process. MediaMTX must be configured with \
-                 the same value (set MEDIAMTX_AUTH_SHARED_HEADER for a stable secret). \
+                 the same value or every publish will be rejected (set \
+                 MEDIAMTX_AUTH_SHARED_HEADER for a stable secret). \
                  NON-PRODUCTION ONLY."
                 );
                 Some(generated)
@@ -552,6 +601,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Auto-end overdue live sessions every 60s.
     let pool_for_sweep = pool.clone();
+    let broker_for_sweep = live_room.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -573,6 +623,14 @@ async fn main() -> anyhow::Result<()> {
                         .await
                         {
                             tracing::warn!(?e, %session_id, "attendance finalize on sweep failed");
+                        }
+                        // Drop the room's Redis state (chat, presence, hand
+                        // raises, whiteboard strokes, breakout layout) exactly
+                        // as `end_class` does. Without this an auto-ended
+                        // session leaks every one of those keys forever, and a
+                        // rejoin would replay a finished class's state.
+                        if let Err(e) = broker_for_sweep.clear_room_state(session_id).await {
+                            tracing::warn!(?e, %session_id, "room state clear on sweep failed");
                         }
                     }
                 }

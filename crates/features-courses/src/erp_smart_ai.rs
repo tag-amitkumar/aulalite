@@ -734,7 +734,7 @@ fn AiProvidersSection(can_write: bool) -> Element {
                         for p in &page_items {
                             span { key: "{p.id}",
                                 Button {
-                                    label: if p.active { "Deactivate {p.name}".to_string() } else { "Activate {p.name}".to_string() },
+                                    label: if p.active { format!("Deactivate {}", p.name) } else { format!("Activate {}", p.name) },
                                     variant: ButtonVariant::Secondary,
                                     size: ButtonSize::Sm,
                                     on_click: {
@@ -756,7 +756,7 @@ fn AiProvidersSection(can_write: bool) -> Element {
                                     },
                                 }
                                 Button {
-                                    label: if confirm_armed() == Some(p.id.clone()) { "Click again to confirm".to_string() } else { "Delete {p.name}".to_string() },
+                                    label: if confirm_armed() == Some(p.id.clone()) { "Click again to confirm".to_string() } else { format!("Delete {}", p.name) },
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     on_click: {

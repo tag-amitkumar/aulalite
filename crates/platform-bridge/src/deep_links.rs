@@ -143,8 +143,9 @@ pub fn parse_auth_callback(raw: &str) -> Result<AuthCallback, BridgeError> {
 }
 
 /// Called by desktop process-argument bootstrap and by the Android/iOS host
-/// callback. The queue is deliberately tiny; the newest callback wins if an OS
-/// repeatedly redelivers an intent.
+/// callback. The queue is deliberately tiny and delivered oldest-first; once it
+/// is full the oldest entry is dropped so a repeatedly redelivering OS cannot
+/// grow it without bound.
 pub fn submit_deep_link_from_host(raw: &str) -> Result<(), BridgeError> {
     let callback = parse_auth_callback(raw)?;
     let mut pending = queue()
@@ -174,6 +175,23 @@ pub fn pending_callback_route() -> Option<&'static str> {
     match pending.front()?.kind {
         CallbackKind::Sso => Some("/sso/finish"),
         CallbackKind::Lti => Some("/lti/landing"),
+    }
+}
+
+/// Discard every queued auth callback. `pending_callback_route` only peeks, so
+/// a callback whose destination route is already mounted is never consumed and
+/// would keep the native deep-link poller pinned on it forever — starving the
+/// notification queue the same loop drains. The poller should call this when it
+/// finds the router already sitting on the callback's route. Returns how many
+/// entries were dropped.
+pub fn drain_stale_auth_callbacks() -> usize {
+    match queue().lock() {
+        Ok(mut pending) => {
+            let dropped = pending.len();
+            pending.clear();
+            dropped
+        }
+        Err(_) => 0,
     }
 }
 
@@ -238,6 +256,19 @@ mod tests {
         assert!(!safe_next_path("//evil.example"));
         assert!(!safe_next_path("/\\evil.example"));
         assert!(!safe_next_path("https://evil.example"));
+    }
+
+    #[test]
+    fn draining_clears_undeliverable_auth_callbacks() {
+        submit_deep_link_from_host("aulalite://auth/sso#token=a.b.c").unwrap();
+        submit_deep_link_from_host("aulalite://auth/lti#token=d.e.f").unwrap();
+        // Peeking never consumes, which is why an undeliverable head can pin
+        // the poller; the route stays visible across repeated polls.
+        assert_eq!(pending_callback_route(), Some("/sso/finish"));
+        assert_eq!(pending_callback_route(), Some("/sso/finish"));
+        assert_eq!(drain_stale_auth_callbacks(), 2);
+        assert_eq!(pending_callback_route(), None);
+        assert!(take_pending_auth_callback().is_none());
     }
 
     #[test]

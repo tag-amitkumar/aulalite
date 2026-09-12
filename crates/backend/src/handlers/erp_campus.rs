@@ -3,7 +3,9 @@
 //! Day-to-day operations for large orgs, all tenant-scoped under RLS via
 //! `db::begin_with_context` (same model as `handlers::announcements`):
 //!   * library — book catalog + loans with an availability counter that is
-//!     decremented/incremented inside the issue/return transaction.
+//!     decremented/incremented inside the issue/return transaction. Loan
+//!     status is stored as `issued`/`returned` only; `overdue` is derived at
+//!     read time from `due_on`, so nothing has to sweep the table.
 //!   * transport — vehicles, routes (JSON stops), per-student assignments.
 //!   * hostel — blocks + allocations with partial-unique guards (one active
 //!     occupant per bed, one active bed per student) enforced in the DB.
@@ -216,6 +218,52 @@ fn check_len(v: &str, max: usize, code: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Reject a `student_profile_id` that is not a student profile of this tenant.
+///
+/// `library_loans`, `transport_assignments` and `hostel_allocations` all store
+/// `student_profile_id` as a bare UUID with *no* foreign key (see migration
+/// 20260911000005), so nothing under this check validates it: any UUID at all
+/// used to be accepted, including another tenant's profile, which then holds a
+/// slot in this tenant's partial unique indexes and renders as a blank row
+/// forever. Do not drop this probe expecting referential integrity to catch it.
+async fn require_tenant_student(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM student_profiles WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal)?;
+    if found.is_none() {
+        return Err(ApiError::Validation("student_not_found".into()));
+    }
+    Ok(())
+}
+
+/// `require_tenant_student` for `staff_profiles` — `library_loans` stores
+/// `staff_profile_id` as a bare UUID too, with the same absent FK.
+async fn require_tenant_staff(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM staff_profiles WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal)?;
+    if found.is_none() {
+        return Err(ApiError::Validation("staff_not_found".into()));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Library
 // ---------------------------------------------------------------------------
@@ -391,6 +439,26 @@ async fn fetch_book(
     .map_err(internal)
 }
 
+/// `fetch_book` under the same row lock `issue_loan` / `return_loan` take.
+/// Any read-modify-write of `copies_available` must go through this, otherwise
+/// it clobbers a loan that committed between the SELECT and the UPDATE.
+async fn fetch_book_locked(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Uuid,
+    id: Uuid,
+) -> Result<Option<BookRow>, ApiError> {
+    sqlx::query_as(
+        "SELECT id, tenant_id, isbn, title, author, category, copies_total, \
+                 copies_available, shelf, active, created_at, updated_at \
+           FROM library_books WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)
+}
+
 async fn get_book(
     State(s): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -418,7 +486,10 @@ async fn patch_book(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
-    let cur = fetch_book(&mut tx, tenant, id)
+    // Locked read: the loaned-out floor check and the absolute
+    // `copies_available` write below must both see (and hold) the same row
+    // version a concurrent issue/return would take.
+    let cur = fetch_book_locked(&mut tx, tenant, id)
         .await?
         .ok_or(ApiError::NotFound)?;
     if let Some(t) = &body.title {
@@ -600,11 +671,20 @@ async fn list_loans(
     let mut tx = db::begin_with_context(&s.pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(internal)?;
+    // `overdue` is derived, never stored: a live loan past its due date reads
+    // as overdue, and `status=overdue` / `status=issued` filter on the same
+    // derivation so the two partitions stay disjoint.
     let rows: Vec<LoanRow> = sqlx::query_as(
         "SELECT id, tenant_id, book_id, student_profile_id, staff_profile_id, \
-                 issued_on, due_on, returned_on, fine, status, created_at, updated_at \
+                 issued_on, due_on, returned_on, fine, \
+                 CASE WHEN status = 'issued' AND due_on < CURRENT_DATE THEN 'overdue' \
+                      ELSE status END AS status, \
+                 created_at, updated_at \
            FROM library_loans WHERE tenant_id = $1 \
-           AND ($3::text IS NULL OR status = $3::text) \
+           AND ($3::text IS NULL \
+                OR ($3::text = 'overdue' AND status = 'issued' AND due_on < CURRENT_DATE) \
+                OR ($3::text = 'issued' AND status = 'issued' AND due_on >= CURRENT_DATE) \
+                OR ($3::text NOT IN ('overdue', 'issued') AND status = $3::text)) \
            AND ($4::uuid IS NULL OR student_profile_id = $4::uuid) \
            ORDER BY issued_on DESC, created_at DESC LIMIT $2 OFFSET $5",
     )
@@ -631,7 +711,10 @@ async fn get_loan(
         .map_err(internal)?;
     let r: Option<LoanRow> = sqlx::query_as(
         "SELECT id, tenant_id, book_id, student_profile_id, staff_profile_id, \
-                 issued_on, due_on, returned_on, fine, status, created_at, updated_at \
+                 issued_on, due_on, returned_on, fine, \
+                 CASE WHEN status = 'issued' AND due_on < CURRENT_DATE THEN 'overdue' \
+                      ELSE status END AS status, \
+                 created_at, updated_at \
            FROM library_loans WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
@@ -679,12 +762,21 @@ async fn issue_loan(
     if book.copies_available <= 0 {
         return Err(ApiError::Conflict("no_copies_available".into()));
     }
+    if let Some(student_id) = body.student_profile_id {
+        require_tenant_student(&mut tx, tenant, student_id).await?;
+    }
+    if let Some(staff_id) = body.staff_profile_id {
+        require_tenant_staff(&mut tx, tenant, staff_id).await?;
+    }
     let r: LoanRow = sqlx::query_as(
         "INSERT INTO library_loans \
             (tenant_id, book_id, student_profile_id, staff_profile_id, issued_on, due_on) \
          VALUES ($1,$2,$3,$4,$5,$6) \
          RETURNING id, tenant_id, book_id, student_profile_id, staff_profile_id, \
-                    issued_on, due_on, returned_on, fine, status, created_at, updated_at",
+                    issued_on, due_on, returned_on, fine, \
+                    CASE WHEN status = 'issued' AND due_on < CURRENT_DATE THEN 'overdue' \
+                         ELSE status END AS status, \
+                    created_at, updated_at",
     )
     .bind(tenant)
     .bind(body.book_id)
@@ -1450,6 +1542,7 @@ async fn create_assignment(
     if fetch_route(&mut tx, tenant, route_id).await?.is_none() {
         return Err(ApiError::NotFound);
     }
+    require_tenant_student(&mut tx, tenant, body.student_profile_id).await?;
     let r: Result<AssignmentRow, sqlx::Error> = sqlx::query_as(
         "INSERT INTO transport_assignments (tenant_id, student_profile_id, route_id, pickup_stop) \
          VALUES ($1,$2,$3,$4) \
@@ -2006,6 +2099,7 @@ async fn create_allocation(
     if occupied >= block.capacity as i64 {
         return Err(ApiError::Conflict("block_full".into()));
     }
+    require_tenant_student(&mut tx, tenant, body.student_profile_id).await?;
     let r: Result<AllocationRow, sqlx::Error> = sqlx::query_as(
         "INSERT INTO hostel_allocations \
             (tenant_id, block_id, room_no, bed_no, student_profile_id, from_date, to_date) \
@@ -2088,6 +2182,34 @@ async fn patch_allocation(
         }
     }
     let status = body.status.as_deref().unwrap_or(&cur.status);
+    // Re-entering `active` has to clear the same capacity gate create_allocation
+    // enforces; without it, vacate → allocate a replacement → PATCH the vacated
+    // row back to `active` overshoots the block (the bed/student partial unique
+    // indexes are per-bed and per-student, not per-block).
+    if status == "active" && cur.status != "active" {
+        // Lock the block first (as create_allocation does) so capacity and
+        // occupancy are both read from the same serialized snapshot.
+        sqlx::query("SELECT id FROM hostel_blocks WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+            .bind(cur.block_id)
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let block = fetch_block(&mut tx, tenant, cur.block_id)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        let occupied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM hostel_allocations WHERE block_id = $1 AND tenant_id = $2 AND status = 'active'",
+        )
+        .bind(cur.block_id)
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if occupied >= block.capacity as i64 {
+            return Err(ApiError::Conflict("block_full".into()));
+        }
+    }
     // Vacating frees the bed/student guards; (re)activating re-checks them.
     let r: Result<AllocationRow, sqlx::Error> = sqlx::query_as(
         "UPDATE hostel_allocations SET room_no=$2, bed_no=$3, to_date=$4, status=$5, \
@@ -2567,7 +2689,12 @@ async fn create_txn(
         "out" => -body.qty,
         _ => body.qty,
     };
-    let next = cur.qty_on_hand + delta;
+    // Checked: a caller-supplied qty near i32::MAX would otherwise overflow the
+    // guard (panicking in debug, wrapping to a misleading `insufficient_stock`
+    // in release) instead of being rejected on its own terms.
+    let Some(next) = cur.qty_on_hand.checked_add(delta) else {
+        return Err(ApiError::Validation("txn_qty_out_of_range".into()));
+    };
     if next < 0 {
         return Err(ApiError::Validation("insufficient_stock".into()));
     }

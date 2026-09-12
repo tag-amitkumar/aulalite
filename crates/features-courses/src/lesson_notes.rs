@@ -115,30 +115,24 @@ pub fn LessonNotes(props: LessonNotesProps) -> Element {
     let api = api::use_api();
     let lesson_id = props.lesson_id.clone();
 
-    // Load the existing note + bookmark state once, keyed on lesson_id so a
-    // prev/next navigation that swaps the prop re-fetches.
-    let note_resource = use_resource({
-        let api = api.clone();
-        let lesson_id = lesson_id.clone();
-        move || {
-            let api = api.clone();
-            let lesson_id = lesson_id.clone();
-            async move { get_note(&api, &lesson_id).await }
+    // Load the existing note + bookmark state, made reactive on `lesson_id` with
+    // `use_reactive!` so a prev/next navigation that swaps the prop re-fetches.
+    // (The mount site reuses this scope, so a plain capture would pin both
+    // resources to the first lesson rendered.)
+    let note_api = api.clone();
+    let note_resource = use_resource(use_reactive!(|lesson_id| {
+        let api = note_api.clone();
+        async move { get_note(&api, &lesson_id).await }
+    }));
+    let bookmarks_api = api.clone();
+    let bookmarks_resource = use_resource(use_reactive!(|lesson_id| {
+        let api = bookmarks_api.clone();
+        async move {
+            list_bookmarks(&api)
+                .await
+                .map(|list| list.iter().any(|b| b.lesson_id == lesson_id))
         }
-    });
-    let bookmarks_resource = use_resource({
-        let api = api.clone();
-        let lesson_id = lesson_id.clone();
-        move || {
-            let api = api.clone();
-            let lesson_id = lesson_id.clone();
-            async move {
-                list_bookmarks(&api)
-                    .await
-                    .map(|list| list.iter().any(|b| b.lesson_id == lesson_id))
-            }
-        }
-    });
+    }));
 
     // Resolve the bookmark's known state (None while loading or on error) before
     // the rsx so we don't hold the resource read guard inside the macro.
@@ -203,6 +197,27 @@ fn NoteEditor(props: NoteEditorProps) -> Element {
             SaveStatus::Idle
         }
     });
+
+    // `use_signal`'s initializer runs once per scope, and Dioxus reuses this
+    // scope when the lesson prop changes (prev/next navigation). Without this
+    // re-seed the textarea would keep the previous lesson's text — and blurring
+    // would PUT that text onto the new lesson.
+    let _seed_lesson_id = props.lesson_id.clone();
+    let seed_body = props.initial_body.clone();
+    let seed_updated_at = props.initial_updated_at.clone();
+    use_effect(use_reactive!(
+        |_seed_lesson_id, seed_body, seed_updated_at| {
+            let seeded_status = if seed_updated_at.is_some() {
+                SaveStatus::Saved
+            } else {
+                SaveStatus::Idle
+            };
+            body.set(seed_body.clone());
+            saved_body.set(seed_body);
+            status.set(seeded_status);
+        }
+    ));
+
     let mut toast = use_toast_sender();
 
     let on_blur = move |_| {
@@ -281,14 +296,14 @@ fn BookmarkToggle(props: BookmarkToggleProps) -> Element {
     // `None` until the parent resource resolves; track an Option so the button
     // can show a neutral loading label until we know the real state.
     let mut bookmarked = use_signal(|| initial);
-    // Reflect a late-arriving initial value (resource resolves after first paint).
-    use_effect(move || {
-        if bookmarked.peek().is_none() {
-            if let Some(v) = initial {
-                bookmarked.set(Some(v));
-            }
-        }
-    });
+    // Reflect a late-arriving initial value (the resource resolves after first
+    // paint) *and* re-seed when the lesson changes: this scope is reused across
+    // prev/next navigation, so the star would otherwise keep the previous
+    // lesson's state.
+    let _seed_lesson_id = props.lesson_id.clone();
+    use_effect(use_reactive!(|_seed_lesson_id, initial| {
+        bookmarked.set(initial);
+    }));
     let mut busy = use_signal(|| false);
     let mut toast = use_toast_sender();
 
