@@ -1275,7 +1275,15 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         // SIBLINGS, so the PiP is never trapped inside a
                         // display:none surface. position:relative anchors the PiP
                         // corner overlay. Closed in Edit T4 after the whiteboard.
-                        div { class: "live-stage-body",
+                        // On the Whiteboard tab the self-view docks above the
+                        // board as its own panel (`--board`) instead of covering
+                        // part of the drawing area.
+                        div {
+                            class: match (*stage_tab.read() == StageTab::Whiteboard, pip_hidden()) {
+                                (true, false) => "live-stage-body live-stage-body--board",
+                                (true, true) => "live-stage-body live-stage-body--board live-stage-body--cam-hidden",
+                                (false, _) => "live-stage-body",
+                            },
                             // Camera surface. display:none on non-Camera tabs.
                             // Holds NO stream-attached element (the person video
                             // lives in the sibling live-pip), so hiding it is safe.
@@ -1286,16 +1294,21 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 "aria-labelledby": "stage-tab-camera",
                             }
                             // The SINGLE self-video element. Inline-large on the
-                            // Camera tab; floating corner PiP on Screen/Whiteboard
-                            // (live-pip--active). Element is one DOM node always —
-                            // stream + audio survive every tab switch (Invariant B).
+                            // Camera tab; a panel docked beside the board on
+                            // Whiteboard (live-pip--docked); floating corner PiP on
+                            // Screen (live-pip--active). Element is one DOM node
+                            // always — stream + audio survive every tab switch
+                            // (Invariant B).
                             div {
                                 class: {
+                                    let board = *stage_tab.read() == StageTab::Whiteboard;
                                     let off_camera = *stage_tab.read() != StageTab::Camera;
-                                    match (off_camera, pip_hidden()) {
-                                        (true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--br broadcast-self-wrap",
-                                        (true, false) => "live-pip live-pip--active live-pip-corner--br broadcast-self-wrap",
-                                        (false, _) => "live-pip broadcast-self-wrap",
+                                    match (board, off_camera, pip_hidden()) {
+                                        (true, _, true) => "live-pip live-pip--docked live-pip--hidden broadcast-self-wrap",
+                                        (true, _, false) => "live-pip live-pip--docked broadcast-self-wrap",
+                                        (false, true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--br broadcast-self-wrap",
+                                        (false, true, false) => "live-pip live-pip--active live-pip-corner--br broadcast-self-wrap",
+                                        (false, false, _) => "live-pip broadcast-self-wrap",
                                     }
                                 },
                                 video {
@@ -1345,16 +1358,17 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             // mounts visible and `onmounted` measures correct
                             // dimensions. Persistent stroke state lives in
                             // sidebar_state, so unmount/remount loses nothing. The
-                            // `key` ties mount identity to dock_collapsed so a
-                            // collapse (stage-width change with no window resize)
-                            // forces a remount -> fresh measure.
+                            // `key` ties mount identity to dock_collapsed and to
+                            // the docked self-view being shown or hidden, so a
+                            // board-size change with no window resize forces a
+                            // remount -> fresh measure.
                             if *stage_tab.read() == StageTab::Whiteboard {
                                 div {
                                     class: "live-stage-surface live-stage-surface--whiteboard live-stage-surface--active",
                                     role: "tabpanel",
                                     id: "stage-panel-whiteboard",
                                     "aria-labelledby": "stage-tab-whiteboard",
-                                    key: "wb-{dock_collapsed()}",
+                                    key: "wb-{dock_collapsed()}-{pip_hidden()}",
                                     crate::live_room_whiteboard::LiveRoomWhiteboard {
                                         state: sidebar_state.read().whiteboard.clone(),
                                         is_teacher: true,

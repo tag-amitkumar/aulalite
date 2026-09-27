@@ -554,6 +554,9 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
         state.read().end_warning_seconds
     };
     let extended_minutes = state.read().extended_minutes;
+    // Camera + Board gives the board a different width than the Whiteboard tab;
+    // part of the board's remount key below.
+    let board_in_split = *stage_tab.read() == StageTab::Split;
 
     rsx! {
         div { class: if dock_collapsed() { "live-room-view live-room-view--dock-collapsed" } else { "live-room-view" },
@@ -667,11 +670,18 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                     }
                     // Positioned stage viewport: wraps the active surface (camera/
                     // screen via {video_body}, or the whiteboard) AND anchors the
-                    // corner PiP (which lives inside {video_body}). Because the
-                    // whiteboard is a CHILD here, the PiP overlays it correctly on
-                    // the Whiteboard tab, and ReactionFloats covers the viewport.
+                    // corner PiP on the Screen tab (the PiP lives inside
+                    // {video_body}); ReactionFloats covers the viewport. Wherever
+                    // the board shows, the person video docks beside it as its own
+                    // panel instead (`--board`, `--split`): as a corner overlay it
+                    // covered part of the drawing area.
                     div {
-                        class: if *stage_tab.read() == StageTab::Split { "live-stage-body live-stage-body--split" } else { "live-stage-body" },
+                        class: match (*stage_tab.read(), pip_hidden()) {
+                            (StageTab::Split, _) => "live-stage-body live-stage-body--split",
+                            (StageTab::Whiteboard, false) => "live-stage-body live-stage-body--board",
+                            (StageTab::Whiteboard, true) => "live-stage-body live-stage-body--board live-stage-body--cam-hidden",
+                            _ => "live-stage-body",
+                        },
                         {video_body}
                         // Whiteboard surface — conditionally MOUNTED so onmounted
                         // measures correct dimensions. The cfg!(not(wasm32)) arm
@@ -679,16 +689,17 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                         // so the `live-room-whiteboard` smoke-test substring is
                         // present; in wasm that arm is false, so it still mounts
                         // only when the Whiteboard tab is active -> correct measure.
-                        // `key` ties mount identity to dock_collapsed so a collapse
-                        // (stage width change with no resize event) forces a
-                        // remount -> fresh measure.
+                        // `key` ties mount identity to everything that changes the
+                        // board's width without a resize event (dock collapse, the
+                        // docked camera shown/hidden, Whiteboard vs Camera + Board)
+                        // so each change forces a remount -> fresh measure.
                         if stage_tab.read().shows_whiteboard() || cfg!(not(target_arch = "wasm32")) {
                             div {
                                 class: "live-stage-surface live-stage-surface--whiteboard live-stage-surface--active",
                                 role: "tabpanel",
                                 id: "stage-panel-whiteboard",
                                 "aria-labelledby": "stage-tab-whiteboard",
-                                key: "wb-{dock_collapsed()}",
+                                key: "wb-{dock_collapsed()}-{pip_hidden()}-{board_in_split}",
                                 crate::live_room_whiteboard::LiveRoomWhiteboard {
                                     state: state.read().whiteboard.clone(),
                                     is_teacher: false,
@@ -2416,16 +2427,21 @@ fn render_webrtc(
                 "aria-labelledby": "stage-tab-camera",
             }
             // The SINGLE main-video element (the teacher feed the student sees).
-            // Inline-large on Camera; floating top-right corner PiP on
-            // Screen/Whiteboard. Top-right clears the bottom native-controls bar.
-            // One DOM node always -> WHEP stream stays attached (Invariant B).
+            // Inline-large on Camera; a panel docked beside the board on
+            // Whiteboard and Camera + Board (never over the drawing area);
+            // floating top-right corner PiP on Screen, where top-right clears
+            // the bottom native-controls bar. One DOM node always -> WHEP
+            // stream stays attached (Invariant B).
             div {
                 class: {
+                    let docked = active.shows_whiteboard();
                     let off = active != StageTab::Camera;
-                    match (off, pip_hidden()) {
-                        (true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--tr",
-                        (true, false) => "live-pip live-pip--active live-pip-corner--tr",
-                        (false, _) => "live-pip",
+                    match (docked, off, pip_hidden()) {
+                        (true, _, true) => "live-pip live-pip--docked live-pip--hidden",
+                        (true, _, false) => "live-pip live-pip--docked",
+                        (false, true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--tr",
+                        (false, true, false) => "live-pip live-pip--active live-pip-corner--tr",
+                        (false, false, _) => "live-pip",
                     }
                 },
                 if active != StageTab::Camera {
