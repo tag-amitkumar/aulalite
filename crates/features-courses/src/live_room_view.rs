@@ -276,6 +276,10 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
             }
             let was_live = was_live.clone();
             wasm_bindgen_futures::spawn_local(async move {
+                // Playback position at the previous tick, and how many ticks
+                // it has stood still since.
+                let mut last_time = -1.0_f64;
+                let mut still_ticks = 0u32;
                 loop {
                     gloo_timers::future::TimeoutFuture::new(1_000).await;
                     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
@@ -286,10 +290,24 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                         return;
                     };
                     use wasm_bindgen::JsCast;
-                    let live = el
-                        .dyn_ref::<web_sys::HtmlVideoElement>()
-                        .map(|v| v.video_width() > 0)
-                        .unwrap_or(false);
+                    let Some(video) = el.dyn_ref::<web_sys::HtmlVideoElement>() else {
+                        continue;
+                    };
+                    // Decoded frames alone do not mean a share is running: an
+                    // HLS viewer keeps the share's last frame (`videoWidth`
+                    // stays > 0) after the teacher stops, so the student was
+                    // left on a frozen screen instead of being handed back to
+                    // the camera. Also require playback to be advancing. A
+                    // pause the student chose is not a stop, and 5 still
+                    // seconds ride out ordinary rebuffering.
+                    let now = video.current_time();
+                    if video.paused() || now > last_time {
+                        still_ticks = 0;
+                    } else {
+                        still_ticks += 1;
+                    }
+                    last_time = now;
+                    let live = video.video_width() > 0 && still_ticks < 5;
                     if live != was_live.get() {
                         was_live.set(live);
                         stage_tab.set(if live {
@@ -1681,10 +1699,15 @@ async fn transient_banner_delay() {
 /// When the server offered no fallback URL (`hls_fallback_enabled` off, or an
 /// HLS session that never needed one) the failure is surfaced instead, so the
 /// student still gets an explanation rather than an endless spinner.
+///
+/// `on_hls` is raised before either surface is touched: from then on hls.js
+/// owns the screen surface too, and the screen loop in `render_webrtc` must
+/// not bind a WebRTC stream over it.
 #[cfg(target_arch = "wasm32")]
 async fn fall_back_to_hls(
     hls_main: &Option<String>,
     hls_screen: &Option<String>,
+    on_hls: &std::rc::Rc<std::cell::Cell<bool>>,
     err: &mut Signal<Option<String>>,
 ) {
     let Some(main) = hls_main.as_ref().filter(|u| !u.is_empty()) else {
@@ -1695,6 +1718,7 @@ async fn fall_back_to_hls(
         ));
         return;
     };
+    on_hls.set(true);
     web_sys::console::info_1(
         &"live: WebRTC unreachable, switching this viewer to HLS".into(),
     );
@@ -1997,6 +2021,9 @@ fn render_webrtc(
                 if main_url.is_empty() {
                     return;
                 }
+                // Raised by `fall_back_to_hls` once hls.js owns this viewer's
+                // surfaces; the screen loop below reads it.
+                let on_hls = std::rc::Rc::new(std::cell::Cell::new(false));
                 // WHEP-negotiate WITHOUT holding a session-signal guard, then
                 // install the viewer with a short synchronous swap (closing
                 // any replaced viewer on its owned value).
@@ -2036,11 +2063,16 @@ fn render_webrtc(
                     let mut err = video_error;
                     let hls_main = props_hls_main.clone();
                     let hls_screen = props_hls_screen.clone();
+                    let on_hls = on_hls.clone();
                     wasm_bindgen_futures::spawn_local(async move {
-                        // Allow a generous window: ICE on a slow network can
-                        // take a while, and a class must never be cut short by
-                        // an impatient timer. This only decides when to SHOW an
-                        // error; it never tears the session down.
+                        // A reachable WebRTC path connects within a few seconds,
+                        // TURN included. When none is reachable (a student
+                        // outside the media server's network with no TURN), the
+                        // browser takes ~30s to declare `failed`, and the student
+                        // stared at a black stage for all of it before HLS
+                        // started. 12s still leaves a slow network several times
+                        // the usual connect time, and a late fallback only costs
+                        // HLS latency. The class itself is never torn down here.
                         let mut waited_ms = 0u32;
                         loop {
                             gloo_timers::future::TimeoutFuture::new(2_000).await;
@@ -2063,12 +2095,19 @@ fn render_webrtc(
                                     return;
                                 }
                                 "failed" | "closed" => {
-                                    fall_back_to_hls(&hls_main, &hls_screen, &mut err).await;
+                                    fall_back_to_hls(&hls_main, &hls_screen, &on_hls, &mut err)
+                                        .await;
                                     return;
                                 }
                                 _ => {
-                                    if waited_ms >= 30_000 {
-                                        fall_back_to_hls(&hls_main, &hls_screen, &mut err).await;
+                                    if waited_ms >= 12_000 {
+                                        fall_back_to_hls(
+                                            &hls_main,
+                                            &hls_screen,
+                                            &on_hls,
+                                            &mut err,
+                                        )
+                                        .await;
                                         return;
                                     }
                                 }
@@ -2119,7 +2158,15 @@ fn render_webrtc(
                 // share began.
                 //
                 // Retrying costs one request every few seconds against a path
-                // that answers 404 cheaply, and stops the moment it connects.
+                // that answers 404 cheaply, and pauses while a share is attached.
+                //
+                // A viewer on HLS is left alone. WebRTC cannot connect for them
+                // (that is why they fell back), and binding a WebRTC stream sets
+                // the element's `srcObject`, which a <video> plays in preference
+                // to the HLS player `fall_back_to_hls` attached. The share then
+                // downloaded fine over HLS while the student stared at a black
+                // screen for the rest of the class. hls.js already waits out the
+                // 404s and picks every share up on its own.
                 if !screen_url.is_empty() {
                     if let Some(mut session_sig) = session {
                         loop {
@@ -2131,6 +2178,9 @@ fn render_webrtc(
                             {
                                 break;
                             }
+                            if on_hls.get() {
+                                break;
+                            }
                         match crate::live_room_whep::view_with_ice(
                             &screen_url,
                             &viewer_jwt,
@@ -2138,7 +2188,15 @@ fn render_webrtc(
                         )
                         .await
                         {
-                            Ok(screen_viewer) => {
+                            Ok(mut screen_viewer) => {
+                                // The fallback can land while this handshake was
+                                // in flight; the same rule applies.
+                                if on_hls.get() {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let _ = screen_viewer.close().await;
+                                    });
+                                    break;
+                                }
                                 let prev_screen =
                                     session_sig.write().set_screen_viewer(screen_viewer);
                                 if let Some(mut prev) = prev_screen {
@@ -2171,8 +2229,59 @@ fn render_webrtc(
                                 continue;
                             }
                         }
-                        // Attached successfully; stop polling.
-                        break;
+                        // Attached. Stay on this share until it ends, then look
+                        // for the next one: MediaMTX closes every reader when the
+                        // teacher stops sharing, and a single attach used to miss
+                        // any later share until the page was reloaded. A brief
+                        // `disconnected` is tolerated; it often recovers.
+                        let mut disconnected_polls = 0u32;
+                        loop {
+                            gloo_timers::future::TimeoutFuture::new(2_000).await;
+                            if on_hls.get() {
+                                break;
+                            }
+                            if web_sys::window()
+                                .and_then(|w| w.document())
+                                .and_then(|d| d.get_element_by_id("live-room-screen-video"))
+                                .is_none()
+                            {
+                                break;
+                            }
+                            let Some(pc) = session_sig.read().screen_viewer_pc() else {
+                                break;
+                            };
+                            let state = js_sys::Reflect::get(
+                                &pc,
+                                &wasm_bindgen::JsValue::from_str("connectionState"),
+                            )
+                            .ok()
+                            .and_then(|v| v.as_string())
+                            .unwrap_or_default();
+                            match state.as_str() {
+                                "failed" | "closed" => break,
+                                "disconnected" => {
+                                    disconnected_polls += 1;
+                                    if disconnected_polls >= 3 {
+                                        break;
+                                    }
+                                }
+                                _ => disconnected_polls = 0,
+                            }
+                        }
+                        if on_hls.get() {
+                            break;
+                        }
+                        // Clear the finished share so the stage hands back to
+                        // the camera instead of freezing on its last frame.
+                        if let Some(el) = web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.get_element_by_id("live-room-screen-video"))
+                        {
+                            use wasm_bindgen::JsCast;
+                            if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                                media_el.set_src_object(None);
+                            }
+                        }
                         }
                     }
                 }

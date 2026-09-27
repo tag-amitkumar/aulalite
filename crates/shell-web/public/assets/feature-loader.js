@@ -291,7 +291,13 @@
             setTimeout(function () {
               awaitingStream = false;
               const entry = hlsPlayers.get(videoId);
-              if (entry && entry.hls === hls && video.isConnected) hls.startLoad();
+              // Re-request the playlist itself. `startLoad()` only resumes a
+              // player that already has one: after a failed manifest load it
+              // did nothing, so a share that began after the student joined
+              // appeared only when the stall watchdog rebuilt the player,
+              // 30-45s later. A share that stops and restarts comes back as a
+              // new stream, which also needs a fresh load.
+              if (entry && entry.hls === hls && video.isConnected) hls.loadSource(source);
             }, 5000);
           }
           return;

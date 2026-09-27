@@ -129,6 +129,17 @@ pub fn LiveRoomReplay(props: LiveRoomReplayProps) -> Element {
     }
 }
 
+/// The course name for the replay header. A route that opened the replay
+/// without joining (a class that ended outside the join window) has no title
+/// to pass, so fall back to the one the recording carries.
+fn header_title(props: &LiveRoomReplayProps, rec: &RecordingDto) -> String {
+    if props.course_title.is_empty() {
+        rec.course_title.clone()
+    } else {
+        props.course_title.clone()
+    }
+}
+
 fn render_with_recording(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
     match rec.processing_status.as_str() {
         "available" => render_available(props, rec),
@@ -136,7 +147,7 @@ fn render_with_recording(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Ele
             div { class: "live-room-replay-processing live-room-replay motion-page",
                 PageHeader {
                     kicker: "Replay".to_string(),
-                    title: props.course_title.clone(),
+                    title: header_title(props, rec),
                     subtitle: "Recording is being processed (usually 5-15 min after class ends).".to_string(),
                     variant: PageHeaderVariant::Hero,
                     as_tag: HeadingLevel::H2,
@@ -292,7 +303,7 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
         div { class: "live-room-replay motion-page",
             PageHeader {
                 kicker: "Replay".to_string(),
-                title: props.course_title.clone(),
+                title: header_title(props, rec),
                 subtitle: props
                     .instructor_name
                     .clone()
@@ -408,6 +419,22 @@ fn render_failed(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_header_falls_back_to_the_recordings_course_title() {
+        let rec = RecordingDto {
+            course_title: "Physics".into(),
+            ..Default::default()
+        };
+        let props = |title: &str| LiveRoomReplayProps {
+            session_id: "s".into(),
+            course_title: title.into(),
+            instructor_name: None,
+            is_teacher: false,
+        };
+        assert_eq!(header_title(&props(""), &rec), "Physics");
+        assert_eq!(header_title(&props("Chemistry"), &rec), "Chemistry");
+    }
 
     #[test]
     fn chat_bucket_advances_every_thirty_seconds() {

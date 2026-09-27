@@ -2659,8 +2659,14 @@ async fn stop_screen_share_flow(
     }
     if let Some(mut s) = session {
         // Same guard-free teardown contract as the main publisher.
+        //
+        // `wasm_bindgen_futures::spawn_local`, not Dioxus `spawn`: the "Stop
+        // sharing" button runs this flow inside `spawn_local`, outside the
+        // Dioxus runtime, where `spawn` panics. With `panic = "abort"` that
+        // trapped the module: the teacher's room froze mid-class and could
+        // not share again.
         if let Some(mut publisher) = s.write().take_screen_publisher() {
-            spawn(async move {
+            wasm_bindgen_futures::spawn_local(async move {
                 let _ = publisher.close().await;
             });
         }

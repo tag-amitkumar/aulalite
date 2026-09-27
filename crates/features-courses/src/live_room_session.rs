@@ -470,6 +470,14 @@ impl LiveRoomSession {
         self.viewer.as_ref().map(|v| v.pc.clone())
     }
 
+    /// Clone of the screen-share WHEP viewer's `RtcPeerConnection`. MediaMTX
+    /// closes every reader when the teacher stops sharing, so watching this is
+    /// how the room notices a share ended and starts looking for the next one.
+    #[cfg(target_arch = "wasm32")]
+    pub fn screen_viewer_pc(&self) -> Option<web_sys::RtcPeerConnection> {
+        self.screen_viewer.as_ref().map(|v| v.pc.clone())
+    }
+
     /// Return the SAME JS `MediaStream` object, not a copy of it.
     ///
     /// `web_sys::MediaStream` has both a derived `Clone` impl (a handle copy)

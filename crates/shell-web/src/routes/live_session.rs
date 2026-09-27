@@ -1,7 +1,8 @@
 // crates/shell-web/src/routes/live_session.rs
+use design_system::{EmptyState, EmptyStateVariant};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
-use features_courses::api::fetch_json;
+use features_courses::api::{fetch_json, ApiError};
 use features_courses::live_room_session::{LiveRoomSession, SessionConfig};
 use features_courses::{CallerRole, LiveRoomShell, SessionStatus};
 
@@ -99,8 +100,79 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
                 }
             }
         }
+        // The join window admits people to a class that is live or about to
+        // start; 15 minutes after the end it closes for everyone. A finished
+        // class still has its replay, and the Recordings tab's "Watch replay"
+        // links straight here, so the refusal must not be a dead end. The
+        // recording endpoint runs its own access check and no live media is
+        // handed out.
+        Some(Err(ApiError::Status(400, body))) if body.contains("session window closed") => {
+            rsx! {
+                ClosedSession {
+                    session_id: session_id.clone(),
+                    slug: slug.clone(),
+                    is_teacher: user.is_course_staff(),
+                }
+            }
+        }
         Some(Err(e)) => rsx! { p { class: "error", "Failed to join session: {e}" } },
         None => rsx! { p { "Joining…" } },
+    };
+    drop(snap);
+
+    body
+}
+
+/// A class outside its join window: finished, or not open yet. Its recording
+/// decides which. A 404 means there is nothing to replay, which is also what a
+/// class that has not started looks like, so that case says "not open" rather
+/// than "ended".
+#[component]
+fn ClosedSession(session_id: String, slug: String, is_teacher: bool) -> Element {
+    let api = use_api();
+    let session_id_for_resource = session_id.clone();
+    let recording = use_resource(move || {
+        let api = api.clone();
+        let session_id = session_id_for_resource.clone();
+        async move {
+            fetch_json::<features_courses::live_room_replay::RecordingDto>(
+                &api,
+                "GET",
+                &format!("/v1/sessions/{session_id}/recording"),
+                None::<&()>,
+            )
+            .await
+        }
+    });
+
+    let snap = recording.read_unchecked();
+    let body: Element = match snap.as_ref() {
+        Some(Ok(_)) => rsx! {
+            div { class: "live-room-shell",
+                features_courses::live_room_replay::LiveRoomReplay {
+                    session_id: session_id.clone(),
+                    course_title: String::new(),
+                    instructor_name: None,
+                    is_teacher: is_teacher,
+                }
+            }
+        },
+        Some(Err(ApiError::Status(404, _))) => rsx! {
+            div { class: "live-room-shell motion-page",
+                div { class: "live-room-ended",
+                    EmptyState {
+                        title: "This class isn't open right now".to_string(),
+                        description: "Students can join from 5 minutes before the start time. If the class has already ended, it has no recording.".to_string(),
+                        variant: EmptyStateVariant::Subtle,
+                        cta: rsx! {
+                            a { class: "ds-button ds-button--secondary", href: "/courses/{slug}", "Back to course" }
+                        },
+                    }
+                }
+            }
+        },
+        Some(Err(e)) => rsx! { p { class: "error", "Couldn't open this class: {e}" } },
+        None => rsx! { p { "Loading…" } },
     };
     drop(snap);
 
