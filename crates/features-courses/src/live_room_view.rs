@@ -2411,12 +2411,17 @@ fn render_webrtc(
         (t, _) => t,
     };
     rsx! {
-        // Block container for the stage surfaces + the inline/PiP person video.
-        // NOT positioned and NOT a grid (one surface shows at a time): the PiP
-        // anchors to the parent `.live-stage-body` (added in LiveRoomView) which
-        // also wraps the whiteboard surface, so the corner PiP overlays whichever
-        // surface is active and the camera feed fills the full stage width.
-        div { class: "live-stage-surfaces",
+        // Container for the stage surfaces + the person video. A plain block on
+        // Camera (the feed fills the stage width) and on the board tabs (the
+        // parent `.live-stage-body` grid docks this whole wrapper beside the
+        // board). On Screen it is itself a two-column grid, so the camera docks
+        // beside the shared screen instead of covering part of it.
+        div {
+            class: match (active == StageTab::Screen, pip_hidden()) {
+                (true, false) => "live-stage-surfaces live-stage-surfaces--docked",
+                (true, true) => "live-stage-surfaces live-stage-surfaces--docked live-stage-surfaces--cam-hidden",
+                (false, _) => "live-stage-surfaces",
+            },
             {error_overlay}
             // Camera surface — display:none on non-Camera tabs. Holds NO
             // stream element (the person video lives in the sibling live-pip).
@@ -2427,22 +2432,14 @@ fn render_webrtc(
                 "aria-labelledby": "stage-tab-camera",
             }
             // The SINGLE main-video element (the teacher feed the student sees).
-            // Inline-large on Camera; a panel docked beside the board on
-            // Whiteboard and Camera + Board (never over the drawing area);
-            // floating top-right corner PiP on Screen, where top-right clears
-            // the bottom native-controls bar. One DOM node always -> WHEP
-            // stream stays attached (Invariant B).
+            // Inline-large on Camera; on every other tab a panel docked beside
+            // the shared screen or the board, never over them. One DOM node
+            // always -> WHEP stream stays attached (Invariant B).
             div {
-                class: {
-                    let docked = active.shows_whiteboard();
-                    let off = active != StageTab::Camera;
-                    match (docked, off, pip_hidden()) {
-                        (true, _, true) => "live-pip live-pip--docked live-pip--hidden",
-                        (true, _, false) => "live-pip live-pip--docked",
-                        (false, true, true) => "live-pip live-pip--active live-pip--hidden live-pip-corner--tr",
-                        (false, true, false) => "live-pip live-pip--active live-pip-corner--tr",
-                        (false, false, _) => "live-pip",
-                    }
+                class: match (active == StageTab::Camera, pip_hidden()) {
+                    (true, _) => "live-pip",
+                    (false, true) => "live-pip live-pip--docked live-pip--hidden",
+                    (false, false) => "live-pip live-pip--docked",
                 },
                 if active != StageTab::Camera {
                     button {

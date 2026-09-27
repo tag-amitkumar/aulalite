@@ -1805,15 +1805,15 @@ select:disabled {
 /* The bulky OS-PiP "Pop out video" pill is meaningless on a corner thumbnail —
    show it only on the inline Camera tab. */
 .live-pip--active .live-pip-button { display: none; }
-/* --- Board layouts: the person video docks BESIDE the board ------------- */
-/* Wherever the whiteboard shows, the camera leaves the corner overlay, where
-   it covered part of the drawing area, and becomes its own panel next to the
-   board: to the right in the wide student stage, on top in the teacher's
-   narrow rail and on small screens. It is the same <video> node in every
+/* --- Docked camera: the person video sits BESIDE the content ------------- */
+/* On the Whiteboard, Camera + Board and (student) Screen tabs the camera
+   leaves the corner overlay, where it covered part of the drawing area or the
+   shared screen, and becomes its own panel next to the content: to the right
+   on desktop, on top on small screens. It is the same <video> node in every
    layout, so streams stay attached (Invariant B). */
 .live-stage-body--board {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(180px, 26%, 320px);
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 22%, 280px);
   grid-template-areas: "board cam";
   gap: var(--space-3);
   align-items: start;
@@ -1822,8 +1822,24 @@ select:disabled {
 .live-stage-body--board > .live-stage-surface--whiteboard { grid-area: board; }
 .live-stage-body--board > .live-stage-surfaces,
 .live-stage-body--board > .live-pip { grid-area: cam; }
-/* Camera hidden: give its column back to the board. */
-.live-stage-body--cam-hidden { grid-template-columns: minmax(0, 1fr) auto; }
+
+/* Student Screen tab: the same two columns, inside the surfaces wrapper that
+   holds both the shared screen and the camera. */
+.live-stage-surfaces--docked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 22%, 280px);
+  grid-template-areas: "main cam";
+  gap: var(--space-3);
+  align-items: start;
+}
+.live-stage-surfaces--docked > * { min-width: 0; }
+.live-stage-surfaces--docked > .live-stage-surface--screen { grid-area: main; }
+.live-stage-surfaces--docked > .live-pip { grid-area: cam; }
+.live-stage-surfaces--docked > .live-video-error { grid-column: 1 / -1; }
+
+/* Camera hidden: give its column back to the content. */
+.live-stage-body--cam-hidden,
+.live-stage-surfaces--cam-hidden { grid-template-columns: minmax(0, 1fr) auto; }
 
 .live-pip--docked {
   position: relative;
@@ -1865,21 +1881,18 @@ select:disabled {
 .live-room-view .live-stage-body--split .live-pip--docked { height: 100%; }
 .live-room-view .live-stage-body--split .live-stage-surface--camera { display: none; }
 
-/* Stack with the camera on top where side by side would squeeze the board:
-   the teacher's stage (it sits in the narrow right rail) and small screens. */
-.live-room-broadcast .live-stage-body--board {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "cam" "board";
-}
+/* Small screens: stack with the camera on top rather than squeeze the content. */
 @media (max-width: 700px) {
   .live-stage-body--board {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "cam" "board";
   }
-}
-.live-room-broadcast .live-stage-body--board .live-pip--docked video { max-height: 30vh; }
-@media (max-width: 700px) {
-  .live-stage-body--board .live-pip--docked video { max-height: 30vh; }
+  .live-stage-surfaces--docked {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "cam" "main";
+  }
+  .live-stage-body--board .live-pip--docked video,
+  .live-stage-surfaces--docked .live-pip--docked video { max-height: 30vh; }
 }
 
 /* --- Tabbed, collapsible dock -------------------------------------------- */
@@ -1981,6 +1994,7 @@ select:disabled {
    the dead grid-column rule and match the dark surface chrome. */
 .live-stage-surface--whiteboard .live-room-whiteboard {
   grid-column: auto;
+  padding: var(--space-3);
   background: var(--color-ink-stage);
   border-color: var(--color-on-ink-subtle);
   box-shadow: none;
@@ -6939,6 +6953,10 @@ summary:focus-visible {
 /* ========================================================================
    Live room operations console
    ======================================================================== */
+/* Span the page grid. Left in one column it took the wide cell and pushed the
+   teacher's stage (camera, screen, whiteboard) into the narrow side rail. */
+.live-room-broadcast > .live-room-health-console { grid-column: 1 / -1; }
+
 .live-room-health-console {
   display: grid;
   gap: var(--space-3, 0.75rem);
