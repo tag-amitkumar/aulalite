@@ -399,6 +399,11 @@ fn HealthStripItem(props: HealthStripItemProps) -> Element {
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomDiagnosticsSheetProps {
     pub model: LiveRoomHealthModel,
+    /// Live publisher video telemetry, when this room is publishing. Answers
+    /// "is my camera actually going out?" with numbers instead of inference —
+    /// a negotiated H264 codec in the SDP proves nothing about frames.
+    #[props(default)]
+    pub publisher: Option<crate::live_room_stats::PublisherVideoReport>,
     pub on_refresh: EventHandler<()>,
     pub on_recheck_devices: EventHandler<()>,
     pub on_retry_publish: EventHandler<()>,
@@ -431,6 +436,34 @@ pub fn LiveRoomDiagnosticsSheet(props: LiveRoomDiagnosticsSheetProps) -> Element
                     class: "live-room-diagnostics-sheet__refresh",
                     onclick: move |_| refresh.call(()),
                     "Refresh room health"
+                }
+            }
+            if let Some(pub_report) = props.publisher.clone() {
+                div { class: "live-room-diagnostics-sheet__publisher",
+                    h4 { "Outgoing video" }
+                    p { class: "live-room-diagnostics-sheet__verdict", "{pub_report.verdict()}" }
+                    dl {
+                        dt { "Track" }
+                        dd {
+                            if pub_report.has_video_track {
+                                "{pub_report.track_state} · enabled={pub_report.track_enabled} · muted={pub_report.track_muted}"
+                            } else {
+                                "none"
+                            }
+                        }
+                        dt { "Device" }
+                        dd { "{pub_report.track_label}" }
+                        dt { "Direction" }
+                        dd { "{pub_report.direction}" }
+                        dt { "Camera frames" }
+                        dd { "{pub_report.source_frames}" }
+                        dt { "Frames encoded" }
+                        dd { "{pub_report.frames_encoded} (key {pub_report.key_frames_encoded})" }
+                        dt { "Sent" }
+                        dd { "{pub_report.bytes_sent} bytes · {pub_report.packets_sent} packets" }
+                        dt { "Rate" }
+                        dd { "{pub_report.frames_per_second} fps · limited by {pub_report.limitation}" }
+                    }
                 }
             }
             div { class: "live-room-diagnostics-sheet__rows",

@@ -140,6 +140,13 @@ services:
       LOCAL_LOGIN_STUDENT_EMAIL: ${LOCAL_LOGIN_STUDENT_EMAIL:-local.student@example.test}
       LOCAL_LOGIN_STUDENT_DISPLAY_NAME: ${LOCAL_LOGIN_STUDENT_DISPLAY_NAME:-Local Student}
       LOCAL_LOGIN_STUDENT_FIREBASE_UID: ${LOCAL_LOGIN_STUDENT_FIREBASE_UID:-local-login-local-student}
+      # Optional second local student. Empty by default: the profile is only
+      # created when LOCAL_LOGIN_STUDENT2_EMAIL is non-empty.
+      LOCAL_LOGIN_STUDENT2_EMAIL: ${LOCAL_LOGIN_STUDENT2_EMAIL:-}
+      LOCAL_LOGIN_STUDENT2_TOKEN: ${LOCAL_LOGIN_STUDENT2_TOKEN:-}
+      LOCAL_LOGIN_STUDENT2_PASSWORD: ${LOCAL_LOGIN_STUDENT2_PASSWORD:-}
+      LOCAL_LOGIN_STUDENT2_DISPLAY_NAME: ${LOCAL_LOGIN_STUDENT2_DISPLAY_NAME:-Local Student 2}
+      LOCAL_LOGIN_STUDENT2_FIREBASE_UID: ${LOCAL_LOGIN_STUDENT2_FIREBASE_UID:-local-login-local-student2}
       LOCAL_LOGIN_TEACHER_PASSWORD: ${LOCAL_LOGIN_TEACHER_PASSWORD:-}
       LOCAL_LOGIN_STUDENT_PASSWORD: ${LOCAL_LOGIN_STUDENT_PASSWORD:-}
       LOCAL_AUDIT_SEED_ENABLED: ${LOCAL_AUDIT_SEED_ENABLED:-false}
@@ -219,6 +226,12 @@ services:
       AULALITE_APP_ORIGIN: ${AULALITE_APP_ORIGIN:-${APP_ORIGIN:-http://localhost:3000}}
       AULALITE_ADMIN_ORIGIN: ${AULALITE_ADMIN_ORIGIN:-}
       AULALITE_REQUIRE_FIREBASE_CONFIG: ${AULALITE_REQUIRE_FIREBASE_CONFIG:-true}
+      # Browser-reachable MediaMTX origins. The document CSP already allows
+      # `https:`, so these matter only where media is served over plain HTTP
+      # (local Docker); the entrypoint adds exactly these origins to
+      # connect-src/media-src so WHIP/WHEP and HLS are not blocked.
+      MEDIAMTX_PUBLIC_WEBRTC_URL: ${MEDIAMTX_PUBLIC_WEBRTC_URL:-http://localhost:8889}
+      MEDIAMTX_PUBLIC_HLS_URL: ${MEDIAMTX_PUBLIC_HLS_URL:-http://localhost:8888}
     depends_on:
       backend:
         condition: service_healthy
@@ -266,6 +279,14 @@ services:
       - "8888:8888"
       - "8889:8889/tcp"
       - "8889:8889/udp"
+      # The Cloudflare tunnel's `media.` ingress targets host port 8899, while
+      # MediaMTX's WebRTC/WHIP/WHEP listener is 8889 — so that route 502'd
+      # against a port nothing served. Publishing the same listener on 8899 as
+      # well makes the existing ingress reach the real service without editing
+      # the tunnel configuration or DNS. (The alternative is correcting the
+      # ingress port to 8889 in the Cloudflare dashboard, after which this
+      # mapping can be dropped.)
+      - "8899:8889/tcp"
       # ICE UDP listener (MediaMTX default `webrtcLocalUDPAddress: :8189`).
       # Without this, the browser cannot reach MediaMTX over UDP, ICE fails
       # silently, and no RTP transits even though WHIP signaling succeeded.

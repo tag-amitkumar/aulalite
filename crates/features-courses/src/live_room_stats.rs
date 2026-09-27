@@ -75,6 +75,74 @@ pub struct StatsSample {
     pub has_data: bool,
 }
 
+/// What the publisher is actually doing with video, read straight from
+/// `getStats()`.
+///
+/// "H264 appears in the SDP" only proves a codec was negotiated; it says
+/// nothing about whether a single frame ever left the machine. Diagnosing a
+/// silent publisher needs the three stages separated, because each has a
+/// different cause and a different fix:
+///
+///   * `source_frames` — frames the CAMERA produced. Zero means capture is
+///     failing (device busy, permission, lens cover, a disabled track) and
+///     nothing downstream can help.
+///   * `frames_encoded` — frames the ENCODER produced. Source frames arriving
+///     but none encoded means the encoder is wedged or starved.
+///   * `bytes_sent` — bytes that actually left. Encoded frames that are not
+///     sent point at the transport.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PublisherVideoReport {
+    /// A video track is attached to a sender at all.
+    pub has_video_track: bool,
+    /// `MediaStreamTrack.readyState` — "live" or "ended".
+    pub track_state: String,
+    /// `MediaStreamTrack.enabled` — false when the camera toggle is off.
+    pub track_enabled: bool,
+    /// `MediaStreamTrack.muted` — true when the source stops supplying data
+    /// (device grabbed by another app, lid closed, driver stall).
+    pub track_muted: bool,
+    /// Device label, so the wrong-camera case is visible.
+    pub track_label: String,
+    /// Transceiver direction, e.g. "sendonly".
+    pub direction: String,
+    /// Frames produced by the capture source.
+    pub source_frames: f64,
+    /// Frames the encoder emitted.
+    pub frames_encoded: f64,
+    /// Key frames emitted — zero here with a live source is a classic
+    /// "decoder never gets an IDR" symptom.
+    pub key_frames_encoded: f64,
+    pub bytes_sent: f64,
+    pub packets_sent: f64,
+    pub frames_per_second: f64,
+    /// `qualityLimitationReason`: "cpu", "bandwidth", "none".
+    pub limitation: String,
+}
+
+impl PublisherVideoReport {
+    /// One-line summary naming the first stage that is failing, so the
+    /// diagnosis does not depend on reading six numbers correctly.
+    pub fn verdict(&self) -> &'static str {
+        if !self.has_video_track {
+            "no video track on the publisher"
+        } else if self.track_state != "live" {
+            "video track has ended"
+        } else if !self.track_enabled {
+            "video track disabled (camera toggled off)"
+        } else if self.track_muted {
+            "camera is muted at the source (device busy or not delivering)"
+        } else if self.source_frames == 0.0 {
+            "camera produced no frames"
+        } else if self.frames_encoded == 0.0 {
+            "frames captured but none encoded"
+        } else if self.bytes_sent == 0.0 {
+            "frames encoded but nothing sent"
+        } else {
+            "publishing video"
+        }
+    }
+}
+
 /// Reduce a `StatsSample` to a coarse quality rating.
 ///
 /// Thresholds are intentionally lenient so transient blips don't flap the
@@ -119,6 +187,97 @@ mod imp {
         js_sys::Reflect::get(obj, &JsValue::from_str("type"))
             .ok()
             .and_then(|v| v.as_string())
+    }
+
+    /// Read a string field off a stats object via `Reflect.get`.
+    fn text(obj: &JsValue, key: &str) -> Option<String> {
+        js_sys::Reflect::get(obj, &JsValue::from_str(key))
+            .ok()
+            .and_then(|v| v.as_string())
+    }
+
+    /// Collect [`super::PublisherVideoReport`] for the publisher connection.
+    ///
+    /// Track facts come from the sender (they are true even before any RTP
+    /// flows); frame counts come from `media-source` and `outbound-rtp`.
+    pub async fn publisher_video_report(pc: &RtcPeerConnection) -> super::PublisherVideoReport {
+        let mut out = super::PublisherVideoReport::default();
+
+        // 1. Sender/track state — available immediately, no RTP required.
+        let senders = pc.get_senders();
+        for i in 0..senders.length() {
+            let Ok(sender) = senders.get(i).dyn_into::<web_sys::RtcRtpSender>() else {
+                continue;
+            };
+            let Some(track) = sender.track() else { continue };
+            if track.kind() != "video" {
+                continue;
+            }
+            out.has_video_track = true;
+            // `readyState` is not in this web-sys feature set; read the JS
+            // property directly.
+            out.track_state = text(track.as_ref(), "readyState").unwrap_or_default();
+            out.track_enabled = track.enabled();
+            out.track_muted = track.muted();
+            out.track_label = track.label();
+        }
+        // 2. Transceiver direction.
+        let txs = pc.get_transceivers();
+        for i in 0..txs.length() {
+            let Ok(tx) = txs.get(i).dyn_into::<web_sys::RtcRtpTransceiver>() else {
+                continue;
+            };
+            let is_video = tx
+                .sender()
+                .track()
+                .map(|t| t.kind() == "video")
+                .unwrap_or(false);
+            if is_video {
+                out.direction = format!("{:?}", tx.direction()).to_lowercase();
+            }
+        }
+
+        // 3. Frame counters.
+        let Ok(report_value) = JsFuture::from(pc.get_stats()).await else {
+            return out;
+        };
+        let report: web_sys::RtcStatsReport = report_value.unchecked_into();
+        let entries = report.entries();
+        loop {
+            let Ok(next) = entries.next() else { break };
+            if next.done() {
+                break;
+            }
+            let pair: js_sys::Array = next.value().unchecked_into();
+            let stat = pair.get(1);
+            let Some(kind) = stat_type(&stat) else { continue };
+            let is_video = text(&stat, "kind").as_deref() == Some("video");
+            match kind.as_str() {
+                // Frames the capture device actually produced.
+                "media-source" if is_video => {
+                    if let Some(f) = num(&stat, "framesPerSecond") {
+                        out.frames_per_second = f;
+                    }
+                    if let Some(f) = num(&stat, "frames") {
+                        out.source_frames = f;
+                    }
+                }
+                "outbound-rtp" if is_video => {
+                    out.frames_encoded = num(&stat, "framesEncoded").unwrap_or(0.0);
+                    out.key_frames_encoded = num(&stat, "keyFramesEncoded").unwrap_or(0.0);
+                    out.bytes_sent = num(&stat, "bytesSent").unwrap_or(0.0);
+                    out.packets_sent = num(&stat, "packetsSent").unwrap_or(0.0);
+                    if let Some(reason) = text(&stat, "qualityLimitationReason") {
+                        out.limitation = reason;
+                    }
+                    if out.frames_per_second == 0.0 {
+                        out.frames_per_second = num(&stat, "framesPerSecond").unwrap_or(0.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Poll `pc.getStats()` once and reduce it to a `StatsSample`.
@@ -218,6 +377,12 @@ mod imp {
     /// because the actual peer connection is owned inside the WebView.
     pub async fn sample_stats(_pc: &()) -> StatsSample {
         StatsSample::default()
+    }
+
+    /// Native builds own the peer connection inside the WebView, so there is
+    /// no `RTCPeerConnection` here to interrogate.
+    pub async fn publisher_video_report(_pc: &()) -> super::PublisherVideoReport {
+        super::PublisherVideoReport::default()
     }
 
     pub async fn probe(_pc: &()) -> NetQuality {

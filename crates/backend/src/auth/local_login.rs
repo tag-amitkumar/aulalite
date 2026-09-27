@@ -53,10 +53,35 @@ impl LocalLoginConfig {
             firebase_uid: std::env::var("LOCAL_LOGIN_STUDENT_FIREBASE_UID")
                 .unwrap_or_else(|_| firebase_uid_for_email(&student_email)),
         };
+        // Optional second student, so a local live class can be tested with
+        // more than one distinct viewer. Added only when its own email is set,
+        // so the default profile set is byte-for-byte what it was before and
+        // nothing changes for an environment that does not ask for it. It is
+        // gated by exactly the same `enabled` + non-production checks as the
+        // other profiles — see `is_enabled`.
+        let student2_email = std::env::var("LOCAL_LOGIN_STUDENT2_EMAIL").unwrap_or_default();
+        let mut profiles = vec![teacher, student];
+        if !student2_email.trim().is_empty() {
+            profiles.push(LocalLoginProfile {
+                name: "student2".into(),
+                token: std::env::var("LOCAL_LOGIN_STUDENT2_TOKEN").unwrap_or_default(),
+                password: std::env::var("LOCAL_LOGIN_STUDENT2_PASSWORD").unwrap_or_default(),
+                // Treat a blank value as absent, not as an override. Compose
+                // passes unset optional vars through as empty strings, and an
+                // empty firebase_uid silently fails `is_complete_profile`,
+                // which surfaces only as "invalid credentials" at login.
+                display_name: non_empty_env("LOCAL_LOGIN_STUDENT2_DISPLAY_NAME")
+                    .unwrap_or_else(|| "Local Student 2".into()),
+                firebase_uid: non_empty_env("LOCAL_LOGIN_STUDENT2_FIREBASE_UID")
+                    .unwrap_or_else(|| firebase_uid_for_email(&student2_email)),
+                email: student2_email,
+            });
+        }
+
         Self::from_profiles(
             std::env::var("APP_ENV").unwrap_or_else(|_| "production".into()),
             env_bool("LOCAL_LOGIN_BYPASS_ENABLED"),
-            vec![teacher, student],
+            profiles,
         )
     }
 
@@ -234,6 +259,11 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Reads an env var, treating an empty or whitespace-only value as unset.
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 fn firebase_uid_for_email(email: &str) -> String {

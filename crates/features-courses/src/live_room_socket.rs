@@ -268,9 +268,20 @@ pub fn backoff_delay_ms(attempt: u32) -> u64 {
     }
 }
 
-/// Maximum number of reconnect attempts before giving up and surfacing
-/// the disconnect to the UI. Matches the design doc cap.
-pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
+/// Attempt count after which the backoff stays at its ceiling. There is
+/// deliberately NO cap on the number of attempts.
+///
+/// This used to be `MAX_RECONNECT_ATTEMPTS = 5`, after which the socket gave up
+/// and the room went permanently `Disconnected` ("reload to rejoin"). With the
+/// backoff above that is roughly 45 seconds: a lift, a train tunnel, or a Wi-Fi
+/// handover longer than that silently killed chat, presence, hand-raise and
+/// attendance for the rest of the class, with no way back except a reload the
+/// student may not know to do. A live class has to outlast a network blip of
+/// any length, so retries continue indefinitely at the 30s ceiling.
+///
+/// A genuinely unrecoverable close (4003 auth-invalid → `CloseAction::Surface`)
+/// is still terminal — that is a real failure, not a blip.
+pub const RECONNECT_BACKOFF_PLATEAU: u32 = 4;
 
 /// Keep presence fresh across mobile radio changes and intermediary timeouts.
 /// This is intentionally slower than media stats polling and safely below the
@@ -289,8 +300,8 @@ pub const PRESENCE_HEARTBEAT_PAYLOAD: &str = r#"{"type":"heartbeat"}"#;
 /// * `Reconnecting` — the socket dropped and an exponential-backoff
 ///   reconnect is scheduled (see [`backoff_delay_ms`]).
 /// * `Disconnected` — terminal: either the close was `Surface`
-///   (4003 auth-invalid) or [`MAX_RECONNECT_ATTEMPTS`] was exhausted. The
-///   user must reload to rejoin.
+///   (4003 auth-invalid). A transient drop never lands here: reconnects
+///   continue indefinitely with capped backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConnStatus {
     #[default]
@@ -306,7 +317,7 @@ pub enum ConnStatus {
 /// * `4001` (`AUTH_EXPIRED`) — refresh the JWT then reconnect.
 /// * `4003` (`AUTH_INVALID`) — surface to the UI; do not reconnect.
 /// * other codes (incl. `1006` abnormal-close) — exponential-backoff
-///   reconnect (capped by [`MAX_RECONNECT_ATTEMPTS`] and [`backoff_delay_ms`]).
+///   reconnect (backoff capped by [`backoff_delay_ms`]; attempts are not).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
     /// Reconnect after acquiring a fresh access token.
@@ -995,10 +1006,6 @@ pub mod conn {
                                 break;
                             }
                             Ok((action, _)) => {
-                                if attempt >= MAX_RECONNECT_ATTEMPTS {
-                                    on_status(ConnStatus::Disconnected);
-                                    break;
-                                }
                                 on_status(ConnStatus::Reconnecting);
                                 if matches!(action, CloseAction::RefreshToken) {
                                     next_token = refresh().await;
@@ -1013,11 +1020,8 @@ pub mod conn {
                         }
                     }
                     Err(_) => {
-                        // Could not open the socket at all. Retry with backoff.
-                        if attempt >= MAX_RECONNECT_ATTEMPTS {
-                            on_status(ConnStatus::Disconnected);
-                            break;
-                        }
+                        // Could not open the socket at all. Retry with backoff,
+                        // indefinitely — the network may simply be away.
                         on_status(ConnStatus::Reconnecting);
                         gloo_timers::future::TimeoutFuture::new(backoff_delay_ms(attempt) as u32)
                             .await;

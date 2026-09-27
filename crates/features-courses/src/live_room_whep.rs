@@ -114,12 +114,27 @@ mod imp {
         t_init_audio.set_direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
         let _ = pc.add_transceiver_with_str_and_init("audio", &t_init_audio);
 
-        let remote_stream_clone = remote_stream.clone();
+        // `Clone::clone`, NOT `remote_stream.clone()`.
+        //
+        // `web_sys::MediaStream` carries a derived `Clone` impl (a handle copy)
+        // AND an inherent `clone()` binding for the JS `MediaStream.clone()`
+        // method, and Rust resolves the inherent method first. So the obvious
+        // spelling builds a brand-new MediaStream instead of a second handle to
+        // this one — the closure below then filled that throwaway object while
+        // `remote_stream`, which is what gets stored in the viewer and wired to
+        // the `<video>` element, never received a single track.
+        //
+        // The failure was silent and looked like a server problem: ICE
+        // connected, DTLS completed, `getStats()` showed video bytes arriving
+        // and frames decoding, MediaMTX logged `is reading from path ... 2
+        // tracks (H264, Opus)` — and every student still watched a black
+        // rectangle, because their element was bound to an empty stream.
+        let remote_stream_for_cb = Clone::clone(&remote_stream);
         let on_track_cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::RtcTrackEvent)>::new(
             move |evt: web_sys::RtcTrackEvent| {
                 // `MediaStream::add_track` returns unit; binding it read as if
                 // a failure were being swallowed.
-                remote_stream_clone.add_track(&evt.track());
+                remote_stream_for_cb.add_track(&evt.track());
             },
         );
         pc.set_ontrack(Some(on_track_cb.as_ref().unchecked_ref()));

@@ -47,6 +47,14 @@ hls: yes
 hlsAddress: :8888
 hlsEncryption: no
 hlsVariant: lowLatency
+# Do NOT lower hlsSegmentCount below 7 while hlsVariant is lowLatency.
+# MediaMTX refuses the combination outright — "Low-Latency HLS requires at
+# least 7 segments" — and the muxer is destroyed on every request, so the HLS
+# playlist 500s and any student on the HLS fallback gets no video at all.
+# Shortening the playlist window is therefore not available as a latency lever
+# here; the viewer's distance from the live edge (hls.js liveSyncDurationCount
+# in feature-loader.js) is the one that actually applies.
+hlsSegmentCount: 7
 
 # --- Recording defaults (fmp4 segments to shared volume) ---
 # MediaMTX v1.18.1+: recording keys live under pathDefaults (top-level record* are deprecated).

@@ -1088,6 +1088,90 @@ select:disabled {
   padding: var(--space-6) var(--space-5) var(--space-8);
 }
 
+/* A live class takes the whole page, not the reading-width column. Where the
+   room does sit inside the padded content container, uncap it; where it is
+   already full-bleed this is simply inert. */
+.app-content:has(.live-room-view),
+.app-content:has(.live-room-broadcast) {
+  width: 100%;
+  max-width: none;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+
+/* Fill the page height as well as its width, so the class does not sit in the
+   top half of a tall window. Scoped to the room's own classes, which exist only
+   on this route — the live room renders full-bleed, outside the padded reading
+   column, so keying off `.app-content` here would match nothing. */
+.live-room-view,
+.live-room-broadcast {
+  min-height: calc(100vh - var(--space-6));
+  align-items: stretch;
+}
+
+/* Give the stage the page's remaining height and let the surfaces take it.
+   Letting the grid row stretch was not enough: full-width status rows sit above
+   the stage/rail row, so that row stays auto-sized and the spare height went
+   unused. */
+.live-room-view .live-room-video-area,
+.live-room-broadcast .live-room-video-area {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 160px);
+}
+.live-room-view .live-stage-body,
+.live-room-broadcast .live-stage-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Both panes fill the same grid cell, so the feed and the board are the same
+   size. The wrappers need the height too — `height: 100%` on the <video>
+   resolves against its parent, and with an auto-height chain the feed stayed at
+   its source size while the board beside it grew.
+   (An `aspect-ratio` on these wrappers was tried and reverted: it fought the
+   flex/height chain above, so the camera pane broke out of the grid and covered
+   the side rail.) */
+.live-room-view .live-stage-body--split > .live-stage-surfaces,
+.live-room-view .live-stage-body--split .live-stage-surface--camera,
+.live-room-view .live-stage-body--split .live-stage-surface--whiteboard,
+.live-room-view .live-stage-body--split video {
+  max-height: none;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Show the whole frame. `cover` was tried to avoid letterboxing, but with a 4:3
+   source in a tall pane it cropped the sides off the teacher — losing picture is
+   worse than a black band. The panes are matched by sizing the board to the feed
+   below, not by trimming the feed. */
+.live-room-view .live-stage-body--split video { object-fit: contain; }
+
+/* Make the board the same size as the feed.
+   `.whiteboard-canvas` is normally `aspect-ratio: 5 / 3`, so it took its height
+   from its width and ignored the space available: beside a full-height camera
+   pane it rendered about half as tall, which is what made the two halves look
+   mismatched. Inside the split stage the canvas fills its pane instead. */
+.live-room-view .live-stage-body--split .live-room-whiteboard {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.live-room-view .live-stage-body--split .whiteboard-canvas {
+  aspect-ratio: auto;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Chat uses the rail's full height rather than stopping a third of the way
+   down, matching how the stage now fills its column. */
+.live-room-view .live-room-sidebars,
+.live-room-broadcast .live-room-sidebars {
+  align-self: stretch;
+  min-height: 0;
+}
+
 .page-stack {
   display: grid;
   gap: var(--space-5);
@@ -1306,9 +1390,12 @@ select:disabled {
   gap: var(--space-5);
 }
 
+/* Stage 75% / side rail 25% — the standard live-class split. 3fr:1fr is the
+   ratio; the minmax floor keeps chat usable rather than letting the rail be
+   squeezed to nothing on a narrow desktop window. */
 .live-room-view,
 .live-room-broadcast {
-  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 0.75fr);
+  grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr);
   align-items: start;
 }
 
@@ -1317,6 +1404,27 @@ select:disabled {
 .live-room-broadcast--dock-collapsed {
   grid-template-columns: minmax(0, 1fr) max-content;
 }
+
+/* The live room keeps its side rail down to a genuinely narrow window — a class
+   with the stage on top and chat pushed below the fold is not a live class. It
+   stacks only below 720px, where a 260px rail would leave the stage unusable.
+   (The shared 900px breakpoint used to flatten it, so a 900px-wide window — a
+   perfectly normal size to watch a class in — lost the rail entirely.) */
+@media (max-width: 720px) {
+  .live-room-view,
+  .live-room-broadcast,
+  .live-room-view--dock-collapsed,
+  .live-room-broadcast--dock-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Reaction bar inside the rail: wrap instead of scrolling off the edge. */
+.live-dock--tabbed .live-reaction-bar {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.live-dock--collapsed .live-reaction-bar { display: none; }
 
 .live-room-view > .live-pill,
 .live-room-view > .live-room-status-row,
@@ -1609,6 +1717,46 @@ select:disabled {
    NO stream element, so hiding it is safe. */
 .live-stage-surface { display: none; min-width: 0; }
 .live-stage-surface--active { display: block; }
+
+/* --- Split stage: teacher feed + whiteboard in one frame ------------------ */
+/* `.live-stage-surfaces` (holding the camera/screen surfaces) and the
+   whiteboard surface are siblings inside `.live-stage-body`, so making the body
+   a two-column grid puts them side by side with no extra wrappers. minmax(0,1fr)
+   rather than 1fr so a wide video cannot push the board off-screen. Stacks on
+   narrow viewports, where two half-width panes would be unreadable. */
+/* Equal columns AND equal row height: `align-items: start` let each pane size to
+   its own content, so the feed and the board ended up different heights side by
+   side. `stretch` makes both panes the same box; the feed letterboxes inside it
+   rather than dictating the row. */
+.live-stage-body--split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: stretch;
+}
+.live-stage-body--split > * { min-width: 0; }
+.live-stage-body--split .live-stage-surface--whiteboard { display: block; }
+
+/* Cap each pane against the viewport, not the source resolution. A 640x480 feed
+   laid out at full column width is ~640px tall, which pushed the whiteboard off
+   the bottom of a small window — both panes were "rendered" but only one was on
+   screen. `contain` keeps the feed undistorted while it shrinks. */
+.live-stage-body--split video {
+  width: 100%;
+  height: auto;
+  max-height: 60vh;
+  object-fit: contain;
+}
+.live-stage-body--split .live-stage-surface--whiteboard { max-height: 60vh; overflow: auto; }
+
+/* Only stack once two columns would genuinely be too narrow to read. At the
+   previous 900px this matched a 900px-wide window exactly and stacked it, which
+   is the one case that most needs them side by side. */
+@media (max-width: 700px) {
+  .live-stage-body--split { grid-template-columns: minmax(0, 1fr); }
+  .live-stage-body--split video,
+  .live-stage-body--split .live-stage-surface--whiteboard { max-height: 40vh; }
+}
 
 /* --- Floating self/teacher PiP (sibling of the surfaces) ------------------ */
 /* Inline (occupies the camera region) on the Camera tab; absolute corner
@@ -1982,15 +2130,7 @@ select:disabled {
 @media (max-width: 900px) {
   .auth-composite,
   .app-shell-layout,
-  .dashboard-grid,
-  .live-room-view,
-  .live-room-broadcast {
-    grid-template-columns: 1fr;
-  }
-
-  /* Collapsed modifiers also flatten to one column on phones. */
-  .live-room-view--dock-collapsed,
-  .live-room-broadcast--dock-collapsed {
+  .dashboard-grid {
     grid-template-columns: 1fr;
   }
 
@@ -9006,3 +9146,26 @@ summary:focus-visible {
   .marketing-stack-card { position: relative; top: auto; margin-bottom: 2rem; opacity: 1 !important; transform: none !important; }
   .marketing-page [data-motion-image] { opacity: 1 !important; transform: none !important; }
 }
+
+/* Outgoing-video telemetry inside the live-room diagnostics sheet. Shows the
+   teacher whether their camera is actually reaching the server, separating
+   capture from encode from send. */
+.live-room-diagnostics-sheet__publisher {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-shadcn-sm);
+  margin-bottom: var(--space-3);
+}
+.live-room-diagnostics-sheet__publisher h4 { margin: 0; font-size: 0.875rem; }
+.live-room-diagnostics-sheet__verdict { margin: 0; font-weight: 600; }
+.live-room-diagnostics-sheet__publisher dl {
+  display: grid;
+  grid-template-columns: minmax(7rem, auto) 1fr;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: 0.8125rem;
+}
+.live-room-diagnostics-sheet__publisher dt { color: var(--color-text-muted); }
+.live-room-diagnostics-sheet__publisher dd { margin: 0; font-variant-numeric: tabular-nums; }

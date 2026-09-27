@@ -457,20 +457,61 @@ impl LiveRoomSession {
         self.publisher.as_ref().map(|p| p.pc.clone())
     }
 
-    /// The remote `MediaStream` of the main (teacher) WHEP viewer, if one
-    /// has been attached. Returned cloned because `web_sys::MediaStream`
-    /// is a JS handle — cloning bumps the JS-side ref count without
-    /// copying media. The caller (typically `LiveRoomView::render_webrtc`)
-    /// uses this to wire the stream onto the `<video>` element after the
-    /// session-owned WHEP attach completes.
+    /// Clone of the main WHEP viewer's `RtcPeerConnection`, for watching its
+    /// connection state.
+    ///
+    /// WHEP signalling succeeding (a 201 with an SDP answer) says nothing about
+    /// whether ICE ever connects. When no candidate pair is reachable — which is
+    /// what happens to a student outside the media server's network — signalling
+    /// still returns 201, the connection quietly goes to `failed`, and without
+    /// this handle nothing notices: the player waits forever.
+    #[cfg(target_arch = "wasm32")]
+    pub fn main_viewer_pc(&self) -> Option<web_sys::RtcPeerConnection> {
+        self.viewer.as_ref().map(|v| v.pc.clone())
+    }
+
+    /// Return the SAME JS `MediaStream` object, not a copy of it.
+    ///
+    /// `web_sys::MediaStream` has both a derived `Clone` impl (a handle copy)
+    /// and an inherent `clone()` binding for the JS `MediaStream.clone()`
+    /// method — and Rust resolves the inherent method first. So the natural
+    /// `stream.clone()` does NOT bump a refcount: it builds a brand-new
+    /// MediaStream containing *copies* of whatever tracks exist at that
+    /// instant.
+    ///
+    /// That is fatal here. `ontrack` fires asynchronously, after
+    /// `setRemoteDescription` has already resolved, so at the moment the
+    /// caller reads this the viewer's stream is still empty. A JS clone
+    /// snapshots those zero tracks, the `<video>` element is wired to a stream
+    /// that will never receive anything, and the tracks land on the original
+    /// object instead — the peer connection connects, decodes frames, and the
+    /// student still stares at a black player.
+    ///
+    /// `Clone::clone` names the trait impl explicitly and hands back the same
+    /// underlying object, so tracks appear on the attached stream as they
+    /// arrive.
+    #[cfg(target_arch = "wasm32")]
+    fn same_stream_handle(stream: &web_sys::MediaStream) -> web_sys::MediaStream {
+        Clone::clone(stream)
+    }
+
+    /// The remote `MediaStream` of the main (teacher) WHEP viewer, if one has
+    /// been attached. The caller (typically `LiveRoomView::render_webrtc`)
+    /// wires it onto the `<video>` element after the session-owned WHEP attach
+    /// completes; see [`Self::same_stream_handle`] for why this must not be a
+    /// plain `.clone()`.
     #[cfg(target_arch = "wasm32")]
     pub fn main_remote_stream(&self) -> Option<web_sys::MediaStream> {
-        self.viewer.as_ref().map(|v| v.remote_stream.clone())
+        self.viewer
+            .as_ref()
+            .map(|v| Self::same_stream_handle(&v.remote_stream))
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn screen_remote_stream(&self) -> Option<web_sys::MediaStream> {
-        self.screen_viewer.as_ref().map(|v| v.remote_stream.clone())
+        self.screen_viewer
+            .as_ref()
+            .map(|v| Self::same_stream_handle(&v.remote_stream))
     }
 
     #[cfg(target_arch = "wasm32")]

@@ -63,6 +63,10 @@ pub struct LiveRoomShellProps {
     pub main_url: Option<String>,
     pub screen_url: Option<String>,
     #[props(default)]
+    pub hls_main_url: Option<String>,
+    #[props(default)]
+    pub hls_screen_url: Option<String>,
+    #[props(default)]
     pub has_recording: bool,
     #[props(default)]
     pub is_teacher: bool,
@@ -96,6 +100,8 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                     viewer_jwt: props.viewer_jwt.clone(),
                     main_url: props.main_url.clone(),
                     screen_url: props.screen_url.clone(),
+                    hls_main_url: props.hls_main_url.clone(),
+                    hls_screen_url: props.hls_screen_url.clone(),
                 }
             }
         },

@@ -38,6 +38,23 @@ pub enum StageTab {
     Camera,
     Screen,
     Whiteboard,
+    /// Teacher feed and whiteboard side by side in one frame. Students working
+    /// along with a board explanation otherwise have to flip tabs and lose sight
+    /// of whichever one they are not looking at.
+    Split,
+}
+
+impl StageTab {
+    /// Whether the camera/main-feed surface is on screen for this tab. The feed
+    /// shares the stage with the whiteboard in `Split`.
+    fn shows_camera(self) -> bool {
+        matches!(self, StageTab::Camera | StageTab::Split)
+    }
+
+    /// Whether the whiteboard surface is mounted for this tab.
+    fn shows_whiteboard(self) -> bool {
+        matches!(self, StageTab::Whiteboard | StageTab::Split)
+    }
 }
 
 /// Which right-rail dock panel is active. (Students have no Breakout panel; the
@@ -128,6 +145,11 @@ pub struct LiveRoomViewProps {
     pub viewer_jwt: Option<String>,
     pub main_url: Option<String>,
     pub screen_url: Option<String>,
+    /// HLS URLs used only when the WebRTC peer connection fails to connect.
+    #[props(default)]
+    pub hls_main_url: Option<String>,
+    #[props(default)]
+    pub hls_screen_url: Option<String>,
     /// ICE servers the backend issued on join (STUN default plus TURN when one
     /// is configured). Optional: when the mounting shell does not forward it,
     /// the route-provided [`crate::live_room_whep::SessionIceServers`] context
@@ -209,8 +231,82 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
     // HLS. The render-time `active` resolution in `render_webrtc` already maps
     // Screen->Camera when no screen feed is present, so the shown surface and
     // `aria-selected` never disagree (props.screen_url is fixed per mount here).
-    let screen_present = props.transport_mode == "webrtc"
-        && !props.screen_url.clone().unwrap_or_default().is_empty();
+    // Previously also required `transport_mode == "webrtc"`, because only the
+    // WebRTC path rendered a screen surface — which left every HLS viewer with a
+    // permanently disabled Screen tab and no way to see a shared screen. The HLS
+    // path now mounts and attaches its own screen feed, so the transport no
+    // longer decides whether the screen exists; the session's screen_url does.
+    let screen_present = !props.screen_url.clone().unwrap_or_default().is_empty();
+
+    // Bring the shared screen to the front when it starts, and hand the stage
+    // back to the camera when it stops.
+    //
+    // The stage defaulted to Camera and nothing ever moved it, so a teacher
+    // could share their screen and every student carried on staring at the
+    // camera surface — the share was arriving and decoding, just on a tab
+    // nobody had been told to click. That is worse when the teacher's camera
+    // is off, because the surface the student is looking at is then simply
+    // blank. Every other conferencing tool promotes a share automatically, and
+    // students expect the same.
+    //
+    // Only the transition is acted on, never the steady state, so a student who
+    // deliberately switches back to Camera mid-share stays there.
+    //
+    // Liveness is decided by the screen element actually carrying pixels, NOT by
+    // `screen_url` being non-empty. The server hands back a screen URL for every
+    // session that HAS a screen path, whether or not a teacher is publishing to
+    // it, so keying off the URL promoted an empty Screen surface the moment a
+    // student arrived — they never saw the camera at all. `videoWidth > 0` is
+    // only true once frames are decoding, which is exactly the condition that
+    // should take over the stage.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut stage_tab = stage_tab;
+        let was_live: std::rc::Rc<std::cell::Cell<bool>> =
+            use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        use_effect(move || {
+            if !screen_present {
+                // No screen path at all: make sure a previous share can't leave
+                // the student stranded on a dead tab.
+                if was_live.get() {
+                    was_live.set(false);
+                    stage_tab.set(StageTab::Camera);
+                }
+                return;
+            }
+            let was_live = was_live.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(1_000).await;
+                    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                        return;
+                    };
+                    let Some(el) = doc.get_element_by_id("live-room-screen-video") else {
+                        // Element unmounted — the room is gone; stop polling.
+                        return;
+                    };
+                    use wasm_bindgen::JsCast;
+                    let live = el
+                        .dyn_ref::<web_sys::HtmlVideoElement>()
+                        .map(|v| v.video_width() > 0)
+                        .unwrap_or(false);
+                    if live != was_live.get() {
+                        was_live.set(live);
+                        stage_tab.set(if live {
+                            StageTab::Screen
+                        } else {
+                            StageTab::Camera
+                        });
+                    }
+                }
+            });
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Host/SSR render: no DOM to poll, and no stage to promote.
+        let _ = screen_present;
+    }
 
     // Auto-expand the dock when a command error arrives so the toast is seen.
     {
@@ -540,13 +636,24 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                             onclick: move |_| { stage_tab.set(StageTab::Whiteboard); },
                             "Whiteboard"
                         }
+                        button {
+                            r#type: "button",
+                            role: "tab",
+                            id: "stage-tab-split",
+                            "aria-controls": "stage-panel-camera stage-panel-whiteboard",
+                            class: if *stage_tab.read() == StageTab::Split { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                            "aria-selected": (*stage_tab.read() == StageTab::Split).to_string(),
+                            onclick: move |_| { stage_tab.set(StageTab::Split); },
+                            "Camera + Board"
+                        }
                     }
                     // Positioned stage viewport: wraps the active surface (camera/
                     // screen via {video_body}, or the whiteboard) AND anchors the
                     // corner PiP (which lives inside {video_body}). Because the
                     // whiteboard is a CHILD here, the PiP overlays it correctly on
                     // the Whiteboard tab, and ReactionFloats covers the viewport.
-                    div { class: "live-stage-body",
+                    div {
+                        class: if *stage_tab.read() == StageTab::Split { "live-stage-body live-stage-body--split" } else { "live-stage-body" },
                         {video_body}
                         // Whiteboard surface — conditionally MOUNTED so onmounted
                         // measures correct dimensions. The cfg!(not(wasm32)) arm
@@ -557,7 +664,7 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                         // `key` ties mount identity to dock_collapsed so a collapse
                         // (stage width change with no resize event) forces a
                         // remount -> fresh measure.
-                        if *stage_tab.read() == StageTab::Whiteboard || cfg!(not(target_arch = "wasm32")) {
+                        if stage_tab.read().shows_whiteboard() || cfg!(not(target_arch = "wasm32")) {
                             div {
                                 class: "live-stage-surface live-stage-surface--whiteboard live-stage-surface--active",
                                 role: "tabpanel",
@@ -581,9 +688,6 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                             reactions: state.read().reactions.clone(),
                         }
                     }
-                }
-                crate::live_room_reactions::ReactionBar {
-                    on_react: EventHandler::new(on_react),
                 }
                 // Live poll card — only present while a poll is active. Anyone
                 // may vote once; the card flips to a live bar chart after voting
@@ -647,6 +751,14 @@ pub fn LiveRoomView(props: LiveRoomViewProps) -> Element {
                     Some(reason) => rsx! { div { class: "system-state system-state--error", "Command failed: {reason}" } },
                     None => rsx! {},
                 }}
+                // Reactions live in the side rail with chat/people/hands, the way
+                // every other live-class product groups them: the stage column is
+                // for the lesson, this column is for the room talking back. It
+                // sits above the panels so it stays reachable whichever tab is
+                // open, and is hidden with them when the dock is collapsed.
+                crate::live_room_reactions::ReactionBar {
+                    on_react: EventHandler::new(on_react),
+                }
                 div { class: "live-dock-panels",
                     div {
                         class: if *dock_tab.read() == DockTab::Chat { "live-dock-panel live-dock-panel--active" } else { "live-dock-panel" },
@@ -1558,6 +1670,104 @@ async fn transient_banner_delay() {
     crate::live_room_native::delay(5_000).await;
 }
 
+/// Switch this viewer to HLS after the WebRTC peer connection has failed.
+///
+/// WebRTC stays the primary path: this runs only once ICE has actually failed
+/// or has not connected within the establishment window. Where the media
+/// server's ICE port is unreachable — a student on another ISP, a node behind
+/// carrier NAT, a network that blocks UDP — HLS reaches them over the same
+/// HTTPS edge that already serves the app, at higher latency but with video.
+///
+/// When the server offered no fallback URL (`hls_fallback_enabled` off, or an
+/// HLS session that never needed one) the failure is surfaced instead, so the
+/// student still gets an explanation rather than an endless spinner.
+#[cfg(target_arch = "wasm32")]
+async fn fall_back_to_hls(
+    hls_main: &Option<String>,
+    hls_screen: &Option<String>,
+    err: &mut Signal<Option<String>>,
+) {
+    let Some(main) = hls_main.as_ref().filter(|u| !u.is_empty()) else {
+        err.set(Some(
+            "Couldn't reach the video stream on this network. The class is still \
+             running — try again, or rejoin from a different network."
+                .to_string(),
+        ));
+        return;
+    };
+    web_sys::console::info_1(
+        &"live: WebRTC unreachable, switching this viewer to HLS".into(),
+    );
+    // Drop the dead WHEP stream from BOTH surfaces before handing them to
+    // hls.js. A `<video>` whose `srcObject` is set ignores `src` entirely, so
+    // an element still bound to the failed MediaStream silently plays nothing
+    // no matter how correct the HLS URL is — which is exactly what happened to
+    // the screen surface when only the camera was being cleared here.
+    fn detach_stream(id: &str) {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(id))
+        {
+            use wasm_bindgen::JsCast;
+            if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                media_el.set_src_object(None);
+            }
+        }
+    }
+    detach_stream("live-room-main-video");
+    detach_stream("live-room-screen-video");
+    match attach_hls("live-room-main-video", main).await {
+        Ok(_) => {
+            err.set(None);
+            if let Some(screen) = hls_screen.as_ref().filter(|u| !u.is_empty()) {
+                let _ = attach_hls("live-room-screen-video", screen).await;
+            }
+        }
+        Err(e) => {
+            err.set(Some(format!(
+                "Couldn't reach the video stream on this network, and the backup \
+                 stream failed too ({e:?}). Try again, or rejoin from a different network."
+            )));
+        }
+    }
+}
+
+/// Attach a remote WHEP stream to a `<video>` element **and actually start it**.
+///
+/// The `autoplay` attribute is not enough on its own. A WHEP stream carries
+/// audio, and browsers refuse to auto-start audible media without a user
+/// gesture — the element then sits at `readyState 0`, paused, showing black,
+/// while the server is happily delivering H264 + Opus. Every WebRTC student saw
+/// exactly that: MediaMTX logged `is reading from path ... 2 tracks`, and the
+/// player never moved.
+///
+/// The HLS path solved this in `feature-loader.js` (`startPlayback`), but that
+/// file only covers hls.js playback, so the WHEP attach sites — which set
+/// `srcObject` directly from Rust — were never covered.
+///
+/// Try unmuted first, because a student should hear the class. If the policy
+/// refuses, retry muted, which is always permitted; the element renders
+/// `controls`, so the viewer can unmute with one click rather than being left
+/// with a dead black rectangle.
+#[cfg(target_arch = "wasm32")]
+fn attach_remote_stream(media_el: &web_sys::HtmlMediaElement, stream: &web_sys::MediaStream) {
+    media_el.set_src_object(Some(stream));
+    // `playsinline` is set on the element; iOS additionally needs it before
+    // play() is called, which the rsx already guarantees.
+    let el = media_el.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(promise) = el.play() else {
+            return;
+        };
+        if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+            el.set_muted(true);
+            if let Ok(retry) = el.play() {
+                let _ = wasm_bindgen_futures::JsFuture::from(retry).await;
+            }
+        }
+    });
+}
+
 /// Re-attach the main WHEP viewer to `url` (the breakout sub-room feed while
 /// assigned, or the main-room feed on return / close), then wire the resulting
 /// remote stream onto the `#live-room-main-video` element. No-op when the
@@ -1607,7 +1817,7 @@ fn reattach_main_whep(
                         if let Some(el) = doc.get_element_by_id("live-room-main-video") {
                             use wasm_bindgen::JsCast;
                             if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                                media_el.set_src_object(Some(&stream));
+                                attach_remote_stream(&media_el, &stream);
                             }
                         }
                     }
@@ -1708,6 +1918,12 @@ fn render_webrtc(
     let main_url = props.main_url.clone().unwrap_or_default();
     let screen_url = props.screen_url.clone().unwrap_or_default();
     let viewer_jwt = props.viewer_jwt.clone().unwrap_or_default();
+    // Fallback targets, used only after the WebRTC connection fails. Browser
+    // only: the native WebView path has no hls.js attach to fall back to.
+    #[cfg(target_arch = "wasm32")]
+    let props_hls_main = props.hls_main_url.clone();
+    #[cfg(target_arch = "wasm32")]
+    let props_hls_screen = props.hls_screen_url.clone();
     let waiting_for_stream = main_url.is_empty();
 
     // Surfaced when the WHEP attach fails (expired viewer token after sitting
@@ -1766,6 +1982,13 @@ fn render_webrtc(
         let screen_url = screen_url.clone();
         let viewer_jwt = viewer_jwt.clone();
         let ice_servers = ice_servers.clone();
+        // Cloned per invocation like the URLs above: this closure is `FnMut`,
+        // so moving the originals into the spawned task would leave nothing
+        // for a second run. Only the browser path falls back to HLS.
+        #[cfg(target_arch = "wasm32")]
+        let props_hls_main = props_hls_main.clone();
+        #[cfg(target_arch = "wasm32")]
+        let props_hls_screen = props_hls_screen.clone();
         #[cfg(target_arch = "wasm32")]
         {
             let session = session;
@@ -1799,6 +2022,60 @@ fn render_webrtc(
                     // Legacy mount: hold the viewer for the component lifetime.
                     legacy_viewer.borrow_mut().replace(main_viewer)
                 };
+
+                // Watch the connection, not just the handshake.
+                //
+                // A 201 from WHEP only means the SDP was exchanged. If no ICE
+                // candidate pair is reachable — a student outside the media
+                // server's network, where every advertised candidate is a
+                // private or loopback address — the connection slides to
+                // `failed` with nothing logged and nothing shown, and the
+                // student stares at a loading state for the rest of the class.
+                // Surface it as an error they can retry instead.
+                if let Some(session_sig) = session {
+                    let mut err = video_error;
+                    let hls_main = props_hls_main.clone();
+                    let hls_screen = props_hls_screen.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        // Allow a generous window: ICE on a slow network can
+                        // take a while, and a class must never be cut short by
+                        // an impatient timer. This only decides when to SHOW an
+                        // error; it never tears the session down.
+                        let mut waited_ms = 0u32;
+                        loop {
+                            gloo_timers::future::TimeoutFuture::new(2_000).await;
+                            waited_ms = waited_ms.saturating_add(2_000);
+                            let Some(pc) = session_sig.read().main_viewer_pc() else {
+                                return; // viewer replaced or room torn down
+                            };
+                            // `connectionState` is not in this web-sys feature
+                            // set; read the JS property directly.
+                            let state = js_sys::Reflect::get(
+                                &pc,
+                                &wasm_bindgen::JsValue::from_str("connectionState"),
+                            )
+                            .ok()
+                            .and_then(|v| v.as_string())
+                            .unwrap_or_default();
+                            match state.as_str() {
+                                "connected" => {
+                                    err.set(None);
+                                    return;
+                                }
+                                "failed" | "closed" => {
+                                    fall_back_to_hls(&hls_main, &hls_screen, &mut err).await;
+                                    return;
+                                }
+                                _ => {
+                                    if waited_ms >= 30_000 {
+                                        fall_back_to_hls(&hls_main, &hls_screen, &mut err).await;
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
                 if let Some(mut prev) = prev_main {
                     wasm_bindgen_futures::spawn_local(async move {
                         let _ = prev.close().await;
@@ -1814,7 +2091,10 @@ fn render_webrtc(
                     None => legacy_viewer
                         .borrow()
                         .as_ref()
-                        .map(|v| v.remote_stream.clone()),
+                        // Trait clone, NOT the inherent JS `MediaStream.clone()`
+                        // that would snapshot the (still empty) track list —
+                        // see `LiveRoomSession::same_stream_handle`.
+                        .map(|v| Clone::clone(&v.remote_stream)),
                 };
                 if let (Some(stream), Some(doc)) =
                     (main_stream, web_sys::window().and_then(|w| w.document()))
@@ -1822,12 +2102,35 @@ fn render_webrtc(
                     if let Some(el) = doc.get_element_by_id("live-room-main-video") {
                         use wasm_bindgen::JsCast;
                         if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                            media_el.set_src_object(Some(&stream));
+                            attach_remote_stream(&media_el, &stream);
                         }
                     }
                 }
+                // Keep trying to pick up the screen feed for as long as the room
+                // advertises one.
+                //
+                // This used to be a single attempt at join time. A teacher
+                // almost never shares their screen in the first seconds of a
+                // class, so the attempt landed while nothing was published,
+                // MediaMTX answered 404, and the student gave up permanently —
+                // when the share finally started they saw nothing at all, and
+                // the only cure was reloading the page. Whether a student sees
+                // the screen should not depend on them having joined after the
+                // share began.
+                //
+                // Retrying costs one request every few seconds against a path
+                // that answers 404 cheaply, and stops the moment it connects.
                 if !screen_url.is_empty() {
                     if let Some(mut session_sig) = session {
+                        loop {
+                            // Give up quietly if the room went away while waiting.
+                            if web_sys::window()
+                                .and_then(|w| w.document())
+                                .and_then(|d| d.get_element_by_id("live-room-screen-video"))
+                                .is_none()
+                            {
+                                break;
+                            }
                         match crate::live_room_whep::view_with_ice(
                             &screen_url,
                             &viewer_jwt,
@@ -1854,7 +2157,7 @@ fn render_webrtc(
                                         if let Ok(media_el) =
                                             el.dyn_into::<web_sys::HtmlMediaElement>()
                                         {
-                                            media_el.set_src_object(Some(&stream));
+                                            attach_remote_stream(&media_el, &stream);
                                         }
                                     }
                                 }
@@ -1863,7 +2166,13 @@ fn render_webrtc(
                                 web_sys::console::debug_1(
                                     &format!("screen WHEP inactive or unavailable: {e}").into(),
                                 );
+                                // Nothing published yet — wait and look again.
+                                gloo_timers::future::TimeoutFuture::new(5_000).await;
+                                continue;
                             }
+                        }
+                        // Attached successfully; stop polling.
+                        break;
                         }
                     }
                 }
@@ -1992,7 +2301,7 @@ fn render_webrtc(
             // Camera surface — display:none on non-Camera tabs. Holds NO
             // stream element (the person video lives in the sibling live-pip).
             div {
-                class: if active == StageTab::Camera { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
+                class: if active.shows_camera() { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
                 role: "tabpanel",
                 id: "stage-panel-camera",
                 "aria-labelledby": "stage-tab-camera",
@@ -2060,6 +2369,7 @@ fn render_webrtc(
                 video {
                     id: "live-room-screen-video",
                     autoplay: true,
+                    muted: true,
                     playsinline: true,
                     controls: true,
                     class: "live-video-screen",
@@ -2071,6 +2381,12 @@ fn render_webrtc(
 
 fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element {
     let main_url = props.main_url.clone().unwrap_or_default();
+    // The screen share is a second MediaMTX path, delivered exactly like the
+    // camera feed. Only the WebRTC path ever attached it, so on HLS — the
+    // transport that survives a tunnel — a student watching a teacher share
+    // their screen saw nothing at all.
+    let screen_url = props.screen_url.clone().unwrap_or_default();
+    let screen_present = !screen_url.is_empty();
 
     let main_url_for_effect = main_url.clone();
     use_effect(move || {
@@ -2094,14 +2410,41 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
         }
     });
 
+    let screen_url_for_effect = screen_url.clone();
+    use_effect(move || {
+        let screen_url = screen_url_for_effect.clone();
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                if !screen_url.is_empty() {
+                    let _ = attach_hls("live-room-screen-video", &screen_url).await;
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            spawn(async move {
+                if !screen_url.is_empty() {
+                    let _ =
+                        crate::live_room_native::attach_hls("live-room-screen-video", &screen_url)
+                            .await;
+                }
+            });
+        }
+    });
+
     // hls.js owns workers, timers and network requests. Tear it down when the
     // fallback surface unmounts instead of leaking work across route changes.
     #[cfg(target_arch = "wasm32")]
-    use_drop(move || detach_hls("live-room-main-video"));
+    use_drop(move || {
+        detach_hls("live-room-main-video");
+        detach_hls("live-room-screen-video");
+    });
     #[cfg(not(target_arch = "wasm32"))]
     use_drop(move || {
         spawn(async {
             let _ = crate::live_room_native::detach_hls("live-room-main-video").await;
+            let _ = crate::live_room_native::detach_hls("live-room-screen-video").await;
         });
     });
 
@@ -2119,12 +2462,12 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
     }
 
     rsx! {
-        // HLS has a single feed and no PiP; wrap the video in a Camera surface so
-        // the Whiteboard tab hides it (display:none keeps hls.js + audio alive)
-        // instead of overlaying the whiteboard on top of a still-visible video.
+        // HLS has no PiP; each feed is wrapped in its own surface so the inactive
+        // one is display:none'd rather than overlaid — hiding it keeps hls.js and
+        // its audio alive (Invariant B) instead of tearing the stream down.
         div { class: "live-stage-surfaces",
             div {
-                class: if *stage_tab.read() == StageTab::Camera { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
+                class: if stage_tab.read().shows_camera() { "live-stage-surface live-stage-surface--camera live-stage-surface--active" } else { "live-stage-surface live-stage-surface--camera" },
                 role: "tabpanel",
                 id: "stage-panel-camera",
                 "aria-labelledby": "stage-tab-camera",
@@ -2134,6 +2477,25 @@ fn render_hls(props: &LiveRoomViewProps, stage_tab: Signal<StageTab>) -> Element
                     playsinline: true,
                     controls: true,
                     class: "live-video-main",
+                }
+            }
+            // Screen-share surface. Mounted whenever the session advertises a
+            // screen URL so hls.js can buffer it before the student switches
+            // tabs; the tab itself stays disabled until then.
+            if screen_present {
+                div {
+                    class: if *stage_tab.read() == StageTab::Screen { "live-stage-surface live-stage-surface--screen live-stage-surface--active" } else { "live-stage-surface live-stage-surface--screen" },
+                    role: "tabpanel",
+                    id: "stage-panel-screen",
+                    "aria-labelledby": "stage-tab-screen",
+                    video {
+                        id: "live-room-screen-video",
+                        autoplay: true,
+                        muted: true,
+                        playsinline: true,
+                        controls: true,
+                        class: "live-video-screen",
+                    }
                 }
             }
         }

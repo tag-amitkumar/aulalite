@@ -38,6 +38,8 @@ fn render_shell(role: CallerRole, status: SessionStatus) -> String {
         viewer_jwt: Some("dummy.jwt.value".to_string()),
         main_url: Some("http://localhost:8889/aula/x/y/z/whep".to_string()),
         screen_url: None,
+        hls_main_url: None,
+        hls_screen_url: None,
         has_recording: false,
         is_teacher,
     };

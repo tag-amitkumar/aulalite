@@ -1008,7 +1008,6 @@ use std::time::Duration as StdDuration;
 
 const PUBLISH_NONCE_TTL: StdDuration = StdDuration::from_secs(4 * 3600);
 const GO_LIVE_WINDOW_BEFORE: chrono::Duration = chrono::Duration::minutes(30);
-const GO_LIVE_WINDOW_AFTER: chrono::Duration = chrono::Duration::hours(4);
 
 #[derive(serde::Serialize)]
 pub struct GoLiveResponse {
@@ -1121,11 +1120,17 @@ async fn go_live_inner(
     }
 
     let now = chrono::Utc::now();
+    // Only a lower bound. The early guard stops a teacher opening next week's
+    // occurrence by mistake, which is the failure this check exists to prevent.
+    // There is deliberately no upper bound: a class that starts late is still
+    // that class, and deriving a "too late to start" deadline from the
+    // *scheduled* start imposed an artificial cap — a teacher who opened the
+    // room more than GO_LIVE_WINDOW_AFTER past `starts_at` could never begin
+    // their own class, with no recovery short of editing the schedule.
     let earliest = session.starts_at - GO_LIVE_WINDOW_BEFORE;
-    let latest = session.starts_at + GO_LIVE_WINDOW_AFTER;
-    if now < earliest || now > latest {
+    if now < earliest {
         return Err(ApiError::SessionWindowClosed(format!(
-            "go-live allowed between {earliest} and {latest}; now is {now}"
+            "go-live opens at {earliest}; now is {now}"
         )));
     }
 
@@ -1618,6 +1623,69 @@ async fn extend_session_t(
 const VIEWER_JWT_TTL: StdDuration = StdDuration::from_secs(4 * 60 * 60);
 const JOIN_WINDOW_BEFORE: i64 = 5; // minutes
 const JOIN_WINDOW_AFTER_END: i64 = 15; // minutes
+
+/// Whether `now` falls inside a session's join window.
+///
+/// The upper bound follows the same authority as
+/// [`crate::db::live_sessions::sweep_auto_end`]: `auto_end_at` is the deadline
+/// and `None` means "never auto-ends". Deriving the bound from the *scheduled*
+/// `duration_minutes` instead — as this check used to — imposed an artificial
+/// maximum duration: a session that was still live, or that had been pushed
+/// forward by `POST /v1/sessions/{id}/extend`, stopped admitting joiners at
+/// `starts_at + duration_minutes + JOIN_WINDOW_AFTER_END` even though it had
+/// not ended and the auto-end sweeper had no intention of ending it.
+///
+/// So a live session stays joinable for as long as it is live, and the
+/// scheduled bounds only gate sessions that have not started yet. A host (course
+/// admin) may enter from the start of the go-live window — otherwise the teacher
+/// cannot be in the room to press "go live" — while students keep the tighter
+/// lead-in. Both still apply only to sessions that are not yet live.
+fn join_window_allows(
+    now: chrono::DateTime<chrono::Utc>,
+    status: &str,
+    starts_at: chrono::DateTime<chrono::Utc>,
+    duration_minutes: i32,
+    actual_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+    is_host: bool,
+) -> bool {
+    let grace = chrono::Duration::minutes(JOIN_WINDOW_AFTER_END);
+
+    // A session that actually ended is joinable only during the grace period,
+    // regardless of what its status column says.
+    if let Some(ended) = actual_ended_at {
+        return now <= ended + grace;
+    }
+
+    match status {
+        // Live and not ended: the scheduled duration is not a cap. `auto_end_at`
+        // is the only deadline, and `None` means it runs until someone ends it.
+        "live" => match auto_end_at {
+            Some(deadline) => now <= deadline + grace,
+            None => true,
+        },
+        "cancelled" => false,
+        // Not started yet: keep the lead-in protection intact.
+        _ => {
+            if is_host {
+                // A host may enter their own not-yet-started class at any point
+                // from the go-live lead-in onward, with no upper bound — the
+                // same rule the go-live handler applies. Closing this window at
+                // `starts_at + duration_minutes` locked the teacher out of a
+                // class that had simply not been started on time, which is
+                // exactly when they most need to get in.
+                now >= starts_at - GO_LIVE_WINDOW_BEFORE
+            } else {
+                // Students keep the tighter window: a class that has not gone
+                // live is not joinable indefinitely.
+                let opens = starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
+                let closes =
+                    starts_at + chrono::Duration::minutes(duration_minutes as i64) + grace;
+                now >= opens && now <= closes
+            }
+        }
+    }
+}
 const LIVE_HEALTH_PROBE_TIMEOUT: StdDuration = StdDuration::from_secs(2);
 
 #[derive(serde::Serialize)]
@@ -1628,6 +1696,14 @@ pub struct JoinResponse {
     pub viewer_jwt: Option<String>,
     pub main_url: Option<String>,
     pub screen_url: Option<String>,
+    /// HLS URLs to fall back to when the WebRTC peer connection fails to
+    /// establish. Present only for `webrtc` sessions with
+    /// `hls_fallback_enabled`; `None` otherwise. Additive — older clients
+    /// ignore these and simply keep their current behaviour.
+    #[serde(default)]
+    pub hls_main_url: Option<String>,
+    #[serde(default)]
+    pub hls_screen_url: Option<String>,
     pub instructor_user_id: Option<Uuid>,
     pub course_title: String,
     pub scheduled_starts_at: chrono::DateTime<chrono::Utc>,
@@ -1954,13 +2030,28 @@ async fn join_inner(
         return Err(ApiError::Forbidden);
     }
 
+    // The host gets a wider lead-in than students (see `join_window_allows`), so
+    // the join window needs to know whether this caller can run the class.
+    let is_host = db::courses::caller_can_admin_course(
+        pool,
+        session.course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
     let now = chrono::Utc::now();
-    let join_open_from = session.starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
-    let join_open_until = session
-        .actual_ended_at
-        .unwrap_or(session.starts_at + chrono::Duration::minutes(session.duration_minutes as i64))
-        + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END);
-    if now < join_open_from || now > join_open_until {
+    if !join_window_allows(
+        now,
+        session.status.as_str(),
+        session.starts_at,
+        session.duration_minutes,
+        session.actual_ended_at,
+        session.auto_end_at,
+        is_host,
+    ) {
         return Err(ApiError::SessionWindowClosed("outside join window".into()));
     }
 
@@ -1972,7 +2063,7 @@ async fn join_inner(
         other => other,
     };
 
-    let (viewer_jwt, main_url, screen_url) = if state_str == "live" {
+    let (viewer_jwt, main_url, screen_url, hls_main_url, hls_screen_url) = if state_str == "live" {
         let main_path = session
             .main_path
             .clone()
@@ -2030,16 +2121,46 @@ async fn join_inner(
         // arm `_ => format!("{public_webrtc_url}/{sp}/whep")` was dead code:
         // `main_url` above already errors on any non-webrtc/non-hls mode, so
         // by the time we reach here `transport_mode` is one of those two.
-        let screen_url = screen_path.map(|sp| match session.transport_mode.as_str() {
+        let screen_url = screen_path.as_ref().map(|sp| match session.transport_mode.as_str() {
             "hls" => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
             // "webrtc" and any future-additive WebRTC-like modes default to
             // WHEP. We treat this arm as the WebRTC branch because the upstream
             // `main_url` match has already filtered to `"webrtc" | "hls"`.
             _ => format!("{public_webrtc_url}/{sp}/whep"),
         });
-        (Some(jwt), Some(main_url), screen_url)
+        // HLS fallback URLs for a WebRTC session.
+        //
+        // WebRTC media is UDP straight to MediaMTX's ICE port. Where that port
+        // is not reachable — a student on another ISP, a node behind carrier
+        // NAT, any network that blocks UDP — ICE never completes and the
+        // student gets no video at all, while HLS over HTTPS reaches them
+        // perfectly well through the same edge that already serves the app.
+        //
+        // These are additive and advisory: the client keeps WebRTC as the
+        // primary low-latency path and only uses them after the peer connection
+        // has actually failed. An HLS session needs none of this because its
+        // `main_url` is already an HLS URL.
+        let (hls_main_url, hls_screen_url) = if session.transport_mode == "webrtc"
+            && session.hls_fallback_enabled
+        {
+            (
+                Some(format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}")),
+                screen_path
+                    .as_ref()
+                    .map(|sp| format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}")),
+            )
+        } else {
+            (None, None)
+        };
+        (
+            Some(jwt),
+            Some(main_url),
+            screen_url,
+            hls_main_url,
+            hls_screen_url,
+        )
     } else {
-        (None, None, None)
+        (None, None, None, None, None)
     };
 
     let has_recording: bool = {
@@ -2071,6 +2192,8 @@ async fn join_inner(
         viewer_jwt,
         main_url,
         screen_url,
+        hls_main_url,
+        hls_screen_url,
         instructor_user_id: session.primary_teacher_id,
         course_title: session.course_title,
         scheduled_starts_at: session.starts_at,
@@ -5494,5 +5617,218 @@ mod extend_tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["remaining_minutes"], 0);
+    }
+}
+
+#[cfg(test)]
+mod join_window_tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    const SCHEDULED: &str = "scheduled";
+    const LIVE: &str = "live";
+
+    #[test]
+    fn live_session_has_no_artificial_maximum_duration() {
+        // A 45-minute class still live 10 hours in, with auto-end disabled for
+        // the tenant (`auto_end_at IS NULL`). The old rule capped the window at
+        // starts_at + 45min + 15min and locked everyone out.
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(10);
+        assert!(join_window_allows(
+            now, LIVE, starts_at, 45, None, None, false
+        ));
+        assert!(join_window_allows(
+            now, LIVE, starts_at, 45, None, None, true
+        ));
+    }
+
+    #[test]
+    fn host_can_enter_a_class_that_was_never_started_on_time() {
+        // The reported failure: a class scheduled for 03:19 that nobody started,
+        // reopened by its teacher at 15:42. The old upper bound
+        // (starts_at + duration + grace) refused the host, so the teacher could
+        // not get into the room to press "go live" at all.
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(12);
+        assert!(
+            join_window_allows(now, SCHEDULED, starts_at, 45, None, None, true),
+            "a host must be able to start their own class late"
+        );
+        // Days later is still their class.
+        assert!(join_window_allows(
+            now,
+            SCHEDULED,
+            now - Duration::days(3),
+            45,
+            None,
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn host_still_cannot_enter_before_the_go_live_lead_in() {
+        // The early guard is the part that carries real protection: it stops a
+        // teacher opening a future occurrence by mistake.
+        let now = Utc::now();
+        assert!(!join_window_allows(
+            now,
+            SCHEDULED,
+            now + Duration::hours(3),
+            45,
+            None,
+            None,
+            true
+        ));
+        assert!(join_window_allows(
+            now,
+            SCHEDULED,
+            now + Duration::minutes(20),
+            45,
+            None,
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn student_window_on_a_not_yet_started_class_is_unchanged() {
+        // Students do not inherit the host's open-ended entry: a class that
+        // never went live stops admitting them after its scheduled span.
+        let now = Utc::now();
+        assert!(!join_window_allows(
+            now,
+            SCHEDULED,
+            now - Duration::hours(12),
+            45,
+            None,
+            None,
+            false
+        ));
+        assert!(join_window_allows(
+            now,
+            SCHEDULED,
+            now - Duration::minutes(10),
+            45,
+            None,
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn live_session_respects_auto_end_deadline() {
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(2);
+        // Deadline still ahead -> joinable.
+        assert!(join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            None,
+            Some(now + Duration::minutes(5)),
+            false
+        ));
+        // Deadline passed by more than the grace period -> closed.
+        assert!(!join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            None,
+            Some(now - Duration::minutes(JOIN_WINDOW_AFTER_END + 1)),
+            false
+        ));
+    }
+
+    #[test]
+    fn extended_session_is_joinable_past_its_original_duration() {
+        // `extend_session` pushes auto_end_at forward but leaves
+        // duration_minutes alone, so a window derived from duration_minutes
+        // rejected joiners the teacher had just bought time for.
+        let now = Utc::now();
+        let starts_at = now - Duration::minutes(90);
+        assert!(join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            None,
+            Some(now + Duration::minutes(30)),
+            false
+        ));
+    }
+
+    #[test]
+    fn scheduled_session_far_in_the_future_is_still_rejected() {
+        // The reported 400: a class scheduled for tomorrow must not be
+        // joinable today. This protection is deliberately retained.
+        let now = Utc::now();
+        let starts_at = now + Duration::days(1);
+        assert!(!join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, false
+        ));
+        assert!(!join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, true
+        ));
+    }
+
+    #[test]
+    fn host_may_enter_earlier_than_students_to_start_the_class() {
+        // Between T-30 and T-5 the teacher could go live but could not join the
+        // room to do it.
+        let now = Utc::now();
+        let starts_at = now + Duration::minutes(20);
+        assert!(join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, true
+        ));
+        assert!(!join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, false
+        ));
+    }
+
+    #[test]
+    fn student_may_join_a_session_that_is_already_live_early() {
+        // Teacher started 20 minutes before the scheduled time; a student
+        // arriving then must get in, because the class is actually live.
+        let now = Utc::now();
+        let starts_at = now + Duration::minutes(20);
+        assert!(join_window_allows(
+            now, LIVE, starts_at, 45, None, None, false
+        ));
+    }
+
+    #[test]
+    fn ended_session_is_joinable_only_during_the_grace_period() {
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(3);
+        assert!(join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            Some(now - Duration::minutes(JOIN_WINDOW_AFTER_END - 1)),
+            None,
+            false
+        ));
+        assert!(!join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            Some(now - Duration::minutes(JOIN_WINDOW_AFTER_END + 1)),
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn cancelled_session_is_never_joinable() {
+        let now = Utc::now();
+        assert!(!join_window_allows(
+            now, "cancelled", now, 45, None, None, true
+        ));
     }
 }

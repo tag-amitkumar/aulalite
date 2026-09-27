@@ -972,19 +972,34 @@ async fn mediamtx_auth_publish_rejects_wrong_password() {
     assert_eq!(s, 403);
 }
 
+/// A live class has no maximum duration: however far past its scheduled
+/// duration it runs, the sweep must leave it alone.
+///
+/// This replaces `sweep_auto_end_ends_overdue_sessions`, which asserted the
+/// opposite. That test had been failing on its own terms since `auto_end_at`
+/// became the sweep's only criterion — it never stamped one, so the sweep it
+/// expected to fire could not have fired.
 #[tokio::test]
-async fn sweep_auto_end_ends_overdue_sessions() {
+async fn sweep_auto_end_never_ends_a_long_overrunning_class() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
-    // Force the session overdue: started 4 hours ago, 60-min duration, well past 30-min grace.
+    // Worst case for the old policy: auto-end switched ON for the tenant, and a
+    // class that started 4 hours ago against a 60-minute scheduled duration —
+    // far beyond even the 30-minute grace.
+    sqlx::query("UPDATE tenants SET live_auto_end_enabled = true WHERE id = $1")
+        .bind(tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "UPDATE live_sessions
             SET status='live',
                 actual_started_at = now() - interval '4 hours',
+                starts_at = now() - interval '4 hours',
                 main_path = 'aula/x/y/z'
           WHERE id=$1",
     )
@@ -996,14 +1011,57 @@ async fn sweep_auto_end_ends_overdue_sessions() {
     let ended = backend::db::live_sessions::sweep_auto_end(&pool)
         .await
         .unwrap();
-    assert!(ended.iter().any(|(id, _)| *id == session));
+    assert!(
+        ended.iter().all(|(id, _)| *id != session),
+        "sweep must never end a live class"
+    );
 
-    let row: (String,) = sqlx::query_as("SELECT status FROM live_sessions WHERE id=$1")
-        .bind(session)
-        .fetch_one(&pool)
+    let row: (String, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT status, auto_end_at FROM live_sessions WHERE id=$1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row.0, "live");
+    assert!(row.1.is_none(), "a live class must carry no deadline");
+}
+
+/// The guarantee is structural, not configuration: even with the tenant's
+/// legacy `live_auto_end_enabled` flag turned on, going live stamps no
+/// deadline, so nothing downstream can end the class on a timer.
+#[tokio::test]
+async fn go_live_never_stamps_an_auto_end_deadline() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    sqlx::query("UPDATE tenants SET live_auto_end_enabled = true WHERE id = $1")
+        .bind(tenant)
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(row.0, "ended");
+
+    let mut tx = pool.begin().await.unwrap();
+    let row = backend::db::live_sessions::go_live(
+        &mut tx,
+        session,
+        "aula/x/y/z",
+        Some("aula/x/y/z/screen"),
+        "nonce-hash",
+        chrono::Utc::now() + chrono::Duration::hours(4),
+    )
+    .await
+    .unwrap()
+    .expect("go_live should transition a scheduled session");
+    tx.commit().await.unwrap();
+
+    assert_eq!(row.status, "live");
+    assert!(
+        row.auto_end_at.is_none(),
+        "go_live must not stamp an auto-end deadline"
+    );
 }
 
 #[tokio::test]

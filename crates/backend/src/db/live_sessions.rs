@@ -266,21 +266,22 @@ pub fn hash_nonce(plaintext: &str) -> String {
         .collect()
 }
 
-/// Atomically transitions a session from `scheduled` → `live`, populates
-/// `actual_started_at`, paths, the publish nonce hash, and the auto-end
-/// deadline. Returns `None` if the session is not in a valid state for the
-/// transition.
+/// Atomically transitions a session from `scheduled` → `live` and populates
+/// `actual_started_at`, paths, and the publish nonce hash. Returns `None` if
+/// the session is not in a valid state for the transition.
 ///
-/// The deadline is stamped from the tenant policy joined in the same statement:
-/// `now() + (duration_minutes + live_auto_end_grace_minutes) minutes`, or NULL
-/// when the tenant has `live_auto_end_enabled = false` (the sweep then never
-/// touches this session).
+/// `auto_end_at` is always set to NULL: a live class has no maximum duration
+/// and ends only when a teacher ends it. `sweep_auto_end` matches exclusively
+/// on `auto_end_at IS NOT NULL`, and `sweep_end_warnings` does the same, so
+/// never stamping a deadline leaves both permanently inert without either of
+/// them needing to know about the policy.
+///
+/// The tenant columns `live_auto_end_enabled` / `live_auto_end_grace_minutes`
+/// are retained for schema compatibility but no longer consulted here; see
+/// migration `20260917000009_live_classes_never_auto_end`.
 ///
 /// Re-POSTing go-live for an already-live room only rotates its publisher
-/// credential, so a deadline that has already been stamped — and any extension
-/// already granted on top of it — is preserved rather than reset. The one
-/// exception is a tenant that has since turned auto-end off: that clears the
-/// deadline, which is the policy change taking effect.
+/// credential and likewise leaves the room without a deadline.
 pub async fn go_live(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -297,19 +298,13 @@ pub async fn go_live(
                 screen_path = $3,
                 publish_nonce = $4,
                 publish_nonce_expires_at = $5,
-                auto_end_at = CASE
-                    WHEN NOT t.live_auto_end_enabled THEN NULL
-                    WHEN s.status = 'scheduled' OR s.auto_end_at IS NULL
-                        THEN now()
-                             + ((s.duration_minutes + t.live_auto_end_grace_minutes)
-                                * interval '1 minute')
-                    ELSE s.auto_end_at
-                END,
-                end_warning_sent_at = CASE
-                    WHEN s.status = 'scheduled' OR s.auto_end_at IS NULL
-                        THEN NULL
-                    ELSE s.end_warning_sent_at
-                END
+                -- Live classes never auto-end. auto_end_at is the sole
+                -- authority for both sweep_auto_end and the join window, and
+                -- NULL there means the class runs until someone ends it, so
+                -- refusing to stamp it here is what makes the guarantee
+                -- structural rather than a per-tenant setting to flip back on.
+                auto_end_at = NULL,
+                end_warning_sent_at = NULL
            FROM tenants t
           WHERE s.id = $1
             AND t.id = s.tenant_id
@@ -544,6 +539,8 @@ pub struct LiveSessionForJoin {
     pub auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Minutes already granted by `POST /v1/sessions/{id}/extend`.
     pub extended_minutes: i32,
+    /// Whether this session may fall back to HLS when WebRTC cannot connect.
+    pub hls_fallback_enabled: bool,
     // course fields (for the lobby UI)
     pub course_slug: String,
     pub course_title: String,
@@ -574,6 +571,7 @@ where
                 s.main_path, s.screen_path, s.transport_mode,
                 s.recording_enabled, s.primary_teacher_id, s.title,
                 s.auto_end_at, s.extended_minutes,
+                s.hls_fallback_enabled,
                 c.slug AS course_slug, c.title AS course_title
            FROM live_sessions s
            JOIN courses c ON c.id = s.course_id

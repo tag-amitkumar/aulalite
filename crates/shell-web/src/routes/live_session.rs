@@ -15,6 +15,10 @@ struct JoinResp {
     viewer_jwt: Option<String>,
     main_url: Option<String>,
     screen_url: Option<String>,
+    #[serde(default)]
+    hls_main_url: Option<String>,
+    #[serde(default)]
+    hls_screen_url: Option<String>,
     instructor_user_id: Option<String>,
     course_title: String,
     scheduled_starts_at: String,
@@ -87,6 +91,8 @@ pub fn LiveSession(slug: String, session_id: String) -> Element {
                     viewer_jwt: j.viewer_jwt.clone(),
                     main_url: j.main_url.clone(),
                     screen_url: j.screen_url.clone(),
+                    hls_main_url: j.hls_main_url.clone(),
+                    hls_screen_url: j.hls_screen_url.clone(),
                     has_recording: j.has_recording,
                     is_teacher: user.is_course_staff(),
                     ice_servers: j.ice_servers.clone(),
@@ -123,6 +129,8 @@ fn LiveSessionShell(
     viewer_jwt: Option<String>,
     main_url: Option<String>,
     screen_url: Option<String>,
+    hls_main_url: Option<String>,
+    hls_screen_url: Option<String>,
     has_recording: bool,
     is_teacher: bool,
     ice_servers: Vec<features_courses::live_room_whep::IceServerConfig>,
@@ -191,6 +199,8 @@ fn LiveSessionShell(
             viewer_jwt: viewer_jwt.clone(),
             main_url: main_url.clone(),
             screen_url: screen_url.clone(),
+            hls_main_url: hls_main_url.clone(),
+            hls_screen_url: hls_screen_url.clone(),
             has_recording: has_recording,
             is_teacher: is_teacher,
         }

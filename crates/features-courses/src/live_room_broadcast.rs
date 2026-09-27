@@ -163,6 +163,11 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // host SSR.
     let quality = use_signal(|| crate::live_room_stats::NetQuality::Unknown);
 
+    // Outgoing-video telemetry for the diagnostics sheet. Populated by the same
+    // publisher poll as `quality`.
+    let publisher_report =
+        use_signal(|| None::<crate::live_room_stats::PublisherVideoReport>);
+
     // A live class needs an operator-facing view of the whole delivery chain,
     // not just a WebRTC quality badge. These signals combine browser state with
     // the backend's MediaMTX/recording probe in `live_room_health` below.
@@ -774,6 +779,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     {
         let session_poll = session;
         let mut quality_w = quality;
+        let mut publisher_report_w = publisher_report;
         let started: std::rc::Rc<std::cell::Cell<bool>> =
             use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
         let stop: std::rc::Rc<std::cell::Cell<bool>> =
@@ -798,10 +804,16 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     let pc = session_poll.and_then(|s| s.read().publisher_pc());
                     if let Some(pc) = pc {
                         let q = crate::live_room_stats::probe(&pc).await;
+                        // Same poll, same handle: collect the outgoing-video
+                        // telemetry the diagnostics sheet shows, so a teacher
+                        // can see whether their camera is really going out
+                        // without anyone reading a console.
+                        let report = crate::live_room_stats::publisher_video_report(&pc).await;
                         if stop.get() {
                             break;
                         }
                         quality_w.set(q);
+                        publisher_report_w.set(Some(report));
                     }
                 }
             });
@@ -811,6 +823,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut quality_w = quality;
+        // Native owns the peer connection inside the WebView, so there is no
+        // `RTCPeerConnection` here to read publisher telemetry from.
+        let _ = publisher_report;
         let stop: std::rc::Rc<std::cell::Cell<bool>> =
             use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
         {
@@ -1163,6 +1178,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     if diagnostics_open() {
                         crate::live_room_health::LiveRoomDiagnosticsSheet {
                             model: health_model.clone(),
+                            publisher: publisher_report(),
                             on_refresh: on_health_refresh,
                             on_recheck_devices: on_recheck_devices,
                             on_retry_publish: on_retry_publish,
@@ -1375,7 +1391,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                         {
                                             let mut mic_enabled = mic_enabled;
                                             let next = !mic_enabled();
-                                            set_tracks_enabled(&self_stream, TrackKind::Audio, next);
+                                            apply_av_toggle(
+                                                session,
+                                                &self_stream,
+                                                TrackKind::Audio,
+                                                next,
+                                            );
                                             mic_enabled.set(next);
                                         }
                                         #[cfg(not(target_arch = "wasm32"))]
@@ -1400,7 +1421,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                         {
                                             let mut cam_enabled = cam_enabled;
                                             let next = !cam_enabled();
-                                            set_tracks_enabled(&self_stream, TrackKind::Video, next);
+                                            apply_av_toggle(
+                                                session,
+                                                &self_stream,
+                                                TrackKind::Video,
+                                                next,
+                                            );
                                             cam_enabled.set(next);
                                         }
                                         #[cfg(not(target_arch = "wasm32"))]
@@ -1442,7 +1468,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                                         let camera_stream = camera_stream;
                                                         let sidebar_state = sidebar_state;
                                                         wasm_bindgen_futures::spawn_local(async move {
-                                                            switch_camera_flow(session, self_stream, camera_stream, sidebar_state, new_id).await;
+                                                            switch_camera_flow(session, self_stream, camera_stream, sidebar_state, new_id, cam_enabled()).await;
                                                         });
                                                     }
                                                     #[cfg(not(target_arch = "wasm32"))]
@@ -1486,7 +1512,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                             let camera_stream = camera_stream;
                                             let sidebar_state = sidebar_state;
                                             wasm_bindgen_futures::spawn_local(async move {
-                                                flip_camera_flow(session, self_stream, camera_stream, sidebar_state, next).await;
+                                                flip_camera_flow(session, self_stream, camera_stream, sidebar_state, next, cam_enabled()).await;
                                             });
                                         }
                                         #[cfg(not(target_arch = "wasm32"))]
@@ -2254,9 +2280,69 @@ enum TrackKind {
     Video,
 }
 
-/// Flip `enabled` on every captured track of the given kind. Disabling an
-/// outgoing track makes WebRTC send silence/black frames — viewers see the
-/// mute instantly and re-enabling needs no renegotiation.
+/// Flip `enabled` on the publisher's OUTBOUND sender tracks.
+///
+/// This — not the capture stream — is what decides what viewers receive, and
+/// the two are routinely different objects. A background-FX session publishes a
+/// canvas track while the preview holds the raw camera track, and an in-call
+/// camera switch calls `replaceTrack` on the sender without touching the
+/// capture stream at all. Muting by walking the capture stream therefore flips
+/// `enabled` on tracks nobody is sending: the button toggles, the label
+/// changes, and the audio keeps going out.
+///
+/// Disabling a sender track makes WebRTC transmit silence / black frames, so
+/// viewers see it immediately and re-enabling needs no renegotiation.
+#[cfg(target_arch = "wasm32")]
+fn set_sender_tracks_enabled(
+    pc: &web_sys::RtcPeerConnection,
+    kind: TrackKind,
+    enabled: bool,
+) -> usize {
+    use wasm_bindgen::JsCast;
+    let want = match kind {
+        TrackKind::Audio => "audio",
+        TrackKind::Video => "video",
+    };
+    let senders = pc.get_senders();
+    let mut touched = 0;
+    for i in 0..senders.length() {
+        let Ok(sender) = senders.get(i).dyn_into::<web_sys::RtcRtpSender>() else {
+            continue;
+        };
+        if let Some(track) = sender.track() {
+            if track.kind() == want {
+                track.set_enabled(enabled);
+                touched += 1;
+            }
+        }
+    }
+    touched
+}
+
+/// Apply a mic/camera toggle to both the wire and the local preview.
+///
+/// The sender pass is the one that matters; the capture-stream pass keeps the
+/// teacher's self-view honest (camera off should look off to them too) and
+/// releases the mic indicator where the preview owns the raw track.
+#[cfg(target_arch = "wasm32")]
+fn apply_av_toggle(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    self_stream: &Signal<Option<web_sys::MediaStream>>,
+    kind: TrackKind,
+    enabled: bool,
+) {
+    // Grab the PC handle inside a short read guard, then act on the clone —
+    // same discipline as the camera-switch flows.
+    let pc = session.and_then(|s| s.read().publisher_pc());
+    if let Some(pc) = pc {
+        set_sender_tracks_enabled(&pc, kind, enabled);
+    }
+    set_tracks_enabled(self_stream, kind, enabled);
+}
+
+/// Flip `enabled` on every captured track of the given kind — the local
+/// preview/capture stream only. Callers that need viewers to see the change
+/// must go through [`apply_av_toggle`].
 #[cfg(target_arch = "wasm32")]
 fn set_tracks_enabled(
     stream: &Signal<Option<web_sys::MediaStream>>,
@@ -2481,7 +2567,32 @@ async fn start_screen_share_flow(
         .media_devices()
         .map_err(|e| format!("media_devices: {e:?}"))?;
     let constraints = web_sys::DisplayMediaStreamConstraints::new();
-    constraints.set_video(&wasm_bindgen::JsValue::TRUE);
+    // Bound the capture instead of taking whatever the display offers.
+    //
+    // `video: true` captures at the panel's native resolution and frame rate —
+    // 4K on a high-DPI display, 30-60fps — and the teacher's machine then has
+    // to encode every one of those frames in real time. That encode is the
+    // single heaviest thing in a live class, and when it starves, students do
+    // not see a dropped frame count: they see the receiver's jitter buffer
+    // grow, which is exactly the lag between teacher and student.
+    //
+    // Lecture content is slides, documents and code — detail matters, motion
+    // does not. Capping the frame rate cuts the encode cost sharply while
+    // leaving text just as sharp as it was, which is the right trade here;
+    // capping the resolution at 1080p only affects displays bigger than that,
+    // where the downscale is invisible to a student watching in a browser pane.
+    let video_cons = js_sys::Object::new();
+    let fr = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&fr, &"ideal".into(), &12_f64.into());
+    let _ = js_sys::Reflect::set(&fr, &"max".into(), &15_f64.into());
+    let _ = js_sys::Reflect::set(&video_cons, &"frameRate".into(), &fr);
+    let w = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&w, &"max".into(), &1920_f64.into());
+    let _ = js_sys::Reflect::set(&video_cons, &"width".into(), &w);
+    let h = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&h, &"max".into(), &1080_f64.into());
+    let _ = js_sys::Reflect::set(&video_cons, &"height".into(), &h);
+    constraints.set_video(&video_cons);
     // Request tab/system audio so sharing a video or slide-with-sound carries
     // its audio to students. If the teacher declines audio in the picker the
     // stream simply has no audio track (harmless) — the screen plays muted.
@@ -2497,7 +2608,23 @@ async fn start_screen_share_flow(
         .dyn_into()
         .map_err(|_| "display stream cast".to_string())?;
 
-    screen_stream.set(Some(stream.clone()));
+    // Tell the encoder this is text, not motion. It then spends its bitrate on
+    // staying legible when the slide changes rather than on chasing a high
+    // frame rate, which is what a student reading code actually needs.
+    {
+        let vtracks = stream.get_video_tracks();
+        for i in 0..vtracks.length() {
+            if let Ok(track) = vtracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                let _ = js_sys::Reflect::set(&track, &"contentHint".into(), &"text".into());
+            }
+        }
+    }
+
+    // `Clone::clone`, not the inherent JS `MediaStream.clone()` — the latter
+    // builds a new stream holding *copies* of the tracks, so "stop sharing"
+    // would stop the copies and leave the real capture (and the browser's
+    // screen-sharing indicator) running.
+    screen_stream.set(Some(Clone::clone(&stream)));
     crate::live_room_whip::set_ice_servers(resp.ice_servers.clone());
     let publisher = match crate::live_room_whip::publish(
         &resp.screen_publish_url,
@@ -2618,6 +2745,7 @@ async fn switch_camera_flow(
     mut camera_stream: Signal<Option<web_sys::MediaStream>>,
     mut sidebar_state: Signal<BroadcastSidebarState>,
     device_id: String,
+    cam_enabled: bool,
 ) {
     use wasm_bindgen::JsCast;
     let Some(s) = session else {
@@ -2659,6 +2787,11 @@ async fn switch_camera_flow(
             stop_media_stream_tracks(&new_stream);
             return;
         };
+        // A freshly captured track arrives enabled. Carry the teacher's
+        // camera-off state onto it BEFORE the swap, otherwise switching camera
+        // while the camera is off silently puts them back on air — and set it
+        // before `replaceTrack` so no live frame is ever sent.
+        track.set_enabled(cam_enabled);
         // Grab the sender inside a short synchronous guard section, then run
         // the replaceTrack await guard-free on the cloned handle.
         let sender = s.read().publisher_video_sender();
@@ -2710,6 +2843,7 @@ async fn flip_camera_flow(
     mut camera_stream: Signal<Option<web_sys::MediaStream>>,
     mut sidebar_state: Signal<BroadcastSidebarState>,
     facing: crate::live_room_devices::Facing,
+    cam_enabled: bool,
 ) {
     use wasm_bindgen::JsCast;
 
@@ -2755,6 +2889,10 @@ async fn flip_camera_flow(
             stop_media_stream_tracks(&new_stream);
             return;
         };
+        // Carry the camera-off state onto the new track before it is attached,
+        // so flipping front/back while the camera is off does not put the
+        // teacher back on air. See the matching note in `switch_camera_flow`.
+        track.set_enabled(cam_enabled);
         // Short synchronous guard section to grab the sender, then await
         // guard-free on the cloned handle.
         let sender = s.read().publisher_video_sender();
