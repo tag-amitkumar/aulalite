@@ -1880,6 +1880,19 @@ select:disabled {
    on desktop and over it on phones. */
 .live-room-view .live-stage-body--split .live-pip--docked { height: 100%; }
 .live-room-view .live-stage-body--split .live-stage-surface--camera { display: none; }
+/* Student Camera tab: keep the whole teacher video on one screen. At full
+   stage width a 4:3 feed was taller than the window (about 957x718px starting
+   ~156px down on a 1366x820 screen), so its bottom sat below the fold and the
+   student had to scroll to see all of the teacher. Cap the height to the room
+   left under the stage header; the frame letterboxes on the dark stage and
+   keeps its proportions. Docked camera panels keep their own sizing. */
+.live-room-view .live-pip:not(.live-pip--docked) .live-video-main,
+.live-room-view .live-stage-surface--camera .live-video-main {
+  min-height: 0;
+  max-height: calc(100vh - 200px);
+  max-height: calc(100dvh - 200px);
+  object-fit: contain;
+}
 
 /* Small screens: stack with the camera on top rather than squeeze the content. */
 @media (max-width: 700px) {
