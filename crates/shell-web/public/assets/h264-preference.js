@@ -74,15 +74,40 @@
   // to parse in the browser (DEMUXER_ERROR_COULD_NOT_PARSE after a handful of
   // frames). WebRTC-to-WebRTC tolerates it, HLS does not — so publish one
   // encoding only.
+  //
+  // That one layer goes out at full resolution, so it takes the limits of the
+  // ladder's FULL-resolution layer. The ladder is ordered low -> high, and
+  // carrying over its first entry capped the teacher's camera at the
+  // thumbnail layer's 150 kbps: a real webcam met that only by dropping to
+  // 320x240 at under 10 frames a second, which is what students saw.
+  //
+  // It is also the one layer EVERY viewer gets, including HLS viewers behind
+  // the tunnel, so it is held to what HLS can fetch in real time. Measured
+  // through the tunnel, a 1s segment took 1.2-1.5s to fetch at 1.5 Mbps (the
+  // player falls behind for good) and ~0.85s at 700 kbps-1 Mbps, where the
+  // per-request latency dominates. 800 kbps keeps a 640x480 camera at a full
+  // 30 frames a second with that margin.
+  var SINGLE_LAYER_MAX_BITRATE = 800000;
+
   function singleEncoding(init, kind) {
     if (kind !== "video" || !init || !Array.isArray(init.sendEncodings)) return init;
     if (init.sendEncodings.length <= 1) return init;
-    var first = init.sendEncodings[0] || {};
+    var full = null;
+    init.sendEncodings.forEach(function (enc) {
+      if (!enc) return;
+      var scale = enc.scaleResolutionDownBy || 1;
+      var fullScale = full ? full.scaleResolutionDownBy || 1 : Infinity;
+      if (scale < fullScale ||
+          (scale === fullScale && (enc.maxBitrate || 0) > (full.maxBitrate || 0))) {
+        full = enc;
+      }
+    });
+    full = full || {};
     var only = {};
     // Carry across only the knobs that are meaningful for a single layer.
-    if (first.maxBitrate != null) only.maxBitrate = first.maxBitrate;
-    if (first.maxFramerate != null) only.maxFramerate = first.maxFramerate;
-    if (first.active != null) only.active = first.active;
+    only.maxBitrate = Math.min(full.maxBitrate || SINGLE_LAYER_MAX_BITRATE, SINGLE_LAYER_MAX_BITRATE);
+    if (full.maxFramerate != null) only.maxFramerate = full.maxFramerate;
+    if (full.active != null) only.active = full.active;
     init.sendEncodings = [only];
     return init;
   }
