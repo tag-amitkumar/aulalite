@@ -18,16 +18,19 @@
   // A student on the HLS fallback must stay close to what the teacher is doing
   // now. `LIVE_DRIFT_LIMIT_S` is the point past which the lag is no longer a
   // buffering detail but a different lesson; `LIVE_EDGE_MARGIN_S` is how far
-  // behind the edge playback resumes, kept at roughly one segment so the seek
-  // lands on data that exists instead of stalling again.
-  // Measured: at a 5s limit the player rides the cap, sitting 3.9s behind the
-  // playlist edge on average and 4.9s at worst. The playlist edge is itself up
-  // to one segment (~1.3s) behind what the teacher is doing, so that lands
-  // end-to-end near 6s at the top — outside the budget for a live class. A 3s
-  // limit holds the same loop roughly 2-3s back, which keeps the whole chain
-  // inside ~4s while still only correcting drift a viewer would already feel.
-  const LIVE_DRIFT_LIMIT_S = 3;
-  const LIVE_EDGE_MARGIN_S = 1;
+  // behind the edge playback resumes.
+  //
+  // Both must sit clear of where the transport itself holds the player.
+  // Through the Cloudflare tunnel every request costs ~0.4s before a byte
+  // arrives and a 1s segment takes ~0.9s to fetch, so a healthy player rides
+  // ~4-5s behind the playlist edge (measured 4.4s). A 3s limit with a 1s
+  // margin sat below that: once the watchdog woke it jumped the player to 1s
+  // behind, the buffer ran dry before the next segment landed, and the video
+  // froze for 2-3s — then drifted back past 3s and did it again, every
+  // 10-20s for as long as the class ran. Correct only drift a healthy player
+  // never reaches, and land where it naturally sits.
+  const LIVE_DRIFT_LIMIT_S = 8;
+  const LIVE_EDGE_MARGIN_S = 4;
 
   // Load the bundled hls.js.
   //
