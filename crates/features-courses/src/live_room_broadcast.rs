@@ -157,6 +157,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // Applied at go-live and switched live through the JS bridge. Declared on
     // both targets so the control renders under host SSR (where it's inert).
     let blur_mode = use_signal(|| crate::live_room_video_fx::FxMode::Off);
+    // Set while a background switch is swapping tracks, so a second click
+    // cannot interleave its swap with the first.
+    let fx_switching = use_signal(|| false);
 
     // Teacher-side network quality, polled from the publisher's getStats while
     // live (see the poll effect below). Cross-target so the badge renders under
@@ -1550,63 +1553,59 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             // Background effect: Normal / Blur / Studio virtual
                             // background. Rendered only when the MediaPipe bridge is
                             // available; otherwise the raw camera publishes and this
-                            // control is hidden. Switching is instant (no
-                            // renegotiation) because the published track is the
-                            // bridge's canvas stream and we only change what it
-                            // composites.
+                            // control is hidden. Switching never renegotiates:
+                            // `switch_background_flow` swaps the sender's track
+                            // between the raw camera and the bridge's canvas.
                             if crate::live_room_video_fx::is_supported() {
                                 div {
                                     class: "broadcast-fx",
                                     role: "group",
                                     "aria-label": "Background effect",
                                     span { class: "broadcast-fx-label", "Background" }
-                                    button {
-                                        r#type: "button",
-                                        class: if blur_mode() == crate::live_room_video_fx::FxMode::Off {
-                                            "broadcast-fx-btn broadcast-fx-btn--active"
-                                        } else {
-                                            "broadcast-fx-btn"
-                                        },
-                                        onclick: move |_| {
-                                            let mut blur_mode = blur_mode;
-                                            blur_mode.set(crate::live_room_video_fx::FxMode::Off);
-                                            #[cfg(target_arch = "wasm32")]
-                                            crate::live_room_video_fx::set_mode("off");
-                                        },
-                                        "Normal"
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: if blur_mode() == crate::live_room_video_fx::FxMode::Blur {
-                                            "broadcast-fx-btn broadcast-fx-btn--active"
-                                        } else {
-                                            "broadcast-fx-btn"
-                                        },
-                                        onclick: move |_| {
-                                            let mut blur_mode = blur_mode;
-                                            blur_mode.set(crate::live_room_video_fx::FxMode::Blur);
-                                            #[cfg(target_arch = "wasm32")]
-                                            crate::live_room_video_fx::set_mode("blur");
-                                        },
-                                        "Blur"
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: if blur_mode() == crate::live_room_video_fx::FxMode::Image {
-                                            "broadcast-fx-btn broadcast-fx-btn--active"
-                                        } else {
-                                            "broadcast-fx-btn"
-                                        },
-                                        onclick: move |_| {
-                                            let mut blur_mode = blur_mode;
-                                            blur_mode.set(crate::live_room_video_fx::FxMode::Image);
-                                            #[cfg(target_arch = "wasm32")]
-                                            {
-                                                crate::live_room_video_fx::set_background(&studio_bg_data_url());
-                                                crate::live_room_video_fx::set_mode("image");
-                                            }
-                                        },
-                                        "Studio"
+                                    for (mode, label) in [
+                                        (crate::live_room_video_fx::FxMode::Off, "Normal"),
+                                        (crate::live_room_video_fx::FxMode::Blur, "Blur"),
+                                        (crate::live_room_video_fx::FxMode::Image, "Studio"),
+                                    ] {
+                                        button {
+                                            key: "{label}",
+                                            r#type: "button",
+                                            class: if blur_mode() == mode {
+                                                "broadcast-fx-btn broadcast-fx-btn--active"
+                                            } else {
+                                                "broadcast-fx-btn"
+                                            },
+                                            disabled: fx_switching(),
+                                            onclick: move |_| {
+                                                #[cfg(target_arch = "wasm32")]
+                                                {
+                                                    let mut fx_switching = fx_switching;
+                                                    let mut sidebar_state = sidebar_state;
+                                                    fx_switching.set(true);
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        let result = switch_background_flow(
+                                                            session,
+                                                            self_stream,
+                                                            camera_stream,
+                                                            blur_mode,
+                                                            mode,
+                                                        )
+                                                        .await;
+                                                        if let Err(e) = result {
+                                                            sidebar_state.write().command_error =
+                                                                Some(format!("background: {e}"));
+                                                        }
+                                                        fx_switching.set(false);
+                                                    });
+                                                }
+                                                #[cfg(not(target_arch = "wasm32"))]
+                                                {
+                                                    let mut blur_mode = blur_mode;
+                                                    blur_mode.set(mode);
+                                                }
+                                            },
+                                            "{label}"
+                                        }
                                     }
                                 }
                             }
@@ -2495,10 +2494,15 @@ async fn go_live_flow(
     // Keep the RAW camera/mic handle for cleanup (and future device toggles).
     camera_stream.set(Some(stream.clone()));
 
-    // Apply the background effect when the bridge is available. It returns a
-    // processed (canvas) stream carrying the ORIGINAL audio; on any failure it
-    // hands back the raw stream, so video always publishes.
-    let published = if crate::live_room_video_fx::is_supported() {
+    // Only a background effect goes through the bridge, which returns a
+    // processed (canvas) stream carrying the ORIGINAL audio, or the raw stream
+    // on any failure, so video always publishes. With no effect the camera
+    // track itself is published: nothing on the page sits between the camera
+    // and the encoder, so hiding this tab cannot stall what students see (see
+    // `switch_background_flow`).
+    let published = if fx_mode != crate::live_room_video_fx::FxMode::Off
+        && crate::live_room_video_fx::is_supported()
+    {
         crate::live_room_video_fx::start(&stream, fx_mode.as_wire(), &fx_bg).await
     } else {
         stream.clone()
@@ -2948,6 +2952,130 @@ async fn flip_camera_flow(
     // `clear_camera_command_error`). Only reachable on success — every failure
     // arm above returns early.
     clear_camera_command_error(sidebar_state);
+}
+
+/// Switch the background effect while live.
+///
+/// Students only see what the sender carries. With no effect that is the raw
+/// camera track; Blur and Studio put the bridge's canvas track there instead,
+/// and switching back puts the camera back and stops the bridge. It used to
+/// publish the canvas even with no effect, and the bridge paints the canvas
+/// from the page, so a teacher who switched tab or covered the window froze on
+/// every student's screen until they came back.
+#[cfg(target_arch = "wasm32")]
+async fn switch_background_flow(
+    session: Option<Signal<crate::live_room_session::LiveRoomSession>>,
+    mut self_stream: Signal<Option<web_sys::MediaStream>>,
+    camera_stream: Signal<Option<web_sys::MediaStream>>,
+    mut blur_mode: Signal<crate::live_room_video_fx::FxMode>,
+    next: crate::live_room_video_fx::FxMode,
+) -> Result<(), String> {
+    use crate::live_room_video_fx::{self as fx, FxMode};
+    use wasm_bindgen::JsCast;
+
+    let first_video = |stream: &web_sys::MediaStream| {
+        stream
+            .get_video_tracks()
+            .get(0)
+            .dyn_into::<web_sys::MediaStreamTrack>()
+            .ok()
+    };
+    let background = if next == FxMode::Image {
+        studio_bg_data_url()
+    } else {
+        String::new()
+    };
+
+    if *blur_mode.peek() == next {
+        return Ok(());
+    }
+    // The controls show as soon as the room is live, before the camera is
+    // captured and published. Wait for the sender instead of recording a
+    // choice nothing applies: the selected button must match what students
+    // see.
+    let mut on_air = None;
+    for _ in 0..120 {
+        // Short synchronous guard sections; every await below is guard-free.
+        let sender = session.and_then(|s| s.read().publisher_video_sender());
+        let raw = camera_stream.read().clone();
+        if let (Some(sender), Some(raw)) = (sender, raw) {
+            on_air = Some((sender, raw));
+            break;
+        }
+        gloo_timers::future::TimeoutFuture::new(250).await;
+    }
+    let Some((sender, raw)) = on_air else {
+        return Err("the camera is not on air yet, try again in a moment".to_string());
+    };
+    // Camera on/off is the `enabled` flag of whatever track is on the wire
+    // (see `apply_av_toggle`); the swapped-in track must carry it over.
+    let cam_enabled = sender.track().is_none_or(|t| t.enabled());
+
+    if next != FxMode::Off && fx::is_active() {
+        // Blur <-> Studio: the canvas is already on the wire.
+        if next == FxMode::Image {
+            fx::set_background(&background);
+        }
+        fx::set_mode(next.as_wire());
+    } else if next != FxMode::Off {
+        let processed = fx::start(&raw, next.as_wire(), &background).await;
+        // The bridge hands back the camera stream itself when it cannot run.
+        let canvas = first_video(&processed).filter(|_| processed.id() != raw.id());
+        let Some(canvas) = canvas.filter(|_| fx::is_active()) else {
+            fx::stop();
+            return Err("background effects are unavailable in this browser".to_string());
+        };
+        canvas.set_enabled(cam_enabled);
+        if let Err(e) =
+            crate::live_room_session::replace_video_track_on_sender(&sender, &canvas).await
+        {
+            fx::stop();
+            return Err(e);
+        }
+        // From here "camera off" lives on the canvas track, the one the sender
+        // and the preview carry and the toggle flips. The camera has to keep
+        // feeding the canvas, or turning it back on would show black; enabling
+        // it only now keeps an off camera off the wire during the swap.
+        if let Some(camera) = first_video(&raw) {
+            camera.set_enabled(true);
+        }
+        set_self_preview_video(&mut self_stream, &canvas);
+    } else {
+        // Back to no effect. The bridge may be idle already (no effect was
+        // ever applied), in which case the camera is on the wire.
+        if fx::is_active() {
+            let camera = first_video(&raw).ok_or_else(|| "no camera track".to_string())?;
+            camera.set_enabled(cam_enabled);
+            crate::live_room_session::replace_video_track_on_sender(&sender, &camera).await?;
+            set_self_preview_video(&mut self_stream, &camera);
+            fx::stop();
+        }
+    }
+    blur_mode.set(next);
+    Ok(())
+}
+
+/// Show `video` in the self-preview, keeping the preview's audio track(s).
+///
+/// Builds a NEW MediaStream rather than editing the current one in place:
+/// with no effect the preview handle IS the camera stream, which the bridge
+/// reads its frames from, so removing its video track would blank the effect.
+#[cfg(target_arch = "wasm32")]
+fn set_self_preview_video(
+    self_stream: &mut Signal<Option<web_sys::MediaStream>>,
+    video: &web_sys::MediaStreamTrack,
+) {
+    let tracks = js_sys::Array::new();
+    tracks.push(video);
+    if let Some(current) = self_stream.read().clone() {
+        let audio = current.get_audio_tracks();
+        for i in 0..audio.length() {
+            tracks.push(&audio.get(i));
+        }
+    }
+    if let Ok(stream) = web_sys::MediaStream::new_with_tracks(&tracks) {
+        self_stream.set(Some(stream));
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

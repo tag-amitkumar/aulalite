@@ -66,6 +66,81 @@
     return segmenter;
   }
 
+  // Frame pump. The published track is the canvas, so a frame the loop does
+  // not paint is a frame no student sees. requestAnimationFrame is paced to
+  // the display but stops outright while the tab is hidden (the teacher
+  // switched tab or covered the window), which froze the teacher on every
+  // student's screen; a dedicated worker's timer keeps running there, so it
+  // paces the loop while hidden.
+  var FRAME_MS = 1000 / 30;
+  var ticker = null; // Worker, or false once it proved unavailable
+  var ticking = false;
+
+  function startTicker() {
+    if (ticker === false) return false;
+    try {
+      if (!ticker) {
+        var src = "var id=0;onmessage=function(e){clearInterval(id);id=e.data>0?" +
+          "setInterval(function(){postMessage(0)},e.data):0};";
+        var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+        ticker = new Worker(url);
+        URL.revokeObjectURL(url);
+        ticker.onmessage = onTick;
+        ticker.onerror = function () {
+          ticker = false;
+          ticking = false;
+        };
+      }
+      if (!ticking) {
+        ticker.postMessage(FRAME_MS);
+        ticking = true;
+      }
+      return true;
+    } catch (_e) {
+      ticker = false;
+      return false;
+    }
+  }
+
+  function stopTicker() {
+    if (ticker && ticking) ticker.postMessage(0);
+    ticking = false;
+  }
+
+  function schedule() {
+    if (!S || S.stopped) return;
+    if (document.hidden && startTicker()) {
+      S.tick = true;
+      return;
+    }
+    S.raf = requestAnimationFrame(onFrame);
+  }
+
+  function onFrame() {
+    if (S) S.raf = 0;
+    renderFrame();
+  }
+
+  function onTick() {
+    if (!S || S.stopped || !S.tick) return;
+    S.tick = false;
+    renderFrame();
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (!S || S.stopped) return;
+    if (document.hidden) {
+      // The frame already requested would not fire until the tab is shown.
+      if (S.raf) cancelAnimationFrame(S.raf);
+      S.raf = 0;
+      schedule();
+    } else {
+      stopTicker();
+      S.tick = false;
+      if (!S.raf) schedule();
+    }
+  });
+
   function makeVideo(stream) {
     var v = document.createElement("video");
     v.autoplay = true;
@@ -82,7 +157,7 @@
     var w = v.videoWidth | 0;
     var h = v.videoHeight | 0;
     if (w === 0 || h === 0) {
-      S.raf = requestAnimationFrame(renderFrame);
+      schedule();
       return;
     }
     if (S.canvas.width !== w || S.canvas.height !== h) {
@@ -101,7 +176,7 @@
       ctx.filter = "none";
       ctx.globalCompositeOperation = "source-over";
       ctx.drawImage(v, 0, 0, w, h);
-      S.raf = requestAnimationFrame(renderFrame);
+      schedule();
       return;
     }
 
@@ -113,7 +188,7 @@
       // Transient segmenter hiccup — passthrough this frame.
       ctx.filter = "none";
       ctx.drawImage(v, 0, 0, w, h);
-      S.raf = requestAnimationFrame(renderFrame);
+      schedule();
       return;
     }
 
@@ -122,7 +197,7 @@
       ctx.filter = "none";
       ctx.drawImage(v, 0, 0, w, h);
       if (result && result.close) result.close();
-      S.raf = requestAnimationFrame(renderFrame);
+      schedule();
       return;
     }
 
@@ -173,7 +248,7 @@
     ctx.drawImage(S.person, 0, 0, w, h);
 
     if (result.close) result.close();
-    S.raf = requestAnimationFrame(renderFrame);
+    schedule();
   }
 
   function drawCover(ctx, img, w, h) {
@@ -222,13 +297,14 @@
         invert: false,
         bgImg: null,
         raf: 0,
+        tick: false,
         stopped: false,
       };
       if (bgUrl) setBackground(bgUrl);
 
       // Kick the render loop immediately (passthrough) so the canvas track has
       // frames, then load the segmenter in the background.
-      S.raf = requestAnimationFrame(renderFrame);
+      schedule();
       // Begin loading the model unless we're starting in "off".
       if (S.mode !== "off") {
         ensureSegmenter().catch(function (e) {
@@ -340,6 +416,7 @@
     if (!S) return;
     S.stopped = true;
     if (S.raf) cancelAnimationFrame(S.raf);
+    stopTicker();
     try {
       if (S.out) S.out.getVideoTracks().forEach(function (t) { t.stop(); });
     } catch (_e) {}

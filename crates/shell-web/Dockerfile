@@ -147,6 +147,10 @@ server {
         add_header Cache-Control "no-store, must-revalidate" always;
         try_files $uri =404;
     }
+    location = /assets/blur-bridge.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
     # Same for the hand-written stylesheets: the dx build content-hashes only the
     # assets it generates, so these two keep a stable path and an edge will hold
     # them for a day unless told otherwise.
