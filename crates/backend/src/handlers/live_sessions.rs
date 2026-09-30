@@ -4923,8 +4923,34 @@ pub struct RecordingDto {
     pub duration_seconds: Option<i32>,
     pub started_at: Option<chrono::DateTime<chrono::Utc>>,
     pub playback_url: Option<String>,
+    /// Same object, signed to be SAVED rather than played (see
+    /// `S3Client::presigned_download_url`): what "Download recording" uses.
+    pub download_url: Option<String>,
     pub course_title: String,
     pub instructor_user_id: Option<Uuid>,
+}
+
+/// Name a downloaded recording is saved under: the course and when the class
+/// started, e.g. `Audit Course - 2026-09-29 18-23 UTC.mp4`, rather than a
+/// storage key. Characters file systems reject are replaced.
+fn recording_download_filename(
+    course_title: &str,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let cleaned: String = course_title
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(80)
+        .collect();
+    let title = cleaned.trim().trim_matches('.').trim();
+    let title = if title.is_empty() { "Class recording" } else { title };
+    format!("{title} - {}.mp4", started_at.format("%Y-%m-%d %H-%M UTC"))
 }
 
 async fn recording_inner(
@@ -4965,7 +4991,7 @@ async fn recording_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
-    let playback_url = if row.processing_status == "available" {
+    let (playback_url, download_url) = if row.processing_status == "available" {
         if let Some(file_asset_id) = row.file_asset_id {
             let asset = db::file_assets::fetch(&mut *tx, file_asset_id)
                 .await
@@ -4975,12 +5001,20 @@ async fn recording_inner(
                 .presigned_get_url(&asset.object_key, RECORDING_PLAYBACK_TTL)
                 .await
                 .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
-            Some(url)
+            let download = storage
+                .presigned_download_url(
+                    &asset.object_key,
+                    RECORDING_PLAYBACK_TTL,
+                    &recording_download_filename(&session.course_title, row.started_at),
+                )
+                .await
+                .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
+            (Some(url), Some(download))
         } else {
-            None
+            (None, None)
         }
     } else {
-        None
+        (None, None)
     };
 
     let duration = if row.processing_status == "available" {
@@ -5007,6 +5041,7 @@ async fn recording_inner(
         duration_seconds: duration,
         started_at: started,
         playback_url,
+        download_url,
         course_title: session.course_title,
         instructor_user_id: session.primary_teacher_id,
     }))
@@ -5389,6 +5424,7 @@ async fn recording_retry_inner(
         duration_seconds: None,
         started_at: None,
         playback_url: None,
+        download_url: None,
         course_title: session.course_title,
         instructor_user_id: session.primary_teacher_id,
     }))
@@ -5511,6 +5547,7 @@ mod health_tests {
             duration_seconds: None,
             started_at: None,
             playback_url: None,
+            download_url: None,
             course_title: "Course".into(),
             instructor_user_id: None,
         };
@@ -5521,6 +5558,26 @@ mod health_tests {
         assert!(!error.contains("s3://"));
         assert!(!error.contains("/srv/recordings"));
         assert!(error.contains("Recording processor reported"));
+    }
+
+    #[test]
+    fn recording_downloads_are_named_after_the_course_and_class_time() {
+        use chrono::TimeZone;
+        let at = chrono::Utc.with_ymd_and_hms(2026, 9, 29, 18, 23, 5).unwrap();
+        assert_eq!(
+            recording_download_filename("Audit Course", at),
+            "Audit Course - 2026-09-29 18-23 UTC.mp4"
+        );
+        // Path separators and characters Windows rejects never reach the
+        // file name; a title that is nothing but those still names the file.
+        assert_eq!(
+            recording_download_filename("Maths: Unit 1/2 <draft>?", at),
+            "Maths- Unit 1-2 -draft-- - 2026-09-29 18-23 UTC.mp4"
+        );
+        assert_eq!(
+            recording_download_filename("  ..  ", at),
+            "Class recording - 2026-09-29 18-23 UTC.mp4"
+        );
     }
 
     #[test]

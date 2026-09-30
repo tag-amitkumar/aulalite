@@ -151,6 +151,29 @@ impl S3Client for S3CompatClient {
         Ok(req.uri().to_string())
     }
 
+    async fn presigned_download_url(
+        &self,
+        key: &str,
+        ttl: Duration,
+        filename: &str,
+    ) -> Result<String, StorageError> {
+        let presigning =
+            PresigningConfig::expires_in(ttl).map_err(|e| map_err("presigning config", e))?;
+        // `response-content-disposition` is signed into the URL; the store
+        // answers with it (verified against RustFS), which is what turns a
+        // click into a saved file.
+        let req = self
+            .presign_client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .response_content_disposition(super::attachment_disposition(filename))
+            .presigned(presigning)
+            .await
+            .map_err(|e| map_err("presigned download", e))?;
+        Ok(req.uri().to_string())
+    }
+
     async fn head_object(&self, key: &str) -> Result<ObjectHead, StorageError> {
         let resp = self
             .client

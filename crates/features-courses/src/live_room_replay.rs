@@ -20,8 +20,51 @@ pub struct RecordingDto {
     pub duration_seconds: Option<i64>,
     pub started_at: Option<String>,
     pub playback_url: Option<String>,
+    /// The same file signed to be saved rather than played. Absent from
+    /// backends that predate it.
+    #[serde(default)]
+    pub download_url: Option<String>,
     pub course_title: String,
     pub instructor_user_id: Option<String>,
+}
+
+/// Re-sign the recording and point the replay `<video>` at the fresh URL,
+/// resuming from the same position.
+///
+/// The playback URL is presigned for 15 minutes and a replay easily outlives
+/// that: the browser streams the file in ranges as it plays, the first range
+/// requested after expiry is refused, and the video stops with an error.
+#[cfg(target_arch = "wasm32")]
+async fn resume_with_fresh_url(cx: &api::ApiContext, session_id: &str) {
+    use wasm_bindgen::JsCast;
+    let Ok(fresh) = fetch_json::<RecordingDto>(
+        cx,
+        "GET",
+        &format!("/v1/sessions/{session_id}/recording"),
+        None::<&()>,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(url) = fresh.playback_url else {
+        return;
+    };
+    let Some(media) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("live-room-replay-video"))
+        .and_then(|el| el.dyn_into::<web_sys::HtmlMediaElement>().ok())
+    else {
+        return;
+    };
+    let at = media.current_time();
+    let was_playing = !media.paused();
+    media.set_src(&url);
+    // Before metadata loads this sets where playback starts, so no seek is lost.
+    media.set_current_time(at);
+    if was_playing {
+        let _ = media.play();
+    }
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -171,6 +214,7 @@ fn render_with_recording(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Ele
 
 fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element {
     let session_id = props.session_id.clone();
+    let cx = api::use_api();
     let video_seconds = use_signal(|| 0.0_f64);
     let chat_window = use_signal(Vec::<ChatMessage>::new);
 
@@ -197,6 +241,8 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     }
     let started: std::rc::Rc<std::cell::Cell<bool>> =
         use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+    let cx_for_poll = cx.clone();
+    let session_id_for_poll = session_id.clone();
     use_effect(move || {
         if started.get() {
             return;
@@ -205,9 +251,12 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
         #[cfg(target_arch = "wasm32")]
         {
             let stop = stop.clone();
+            let cx = cx_for_poll.clone();
+            let session_id = session_id_for_poll.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let mut last_bucket: i64 = -1;
                 let mut last_position = f64::NEG_INFINITY;
+                let mut last_refresh = f64::NEG_INFINITY;
                 loop {
                     if stop.get() {
                         break;
@@ -217,6 +266,16 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
                             if let Some(el) = doc.get_element_by_id("live-room-replay-video") {
                                 use wasm_bindgen::JsCast;
                                 if let Ok(media) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                                    // An expired signature surfaces as a network
+                                    // error mid-play, or as an unloadable source
+                                    // when playback (re)starts. Re-sign, at most
+                                    // once per 10s so a truly broken file cannot
+                                    // loop.
+                                    let now = js_sys::Date::now();
+                                    if media.error().is_some() && now - last_refresh > 10_000.0 {
+                                        last_refresh = now;
+                                        resume_with_fresh_url(&cx, &session_id).await;
+                                    }
                                     let t = media.current_time();
                                     let bucket = chat_bucket(t);
                                     // Steady-state: one write per bucket. A
@@ -242,11 +301,10 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = video_seconds_for_poll;
+            let _ = (video_seconds_for_poll, &cx_for_poll, &session_id_for_poll);
         }
     });
 
-    let cx = api::use_api();
     let session_id_for_effect = session_id.clone();
     let cx_for_effect = cx.clone();
     use_effect(move || {
@@ -290,14 +348,47 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     });
 
     let url = rec.playback_url.clone().unwrap_or_default();
-    // The playback_url is a short-lived presigned GET URL (see
-    // handlers::live_sessions::recording_inner -> presigned_get_url). Reuse it
-    // directly as a same-window download via `<a download>`; no auth header is
-    // needed because the signature is baked into the URL. The `download`
-    // attribute hints a filename and asks the browser to save rather than
-    // navigate. Hidden when there's no URL (shouldn't happen for "available").
+    // "Download recording" uses `download_url`: the file, presigned so the
+    // store answers `Content-Disposition: attachment` and the browser saves
+    // it. The plain playback URL cannot be downloaded from here — it lives on
+    // the storage origin, where browsers ignore `<a download>`, so the button
+    // used to navigate away and just play the video. The signature lasts 15
+    // minutes and this page stays open far longer, so a click fetches a fresh
+    // one first; the href is the fallback. Hidden when there's no URL
+    // (shouldn't happen for "available").
     let has_url = !url.is_empty();
+    let download_href = rec.download_url.clone().unwrap_or_else(|| url.clone());
     let is_teacher = props.is_teacher;
+    let on_download = {
+        let cx = cx.clone();
+        let session_id = session_id.clone();
+        let fallback = download_href.clone();
+        move |evt: MouseEvent| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                evt.prevent_default();
+                let cx = cx.clone();
+                let session_id = session_id.clone();
+                let fallback = fallback.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let fresh = fetch_json::<RecordingDto>(
+                        &cx,
+                        "GET",
+                        &format!("/v1/sessions/{session_id}/recording"),
+                        None::<&()>,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.download_url);
+                    if let Some(win) = web_sys::window() {
+                        let _ = win.location().assign(&fresh.unwrap_or(fallback));
+                    }
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (evt, &cx, &session_id, &fallback);
+        }
+    };
 
     rsx! {
         div { class: "live-room-replay motion-page",
@@ -325,9 +416,9 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
                         div { class: "replay-video-actions",
                             a {
                                 class: "ds-button ds-button--secondary ds-button--sm replay-download",
-                                href: "{url}",
-                                download: "recording.mp4",
+                                href: "{download_href}",
                                 rel: "noopener",
+                                onclick: on_download,
                                 "Download recording"
                             }
                         }

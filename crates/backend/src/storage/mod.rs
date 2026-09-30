@@ -45,6 +45,24 @@ pub trait S3Client: Send + Sync {
     /// Mint a presigned URL the client uses to GET bytes for display/download.
     async fn presigned_get_url(&self, key: &str, ttl: Duration) -> Result<String, StorageError>;
 
+    /// Mint a presigned GET URL whose response says
+    /// `Content-Disposition: attachment` (see [`attachment_disposition`]), so a
+    /// browser SAVES the object as `filename` instead of opening it.
+    ///
+    /// A plain GET URL cannot do that for the browser: it lives on the storage
+    /// origin, and browsers ignore `<a download>` on another origin's link, so
+    /// a "Download" button pointing at it just navigated away to the file.
+    /// Stores that cannot override response headers fall back to the plain URL.
+    async fn presigned_download_url(
+        &self,
+        key: &str,
+        ttl: Duration,
+        filename: &str,
+    ) -> Result<String, StorageError> {
+        let _ = filename;
+        self.presigned_get_url(key, ttl).await
+    }
+
     /// HEAD the object; used by `/uploads/:id/complete` to verify size + presence.
     async fn head_object(&self, key: &str) -> Result<ObjectHead, StorageError>;
 
@@ -76,4 +94,64 @@ pub trait S3Client: Send + Sync {
 
     /// Idempotent bucket creation. Called at backend startup.
     async fn ensure_bucket(&self, name: &str) -> Result<(), StorageError>;
+}
+
+/// RFC 5987 `attr-char`: everything else in a `filename*` value is
+/// percent-encoded.
+const RFC5987_ATTR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'!')
+    .remove(b'#')
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'+')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'^')
+    .remove(b'_')
+    .remove(b'`')
+    .remove(b'|')
+    .remove(b'~');
+
+/// A `Content-Disposition` value that makes a browser save the response as
+/// `filename`. `filename*` (RFC 6266) carries the exact UTF-8 name; the quoted
+/// `filename` is the ASCII fallback for clients that ignore it, with quotes,
+/// backslashes, control and non-ASCII characters replaced by `_`.
+pub fn attachment_disposition(filename: &str) -> String {
+    let ascii: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let exact = percent_encoding::utf8_percent_encode(filename, RFC5987_ATTR);
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{exact}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attachment_disposition;
+
+    #[test]
+    fn attachment_disposition_saves_under_the_given_name() {
+        assert_eq!(
+            attachment_disposition("Audit Course - 2026-09-29 18-23 UTC.mp4"),
+            "attachment; filename=\"Audit Course - 2026-09-29 18-23 UTC.mp4\"; \
+             filename*=UTF-8''Audit%20Course%20-%202026-09-29%2018-23%20UTC.mp4"
+        );
+    }
+
+    #[test]
+    fn attachment_disposition_cannot_be_broken_out_of_and_keeps_unicode() {
+        let value = attachment_disposition("Физика \"A\\B\".mp4");
+        // The quoted fallback can never be closed early or escaped.
+        assert!(value.starts_with("attachment; filename=\"______ _A_B_.mp4\"; "));
+        // The exact name survives, fully percent-encoded (no raw quote/space).
+        assert!(value.ends_with(
+            "filename*=UTF-8''%D0%A4%D0%B8%D0%B7%D0%B8%D0%BA%D0%B0%20%22A%5CB%22.mp4"
+        ));
+    }
 }
