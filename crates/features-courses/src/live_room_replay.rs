@@ -28,6 +28,11 @@ pub struct RecordingDto {
     pub instructor_user_id: Option<String>,
 }
 
+/// How long a paused replay keeps its playback URL before re-signing it: well
+/// inside the backend's 15-minute presign lifetime.
+#[cfg(target_arch = "wasm32")]
+const REPLAY_RESIGN_MS: f64 = 12.0 * 60_000.0;
+
 /// Re-sign the recording and point the replay `<video>` at the fresh URL,
 /// resuming from the same position.
 ///
@@ -257,6 +262,7 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
                 let mut last_bucket: i64 = -1;
                 let mut last_position = f64::NEG_INFINITY;
                 let mut last_refresh = f64::NEG_INFINITY;
+                let mut signed_at = js_sys::Date::now();
                 loop {
                     if stop.get() {
                         break;
@@ -274,6 +280,14 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
                                     let now = js_sys::Date::now();
                                     if media.error().is_some() && now - last_refresh > 10_000.0 {
                                         last_refresh = now;
+                                        signed_at = now;
+                                        resume_with_fresh_url(&cx, &session_id).await;
+                                    } else if media.paused() && now - signed_at > REPLAY_RESIGN_MS {
+                                        // A paused replay can sit open longer
+                                        // than the signature lasts; re-sign it
+                                        // quietly so pressing play later never
+                                        // meets an expired link.
+                                        signed_at = now;
                                         resume_with_fresh_url(&cx, &session_id).await;
                                     }
                                     let t = media.current_time();
