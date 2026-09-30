@@ -139,8 +139,14 @@
     const attempt = () => {
       const p = video.play();
       if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          // NotAllowedError (or any other refusal): retry muted.
+        p.catch((err) => {
+          // Only the autoplay policy (NotAllowedError) is a reason to go
+          // muted. A play() cut short because the element got a new source
+          // (AbortError: this viewer being switched from WebRTC to HLS, or the
+          // player rebuilding) says nothing about sound, and muting on it left
+          // students outside the network watching a silent class after they
+          // had clicked Join. The new source's own attempt starts playback.
+          if (!err || err.name !== "NotAllowedError") return;
           video.muted = true;
           const retry = video.play();
           if (retry && typeof retry.catch === "function") retry.catch(() => {});

@@ -1794,7 +1794,17 @@ fn attach_remote_stream(media_el: &web_sys::HtmlMediaElement, stream: &web_sys::
         let Ok(promise) = el.play() else {
             return;
         };
-        if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+        if let Err(err) = wasm_bindgen_futures::JsFuture::from(promise).await {
+            // Only the autoplay policy (NotAllowedError) means "no sound until
+            // a click". An AbortError is this play() being cut short by a new
+            // source — switching the viewer to HLS does exactly that — and
+            // muting on it left students silent after they had clicked Join.
+            let name = js_sys::Reflect::get(&err, &"name".into())
+                .ok()
+                .and_then(|v| v.as_string());
+            if name.as_deref() != Some("NotAllowedError") {
+                return;
+            }
             el.set_muted(true);
             if let Ok(retry) = el.play() {
                 let _ = wasm_bindgen_futures::JsFuture::from(retry).await;
