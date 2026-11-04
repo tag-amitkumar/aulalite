@@ -151,27 +151,59 @@ impl S3Client for S3CompatClient {
         Ok(req.uri().to_string())
     }
 
-    async fn presigned_download_url(
+    async fn get_object_range(
         &self,
         key: &str,
-        ttl: Duration,
-        filename: &str,
-    ) -> Result<String, StorageError> {
-        let presigning =
-            PresigningConfig::expires_in(ttl).map_err(|e| map_err("presigning config", e))?;
-        // `response-content-disposition` is signed into the URL; the store
-        // answers with it (verified against RustFS), which is what turns a
-        // click into a saved file.
-        let req = self
-            .presign_client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .response_content_disposition(super::attachment_disposition(filename))
-            .presigned(presigning)
-            .await
-            .map_err(|e| map_err("presigned download", e))?;
-        Ok(req.uri().to_string())
+        range: Option<&str>,
+    ) -> Result<ObjectRange, StorageError> {
+        let mut req = self.client.get_object().bucket(&self.bucket).key(key);
+        if let Some(range) = range {
+            req = req.range(range);
+        }
+        let out = match req.send().await {
+            Ok(out) => out,
+            Err(e) => {
+                // An unsatisfiable range is an answer for the viewer, not a
+                // storage failure.
+                if e.raw_response().map(|r| r.status().as_u16()) == Some(416) {
+                    return Ok(ObjectRange {
+                        status: 416,
+                        content_length: Some(0),
+                        content_range: None,
+                        content_type: None,
+                        body: Box::pin(futures_util::stream::empty()),
+                    });
+                }
+                let svc_err = e.into_service_error();
+                if svc_err.is_no_such_key() {
+                    return Err(StorageError::NotFound(key.to_string()));
+                }
+                return Err(StorageError::S3(format!("get_object: {svc_err:?}")));
+            }
+        };
+        let status = if out.content_range().is_some() {
+            206
+        } else {
+            200
+        };
+        let content_length = out.content_length().and_then(|len| u64::try_from(len).ok());
+        let content_range = out.content_range().map(str::to_string);
+        let content_type = out.content_type().map(str::to_string);
+        let body = futures_util::stream::unfold(Some(out.body), |state| async move {
+            let mut body = state?;
+            match body.try_next().await {
+                Ok(Some(bytes)) => Some((Ok(bytes), Some(body))),
+                Ok(None) => None,
+                Err(e) => Some((Err(std::io::Error::other(e)), None)),
+            }
+        });
+        Ok(ObjectRange {
+            status,
+            content_length,
+            content_range,
+            content_type,
+            body: Box::pin(body),
+        })
     }
 
     async fn head_object(&self, key: &str) -> Result<ObjectHead, StorageError> {

@@ -2418,6 +2418,50 @@ fn studio_bg_data_url() -> String {
     format!("data:image/svg+xml;base64,{b64}")
 }
 
+/// Confirm the media server registered the teacher stream students subscribe
+/// to. MediaMTX adds a WebRTC publisher about two seconds after the peer
+/// connects (track gathering), so this polls the session health briefly. Only
+/// a definite "not active" fails the publish: the browser side has already
+/// verified the connection and the outgoing RTP, so an unreachable health
+/// endpoint is logged rather than treated as a broken class.
+#[cfg(target_arch = "wasm32")]
+async fn confirm_stream_on_media_server(
+    cx: &crate::api::ApiContext,
+    session_id: &str,
+) -> Result<(), String> {
+    use crate::live_room_health::HealthStatus;
+
+    let mut last = None;
+    for _ in 0..8 {
+        match crate::live_room_health::fetch_session_health(cx, session_id).await {
+            Ok(health) if health.main_stream.status == HealthStatus::Ok => {
+                web_sys::console::info_1(
+                    &"[live_room_broadcast] media server confirms the teacher stream is active"
+                        .into(),
+                );
+                return Ok(());
+            }
+            Ok(health) => last = Some(health.main_stream.status),
+            Err(e) => web_sys::console::warn_1(
+                &format!("[live_room_broadcast] health check failed: {e}").into(),
+            ),
+        }
+        gloo_timers::future::TimeoutFuture::new(1_000).await;
+    }
+    if last == Some(HealthStatus::Error) {
+        return Err(
+            "connected, but the media server is not receiving your video, so students \
+             cannot see it"
+                .to_string(),
+        );
+    }
+    web_sys::console::warn_1(
+        &"[live_room_broadcast] could not confirm the stream on the media server; continuing"
+            .into(),
+    );
+    Ok(())
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn go_live_flow(
     session_id: &str,
@@ -2513,13 +2557,42 @@ async fn go_live_flow(
     self_stream.set(Some(published.clone()));
 
     crate::live_room_whip::set_ice_servers(resp.ice_servers.clone());
-    let publisher = match crate::live_room_whip::publish(
+    web_sys::console::info_1(
+        &format!(
+            "[live_room_broadcast] go-live ok; publishing to {} with {} ICE server(s){}",
+            resp.main_publish_url,
+            resp.ice_servers.len(),
+            if resp.ice_servers.iter().any(|s| {
+                s.urls
+                    .iter()
+                    .any(|u| u.starts_with("turn:") || u.starts_with("turns:"))
+            }) {
+                ", TURN relay included"
+            } else {
+                ", no TURN relay"
+            }
+        )
+        .into(),
+    );
+    let publish_result = match crate::live_room_whip::publish(
         &resp.main_publish_url,
         &resp.publish_password,
         &published,
     )
     .await
     {
+        // The browser side is connected and sending; the class is only live
+        // once the media server has the stream students subscribe to.
+        Ok(mut publisher) => match confirm_stream_on_media_server(&cx, session_id).await {
+            Ok(()) => Ok(publisher),
+            Err(e) => {
+                let _ = publisher.close().await;
+                Err(e)
+            }
+        },
+        Err(e) => Err(e),
+    };
+    let publisher = match publish_result {
         Ok(publisher) => publisher,
         Err(e) => {
             // Publish failed after capture: tear down FX and stop both the raw

@@ -50,6 +50,7 @@ pub mod privacy;
 pub mod progress;
 pub mod public_api;
 pub mod quizzes;
+pub mod recording_stream;
 pub mod recordings;
 pub mod rubrics;
 pub mod scorm;

@@ -16,6 +16,31 @@ pub use crate::live_room_whip::{describe_media_fetch_failure, set_ice_servers, I
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionIceServers(pub Vec<IceServerConfig>);
 
+/// The ICE list a viewer peer is actually built with: the explicit per-call
+/// list when one was handed down, otherwise the browser-wide registry. An empty
+/// result means the hard-coded public STUN fallback.
+pub fn effective_ice_servers(explicit: &[IceServerConfig]) -> Vec<IceServerConfig> {
+    if explicit.is_empty() {
+        crate::live_room_whip::current_ice_servers()
+    } else {
+        explicit.to_vec()
+    }
+}
+
+/// Whether a viewer peer built from `explicit` can use a TURN relay. A relay
+/// candidate needs an allocation round trip to a third-party server before its
+/// first connectivity check, so such a viewer is given longer to find a working
+/// ICE path before it gives up on WebRTC.
+pub fn relay_configured(explicit: &[IceServerConfig]) -> bool {
+    effective_ice_servers(explicit)
+        .iter()
+        .flat_map(|server| server.urls.iter())
+        .any(|url| {
+            let url = url.trim().to_ascii_lowercase();
+            url.starts_with("turn:") || url.starts_with("turns:")
+        })
+}
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use wasm_bindgen::JsCast;
@@ -46,11 +71,7 @@ mod imp {
         let cfg = RtcConfiguration::new();
         let servers = js_sys::Array::new();
 
-        let installed = if explicit.is_empty() {
-            crate::live_room_whip::current_ice_servers()
-        } else {
-            explicit.to_vec()
-        };
+        let installed = super::effective_ice_servers(explicit);
         if installed.is_empty() {
             let urls = js_sys::Array::new();
             for u in STUN_URLS {
@@ -78,6 +99,74 @@ mod imp {
         }
         cfg.set_ice_servers(&servers);
         cfg
+    }
+
+    /// Whether `whep_url` has a publisher right now, checked WITHOUT gathering
+    /// ICE candidates (so no TURN relay is allocated): a candidate-free offer is
+    /// posted and the reader session MediaMTX creates for it is released at
+    /// once. Pollers that wait for a stream to appear (the screen share) use
+    /// this so the full, relay-capable subscription -- which now gathers
+    /// candidates before posting -- only runs when there is something to
+    /// watch. Any answer other than 201 counts as "not available".
+    pub async fn stream_available(whep_url: &str, viewer_jwt: &str) -> bool {
+        let Ok(pc) = RtcPeerConnection::new() else {
+            return false;
+        };
+        for kind in ["video", "audio"] {
+            let init = web_sys::RtcRtpTransceiverInit::new();
+            init.set_direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+            let _ = pc.add_transceiver_with_str_and_init(kind, &init);
+        }
+        let authorization = crate::live_room_whip::basic_auth_header(viewer_jwt);
+        let available = async {
+            let offer: RtcSessionDescriptionInit =
+                JsFuture::from(pc.create_offer()).await.ok()?.unchecked_into();
+            JsFuture::from(pc.set_local_description(&offer)).await.ok()?;
+            let sdp = pc.local_description()?.sdp();
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_body(&wasm_bindgen::JsValue::from_str(&sdp));
+            let headers = web_sys::Headers::new().ok()?;
+            headers.set("Content-Type", "application/sdp").ok()?;
+            if let Some(auth) = authorization.as_deref() {
+                headers.set("Authorization", auth).ok()?;
+            }
+            init.set_headers(&headers);
+            let win = web_sys::window()?;
+            let req = web_sys::Request::new_with_str_and_init(whep_url, &init).ok()?;
+            let resp: web_sys::Response = JsFuture::from(win.fetch_with_request(&req))
+                .await
+                .ok()?
+                .dyn_into()
+                .ok()?;
+            if resp.status() != 201 {
+                return Some(false);
+            }
+            // Release the probe's reader session right away (authenticated,
+            // or MediaMTX refuses the DELETE and keeps it until timeout).
+            let location = resp.headers().get("Location").ok().flatten();
+            if let Some(url) =
+                location.and_then(|loc| crate::live_room_whip::resolve_resource_url(whep_url, &loc))
+            {
+                let del = web_sys::RequestInit::new();
+                del.set_method("DELETE");
+                if let Some(auth) = authorization.as_deref() {
+                    if let Ok(h) = web_sys::Headers::new() {
+                        if h.set("Authorization", auth).is_ok() {
+                            del.set_headers(&h);
+                        }
+                    }
+                }
+                if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &del) {
+                    let _ = JsFuture::from(win.fetch_with_request(&req)).await;
+                }
+            }
+            Some(true)
+        }
+        .await
+        .unwrap_or(false);
+        pc.close();
+        available
     }
 
     pub struct WhepViewer {
@@ -159,11 +248,15 @@ mod imp {
             JsFuture::from(pc_for_viewer.set_local_description(&offer))
                 .await
                 .map_err(|e| format!("set_local_description: {e:?}"))?;
+            // Non-trickle WHEP: the offer must carry this viewer's (TURN relay)
+            // candidates, or MediaMTX cannot reach a viewer on another network.
+            crate::live_room_whip::await_ice_gathering(&pc_for_viewer).await;
             // Typed read of the local description (no Reflect.get fallback).
             let local_sdp = pc_for_viewer
                 .local_description()
                 .ok_or_else(|| "no local SDP".to_string())?
                 .sdp();
+            crate::live_room_whip::log_offer_candidates("live_room_whep", &local_sdp);
 
             let init = web_sys::RequestInit::new();
             init.set_method("POST");

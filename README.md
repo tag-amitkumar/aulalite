@@ -27,7 +27,7 @@ The UI is composed with the in-house [**dioxus-kinetics**](https://github.com/Ch
 ## Highlights
 
 - 🎥 **Live classroom** — teacher WebRTC publish (WHIP) + student watch (WHEP) via MediaMTX, with real-time chat, hand-raise, presence, kick, and teacher→student stage hand-off over a self-healing WebSocket (auto-reconnect with token refresh + backoff). HLS fallback ready.
-- ⏺️ **Recording pipeline** — auto-record → ffmpeg remux → RustFS → time-synced chat replay, with per-tenant retention janitors.
+- ⏺️ **Recording pipeline** — auto-record → ffmpeg remux → private Google Drive folder (or RustFS when Drive is not configured) → in-app replay streamed through the API (no download, no public file URL) with time-synced chat, and per-tenant retention janitors.
 - 📚 **Courses & content** — modules, lessons (rich-text / video / file-bundle / live-session), drag-reorder builder, enrollment via codes **and** email invites.
 - 📝 **Assignments → submissions → grading** — text + file submissions, numeric / pass-fail grading, instant or held release, course-scoped RBAC.
 - 📊 **Attendance & analytics** — durable attendance (join/leave + session-end reconciliation) and org / per-course dashboards (KPIs + breakdowns).
@@ -153,6 +153,7 @@ a product downgrade and that upstream condition no longer applies.
 | Billing (Stripe) | `STRIPE_SECRET_KEY` · `STRIPE_WEBHOOK_SECRET` · `STRIPE_SUCCESS_URL` · `STRIPE_CANCEL_URL` · `STRIPE_PRICE_ID_STARTER` · `STRIPE_PRICE_ID_PRO` |
 | Notifications | `RESEND_API_KEY` · `RESEND_FROM` · `FCM_PROJECT_ID` · `FCM_SERVICE_ACCOUNT_JSON` or `FCM_SERVICE_ACCOUNT_JSON_PATH` · `FCM_TOKEN_URI` · `FCM_BASE_URL` |
 | Security | `SSO_SESSION_SECRET` · `AULALITE_DATA_ENCRYPTION_KEY` (optional `*_PREVIOUS` during rotation) · `AULALITE_MFA_ENFORCE` · `AULALITE_RATE_LIMIT*` · optional `AULALITE_DKIM_*` |
+| Recordings (Google Drive) | Optional. `GOOGLE_DRIVE_CLIENT_ID` + `GOOGLE_DRIVE_CLIENT_SECRET` + `GOOGLE_DRIVE_REFRESH_TOKEN` (OAuth; works with a personal Drive; `node ops/google-drive/get-drive-token.mjs <.env> <client_secret.json>` sets all three, see its header) **or** `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`/`_PATH` (needs a shared-drive `GOOGLE_DRIVE_FOLDER_ID`) · `GOOGLE_DRIVE_FOLDER_ID` (else the app creates its own `GOOGLE_DRIVE_FOLDER_NAME`, default "AulaLite Recordings"). Files are never shared; viewers stream them through `/v1/recordings/{id}/stream` with a 15-minute per-viewer token. Unset: recordings stay in object storage. |
 | Retention | `LIVE_ROOM_CHAT_RETENTION_DAYS` · `LIVE_ROOM_RECORDING_RETENTION_DAYS` |
 | Native client | `AULALITE_API_BASE_URL` (desktop debug defaults to `http://localhost:8080`; Android-emulator debug to `http://10.0.2.2:8080`; release embeds an explicit bare HTTPS origin) · `AULALITE_TOKEN_STORE` (default `auto`, OS-secure) |
 

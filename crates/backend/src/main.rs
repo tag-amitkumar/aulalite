@@ -335,6 +335,36 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(%bucket_name, "object storage bucket ready");
 
+    // Google Drive destination for class recordings. A malformed configuration
+    // stops startup, because recordings would otherwise quietly go somewhere
+    // else; Google being unreachable at boot only warns, so an outage there
+    // cannot take the API down.
+    let recording_drive = match backend::services::google_drive::GoogleDriveConfig::from_env()
+        .map_err(|e| anyhow::anyhow!("Google Drive recording storage: {e}"))?
+    {
+        Some(cfg) => {
+            let client = Arc::new(backend::services::google_drive::GoogleDriveClient::new(cfg));
+            match client.verify().await {
+                Ok(folder) => {
+                    tracing::info!(%folder, "class recordings upload to Google Drive")
+                }
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "Google Drive is configured for recordings but could not be reached; \
+                     recordings fail until it can (teachers can retry them)"
+                ),
+            }
+            Some(client)
+        }
+        None => {
+            tracing::info!(
+                %bucket_name,
+                "class recordings upload to object storage (Google Drive is not configured)"
+            );
+            None
+        }
+    };
+
     let mediamtx_http_url =
         std::env::var("MEDIAMTX_HTTP_URL").unwrap_or_else(|_| "http://mediamtx:9997".into());
     let mediamtx_public_webrtc_url = std::env::var("MEDIAMTX_PUBLIC_WEBRTC_URL")
@@ -715,6 +745,7 @@ async fn main() -> anyhow::Result<()> {
     let pool_for_recording = pool.clone();
     let storage_for_recording = storage.clone();
     let bucket_for_recording = bucket_name.clone();
+    let drive_for_recording = recording_drive.clone();
     let recorder_for_recording = recorder.clone();
     let recordings_dir_for_recording = recordings_dir.clone();
     tokio::spawn(async move {
@@ -768,6 +799,7 @@ async fn main() -> anyhow::Result<()> {
                             &pool_for_recording,
                             storage_for_recording.as_ref(),
                             &bucket_for_recording,
+                            drive_for_recording.as_deref(),
                             recorder_for_recording.as_ref(),
                             &recordings_dir_buf,
                             tenant_id,
@@ -795,6 +827,7 @@ async fn main() -> anyhow::Result<()> {
     // Recording retention janitor — every 24h.
     let pool_for_retention = pool.clone();
     let storage_for_retention = storage.clone();
+    let drive_for_retention = recording_drive.clone();
     let retention_days: i64 = std::env::var("LIVE_ROOM_RECORDING_RETENTION_DAYS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -807,6 +840,7 @@ async fn main() -> anyhow::Result<()> {
             match backend::services::recording::run_retention_janitor(
                 &pool_for_retention,
                 storage_for_retention.as_ref(),
+                drive_for_retention.as_deref(),
                 retention_days,
                 100,
             )
@@ -887,6 +921,7 @@ async fn main() -> anyhow::Result<()> {
         super_admins,
         storage,
         bucket_name,
+        recording_drive,
         mediamtx,
         jwt_signer,
         mediamtx_public_webrtc_url,

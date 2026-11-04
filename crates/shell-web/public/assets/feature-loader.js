@@ -78,7 +78,66 @@
     return hlsModulePromise;
   }
 
+  // Players warmed up ahead of need, keyed by the <video> id they are for.
+  //
+  // A viewer still trying WebRTC loads the HLS playlists and the first
+  // fragment here. Through the Cloudflare edge each of those is a sequential
+  // round trip of 0.5-1s, so starting them only once WebRTC is given up on
+  // left a remote student with several more seconds of black stage; warmed,
+  // the switch adopts a player that already has its first picture in hand.
+  // No media element is attached until then, so nothing plays or competes
+  // with the WebRTC stream. Unclaimed players are dropped when WebRTC
+  // connects, when the surface detaches, or after WARM_TTL_MS at the latest.
+  const warmPlayers = new Map();
+  const WARM_TTL_MS = 30000;
+
+  function cancelHlsPrewarm(videoId) {
+    const warm = warmPlayers.get(videoId);
+    if (!warm) return;
+    warmPlayers.delete(videoId);
+    clearTimeout(warm.timer);
+    if (warm.hls) {
+      try { warm.hls.destroy(); } catch (_) { /* already gone */ }
+    }
+  }
+
+  function prewarmHls(videoId, source) {
+    if (!videoId || !source) return;
+    // Native HLS (Safari/iOS) does not go through hls.js; nothing to warm.
+    if (document.createElement("video").canPlayType("application/vnd.apple.mpegurl") === "probably") return;
+    const existing = warmPlayers.get(videoId);
+    if (existing && existing.source === source) return;
+    cancelHlsPrewarm(videoId);
+    const warm = { source, hls: null, failed: false };
+    warm.timer = setTimeout(() => {
+      if (warmPlayers.get(videoId) === warm) cancelHlsPrewarm(videoId);
+    }, WARM_TTL_MS);
+    warmPlayers.set(videoId, warm);
+    loadHlsModule()
+      .then((Hls) => {
+        if (warmPlayers.get(videoId) !== warm || !Hls || !Hls.isSupported()) return;
+        // `startFragPrefetch` fetches the first fragment before any media is
+        // attached, so the switch starts from data already downloaded.
+        const hls = new Hls(Object.assign(hlsConfig(), { startFragPrefetch: true }));
+        // A warm player that hit a fatal error (a screen path with no share
+        // yet answers 404) is never adopted; attachHls builds a fresh one.
+        hls.on(Hls.Events.ERROR, (_evt, data) => { if (data && data.fatal) warm.failed = true; });
+        warm.hls = hls;
+        hls.loadSource(source);
+      })
+      .catch(() => { /* attachHls loads the module again */ });
+  }
+
+  // The surface is going away: drop its warm player too.
   function detachHls(videoId) {
+    cancelHlsPrewarm(videoId);
+    teardownPlayer(videoId);
+  }
+
+  // Stop the player currently driving a surface. attachHls calls this before
+  // building a new one, so it must NOT touch the warm player it is about to
+  // adopt.
+  function teardownPlayer(videoId) {
     const current = hlsPlayers.get(videoId);
     if (!current) return;
 
@@ -158,6 +217,44 @@
     video.addEventListener("loadeddata", attempt, { once: true });
   }
 
+  // Low-latency HLS needs partial segments delivered as they are produced.
+  // That holds on a direct connection to MediaMTX, but not through a CDN or
+  // tunnel, where blocking playlist reloads and parts arrive late. hls.js then
+  // parks currentTime at a live edge whose media has not landed: measured
+  // buffer went NEGATIVE (-14s, then -29s ahead of the buffered range), so the
+  // player stalled, jumped forward, decoded nothing, and stalled again — the
+  // choppiness. Targeting the ordinary live edge (a few whole segments back)
+  // is what the transport can actually deliver. This is not extra buffering
+  // for its own sake: it stops the player seeking past data that exists.
+  // Sit ONE segment behind the edge, not three.
+  //
+  // MediaMTX serves LL-HLS (200ms parts) but closes a segment only on a
+  // keyframe, so real segments run ~2s at the rates a teacher's camera
+  // produces. At liveSyncDurationCount 3 that is ~6s of deliberate delay
+  // before the playlist window (7 segments, ~14s) is even considered — which
+  // is how a student ended up ~15s behind the teacher. One segment back is
+  // still a whole segment of slack against jitter, and it keeps the class
+  // inside a few seconds.
+  //
+  // `lowLatencyMode` stays off on purpose: with it on, hls.js chases the
+  // part-level edge, and when a part is late it seeks past data that has not
+  // arrived, stalls, and repeats — the choppiness this comment block
+  // originally described. Lowering the sync distance gets the latency
+  // budget without reintroducing that failure mode.
+  function hlsConfig() {
+    return {
+      enableWorker: true,
+      lowLatencyMode: false,
+      liveSyncDurationCount: 1,
+      liveMaxLatencyDurationCount: 4,
+      // Recover rather than stall when the edge does drift out of reach.
+      maxBufferHole: 0.5,
+      nudgeMaxRetry: 10,
+      backBufferLength: 30,
+      maxBufferLength: 30,
+    };
+  }
+
   async function attachHls(videoId, source) {
     const video = document.getElementById(videoId);
     if (!(video instanceof HTMLVideoElement)) {
@@ -186,7 +283,8 @@
     ) {
       return existing.mode;
     }
-    detachHls(videoId);
+    // Not detachHls: a warm player for this surface must survive to be adopted.
+    teardownPlayer(videoId);
 
     // Safari and iOS have a more efficient native HLS pipeline; avoid loading
     // the JavaScript player entirely there.
@@ -227,41 +325,21 @@
       throw new Error("HLS playback is unsupported in this browser");
     }
 
-    // Low-latency HLS needs partial segments delivered as they are produced.
-    // That holds on a direct connection to MediaMTX, but not through a CDN or
-    // tunnel, where blocking playlist reloads and parts arrive late. hls.js then
-    // parks currentTime at a live edge whose media has not landed: measured
-    // buffer went NEGATIVE (-14s, then -29s ahead of the buffered range), so the
-    // player stalled, jumped forward, decoded nothing, and stalled again — the
-    // choppiness. Targeting the ordinary live edge (a few whole segments back)
-    // is what the transport can actually deliver. This is not extra buffering
-    // for its own sake: it stops the player seeking past data that exists.
-    // Sit ONE segment behind the edge, not three.
-    //
-    // MediaMTX serves LL-HLS (200ms parts) but closes a segment only on a
-    // keyframe, so real segments run ~2s at the rates a teacher's camera
-    // produces. At liveSyncDurationCount 3 that is ~6s of deliberate delay
-    // before the playlist window (7 segments, ~14s) is even considered — which
-    // is how a student ended up ~15s behind the teacher. One segment back is
-    // still a whole segment of slack against jitter, and it keeps the class
-    // inside a few seconds.
-    //
-    // `lowLatencyMode` stays off on purpose: with it on, hls.js chases the
-    // part-level edge, and when a part is late it seeks past data that has not
-    // arrived, stalls, and repeats — the choppiness this comment block
-    // originally described. Lowering the sync distance gets the latency
-    // budget without reintroducing that failure mode.
-    const hls = new Hls({
-      enableWorker: true,
-      lowLatencyMode: false,
-      liveSyncDurationCount: 1,
-      liveMaxLatencyDurationCount: 4,
-      // Recover rather than stall when the edge does drift out of reach.
-      maxBufferHole: 0.5,
-      nudgeMaxRetry: 10,
-      backBufferLength: 30,
-      maxBufferLength: 30,
-    });
+    // Adopt the player warmed up while WebRTC was being tried (prewarmHls):
+    // its playlists and first fragment are already here. Anything else (none
+    // was warmed, a different source, or the warm-up failed) starts fresh.
+    const warm = warmPlayers.get(videoId);
+    let hls;
+    let adopted = false;
+    if (warm && warm.source === source && warm.hls && !warm.failed) {
+      warmPlayers.delete(videoId);
+      clearTimeout(warm.timer);
+      hls = warm.hls;
+      adopted = true;
+    } else {
+      cancelHlsPrewarm(videoId);
+      hls = new Hls(hlsConfig());
+    }
     // Without this, any fatal hls.js error is terminal: a student who loses
     // the network for a few seconds comes back to a permanently stalled player
     // (MEDIA_ERR_SRC_NOT_SUPPORTED) and has to reload the page. hls.js can
@@ -406,11 +484,11 @@
     }, 3000);
 
     hlsPlayers.set(videoId, { video, source, mode: "hls.js", hls });
-    hls.loadSource(source);
+    if (!adopted) hls.loadSource(source);
     hls.attachMedia(video);
     startPlayback(video);
     return "hls.js";
   }
 
-  window.aula.features = Object.freeze({ attachHls, detachHls });
+  window.aula.features = Object.freeze({ attachHls, detachHls, prewarmHls, cancelHlsPrewarm });
 })();

@@ -9276,3 +9276,356 @@ summary:focus-visible {
 }
 .live-room-diagnostics-sheet__publisher dt { color: var(--color-text-muted); }
 .live-room-diagnostics-sheet__publisher dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* ========================================================================
+   Responsive shell and layout fixes
+   Measured with a headless audit (teacher and student, 360 / 390 / 768 /
+   1366 / 1920 px). On phones the nav labels overlapped (links crushed to
+   ~28px) and ~330px of header came before any content, ~160px of it pinned
+   while scrolling. At 1366px every signed-in page scrolled sideways: the top
+   bar needed ~1220px in a 1106px column and course tab rows reached 1440px.
+   This block is deliberately LAST: it settles the layered shell rules above
+   rather than adding another competing copy of them.
+   ======================================================================== */
+
+/* The cream sidebar inherited `color: #fff` from the original dark sidebar,
+   so text without a colour of its own (the "Aula" half of the logo) was
+   white on cream. --color-text flips with [data-ui-theme="dark"]. */
+.app-side { color: var(--color-text); }
+
+/* Size the reading column from its own grid column, not 100vw: 100vw counts
+   a classic scrollbar (~17px on Windows), which pushed pages sideways. */
+.app-content { width: min(1180px, 100%); }
+
+/* Single-column page grids. An implicit `auto` column grows to its widest
+   child's min-content (the course tab row), dragging the banner, header and
+   body past the page; minmax(0, 1fr) holds the column to the page. */
+.course-list-page,
+.course-detail,
+.course-detail-body,
+.course-create-page,
+.course-schedule-tab,
+.accept-page,
+.redeem-page {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Tab rows scroll sideways instead of widening the page. The rule line moves
+   to an inset shadow and the focus ring goes inset, so the scroller clips
+   neither the active tab's underline nor keyboard focus. */
+.ds-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.ds-tab { flex: 0 0 auto; white-space: nowrap; }
+.ds-tabs .ds-tab:focus-visible { box-shadow: inset 0 0 0 2px var(--color-focus); }
+.ds-tabs--underline {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--color-rule);
+}
+.ds-tabs--underline .ds-tab::after { bottom: 0; }
+
+/* Top bar on laptops and desktops: the search box gives up space first; the
+   workspace badge and account controls are never squashed (the badge was
+   crushed to 20px and spilled over the search box); secondary labels drop
+   out as the row tightens, and below 1180px search takes a second row. */
+@media (min-width: 901px) {
+  .app-topbar-title { flex: 0 1 auto; min-width: 0; }
+  .app-topbar-title .topbar-kicker {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .workspace-context,
+  .workspace-switcher,
+  .user-menu,
+  .user-menu > * { flex: 0 0 auto; }
+  .topbar-search { flex: 1 1 16rem; min-width: 9rem; max-width: 24rem; }
+  .topbar-search-input { flex: 1 1 auto; min-width: 0; }
+  .user-menu .linkish { white-space: nowrap; }
+}
+@media (min-width: 901px) and (max-width: 1599px) {
+  .workspace-context__copy { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1439px) {
+  .user-meta { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1279px) {
+  .topbar-cmdk-hint { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1179px) {
+  .app-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: var(--space-2);
+    padding-block: var(--space-3);
+  }
+  .app-topbar-title { flex: 1 1 auto; }
+  .topbar-search { order: 3; flex: 1 1 100%; max-width: none; }
+  .locale-switcher-glyph { display: none; }
+  .locale-switcher .ds-select { min-width: 5.5rem; }
+}
+
+/* Phones and small tablets. One compact row stays pinned: the logo mark and
+   a swipeable nav strip whose links keep their full labels (they used to
+   shrink to ~28px and overlap). Account controls and search follow on two
+   short rows and scroll away with the page; the page header names the page,
+   so the duplicate topbar kicker is dropped. */
+@media (max-width: 900px) {
+  .app-side {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) 0 var(--space-1) var(--space-3);
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .app-brand {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .app-brand .aula-logo__wordmark { display: none; }
+  .app-brand .aula-logo__mark { width: 32px; height: 32px; }
+  .app-nav {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: var(--space-1);
+    padding: 0 var(--space-6) 0 0;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+            mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .app-nav::-webkit-scrollbar { display: none; }
+  .app-nav .nav-link {
+    flex: 0 0 auto;
+    min-height: 44px;
+    white-space: nowrap;
+    scroll-snap-align: start;
+  }
+
+  .app-topbar {
+    position: relative;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+  }
+  .app-topbar-title { display: none; }
+  .user-menu {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+  .theme-toggle-option { padding-inline: 0.6rem; }
+  .topbar-search { order: 3; flex: 1 1 100%; }
+
+  /* A live class fills the screen; nothing is pinned over the video. */
+  .app-shell-layout:has(.live-room-view) .app-side,
+  .app-shell-layout:has(.live-room-broadcast) .app-side { position: static; }
+}
+
+/* Notification bell and its dropdown had no styles at all: the trigger
+   rendered as the browser's default grey button and the list as raw
+   markup in the top bar. */
+.notif-bell { position: relative; }
+.notif-bell-trigger {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--color-rule);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background-color var(--duration-fast, 120ms) ease, border-color var(--duration-fast, 120ms) ease;
+}
+.notif-bell-trigger:hover { background: var(--surface-muted, var(--color-surface-subtle)); }
+.notif-bell-trigger:focus-visible { outline: none; box-shadow: var(--ring); }
+.notif-bell-badge {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  line-height: 1;
+  pointer-events: none;
+}
+.notif-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: min(23rem, calc(100vw - 2rem));
+  max-height: min(30rem, 70vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  box-shadow: 0 18px 48px rgb(15 23 42 / 0.16);
+}
+.notif-dropdown-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-rule);
+}
+.notif-dropdown-title { font-weight: 700; }
+.notif-dropdown-loading,
+.notif-dropdown-error { margin: 0; padding: var(--space-4) var(--space-3); color: var(--color-text-muted); }
+.notif-list { list-style: none; margin: 0; padding: var(--space-1) 0; }
+.notif-item + .notif-item { border-top: 1px solid var(--color-rule); }
+.notif-item-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: var(--space-3);
+  color: inherit;
+  text-decoration: none;
+}
+.notif-item-link:hover { background: var(--surface-muted, var(--color-surface-subtle)); }
+/* The dot is only rendered for unread items, beside the title. */
+.notif-item-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 0.4rem;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+.notif-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.notif-item-title { font-weight: 650; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.notif-item-body { margin: 0; color: var(--color-text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.notif-item-time { color: var(--color-text-muted); font-size: 0.75rem; }
+@media (max-width: 900px) {
+  /* Full width under the top bar instead of hanging off the bell. */
+  .notif-bell { position: static; }
+  .notif-dropdown {
+    top: 100%;
+    right: var(--space-3);
+    left: var(--space-3);
+    width: auto;
+  }
+}
+
+/* Calendar agenda: it rendered as a raw nested bulleted list (browser bullets
+   and 40px indents eating a third of a phone's width). */
+.calendar-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.calendar-agenda,
+.calendar-day-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.calendar-agenda { gap: var(--space-6); }
+.calendar-day-heading {
+  margin: 0 0 var(--space-1);
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+}
+.calendar-item .row-1,
+.calendar-item .row-2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.calendar-item .row-1 .title { font-weight: 700; overflow-wrap: anywhere; }
+.calendar-item .row-2 {
+  margin-top: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Touch screens: controls that rendered 21–30px tall get a finger-sized hit
+   area. Inline links inside sentences are left alone (WCAG 2.5.8 exempts
+   them). Desktop sizing is unchanged. */
+@media (pointer: coarse) {
+  .auth-link,
+  .calendar-course,
+  .calendar-subscribe,
+  .marketing-nav__links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .theme-toggle-option { min-height: 36px; }
+  .ds-button--sm { min-height: 40px; }
+  .ds-tabs { scrollbar-width: none; }
+  .ds-tabs::-webkit-scrollbar { display: none; }
+}
+
+/* Smooth scrolling on phones and during live classes.
+   - The page background is painted with background-attachment: fixed, which
+     makes Chrome scroll on the main thread and repaint the whole viewport on
+     every frame; on a phone that main thread is also running the app.
+   - The film-grain overlay sits above everything with mix-blend-mode, so the
+     GPU re-blends the entire page, video included, every frame for a texture
+     at 4.5% opacity.
+   Desktop keeps both; phones, touch screens and the live room drop them. */
+@media (max-width: 900px), (pointer: coarse) {
+  body,
+  [data-ui-theme] body { background-attachment: scroll; }
+  body::after { display: none; }
+}
+body:has(.live-room-view)::after,
+body:has(.live-room-broadcast)::after { display: none; }
+
+/* Course builder: modules and lessons are numbered lists that kept the
+   browser's 40px indent at each level, leaving lessons ~64px in on a phone.
+   Keep the numbers (they are the order), tighten the gutter. */
+@media (max-width: 900px) {
+  .builder-modules,
+  .builder-lessons { padding-left: 1.4rem; }
+}
+
+/* Dark theme: the active nav item and the avatar initials set
+   color: --color-green-800 on a --color-accent-soft background, and in the
+   dark theme both tokens are the same dark green, so the current page's name
+   and the user's initials were invisible. */
+[data-ui-theme="dark"] .nav-link[aria-current="page"],
+[data-ui-theme="dark"] .nav-link.is-active,
+[data-ui-theme="dark"] .user-avatar { color: var(--color-text); }
+
+/* Live room. A failed stream prints its media URL, one unbreakable string
+   that stretched the room past a phone's screen (to 660px on a 390px phone)
+   and ran out of its box on desktop. Separately, at <=768px a later
+   `grid-template-columns: 1fr` undid the earlier minmax(0, 1fr), so any long
+   content could widen the room; and the view switcher's buttons squeezed and
+   wrapped instead of letting the strip scroll. */
+.stream-state-notice__detail { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .live-room-view,
+  .live-room-broadcast,
+  .live-room-replay { grid-template-columns: minmax(0, 1fr); }
+}
+.live-stage-tab { flex: none; white-space: nowrap; }
+@media (pointer: coarse) {
+  .live-stage-tabs { scrollbar-width: none; }
+  .live-stage-tabs::-webkit-scrollbar { display: none; }
+}

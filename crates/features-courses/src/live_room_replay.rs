@@ -19,25 +19,23 @@ pub struct RecordingDto {
     pub processing_error: Option<String>,
     pub duration_seconds: Option<i64>,
     pub started_at: Option<String>,
+    /// This viewer's short-lived AulaLite stream URL. Recordings are watched
+    /// here only: there is no download link to deserialize.
     pub playback_url: Option<String>,
-    /// The same file signed to be saved rather than played. Absent from
-    /// backends that predate it.
-    #[serde(default)]
-    pub download_url: Option<String>,
     pub course_title: String,
     pub instructor_user_id: Option<String>,
 }
 
 /// How long a paused replay keeps its playback URL before re-signing it: well
-/// inside the backend's 15-minute presign lifetime.
+/// inside the backend's 15-minute stream-token lifetime.
 #[cfg(target_arch = "wasm32")]
 const REPLAY_RESIGN_MS: f64 = 12.0 * 60_000.0;
 
 /// Re-sign the recording and point the replay `<video>` at the fresh URL,
 /// resuming from the same position.
 ///
-/// The playback URL is presigned for 15 minutes and a replay easily outlives
-/// that: the browser streams the file in ranges as it plays, the first range
+/// The playback URL is valid for 15 minutes and a replay easily outlives that:
+/// the browser streams the file in ranges as it plays, the first range
 /// requested after expiry is refused, and the video stops with an error.
 #[cfg(target_arch = "wasm32")]
 async fn resume_with_fresh_url(cx: &api::ApiContext, session_id: &str) {
@@ -362,47 +360,7 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
     });
 
     let url = rec.playback_url.clone().unwrap_or_default();
-    // "Download recording" uses `download_url`: the file, presigned so the
-    // store answers `Content-Disposition: attachment` and the browser saves
-    // it. The plain playback URL cannot be downloaded from here — it lives on
-    // the storage origin, where browsers ignore `<a download>`, so the button
-    // used to navigate away and just play the video. The signature lasts 15
-    // minutes and this page stays open far longer, so a click fetches a fresh
-    // one first; the href is the fallback. Hidden when there's no URL
-    // (shouldn't happen for "available").
-    let has_url = !url.is_empty();
-    let download_href = rec.download_url.clone().unwrap_or_else(|| url.clone());
     let is_teacher = props.is_teacher;
-    let on_download = {
-        let cx = cx.clone();
-        let session_id = session_id.clone();
-        let fallback = download_href.clone();
-        move |evt: MouseEvent| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                evt.prevent_default();
-                let cx = cx.clone();
-                let session_id = session_id.clone();
-                let fallback = fallback.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let fresh = fetch_json::<RecordingDto>(
-                        &cx,
-                        "GET",
-                        &format!("/v1/sessions/{session_id}/recording"),
-                        None::<&()>,
-                    )
-                    .await
-                    .ok()
-                    .and_then(|r| r.download_url);
-                    if let Some(win) = web_sys::window() {
-                        let _ = win.location().assign(&fresh.unwrap_or(fallback));
-                    }
-                });
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (evt, &cx, &session_id, &fallback);
-        }
-    };
 
     rsx! {
         div { class: "live-room-replay motion-page",
@@ -419,23 +377,18 @@ fn render_available(props: &LiveRoomReplayProps, rec: &RecordingDto) -> Element 
             }
             div { class: "live-room-replay-grid",
                 div { class: "replay-video-pane live-room-stage",
+                    // Watched inside AulaLite only. `nodownload` removes the
+                    // player's own Download item, and the context menu (with its
+                    // "Save video as…") is suppressed; the stream URL itself is
+                    // short-lived and bound to this viewer.
                     video {
                         id: "live-room-replay-video",
                         src: "{url}",
                         controls: true,
                         playsinline: true,
+                        "controlslist": "nodownload",
+                        oncontextmenu: move |evt| evt.prevent_default(),
                         class: "replay-video",
-                    }
-                    if has_url {
-                        div { class: "replay-video-actions",
-                            a {
-                                class: "ds-button ds-button--secondary ds-button--sm replay-download",
-                                href: "{download_href}",
-                                rel: "noopener",
-                                onclick: on_download,
-                                "Download recording"
-                            }
-                        }
                     }
                 }
                 div { class: "replay-chat-pane",

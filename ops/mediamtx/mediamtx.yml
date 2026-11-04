@@ -46,6 +46,15 @@ webrtcAdditionalHosts: [127.0.0.1]
 hls: yes
 hlsAddress: :8888
 hlsEncryption: no
+# Keep every live path's HLS muxer running from the moment it is published.
+# Off (the default), MediaMTX only creates the muxer when the first viewer asks
+# for the playlist and holds that request until enough segments exist: measured
+# 3s for the camera and ~6s for a shared screen, on top of the time the viewer
+# already spent finding out WebRTC cannot reach it. Every student outside the
+# media server's network is an HLS viewer on this deployment, so the playlist
+# must already be there when they join. Remuxing only (no transcoding), so the
+# cost is a few segments of memory per live path.
+hlsAlwaysRemux: yes
 hlsVariant: lowLatency
 # Do NOT lower hlsSegmentCount below 7 while hlsVariant is lowLatency.
 # MediaMTX refuses the combination outright — "Low-Latency HLS requires at

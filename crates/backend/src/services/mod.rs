@@ -3,6 +3,7 @@ pub mod billing;
 pub mod bounded_http;
 pub mod dkim;
 pub mod file_assets;
+pub mod google_drive;
 pub mod ice;
 pub mod invitations;
 pub mod live_room;

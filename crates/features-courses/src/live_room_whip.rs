@@ -281,6 +281,163 @@ mod imp {
         closed: bool,
     }
 
+    /// How long a publisher gets from WHIP 201 to a connected peer. MediaMTX
+    /// abandons an unconnected session after its own 10 s handshake timeout,
+    /// and a TURN allocation plus DTLS normally completes in 1-3 s.
+    const PUBLISH_CONNECT_TIMEOUT_MS: u32 = 15_000;
+    /// Once connected, how long RTP gets to start leaving the browser.
+    const PUBLISH_MEDIA_TIMEOUT_MS: u32 = 4_000;
+
+    /// A string state property of the peer connection (`connectionState`,
+    /// `iceConnectionState`), read directly so no extra web-sys enum features
+    /// are needed.
+    fn pc_state(pc: &RtcPeerConnection, key: &str) -> String {
+        js_sys::Reflect::get(pc.as_ref(), &JsValue::from_str(key))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default()
+    }
+
+    /// Upper bound on ICE candidate gathering before an offer is posted.
+    const ICE_GATHER_TIMEOUT_MS: u32 = 5_000;
+
+    /// WHIP and WHEP here are non-trickle (no PATCH), so the offer itself has
+    /// to carry this browser's candidates. Posted straight after
+    /// setLocalDescription it carried none: MediaMTX then never learns a remote
+    /// peer's TURN relay candidate, cannot send connectivity checks toward it,
+    /// and behind carrier-grade NAT those checks are what opens the media path.
+    /// Waits for gathering to complete, bounded; if a slow server is still
+    /// being tried, the offer goes out with what has been gathered so far.
+    pub async fn await_ice_gathering(pc: &RtcPeerConnection) {
+        let mut waited = 0;
+        while pc_state(pc, "iceGatheringState") != "complete" && waited < ICE_GATHER_TIMEOUT_MS {
+            gloo_timers::future::TimeoutFuture::new(100).await;
+            waited += 100;
+        }
+    }
+
+    /// Console summary of the candidates an offer carries.
+    pub fn log_offer_candidates(label: &str, sdp: &str) {
+        let candidates = sdp.lines().filter(|l| l.starts_with("a=candidate:")).count();
+        let relay = sdp.lines().any(|l| l.starts_with("a=candidate:") && l.contains(" typ relay"));
+        web_sys::console::info_1(
+            &format!(
+                "[{label}] offer carries {candidates} ICE candidate(s){}",
+                if relay { ", including a TURN relay" } else { "" }
+            )
+            .into(),
+        );
+    }
+
+    /// Resolve once the peer connection is `connected` (ICE + DTLS) and, for a
+    /// publisher with video, RTP packets are actually being sent. A path that
+    /// never connects can sit in `new`/`checking` indefinitely (no candidate
+    /// pair ever answers), so the wait is bounded.
+    async fn verify_media_flowing(pc: &RtcPeerConnection) -> Result<(), String> {
+        let mut waited = 0;
+        loop {
+            let connection = pc_state(pc, "connectionState");
+            let ice = pc_state(pc, "iceConnectionState");
+            if connection == "connected" {
+                break;
+            }
+            if connection == "failed" || ice == "failed" {
+                return Err("media connection failed: no usable network path to the media \
+                     server. A TURN relay is required when publishing from another network."
+                    .to_string());
+            }
+            if connection == "closed" {
+                return Err("media connection closed before it connected".to_string());
+            }
+            if waited >= PUBLISH_CONNECT_TIMEOUT_MS {
+                return Err(format!(
+                    "the media connection did not come up within {} s (ICE state {ice}): \
+                     signalling reached the media server but there is no usable network \
+                     path for the video. A TURN relay is required when publishing from \
+                     another network.",
+                    PUBLISH_CONNECT_TIMEOUT_MS / 1000
+                ));
+            }
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            waited += 250;
+        }
+        log_selected_pair(pc).await;
+
+        let mut waited = 0;
+        loop {
+            let report = crate::live_room_stats::publisher_video_report(pc).await;
+            if !report.has_video_track || report.packets_sent > 0.0 {
+                web_sys::console::info_1(
+                    &format!(
+                        "[live_room_whip] publishing: {} RTP packets sent so far",
+                        report.packets_sent
+                    )
+                    .into(),
+                );
+                return Ok(());
+            }
+            if waited >= PUBLISH_MEDIA_TIMEOUT_MS {
+                return Err(format!(
+                    "connected, but no video packets were sent within {} s ({})",
+                    PUBLISH_MEDIA_TIMEOUT_MS / 1000,
+                    report.verdict()
+                ));
+            }
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            waited += 250;
+        }
+    }
+
+    /// Log the candidate pair the connected publisher uses (candidate types and
+    /// protocols only), so a relayed path is distinguishable from a direct one.
+    async fn log_selected_pair(pc: &RtcPeerConnection) {
+        let Ok(report) = JsFuture::from(pc.get_stats()).await else {
+            return;
+        };
+        let report: js_sys::Map = report.unchecked_into();
+        let field = |v: &JsValue, k: &str| {
+            js_sys::Reflect::get(v, &JsValue::from_str(k))
+                .ok()
+                .and_then(|x| x.as_string())
+                .unwrap_or_default()
+        };
+        let mut pair: Option<JsValue> = None;
+        report.for_each(&mut |value, _| {
+            let nominated = js_sys::Reflect::get(&value, &JsValue::from_str("nominated"))
+                .ok()
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if pair.is_none()
+                && field(&value, "type") == "candidate-pair"
+                && field(&value, "state") == "succeeded"
+                && nominated
+            {
+                pair = Some(value);
+            }
+        });
+        let Some(pair) = pair else {
+            return;
+        };
+        let describe = |id_key: &str| {
+            let candidate = report.get(&JsValue::from_str(&field(&pair, id_key)));
+            let relay = field(&candidate, "relayProtocol");
+            format!(
+                "{}/{}{}",
+                field(&candidate, "candidateType"),
+                field(&candidate, "protocol"),
+                if relay.is_empty() { String::new() } else { format!(" (relay over {relay})") }
+            )
+        };
+        web_sys::console::info_1(
+            &format!(
+                "[live_room_whip] media connected: local {} -> remote {}",
+                describe("localCandidateId"),
+                describe("remoteCandidateId")
+            )
+            .into(),
+        );
+    }
+
     pub async fn publish(
         whip_url: &str,
         password: &str,
@@ -324,6 +481,7 @@ mod imp {
             JsFuture::from(pc_for_publisher.set_local_description(&offer))
                 .await
                 .map_err(|e| format!("set_local_description: {e:?}"))?;
+            await_ice_gathering(&pc_for_publisher).await;
             // Typed read of the local description (per design Q1-C / typed SDP
             // section). `pc.local_description()` returns `Option<RtcSessionDescription>`
             // and `.sdp()` is a typed accessor — no Reflect.get fallback needed.
@@ -331,6 +489,7 @@ mod imp {
                 .local_description()
                 .ok_or_else(|| "no local SDP".to_string())?
                 .sdp();
+            log_offer_candidates("live_room_whip", &local_sdp);
 
             let init = web_sys::RequestInit::new();
             init.set_method("POST");
@@ -381,12 +540,34 @@ mod imp {
                 .await
                 .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-            Ok(WhipPublisher {
+            let mut publisher = WhipPublisher {
                 pc: pc_for_publisher,
                 resource_url: location,
                 authorization,
                 closed: false,
-            })
+            };
+            // WHIP 201 only means MediaMTX accepted the offer. Nothing is
+            // published until ICE + DTLS connect, and a publisher with no
+            // usable network path (another network, no TURN relay) never gets
+            // there: MediaMTX drops the session at its handshake timeout and
+            // every student's WHEP gets 404. So this is a successful publish
+            // only once the connection is up and RTP is leaving the browser;
+            // otherwise free the server-side session now and say why.
+            web_sys::console::info_1(
+                &format!(
+                    "[live_room_whip] WHIP {} for {whip_url}; waiting for the media connection",
+                    resp.status()
+                )
+                .into(),
+            );
+            if let Err(e) = verify_media_flowing(&publisher.pc).await {
+                web_sys::console::warn_1(
+                    &format!("[live_room_whip] publish failed after WHIP signalling: {e}").into(),
+                );
+                let _ = publisher.close().await;
+                return Err(e);
+            }
+            Ok(publisher)
         }
         .await;
         if result.is_err() {

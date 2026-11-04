@@ -151,6 +151,13 @@ server {
         add_header Cache-Control "no-store, must-revalidate" always;
         try_files $uri =404;
     }
+    # The auth bridge decides whether a page load is signed in. A day-stale
+    # copy at the edge kept serving the version that reported every Firebase
+    # session as signed out on reload, after the fix had shipped.
+    location = /assets/firebase-bridge.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
     # Same for the hand-written stylesheets: the dx build content-hashes only the
     # assets it generates, so these two keep a stable path and an edge will hold
     # them for a day unless told otherwise.

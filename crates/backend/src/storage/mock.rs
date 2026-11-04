@@ -22,6 +22,10 @@ pub enum S3Call {
     Head {
         key: String,
     },
+    GetRange {
+        key: String,
+        range: Option<String>,
+    },
     Delete {
         key: String,
     },
@@ -109,6 +113,76 @@ impl S3Client for MockS3Client {
             }),
             None => Err(StorageError::NotFound(key.to_string())),
         }
+    }
+
+    /// Serves `size` deterministic bytes (`byte i == i % 251`) for a simulated
+    /// object, honouring a single `bytes=a-b` / `bytes=a-` / `bytes=-n` range.
+    async fn get_object_range(
+        &self,
+        key: &str,
+        range: Option<&str>,
+    ) -> Result<ObjectRange, StorageError> {
+        self.record(S3Call::GetRange {
+            key: key.to_string(),
+            range: range.map(str::to_string),
+        });
+        let (size, content_type) = self
+            .objects
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .ok_or_else(|| StorageError::NotFound(key.to_string()))?;
+        let size = size.max(0) as u64;
+        let span = match range {
+            None => None,
+            Some(value) => {
+                let spec = value.trim().strip_prefix("bytes=").unwrap_or("");
+                let (start, end) = spec.split_once('-').unwrap_or(("", ""));
+                let parsed = match (start.trim(), end.trim()) {
+                    ("", suffix) => suffix
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .map(|n| (size.saturating_sub(n), size.saturating_sub(1))),
+                    (a, "") => a.parse::<u64>().ok().map(|a| (a, size.saturating_sub(1))),
+                    (a, b) => match (a.parse::<u64>(), b.parse::<u64>()) {
+                        (Ok(a), Ok(b)) if a <= b => Some((a, b.min(size.saturating_sub(1)))),
+                        _ => None,
+                    },
+                };
+                match parsed {
+                    Some((a, b)) if a < size && a <= b => Some((a, b)),
+                    _ => {
+                        return Ok(ObjectRange {
+                            status: 416,
+                            content_length: Some(0),
+                            content_range: Some(format!("bytes */{size}")),
+                            content_type: None,
+                            body: Box::pin(futures_util::stream::empty()),
+                        })
+                    }
+                }
+            }
+        };
+        let (start, end, status) = match span {
+            Some((a, b)) => (a, b, 206),
+            None => (0, size.saturating_sub(1), 200),
+        };
+        let bytes: Vec<u8> = if size == 0 {
+            Vec::new()
+        } else {
+            (start..=end).map(|i| (i % 251) as u8).collect()
+        };
+        Ok(ObjectRange {
+            status,
+            content_length: Some(bytes.len() as u64),
+            content_range: (status == 206).then(|| format!("bytes {start}-{end}/{size}")),
+            content_type: Some(content_type),
+            body: Box::pin(futures_util::stream::once(async move {
+                Ok(axum::body::Bytes::from(bytes))
+            })),
+        })
     }
 
     async fn delete_object(&self, key: &str) -> Result<(), StorageError> {

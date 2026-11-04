@@ -105,6 +105,20 @@ pub async fn set_status(
     .await
 }
 
+/// Refresh a row that is still being remuxed or uploaded, so the sweep's
+/// stuck-row reclaimer can tell a long-running worker from a dead one.
+pub async fn touch_processing(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<u64> {
+    let r = sqlx::query(
+        "UPDATE recordings
+            SET processing_updated_at = now()
+          WHERE id = $1 AND processing_status IN ('remuxing','uploading')",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(r.rows_affected())
+}
+
 pub async fn mark_available(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,

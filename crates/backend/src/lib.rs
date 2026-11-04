@@ -44,6 +44,9 @@ pub struct AppState {
     pub super_admins: crate::auth::super_admin::SuperAdminConfig,
     pub storage: Arc<dyn crate::storage::S3Client>,
     pub bucket_name: String,
+    /// Google Drive destination for class recordings (`GOOGLE_DRIVE_*`).
+    /// `None`: recordings go to the object store, as before.
+    pub recording_drive: Option<Arc<crate::services::google_drive::GoogleDriveClient>>,
     pub mediamtx: Arc<dyn crate::services::mediamtx::MediaMtxClient>,
     pub jwt_signer: Arc<crate::services::mediamtx::JwtSigner>,
     pub mediamtx_public_webrtc_url: String,
@@ -273,6 +276,11 @@ pub fn router(state: AppState) -> Router {
         // LTI 1.3 (Tool side): unauthenticated OIDC third-party login init +
         // launch (each validates the platform id_token against its JWKS).
         .merge(handlers::lti::public_routes())
+        // Class recording playback. A <video> element cannot send the bearer
+        // token, so this sits outside require_auth and checks the short-lived,
+        // per-viewer, per-recording token that the authenticated
+        // `GET /v1/sessions/{id}/recording` issued.
+        .merge(handlers::recording_stream::routes())
         .with_state(state.clone());
 
     // CORS: lock to the explicit application + admin origins. The API is on a

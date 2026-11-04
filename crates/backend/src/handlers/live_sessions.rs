@@ -1226,13 +1226,24 @@ async fn go_live_inner(
         tracing::warn!(?e, %main_path, "publish_started best-effort failed");
     }
 
+    let ice_servers = crate::services::ice::session_ice_servers().await;
+    tracing::info!(
+        %session_id,
+        user_id = %ctx.user_id,
+        %main_path,
+        was_live = session.status == "live",
+        ice_servers = ice_servers.len(),
+        turn_relay = ice_servers.iter().any(|s| s.credential.is_some()),
+        "go-live: issued a WHIP publisher credential"
+    );
+
     Ok(Json(GoLiveResponse {
         session_id,
         main_publish_url: format!("{public_webrtc_url}/{main_path}/whip"),
         screen_publish_url: format!("{public_webrtc_url}/{screen_path}/whip"),
         publish_password: nonce_plain,
         transport_mode: session.transport_mode,
-        ice_servers: crate::services::ice::ice_servers(),
+        ice_servers,
         auto_end_at: row.auto_end_at.map(|t| t.to_rfc3339()),
         extended_minutes: row.extended_minutes,
     }))
@@ -1679,8 +1690,7 @@ fn join_window_allows(
                 // Students keep the tighter window: a class that has not gone
                 // live is not joinable indefinitely.
                 let opens = starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
-                let closes =
-                    starts_at + chrono::Duration::minutes(duration_minutes as i64) + grace;
+                let closes = starts_at + chrono::Duration::minutes(duration_minutes as i64) + grace;
                 now >= opens && now <= closes
             }
         }
@@ -2121,13 +2131,15 @@ async fn join_inner(
         // arm `_ => format!("{public_webrtc_url}/{sp}/whep")` was dead code:
         // `main_url` above already errors on any non-webrtc/non-hls mode, so
         // by the time we reach here `transport_mode` is one of those two.
-        let screen_url = screen_path.as_ref().map(|sp| match session.transport_mode.as_str() {
-            "hls" => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
-            // "webrtc" and any future-additive WebRTC-like modes default to
-            // WHEP. We treat this arm as the WebRTC branch because the upstream
-            // `main_url` match has already filtered to `"webrtc" | "hls"`.
-            _ => format!("{public_webrtc_url}/{sp}/whep"),
-        });
+        let screen_url = screen_path
+            .as_ref()
+            .map(|sp| match session.transport_mode.as_str() {
+                "hls" => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
+                // "webrtc" and any future-additive WebRTC-like modes default to
+                // WHEP. We treat this arm as the WebRTC branch because the upstream
+                // `main_url` match has already filtered to `"webrtc" | "hls"`.
+                _ => format!("{public_webrtc_url}/{sp}/whep"),
+            });
         // HLS fallback URLs for a WebRTC session.
         //
         // WebRTC media is UDP straight to MediaMTX's ICE port. Where that port
@@ -2140,18 +2152,17 @@ async fn join_inner(
         // primary low-latency path and only uses them after the peer connection
         // has actually failed. An HLS session needs none of this because its
         // `main_url` is already an HLS URL.
-        let (hls_main_url, hls_screen_url) = if session.transport_mode == "webrtc"
-            && session.hls_fallback_enabled
-        {
-            (
-                Some(format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}")),
-                screen_path
-                    .as_ref()
-                    .map(|sp| format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}")),
-            )
-        } else {
-            (None, None)
-        };
+        let (hls_main_url, hls_screen_url) =
+            if session.transport_mode == "webrtc" && session.hls_fallback_enabled {
+                (
+                    Some(format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}")),
+                    screen_path
+                        .as_ref()
+                        .map(|sp| format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}")),
+                )
+            } else {
+                (None, None)
+            };
         (
             Some(jwt),
             Some(main_url),
@@ -2198,7 +2209,7 @@ async fn join_inner(
         course_title: session.course_title,
         scheduled_starts_at: session.starts_at,
         has_recording,
-        ice_servers: crate::services::ice::ice_servers(),
+        ice_servers: crate::services::ice::session_ice_servers().await,
         auto_end_at: session.auto_end_at.map(|t| t.to_rfc3339()),
         extended_minutes: session.extended_minutes,
     }))
@@ -4913,8 +4924,6 @@ async fn socket_t(
 // Phase 1b-delta: Recording handlers
 // ============================================================================
 
-const RECORDING_PLAYBACK_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
 #[derive(serde::Serialize)]
 pub struct RecordingDto {
     pub session_id: Uuid,
@@ -4922,40 +4931,18 @@ pub struct RecordingDto {
     pub processing_error: Option<String>,
     pub duration_seconds: Option<i32>,
     pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Short-lived AulaLite stream URL for THIS viewer (see
+    /// `handlers::recording_stream`). Never a storage or Drive URL, and there
+    /// is deliberately no download URL: recordings are watched, not saved.
     pub playback_url: Option<String>,
-    /// Same object, signed to be SAVED rather than played (see
-    /// `S3Client::presigned_download_url`): what "Download recording" uses.
-    pub download_url: Option<String>,
     pub course_title: String,
     pub instructor_user_id: Option<Uuid>,
 }
 
-/// Name a downloaded recording is saved under: the course and when the class
-/// started, e.g. `Audit Course - 2026-09-29 18-23 UTC.mp4`, rather than a
-/// storage key. Characters file systems reject are replaced.
-fn recording_download_filename(
-    course_title: &str,
-    started_at: chrono::DateTime<chrono::Utc>,
-) -> String {
-    let cleaned: String = course_title
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .take(80)
-        .collect();
-    let title = cleaned.trim().trim_matches('.').trim();
-    let title = if title.is_empty() { "Class recording" } else { title };
-    format!("{title} - {}.mp4", started_at.format("%Y-%m-%d %H-%M UTC"))
-}
-
 async fn recording_inner(
     pool: &PgPool,
-    storage: &dyn crate::storage::S3Client,
+    signer: &JwtSigner,
+    api_origin: &str,
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<RecordingDto>, ApiError> {
@@ -4991,31 +4978,19 @@ async fn recording_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
-    let (playback_url, download_url) = if row.processing_status == "available" {
-        if let Some(file_asset_id) = row.file_asset_id {
-            let asset = db::file_assets::fetch(&mut *tx, file_asset_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-                .ok_or_else(|| ApiError::Internal("recording file_asset missing".into()))?;
-            let url = storage
-                .presigned_get_url(&asset.object_key, RECORDING_PLAYBACK_TTL)
-                .await
-                .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
-            let download = storage
-                .presigned_download_url(
-                    &asset.object_key,
-                    RECORDING_PLAYBACK_TTL,
-                    &recording_download_filename(&session.course_title, row.started_at),
-                )
-                .await
-                .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
-            (Some(url), Some(download))
-        } else {
-            (None, None)
-        }
-    } else {
-        (None, None)
-    };
+    // The caller may watch this class (checked above): hand out a stream URL
+    // bound to them and this recording. The stored file itself, in Google Drive
+    // or the object store, stays private and is only ever relayed.
+    let playback_url =
+        (row.processing_status == "available" && row.file_asset_id.is_some()).then(|| {
+            crate::handlers::recording_stream::stream_url(
+                signer,
+                api_origin,
+                ctx.user_id,
+                tenant_id,
+                row.id,
+            )
+        });
 
     let duration = if row.processing_status == "available" {
         Some(row.duration_seconds)
@@ -5041,7 +5016,6 @@ async fn recording_inner(
         duration_seconds: duration,
         started_at: started,
         playback_url,
-        download_url,
         course_title: session.course_title,
         instructor_user_id: session.primary_teacher_id,
     }))
@@ -5052,7 +5026,14 @@ async fn recording(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    recording_inner(&s.pool, s.storage.as_ref(), &ctx, session_id).await
+    recording_inner(
+        &s.pool,
+        s.jwt_signer.as_ref(),
+        &s.api_origin,
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 async fn recording_t(
@@ -5060,7 +5041,8 @@ async fn recording_t(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    recording_inner(&s.pool, s.s3_client.as_ref(), &ctx, session_id).await
+    // The test router has no public API origin: a relative stream URL.
+    recording_inner(&s.pool, s.signer.as_ref(), "", &ctx, session_id).await
 }
 
 // ============================================================================
@@ -5424,7 +5406,6 @@ async fn recording_retry_inner(
         duration_seconds: None,
         started_at: None,
         playback_url: None,
-        download_url: None,
         course_title: session.course_title,
         instructor_user_id: session.primary_teacher_id,
     }))
@@ -5547,7 +5528,6 @@ mod health_tests {
             duration_seconds: None,
             started_at: None,
             playback_url: None,
-            download_url: None,
             course_title: "Course".into(),
             instructor_user_id: None,
         };
@@ -5561,23 +5541,23 @@ mod health_tests {
     }
 
     #[test]
-    fn recording_downloads_are_named_after_the_course_and_class_time() {
-        use chrono::TimeZone;
-        let at = chrono::Utc.with_ymd_and_hms(2026, 9, 29, 18, 23, 5).unwrap();
-        assert_eq!(
-            recording_download_filename("Audit Course", at),
-            "Audit Course - 2026-09-29 18-23 UTC.mp4"
-        );
-        // Path separators and characters Windows rejects never reach the
-        // file name; a title that is nothing but those still names the file.
-        assert_eq!(
-            recording_download_filename("Maths: Unit 1/2 <draft>?", at),
-            "Maths- Unit 1-2 -draft-- - 2026-09-29 18-23 UTC.mp4"
-        );
-        assert_eq!(
-            recording_download_filename("  ..  ", at),
-            "Class recording - 2026-09-29 18-23 UTC.mp4"
-        );
+    fn recording_dto_offers_no_download_link() {
+        let dto = RecordingDto {
+            session_id: Uuid::nil(),
+            processing_status: "available".into(),
+            processing_error: None,
+            duration_seconds: Some(60),
+            started_at: None,
+            playback_url: Some("https://aula.example.test/v1/recordings/x/stream?token=t".into()),
+            course_title: "Course".into(),
+            instructor_user_id: None,
+        };
+        let json = serde_json::to_value(&dto).unwrap();
+        assert!(json.get("download_url").is_none());
+        assert!(json["playback_url"]
+            .as_str()
+            .unwrap()
+            .contains("/v1/recordings/"));
     }
 
     #[test]
@@ -5885,7 +5865,13 @@ mod join_window_tests {
     fn cancelled_session_is_never_joinable() {
         let now = Utc::now();
         assert!(!join_window_allows(
-            now, "cancelled", now, 45, None, None, true
+            now,
+            "cancelled",
+            now,
+            45,
+            None,
+            None,
+            true
         ));
     }
 }

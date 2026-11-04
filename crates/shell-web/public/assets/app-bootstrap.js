@@ -71,3 +71,36 @@
     });
   }
 })();
+
+// Phones: the nav is a sideways-scrolling strip, so the current section can
+// sit off-screen to the right. After each in-app navigation, bring the active
+// link into view. Only the strip scrolls; the page itself never moves.
+(function () {
+  "use strict";
+  if (!window.matchMedia) return;
+  const narrow = window.matchMedia("(max-width: 900px)");
+  function reveal() {
+    if (!narrow.matches) return;
+    const link = document.querySelector(
+      ".app-nav .nav-link.is-active, .app-nav .nav-link[aria-current='page']"
+    );
+    const strip = link && link.closest(".app-nav");
+    if (!strip) return;
+    const s = strip.getBoundingClientRect();
+    const l = link.getBoundingClientRect();
+    if (l.left >= s.left && l.right <= s.right) return;
+    strip.scrollBy({ left: l.left - s.left - (s.width - l.width) / 2 });
+  }
+  function soon() {
+    // The router re-renders after the URL changes; check once it has.
+    setTimeout(reveal, 80);
+    setTimeout(reveal, 400);
+  }
+  // The link handler above dispatches popstate for every in-app navigation.
+  window.addEventListener("popstate", soon);
+  let tries = 0;
+  (function untilShell() {
+    if (document.querySelector(".app-nav .nav-link")) return soon();
+    if (++tries < 200) setTimeout(untilShell, 150);
+  })();
+})();

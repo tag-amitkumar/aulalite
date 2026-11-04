@@ -436,6 +436,7 @@ async fn process_one_session_skips_under_5s() {
         &pool,
         storage.as_ref(),
         "aulalite",
+        None,
         &recorder,
         tmp.path(),
         tenant,
@@ -484,6 +485,7 @@ async fn process_one_session_succeeds_with_mock_segments() {
         &pool,
         storage.as_ref(),
         "aulalite",
+        None,
         &recorder,
         tmp.path(),
         tenant,
@@ -571,6 +573,7 @@ async fn exact_recording_byte_reservation_blocks_upload_past_plan_limit() {
         &pool,
         storage.as_ref(),
         "aulalite",
+        None,
         &recorder,
         tmp.path(),
         tenant,
@@ -634,6 +637,7 @@ async fn process_one_session_dedupes_via_unique_session_id() {
         &pool,
         storage.as_ref(),
         "aulalite",
+        None,
         &recorder,
         tmp.path(),
         tenant,
@@ -686,6 +690,7 @@ async fn process_one_session_claims_existing_pending_retry() {
         &pool,
         storage.as_ref(),
         "aulalite",
+        None,
         &recorder,
         tmp.path(),
         tenant,
@@ -779,10 +784,15 @@ async fn retention_janitor_deletes_recordings_older_than_n_days() {
     .unwrap();
 
     let storage = Arc::new(backend::storage::mock::MockS3Client::new());
-    let pruned =
-        backend::services::recording::run_retention_janitor(&pool, storage.as_ref(), 365, 100)
-            .await
-            .unwrap();
+    let pruned = backend::services::recording::run_retention_janitor(
+        &pool,
+        storage.as_ref(),
+        None,
+        365,
+        100,
+    )
+    .await
+    .unwrap();
     assert!(pruned >= 1);
 
     // Old recording is gone.
