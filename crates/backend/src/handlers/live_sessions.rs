@@ -3485,6 +3485,12 @@ async fn run_socket(
                     // their WHEP viewer. Everyone else ignores it (the shared
                     // layout already reached them via BreakoutOpened/Updated).
                     Some(BrokerEvent::BreakoutAssignment { user_id: target, .. }) if target != user_id => continue,
+                    // Never echo a participant's own live pointer back to them:
+                    // their browser already shows the real pointer, and the
+                    // client cannot reliably recognise its own id (it knows the
+                    // auth token's subject, not this backend user id), so the
+                    // echo was drawn as a second, name-labelled dot trailing the pen.
+                    Some(BrokerEvent::WhiteboardCursor { user_id: author, .. }) if author == user_id => continue,
                     Some(BrokerEvent::Kicked { user_id: target }) if target == user_id => {
                         let _ = sender.send(ws_text(
                             serde_json::to_string(&BrokerEvent::Kicked { user_id: target })

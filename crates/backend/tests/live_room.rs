@@ -2012,6 +2012,54 @@ async fn teacher_whiteboard_stroke_broadcasts() {
     assert_eq!(msg["stroke"]["id"], "s1");
 }
 
+/// Read every text message the socket has queued until it stays quiet for `quiet`.
+async fn drain_ws_until_quiet(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    quiet: std::time::Duration,
+) -> Vec<serde_json::Value> {
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        match tokio::time::timeout(quiet, ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                seen.push(serde_json::from_str(&t).unwrap_or(serde_json::Value::Null));
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn whiteboard_cursor_reaches_others_but_is_not_echoed_to_its_sender() {
+    let mut f = whiteboard_socket_fixture().await;
+    // Clear the teacher's join backlog (snapshots, presence) so the check below
+    // sees everything that arrives after the pointer moves.
+    drain_ws_until_quiet(&mut f.teacher_ws, std::time::Duration::from_millis(500)).await;
+    f.teacher_ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({ "type": "whiteboard_cursor", "x": 0.25, "y": 0.5 }).to_string(),
+        ))
+        .await
+        .unwrap();
+
+    // Everyone else sees where the teacher is pointing...
+    let msg = next_ws_event_type(&mut f.student_ws, "whiteboard_cursor").await;
+    assert_eq!(msg["x"], 0.25);
+    assert_eq!(msg["y"], 0.5);
+    // ...but the sender never gets their own pointer back: their browser already
+    // shows the real pointer, and the echo was drawn as a second, name-labelled
+    // dot trailing the pen.
+    let teacher_saw =
+        drain_ws_until_quiet(&mut f.teacher_ws, std::time::Duration::from_millis(800)).await;
+    assert!(
+        !teacher_saw.iter().any(|m| m["type"] == "whiteboard_cursor"),
+        "the sender received its own pointer back: {teacher_saw:?}"
+    );
+}
+
 #[tokio::test]
 async fn student_whiteboard_stroke_gets_command_failed() {
     let mut f = whiteboard_socket_fixture().await;

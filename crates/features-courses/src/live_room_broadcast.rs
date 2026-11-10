@@ -1245,7 +1245,10 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 "aria-controls": "stage-panel-whiteboard",
                                 class: if *stage_tab.read() == StageTab::Whiteboard { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
                                 "aria-selected": (*stage_tab.read() == StageTab::Whiteboard).to_string(),
-                                onclick: move |_| { stage_tab.set(StageTab::Whiteboard); },
+                                onclick: move |_| {
+                                    stage_tab.set(StageTab::Whiteboard);
+                                    scroll_stage_to_top();
+                                },
                                 "Whiteboard"
                             }
                         }
@@ -1905,6 +1908,21 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                 }
             }
         }
+    }
+}
+
+/// Bring the teacher's stage to the top of the window when the Whiteboard tab
+/// opens, so the board (sized to fit the window height) is fully visible on
+/// laptop screens instead of being pushed below the fold by the page header.
+/// Web only; a no-op elsewhere.
+fn scroll_stage_to_top() {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(stage) = web_sys::window().and_then(|w| w.document()).and_then(|d| {
+        d.query_selector(".live-room-broadcast-controls")
+            .ok()
+            .flatten()
+    }) {
+        stage.scroll_into_view_with_bool(true);
     }
 }
 

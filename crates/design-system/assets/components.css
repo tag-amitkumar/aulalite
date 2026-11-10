@@ -1841,6 +1841,25 @@ select:disabled {
 .live-stage-body--cam-hidden,
 .live-stage-surfaces--cam-hidden { grid-template-columns: minmax(0, 1fr) auto; }
 
+/* Teacher whiteboard (Whiteboard tab of the broadcast page): the board is the main
+   surface. Its docked camera column is narrower than on the student Camera + Board view,
+   and the board is sized to fit the window (the stage scrolls to the top when the tab
+   opens) while keeping the exact 5:3 box, so pointer positions still map one-to-one onto
+   the board. Desktop only: small screens keep the stacked layout below. */
+@media (min-width: 701px) {
+  .live-room-broadcast-controls .live-stage-body--board {
+    grid-template-columns: minmax(0, 1fr) clamp(140px, 16%, 220px);
+  }
+  .live-room-broadcast-controls .live-stage-body--cam-hidden {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .live-room-broadcast-controls .live-stage-surface--whiteboard .whiteboard-canvas {
+    width: min(100%, calc((100vh - 200px) * 5 / 3));
+    width: min(100%, calc((100dvh - 200px) * 5 / 3));
+    margin-inline: auto;
+  }
+}
+
 .live-pip--docked {
   position: relative;
   width: 100%;
@@ -3915,6 +3934,8 @@ body .ui-data-table-th { color: var(--color-green-800); }
  * retargets the mouse event to the <polyline> and corrupts coordinates. */
 .whiteboard-canvas { --whiteboard-surface: #fffdf8; }
 .whiteboard-canvas polyline { pointer-events: none; }
+/* Freehand ink is a smoothed <path> (same reason: never retarget the pointer). */
+.whiteboard-canvas .whiteboard-stroke { pointer-events: none; }
 .whiteboard-stroke--eraser { stroke: var(--whiteboard-surface); }
 
 .live-room-stage--ended {
@@ -5960,17 +5981,6 @@ body .ui-data-table-th { color: var(--color-green-800); }
 }
 .whiteboard-cursor circle {
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
-}
-.whiteboard-cursor-label {
-  font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 22px;
-  font-weight: 600;
-  dominant-baseline: hanging;
-  paint-order: stroke;
-  stroke: var(--whiteboard-surface, #fffdf8);
-  stroke-width: 4px;
-  stroke-linejoin: round;
-  user-select: none;
 }
 
 /* ========================================================================

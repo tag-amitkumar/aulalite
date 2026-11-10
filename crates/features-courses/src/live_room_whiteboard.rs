@@ -380,18 +380,29 @@ pub const PEN_WIDTHS: [(f32, &str); 3] = [(2.5, "Fine"), (4.0, "Medium"), (8.0, 
 /// Eraser strokes paint with the board surface color at a wider gauge.
 pub const ERASER_WIDTH_FACTOR: f32 = 3.0;
 
-fn points_attr(points: &[WhiteboardPoint]) -> String {
-    points
-        .iter()
-        .map(|point| {
-            format!(
-                "{:.1},{:.1}",
-                point.x.clamp(0.0, 1.0) * 1000.0,
-                point.y.clamp(0.0, 1.0) * 600.0
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+/// SVG path data for freehand ink, smoothed. Each sample is the control point
+/// of a quadratic curve whose ends are the midpoints between neighbouring
+/// samples, so the line bends through the pen's path instead of turning a sharp
+/// corner at every sample, and still starts and ends exactly where the pen did.
+/// One sample is a dot (a zero-length segment drawn with round caps); two are a
+/// straight line. Coordinates are viewBox units with one decimal.
+fn smooth_path_d(points: &[WhiteboardPoint]) -> String {
+    let p: Vec<(f32, f32)> = points.iter().map(scaled).collect();
+    let fmt = |(x, y): (f32, f32)| format!("{x:.1} {y:.1}");
+    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    match p.len() {
+        0 => String::new(),
+        1 => format!("M {} L {}", fmt(p[0]), fmt(p[0])),
+        2 => format!("M {} L {}", fmt(p[0]), fmt(p[1])),
+        n => {
+            let mut d = format!("M {} L {}", fmt(p[0]), fmt(mid(p[0], p[1])));
+            for i in 1..n - 1 {
+                d.push_str(&format!(" Q {} {}", fmt(p[i]), fmt(mid(p[i], p[i + 1]))));
+            }
+            d.push_str(&format!(" L {}", fmt(p[n - 1])));
+            d
+        }
+    }
 }
 
 /// Normalize a mouse position to 0..1 board coordinates using the rendered
@@ -652,8 +663,8 @@ fn finish_active_stroke(
 }
 
 /// Render a single committed/active element as the appropriate SVG primitive.
-/// Freehand pen + eraser stay polylines (preserving the existing markup and
-/// `whiteboard-stroke--eraser` class); shapes become line/rect/ellipse/path;
+/// Freehand pen + eraser become smoothed paths (see [`smooth_path_d`]; same
+/// `whiteboard-stroke` / `whiteboard-stroke--eraser` classes); shapes become line/rect/ellipse/path;
 /// text becomes an SVG `<text>`. The `key` is the stroke id so Dioxus diffs
 /// elements stably across snapshots.
 fn render_element(stroke: &WhiteboardStroke) -> Element {
@@ -662,17 +673,17 @@ fn render_element(stroke: &WhiteboardStroke) -> Element {
     let width = stroke.width.to_string();
     match stroke.kind {
         WhiteboardKind::Freehand => {
-            let points = points_attr(&stroke.points);
+            let d = smooth_path_d(&stroke.points);
             let class = if matches!(stroke.tool, WhiteboardTool::Eraser) {
                 "whiteboard-stroke whiteboard-stroke--eraser"
             } else {
                 "whiteboard-stroke"
             };
             rsx! {
-                polyline {
+                path {
                     key: "{id}",
                     class: "{class}",
-                    points: "{points}",
+                    d: "{d}",
                     fill: "none",
                     stroke: "{color}",
                     stroke_width: "{width}",
@@ -1596,10 +1607,11 @@ finally {
     }
 }
 
-/// Render a single remote cursor as a small labeled dot in board (viewBox)
-/// coordinates. The label sits to the upper-right of the dot; the color is
-/// derived deterministically from the user id so the same user is the same
-/// color for everyone. `key`ed on the user id so Dioxus diffs them stably.
+/// Render a single remote cursor as a small dot in board (viewBox)
+/// coordinates. No name is drawn next to the pointer (it covered the writing
+/// and trailed the pen); the color is derived deterministically from the user
+/// id so the same user is the same color for everyone. `key`ed on the user id
+/// so Dioxus diffs them stably.
 fn render_cursor(cursor: &RemoteCursor) -> Element {
     let (cx, cy) = scaled(&WhiteboardPoint {
         x: cursor.x,
@@ -1607,16 +1619,6 @@ fn render_cursor(cursor: &RemoteCursor) -> Element {
     });
     let color = cursor_color_for(&cursor.user_id);
     let uid = cursor.user_id.clone();
-    // Trim absurdly long names so a crafted display_name can't blow out the
-    // overlay; the wire already bounds these but defense in depth is cheap.
-    let label: String = cursor.display_name.chars().take(24).collect();
-    let label = if label.trim().is_empty() {
-        "Guest".to_string()
-    } else {
-        label
-    };
-    let label_x = cx + 14.0;
-    let label_y = cy - 8.0;
     rsx! {
         g { key: "{uid}", class: "whiteboard-cursor", "aria-hidden": "true",
             circle {
@@ -1624,12 +1626,6 @@ fn render_cursor(cursor: &RemoteCursor) -> Element {
                 fill: "{color}",
                 stroke: "#ffffff",
                 stroke_width: "2",
-            }
-            text {
-                class: "whiteboard-cursor-label",
-                x: "{label_x}", y: "{label_y}",
-                fill: "{color}",
-                "{label}"
             }
         }
     }
@@ -2360,9 +2356,10 @@ mod tests {
     }
 
     #[test]
-    fn render_cursor_emits_dot_and_label_via_component() {
+    fn remote_cursor_renders_as_a_dot_without_a_name() {
         // SSR-render a student board with a remote cursor in props; the overlay
-        // must render the labeled dot and skip the local user's own cursor.
+        // must render a plain dot (no name next to the pointer) and skip the
+        // local user's own cursor.
         fn app() -> Element {
             rsx! {
                 LiveRoomWhiteboard {
@@ -2395,7 +2392,15 @@ mod tests {
             html.contains("whiteboard-cursor"),
             "cursor markup missing: {html}"
         );
-        assert!(html.contains("Ada"), "remote label missing: {html}");
+        assert!(html.contains("<circle"), "cursor dot missing: {html}");
+        assert!(
+            !html.contains("Ada"),
+            "no name may be drawn at the pointer: {html}"
+        );
+        assert!(
+            !html.contains("whiteboard-cursor-label"),
+            "no label element at the pointer: {html}"
+        );
         assert!(
             !html.contains("Should be hidden"),
             "local user's own cursor must not render: {html}"
@@ -2403,7 +2408,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_display_name_cursor_falls_back_to_guest() {
+    fn nameless_cursor_renders_a_dot_without_placeholder_text() {
         fn app() -> Element {
             rsx! {
                 LiveRoomWhiteboard {
@@ -2424,9 +2429,93 @@ mod tests {
         let mut vdom = VirtualDom::new(app);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("<circle"), "cursor dot missing: {html}");
         assert!(
-            html.contains("Guest"),
-            "blank name should fall back to Guest: {html}"
+            !html.contains("Guest"),
+            "a nameless pointer gets no placeholder text: {html}"
+        );
+    }
+
+    fn pt(x: f32, y: f32) -> WhiteboardPoint {
+        WhiteboardPoint { x, y }
+    }
+
+    #[test]
+    fn smooth_path_handles_short_strokes() {
+        assert_eq!(smooth_path_d(&[]), "");
+        // A single sample is a dot: a zero-length segment drawn with round caps.
+        assert_eq!(
+            smooth_path_d(&[pt(0.1, 0.2)]),
+            "M 100.0 120.0 L 100.0 120.0"
+        );
+        assert_eq!(
+            smooth_path_d(&[pt(0.1, 0.2), pt(0.3, 0.4)]),
+            "M 100.0 120.0 L 300.0 240.0"
+        );
+    }
+
+    #[test]
+    fn smooth_path_curves_through_the_samples_and_keeps_both_ends() {
+        // Quadratic curves with the samples as control points and the midpoints
+        // between samples as joins: no corners at the samples, and the stroke
+        // still starts and ends exactly where the pen did.
+        let d = smooth_path_d(&[pt(0.1, 0.2), pt(0.3, 0.4), pt(0.5, 0.2), pt(0.7, 0.4)]);
+        assert_eq!(
+            d,
+            "M 100.0 120.0 L 200.0 180.0 Q 300.0 240.0 400.0 180.0 \
+             Q 500.0 120.0 600.0 180.0 L 700.0 240.0"
+        );
+    }
+
+    #[test]
+    fn freehand_strokes_render_as_smooth_paths() {
+        fn stroke(id: &str, tool: WhiteboardTool) -> WhiteboardStroke {
+            WhiteboardStroke {
+                id: id.into(),
+                points: vec![pt(0.1, 0.2), pt(0.3, 0.4), pt(0.5, 0.2), pt(0.7, 0.4)],
+                color: "#111827".into(),
+                width: 4.0,
+                tool,
+                kind: WhiteboardKind::Freehand,
+                text: None,
+                asset_id: None,
+                author: None,
+            }
+        }
+        fn app() -> Element {
+            rsx! {
+                LiveRoomWhiteboard {
+                    state: WhiteboardState {
+                        strokes: vec![
+                            stroke("pen-1", WhiteboardTool::Pen),
+                            stroke("eraser-1", WhiteboardTool::Eraser),
+                        ],
+                        ..WhiteboardState::default()
+                    },
+                    is_teacher: true,
+                    on_emit_stroke: EventHandler::new(|_| {}),
+                    on_clear: EventHandler::new(|_| {}),
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(
+            html.contains("d=\"M 100.0 120.0 L 200.0 180.0 Q 300.0 240.0 400.0 180.0"),
+            "freehand ink must be a curved path: {html}"
+        );
+        assert!(
+            !html.contains("<polyline"),
+            "no straight-segment polylines: {html}"
+        );
+        assert!(
+            html.contains("class=\"whiteboard-stroke\""),
+            "pen class kept: {html}"
+        );
+        assert!(
+            html.contains("class=\"whiteboard-stroke whiteboard-stroke--eraser\""),
+            "eraser class kept: {html}"
         );
     }
 

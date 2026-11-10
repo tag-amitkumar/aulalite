@@ -363,7 +363,10 @@ fn whiteboard_renders_seeded_strokes() {
     vdom.rebuild_in_place();
     let html = dioxus_ssr::render(&vdom);
     assert!(html.contains("live-room-whiteboard"), "got: {html}");
-    assert!(html.contains("polyline"), "got: {html}");
+    // Freehand ink renders as a smoothed <path>, not a straight-segment polyline.
+    assert!(html.contains("<path"), "got: {html}");
+    assert!(html.contains("whiteboard-stroke"), "got: {html}");
+    assert!(!html.contains("<polyline"), "got: {html}");
 }
 
 #[test]
