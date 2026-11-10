@@ -1025,6 +1025,11 @@ pub struct MyCourseDto {
     pub subject_name: Option<String>,
     #[serde(default)]
     pub teacher_names: Vec<String>,
+    /// Regular class time "HH:MM" (24h). Default for older payloads.
+    #[serde(default)]
+    pub class_start_time: Option<String>,
+    #[serde(default)]
+    pub class_end_time: Option<String>,
 }
 
 pub async fn list_my_courses(ctx: &ApiContext) -> Result<Vec<MyCourseDto>, ApiError> {
@@ -1044,6 +1049,22 @@ pub struct ScheduleEntryDto {
 
 pub async fn list_my_schedule(ctx: &ApiContext) -> Result<Vec<ScheduleEntryDto>, ApiError> {
     fetch_json(ctx, "GET", "/v1/me/schedule", None::<&()>).await
+}
+
+/// `GET /v1/me/schedule?days=N` — sessions from now through N days ahead
+/// (backend accepts 1..=180).
+pub async fn list_my_schedule_days(
+    ctx: &ApiContext,
+    days: u32,
+) -> Result<Vec<ScheduleEntryDto>, ApiError> {
+    let days = days.clamp(1, 180);
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/me/schedule?days={days}"),
+        None::<&()>,
+    )
+    .await
 }
 
 // --- Phase 1.5: /v1/courses CRUD ---
@@ -1069,6 +1090,11 @@ pub struct CourseDto {
     #[serde(default)]
     pub self_enrollment_enabled: bool,
     pub created_at: String,
+    /// Regular class time "HH:MM" (24h); None when not set.
+    #[serde(default)]
+    pub class_start_time: Option<String>,
+    #[serde(default)]
+    pub class_end_time: Option<String>,
     /// Optional subject of the organization (default for older payloads).
     #[serde(default)]
     pub subject_id: Option<String>,
@@ -1271,6 +1297,37 @@ pub async fn patch_course(
         "PATCH",
         &format!("/v1/courses/{course_id}"),
         Some(body),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct ClassTimeBody<'a> {
+    start: &'a str,
+    end: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct PatchClassTimeBody<'a> {
+    // Always serialized: null clears the class time.
+    class_time: Option<ClassTimeBody<'a>>,
+}
+
+/// Set (`Some((start, end))`, "HH:MM") or clear (`None`) a course's regular
+/// class time via `PATCH /v1/courses/{id}`.
+pub async fn set_course_class_time(
+    ctx: &ApiContext,
+    course_id: &str,
+    time: Option<(&str, &str)>,
+) -> Result<CourseDto, ApiError> {
+    let body = PatchClassTimeBody {
+        class_time: time.map(|(start, end)| ClassTimeBody { start, end }),
+    };
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}"),
+        Some(&body),
     )
     .await
 }
@@ -2674,6 +2731,10 @@ pub struct InvitationDto {
     /// Organization-entered enrollment number (student invitations only).
     #[serde(default)]
     pub enrollment_number: Option<String>,
+    /// Create response only: `Some(false)` = the invitation was saved but its
+    /// email could not be sent. Absent on list rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_sent: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -5177,6 +5238,21 @@ mod tests {
         assert_eq!(dto.role, "teacher");
         assert_eq!(dto.status, "pending");
         assert_eq!(dto.created_at, "2026-05-29T00:00:00Z");
+        assert_eq!(dto.email_sent, None);
+    }
+
+    #[test]
+    fn member_invitation_dto_decodes_email_sent() {
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "email": "teach@example.com",
+            "role": "teacher",
+            "status": "pending",
+            "created_at": "2026-05-29T00:00:00Z",
+            "email_sent": false
+        });
+        let dto: InvitationDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.email_sent, Some(false));
     }
 
     #[test]

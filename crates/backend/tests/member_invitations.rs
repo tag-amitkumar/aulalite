@@ -176,6 +176,7 @@ async fn admin_invites_teacher_then_jit_provisions_membership() {
     assert_eq!(body["email"].as_str().unwrap(), teacher_email);
     assert_eq!(body["role"], "teacher");
     assert_eq!(body["status"], "pending");
+    assert_eq!(body["email_sent"], true);
 
     // The invite email was sent with a continue URL built from app_origin.
     let calls = mock.calls();
@@ -200,6 +201,73 @@ async fn admin_invites_teacher_then_jit_provisions_membership() {
     let membership = read_membership(&pool, tenant, teacher).await;
     assert_eq!(
         membership,
+        Some(("teacher".to_string(), "active".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn failed_invite_email_keeps_the_invitation_and_says_so() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, _, em_a) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+
+    let teacher_email = format!("teacher-{}@example.test", Uuid::new_v4());
+    let failing =
+        std::sync::Arc::new(backend::services::invitations::mock::FailingEmailLinkSender::new());
+    let app = build_test_app(
+        backend::handlers::member_invitations::router_for_tests(
+            pool.clone(),
+            failing.clone(),
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: format!("fb-{}", Uuid::new_v4()),
+            email: em_a,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+
+    // The send fails, but the invitation is created and the response says the
+    // email did not go out.
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/admin/member-invitations",
+        Some(json!({ "email": teacher_email, "role": "teacher" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "pending");
+    assert_eq!(body["email_sent"], false);
+    assert_eq!(failing.calls().len(), 1);
+
+    // It stays in the pending list (list rows carry no email_sent field).
+    let (status, list) = fire(&app, "GET", "/v1/admin/member-invitations", None).await;
+    assert_eq!(status, 200, "{list}");
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["email"] == teacher_email.as_str())
+        .expect("kept invitation is listed");
+    assert_eq!(row["status"], "pending");
+    assert!(row.get("email_sent").is_none(), "{row}");
+
+    // The invitee can still join by signing in with the invited email.
+    let (teacher, _, _) = create_user(&pool).await;
+    sqlx::query("UPDATE users SET email = $1 WHERE id = $2")
+        .bind(&teacher_email)
+        .bind(teacher)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(accept_member(&pool, teacher, &teacher_email).await, 1);
+    assert_eq!(
+        read_membership(&pool, tenant, teacher).await,
         Some(("teacher".to_string(), "active".to_string()))
     );
 }

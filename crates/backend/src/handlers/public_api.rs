@@ -50,6 +50,36 @@ const ALLOWED_SCOPES: &[&str] = &["*", "read", "courses:read", "roster:read", "g
 const DEFAULT_COURSE_PAGE: i64 = 100;
 const MAX_COURSE_PAGE: i64 = 500;
 
+/// The course-read endpoints on a pool-only state, for integration tests (the
+/// handlers only need the pool; `AppState` carries far more).
+pub fn router_for_tests(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/api/v1/courses", routing::get(list_courses_t))
+        .route("/api/v1/courses/{id}", routing::get(get_course_t))
+        .with_state(PublicApiTestState { pool })
+}
+
+#[derive(Clone)]
+struct PublicApiTestState {
+    pool: sqlx::PgPool,
+}
+
+async fn list_courses_t(
+    State(s): State<PublicApiTestState>,
+    Query(q): Query<ListCoursesQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    list_courses_inner(&s.pool, q, &headers).await
+}
+
+async fn get_course_t(
+    State(s): State<PublicApiTestState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CourseDto>, ApiError> {
+    get_course_inner(&s.pool, &headers, id).await
+}
+
 /// PUBLIC API-key router. Mounted in `lib.rs` WITHOUT the require_auth layer.
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -73,7 +103,7 @@ pub fn admin_routes() -> Router<AppState> {
 
 /// Resolve + authenticate the `ak_...` bearer token from the request headers.
 /// 401 on a missing/invalid/revoked key. Does NOT check scopes (see `require_scope`).
-async fn authed_key(state: &AppState, headers: &HeaderMap) -> Result<AuthedKey, ApiError> {
+async fn authed_key(pool: &sqlx::PgPool, headers: &HeaderMap) -> Result<AuthedKey, ApiError> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -82,7 +112,7 @@ async fn authed_key(state: &AppState, headers: &HeaderMap) -> Result<AuthedKey, 
         .filter(|v| !v.is_empty())
         .ok_or_else(|| ApiError::Unauthorized("missing api key".into()))?;
 
-    db::api_keys::authenticate(&state.pool, token)
+    db::api_keys::authenticate(pool, token)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::Unauthorized("invalid or revoked api key".into()))
@@ -185,7 +215,15 @@ async fn list_courses(
     Query(q): Query<ListCoursesQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<CourseDto>>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    list_courses_inner(&s.pool, q, &headers).await
+}
+
+async fn list_courses_inner(
+    pool: &sqlx::PgPool,
+    q: ListCoursesQuery,
+    headers: &HeaderMap,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    let key = authed_key(pool, headers).await?;
     require_scope(&key, "courses:read")?;
 
     // Reuse the existing list path with the org-admin branch so the key sees the
@@ -193,7 +231,7 @@ async fn list_courses(
     // resolves the tenant from a user_id; there is no API-key user, so we read
     // the tenant's courses directly through the tenant-scoped helper below.
     let limit = clamp_course_limit(q.limit);
-    let rows = list_courses_for_tenant(&s.pool, key.tenant_id, q.before, limit)
+    let rows = list_courses_for_tenant(pool, key.tenant_id, q.before, limit)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(CourseDto::from).collect()))
@@ -211,10 +249,18 @@ async fn get_course(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<CourseDto>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    get_course_inner(&s.pool, &headers, id).await
+}
+
+async fn get_course_inner(
+    pool: &sqlx::PgPool,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<Json<CourseDto>, ApiError> {
+    let key = authed_key(pool, headers).await?;
     require_scope(&key, "courses:read")?;
 
-    let row = fetch_course_in_tenant(&s.pool, key.tenant_id, id)
+    let row = fetch_course_in_tenant(pool, key.tenant_id, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
@@ -226,7 +272,7 @@ async fn get_roster(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<RosterMemberDto>>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    let key = authed_key(&s.pool, &headers).await?;
     require_scope(&key, "roster:read")?;
 
     // Confirm the course is in the key's tenant before exposing its roster.
@@ -256,7 +302,7 @@ async fn get_grades(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<GradesDto>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    let key = authed_key(&s.pool, &headers).await?;
     require_scope(&key, "grades:read")?;
 
     let _course = fetch_course_in_tenant(&s.pool, key.tenant_id, id)
@@ -331,7 +377,7 @@ async fn list_courses_for_tenant(
         "SELECT id, tenant_id, slug, title, description, status, visibility, \
                 cover_asset_id, owner_user_id, NULL::text AS syllabus_md, \
                 NULL::text AS grading_policy_md, self_enrollment_enabled, \
-                created_at, updated_at \
+                created_at, updated_at, subject_id, class_start_time, class_end_time \
            FROM courses \
           WHERE tenant_id = $1 \
             AND ($2::timestamptz IS NULL OR created_at < $2) \
@@ -357,7 +403,8 @@ async fn fetch_course_in_tenant(
     let row = sqlx::query_as::<_, db::courses::CourseRow>(
         "SELECT id, tenant_id, slug, title, description, status, visibility, \
                 cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, \
-                self_enrollment_enabled, created_at, updated_at \
+                self_enrollment_enabled, created_at, updated_at, subject_id, \
+                class_start_time, class_end_time \
            FROM courses WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)

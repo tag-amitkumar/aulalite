@@ -38,6 +38,11 @@ pub struct InvitationDto {
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// Organization-entered enrollment number (student invitations only).
     pub enrollment_number: Option<String>,
+    /// Set only on the create response: whether the invitation email went out.
+    /// `false` means the invitation is saved and still works (the invitee
+    /// joins on first sign-in with this email) but nobody was notified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email_sent: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -304,32 +309,23 @@ async fn create_inner(
 
     // Send the Firebase email-link sign-in, mirroring parent/course invitations:
     // the continue URL is built from `app_origin`.
+    //
+    // The email is only a notification: acceptance happens on the invitee's
+    // first sign-in with this address (JIT), whether or not it arrived. So a
+    // failed send (e.g. Firebase's daily email quota) keeps the invitation and
+    // tells the admin, who can revoke it from the pending list to free the seat.
     let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
-    if let Err(send_err) = sender.send_invite(&email, &continue_url).await {
-        // The pending row reserved a seat; release it rather than leaving the
-        // admin with a silently consumed seat and an opaque 500.
-        tracing::error!(
-            invitation_id = %invitation.id,
-            error = %send_err,
-            "member invitation email send failed; releasing the reserved seat"
-        );
-        match db::member_invitations::revoke_invitation(pool, tenant_id, invitation.id, ctx.user_id)
-            .await
-        {
-            Ok(db::member_invitations::RevokeInvitationOutcome::Revoked) => {}
-            Ok(other) => tracing::error!(
+    let email_sent = match sender.send_invite(&email, &continue_url).await {
+        Ok(()) => true,
+        Err(send_err) => {
+            tracing::warn!(
                 invitation_id = %invitation.id,
-                outcome = ?other,
-                "could not release the seat reserved by an unsent invitation"
-            ),
-            Err(revoke_err) => tracing::error!(
-                invitation_id = %invitation.id,
-                error = %revoke_err,
-                "could not release the seat reserved by an unsent invitation"
-            ),
+                error = %send_err,
+                "member invitation email send failed; invitation kept, admin told to notify the invitee"
+            );
+            false
         }
-        return Err(ApiError::Conflict("invite_email_send_failed".into()));
-    }
+    };
 
     Ok(Json(InvitationDto {
         id: invitation.id,
@@ -338,6 +334,7 @@ async fn create_inner(
         status: invitation.status,
         created_at: invitation.created_at,
         enrollment_number: invitation.enrollment_number,
+        email_sent: Some(email_sent),
     }))
 }
 
@@ -363,6 +360,7 @@ async fn list_inner(
                 status: r.status,
                 created_at: r.created_at,
                 enrollment_number: r.enrollment_number,
+                email_sent: None,
             })
             .collect(),
     ))

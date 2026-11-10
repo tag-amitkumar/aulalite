@@ -360,6 +360,27 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
 /// Map an `ApiError` from a member-invite create into a friendly message. The
 /// 409 `seat_limit_reached` conflict gets a human upgrade prompt; everything
 /// else falls through to the default `Display`.
+/// Toast for a created member invitation. When the email could not be sent the
+/// invitation still works (the invitee joins on first sign-in with that
+/// address), so the admin is told to let them know instead of seeing an error.
+fn member_invited_toast(email: &str, invite: &InvitationDto) -> (ToastLevel, &'static str, String) {
+    if invite.email_sent == Some(false) {
+        (
+            ToastLevel::Warning,
+            "Invite saved — email not sent",
+            format!(
+                "We couldn't email {email} right now. Ask them to sign up with this email address; they'll join automatically."
+            ),
+        )
+    } else {
+        (
+            ToastLevel::Success,
+            "Member invited",
+            format!("Invitation sent to {email}."),
+        )
+    }
+}
+
 fn invite_error_message(err: &api::ApiError) -> String {
     if let api::ApiError::Status(409, body) = err {
         if body.contains(api::SEAT_LIMIT_REACHED) {
@@ -1353,12 +1374,9 @@ pub fn AdminTenant() -> Element {
                         match api::create_member_invitation(&api, &email, &role, number.as_deref())
                             .await
                         {
-                            Ok(_) => {
-                                toast.push(
-                                    ToastLevel::Success,
-                                    "Member invited",
-                                    format!("Invitation sent to {email}."),
-                                );
+                            Ok(invite) => {
+                                let (level, title, message) = member_invited_toast(&email, &invite);
+                                toast.push(level, title, message);
                                 member_invite_email.set(String::new());
                                 member_invite_number.set(String::new());
                                 member_invites.restart();
@@ -1708,6 +1726,7 @@ mod ssr_tests {
             status: "pending".into(),
             created_at: "2026-05-29T00:00:00Z".into(),
             enrollment_number: Some("RES-002".into()),
+            email_sent: None,
         }];
         fn app_inner(invites: Vec<InvitationDto>) -> Element {
             member_invitations_table(&invites)
@@ -1994,6 +2013,7 @@ mod ssr_tests {
             status: "pending".into(),
             created_at: "2026-05-29T00:00:00Z".into(),
             enrollment_number: None,
+            email_sent: None,
         }];
         fn app_inner(invites: Vec<InvitationDto>) -> Element {
             member_invitations_table(&invites)
@@ -2094,6 +2114,36 @@ mod ssr_tests {
         assert_eq!(minutes_label(1), "1 minute");
         assert_eq!(minutes_label(2), "2 minutes");
         assert_eq!(minutes_label(480), "480 minutes");
+    }
+
+    #[test]
+    fn member_invited_toast_warns_when_email_not_sent() {
+        let mut invite = InvitationDto {
+            id: "mi-3".into(),
+            email: "new@example.com".into(),
+            role: "teacher".into(),
+            status: "pending".into(),
+            created_at: "2026-05-29T00:00:00Z".into(),
+            enrollment_number: None,
+            email_sent: Some(false),
+        };
+        let (level, title, message) = member_invited_toast("new@example.com", &invite);
+        assert!(matches!(level, ToastLevel::Warning));
+        assert_eq!(title, "Invite saved — email not sent");
+        assert!(message.contains("new@example.com"), "{message}");
+
+        invite.email_sent = Some(true);
+        let (level, title, message) = member_invited_toast("new@example.com", &invite);
+        assert!(matches!(level, ToastLevel::Success));
+        assert_eq!(title, "Member invited");
+        assert_eq!(message, "Invitation sent to new@example.com.");
+
+        // An older backend that omits the field still reads as sent.
+        invite.email_sent = None;
+        assert!(matches!(
+            member_invited_toast("x@example.com", &invite).0,
+            ToastLevel::Success
+        ));
     }
 
     #[test]

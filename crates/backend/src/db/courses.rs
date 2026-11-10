@@ -25,6 +25,10 @@ pub struct CourseRow {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// Optional subject of the same organization (migration 20261104000093).
     pub subject_id: Option<Uuid>,
+    /// Regular class time, wall-clock in the academy's timezone (migration
+    /// 20261105000097). Both set or both NULL (DB CHECK).
+    pub class_start_time: Option<chrono::NaiveTime>,
+    pub class_end_time: Option<chrono::NaiveTime>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -38,7 +42,7 @@ pub struct CourseAccessRow {
 /// anywhere we'd otherwise hand-write `*`.
 const COURSE_COLS: &str = "id, tenant_id, slug, title, description, status, visibility, \
      cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, self_enrollment_enabled, \
-     created_at, updated_at, subject_id";
+     created_at, updated_at, subject_id, class_start_time, class_end_time";
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_course(
@@ -276,6 +280,8 @@ pub struct UpdateCourse<'a> {
     pub grading_policy_md: Option<Option<&'a str>>,
     pub self_enrollment_enabled: Option<bool>,
     pub subject_id: Option<Option<Uuid>>,
+    /// None = leave as-is, Some(None) = clear, Some(Some((start, end))) = set.
+    pub class_time: Option<Option<(chrono::NaiveTime, chrono::NaiveTime)>>,
 }
 
 pub async fn update_course(
@@ -293,6 +299,8 @@ pub async fn update_course(
                 grading_policy_md = CASE WHEN $9 THEN $10 ELSE grading_policy_md END,
                 self_enrollment_enabled = COALESCE($11, self_enrollment_enabled),
                 subject_id        = CASE WHEN $12 THEN $13 ELSE subject_id END,
+                class_start_time  = CASE WHEN $14 THEN $15 ELSE class_start_time END,
+                class_end_time    = CASE WHEN $14 THEN $16 ELSE class_end_time END,
                 updated_at        = now()
           WHERE id = $1
         RETURNING {COURSE_COLS}"
@@ -310,6 +318,9 @@ pub async fn update_course(
     .bind(u.self_enrollment_enabled)
     .bind(u.subject_id.is_some())
     .bind(u.subject_id.flatten())
+    .bind(u.class_time.is_some())
+    .bind(u.class_time.flatten().map(|(start, _)| start))
+    .bind(u.class_time.flatten().map(|(_, end)| end))
     .fetch_optional(&mut **tx)
     .await
 }
@@ -703,9 +714,11 @@ pub async fn duplicate_course(
     let new_course = sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
             (tenant_id, slug, title, description, status, visibility,
-             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, subject_id)
+             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, subject_id,
+             class_start_time, class_end_time)
          SELECT $1, $2, $3, description, 'draft', visibility,
-                cover_asset_id, $4, syllabus_md, grading_policy_md, subject_id
+                cover_asset_id, $4, syllabus_md, grading_policy_md, subject_id,
+                class_start_time, class_end_time
            FROM courses
           WHERE id = $5
          RETURNING {COURSE_COLS}"

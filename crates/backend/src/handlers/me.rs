@@ -268,6 +268,9 @@ pub struct MyCourse {
     pub subject_name: Option<String>,
     /// Display names of the course's active assigned teachers.
     pub teacher_names: Vec<String>,
+    /// Regular class time "HH:MM" (24h); None when the course has none.
+    pub class_start_time: Option<String>,
+    pub class_end_time: Option<String>,
 }
 
 pub async fn my_courses(
@@ -296,6 +299,8 @@ pub(crate) async fn my_courses_inner(
         Option<chrono::DateTime<chrono::Utc>>,
         Option<String>,
         Vec<String>,
+        Option<chrono::NaiveTime>,
+        Option<chrono::NaiveTime>,
     )> = sqlx::query_as(
         r#"
             SELECT
@@ -314,12 +319,13 @@ pub(crate) async fn my_courses_inner(
                        AND t.role = 'teacher'
                        AND t.status = 'active'
                      ORDER BY 1
-                ) AS teacher_names
+                ) AS teacher_names,
+                c.class_start_time, c.class_end_time
               FROM course_memberships cm
               JOIN courses c ON c.id = cm.course_id
               LEFT JOIN subjects s ON s.id = c.subject_id AND s.tenant_id = c.tenant_id
              WHERE cm.user_id = $1 AND cm.status = 'active'
-             ORDER BY c.title
+             ORDER BY c.class_start_time NULLS LAST, c.title
             "#,
     )
     .bind(ctx.user_id)
@@ -341,6 +347,8 @@ pub(crate) async fn my_courses_inner(
                     next_session_at,
                     subject_name,
                     teacher_names,
+                    class_start_time,
+                    class_end_time,
                 )| MyCourse {
                     course_id,
                     slug,
@@ -350,6 +358,9 @@ pub(crate) async fn my_courses_inner(
                     next_session_at,
                     subject_name,
                     teacher_names,
+                    class_start_time: class_start_time
+                        .map(crate::handlers::courses::format_class_time),
+                    class_end_time: class_end_time.map(crate::handlers::courses::format_class_time),
                 },
             )
             .collect(),

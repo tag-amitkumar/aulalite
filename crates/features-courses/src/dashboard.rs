@@ -1,4 +1,5 @@
 // crates/features-courses/src/dashboard.rs
+use crate::class_time::{class_time_sort_key, day_part, format_class_time_range, ClassTimeEditor};
 use crate::schedule_view::format_session_ts;
 use core_types::TenantRole;
 use design_system::kinetics_ui::{MetricCard, MetricTone};
@@ -37,6 +38,40 @@ pub struct EnrolledCourse {
     pub next_session_at: Option<String>,
     /// The course subject, shown before the status when set.
     pub subject_name: Option<String>,
+    /// Regular class time "HH:MM" (24h); None when the course has none.
+    pub class_start_time: Option<String>,
+    pub class_end_time: Option<String>,
+}
+
+/// One row in the "Coming up" list.
+#[derive(Clone, PartialEq)]
+pub struct UpcomingSession {
+    pub session_id: String,
+    pub course_title: String,
+    pub title: String,
+    /// Backend timestamp; humanized with [`format_session_ts`].
+    pub starts_at: String,
+    pub duration_minutes: i32,
+    pub status: String,
+}
+
+/// Range choices offered on the "Coming up" card, in days.
+pub const UPCOMING_RANGES: [u32; 3] = [7, 30, 90];
+/// How many sessions the card lists before linking to the full schedule.
+const UPCOMING_LIST_LIMIT: usize = 6;
+
+/// "Nov 5 – Dec 5, 2026" (or "Dec 20, 2026 – Jan 19, 2027" across a year).
+pub fn format_date_range(start: chrono::NaiveDate, days: u32) -> String {
+    let end = start + chrono::Duration::days(i64::from(days));
+    if start.format("%Y").to_string() == end.format("%Y").to_string() {
+        format!("{} – {}", start.format("%b %-d"), end.format("%b %-d, %Y"))
+    } else {
+        format!(
+            "{} – {}",
+            start.format("%b %-d, %Y"),
+            end.format("%b %-d, %Y")
+        )
+    }
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -60,6 +95,25 @@ pub struct DashboardProps {
     /// organization admins, profile card for students).
     #[props(default)]
     pub overview: Option<Element>,
+    /// Sessions inside the selected range, soonest first.
+    #[props(default)]
+    pub upcoming: Vec<UpcomingSession>,
+    /// Selected "Coming up" window in days.
+    #[props(default = 30)]
+    pub range_days: u32,
+    /// The viewer's local date, used to print the real date range.
+    #[props(default)]
+    pub today: Option<chrono::NaiveDate>,
+    /// Fired when the viewer picks another range.
+    #[props(default)]
+    pub on_range_change: Option<EventHandler<u32>>,
+    /// Fired with (course_id, Some((start, end)) | None) to set/clear a class
+    /// time. When absent, tiles don't offer "Change time".
+    #[props(default)]
+    pub on_change_time: Option<EventHandler<(String, Option<(String, String)>)>>,
+    /// Course id whose class time is currently being saved.
+    #[props(default)]
+    pub saving_time_for: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +277,28 @@ pub fn Dashboard(props: DashboardProps) -> Element {
             "Upcoming learner sessions will appear here once a learner is connected.",
         ),
     };
+    let can_manage_all = matches!(
+        audience,
+        DashboardAudience::Owner | DashboardAudience::Administrator
+    );
+    let mut editing_time: Signal<Option<String>> = use_signal(|| None);
+    let mut courses_sorted = props.courses.clone();
+    // Morning → evening; courses without a class time go last, then by title.
+    courses_sorted.sort_by(|a, b| {
+        class_time_sort_key(a.class_start_time.as_deref())
+            .cmp(&class_time_sort_key(b.class_start_time.as_deref()))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    let range_days = props.range_days;
+    let range_label = props.today.map(|d| format_date_range(d, range_days));
+    let on_range_change = props.on_range_change;
+    let upcoming_shown: Vec<UpcomingSession> = props
+        .upcoming
+        .iter()
+        .take(UPCOMING_LIST_LIMIT)
+        .cloned()
+        .collect();
+    let upcoming_more = props.upcoming.len().saturating_sub(UPCOMING_LIST_LIMIT);
     let session_noun = match (audience, props.upcoming_count) {
         (DashboardAudience::Learner, 1) => "live class",
         (DashboardAudience::Learner, _) => "live classes",
@@ -328,17 +404,47 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                             cta: Some(empty_cta),
                         }
                     } else {
-                        ul { class: "course-list-mini",
-                            for course in &props.courses {
+                        // Compact tile grid, morning → evening by class time.
+                        // The title link stretches over the tile; the
+                        // "Change time" control sits above it.
+                        ul { class: "course-tiles",
+                            for course in courses_sorted {
                                 {
+                                    let course_id = course.course_id.clone();
                                     let slug = course.slug.clone();
                                     let title = course.title.clone();
+                                    let initial = title
+                                        .chars()
+                                        .find(|c| c.is_alphanumeric())
+                                        .map(|c| c.to_uppercase().to_string())
+                                        .unwrap_or_else(|| "•".to_string());
                                     let role = course.role.clone();
                                     let role_label = course_role_label(&role);
                                     let course_status = match course.subject_name.as_deref() {
                                         Some(subject) => format!("{subject} · {}", status_label(&course.status)),
                                         None => status_label(&course.status).to_string(),
                                     };
+                                    let status_class = format!(
+                                        "course-tile-status course-tile-status--{}",
+                                        course.status
+                                    );
+                                    let time_label = format_class_time_range(
+                                        course.class_start_time.as_deref(),
+                                        course.class_end_time.as_deref(),
+                                    );
+                                    let tile_class = match day_part(course.class_start_time.as_deref()) {
+                                        Some(part) => format!("course-tile course-tile--{part}"),
+                                        None => "course-tile".to_string(),
+                                    };
+                                    let can_edit = props.on_change_time.is_some()
+                                        && (can_manage_all || role == "teacher");
+                                    let is_editing =
+                                        editing_time.read().as_deref() == Some(course_id.as_str());
+                                    let saving =
+                                        props.saving_time_for.as_deref() == Some(course_id.as_str());
+                                    let on_change_time = props.on_change_time;
+                                    let id_for_open = course_id.clone();
+                                    let id_for_save = course_id.clone();
                                     // Humanize the raw backend timestamp (falls back to
                                     // the raw string if it isn't parseable).
                                     let next = course
@@ -346,14 +452,48 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                                         .as_deref()
                                         .map(format_session_ts);
                                     rsx! {
-                                        li { class: "course-index-row",
-                                            div { class: "course-index-main",
-                                                a { href: "/courses/{slug}", "{title}" }
-                                                span { class: "course-index-status", "{course_status}" }
+                                        li { class: "{tile_class}", key: "{course_id}",
+                                            div { class: "course-tile-top",
+                                                span { class: "course-tile-initial", "aria-hidden": "true", "{initial}" }
+                                                if let Some(t) = &time_label {
+                                                    span { class: "course-tile-time", "{t}" }
+                                                } else {
+                                                    span { class: "course-tile-time course-tile-time--unset", "No class time" }
+                                                }
                                             }
-                                            span { class: "role-badge", "{role_label}" }
+                                            a { class: "course-tile-link", href: "/courses/{slug}", title: "{title}",
+                                                span { class: "course-tile-title", "{title}" }
+                                            }
+                                            span { class: "course-tile-meta",
+                                                span { class: "{status_class}", "{course_status}" }
+                                                span { class: "role-badge", "{role_label}" }
+                                            }
                                             if let Some(n) = next {
                                                 span { class: "next-session", "Next: {n}" }
+                                            }
+                                            if can_edit && !is_editing {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "course-tile-time-button",
+                                                    "aria-label": "Change class time for {title}",
+                                                    onclick: move |_| editing_time.set(Some(id_for_open.clone())),
+                                                    if time_label.is_some() { "Change time" } else { "Set time" }
+                                                }
+                                            }
+                                            if is_editing {
+                                                ClassTimeEditor {
+                                                    start: course.class_start_time.clone(),
+                                                    end: course.class_end_time.clone(),
+                                                    saving,
+                                                    compact: true,
+                                                    on_save: move |value: Option<(String, String)>| {
+                                                        if let Some(h) = on_change_time {
+                                                            h.call((id_for_save.clone(), value));
+                                                        }
+                                                        editing_time.set(None);
+                                                    },
+                                                    on_cancel: move |_| editing_time.set(None),
+                                                }
                                             }
                                         }
                                     }
@@ -368,14 +508,61 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                         h2 { "Coming up" }
                         a { class: "dashboard-card-link", href: "/schedule", "Full schedule" }
                     }
+                    div { class: "upcoming-range", role: "group", "aria-label": "Date range",
+                        for days in UPCOMING_RANGES {
+                            button {
+                                r#type: "button",
+                                class: if days == range_days { "upcoming-range-option is-active" } else { "upcoming-range-option" },
+                                "aria-pressed": if days == range_days { "true" } else { "false" },
+                                disabled: on_range_change.is_none(),
+                                onclick: move |_| {
+                                    if let Some(h) = on_range_change {
+                                        h.call(days);
+                                    }
+                                },
+                                "{days} days"
+                            }
+                        }
+                    }
+                    if let Some(label) = &range_label {
+                        p { class: "upcoming-range-dates", "{label}" }
+                    }
                     div { class: "dashboard-upcoming-readout",
                         strong { "{props.upcoming_count}" }
-                        span { "{session_noun} in the next 30 days" }
+                        span { "{session_noun} in the next {range_days} days" }
                     }
                     if props.upcoming_count == 0 {
                         p { class: "dashboard-upcoming-note", "{no_sessions_copy}" }
-                    } else {
+                    } else if upcoming_shown.is_empty() {
                         p { class: "dashboard-upcoming-note", "Everything scheduled across your courses, all in one place." }
+                    } else {
+                        ul { class: "upcoming-list",
+                            for session in upcoming_shown {
+                                {
+                                    let when = format_session_ts(&session.starts_at);
+                                    let live = session.status == "live";
+                                    rsx! {
+                                        li { class: "upcoming-item", key: "{session.session_id}",
+                                            div { class: "upcoming-item-when",
+                                                "{when}"
+                                                if live {
+                                                    span { class: "upcoming-item-live", "Live" }
+                                                }
+                                            }
+                                            div { class: "upcoming-item-title", "{session.title}" }
+                                            div { class: "upcoming-item-course",
+                                                "{session.course_title} · {session.duration_minutes} min"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if upcoming_more > 0 {
+                            a { class: "dashboard-card-link upcoming-more", href: "/schedule",
+                                "+{upcoming_more} more in this range"
+                            }
+                        }
                     }
                 }
             }
@@ -423,6 +610,8 @@ mod ssr_tests {
                         role: "teacher".into(),
                         next_session_at: Some("Tue 5:00 PM".into()),
                         subject_name: None,
+                        class_start_time: None,
+                        class_end_time: None,
                     }],
                     upcoming_count: 1usize,
                 }
@@ -472,6 +661,8 @@ mod ssr_tests {
                         role: "student".into(),
                         next_session_at: None,
                         subject_name: Some("Physics".into()),
+                        class_start_time: None,
+                        class_end_time: None,
                     }],
                     upcoming_count: 0usize,
                 }
@@ -498,6 +689,8 @@ mod ssr_tests {
                         role: "teacher".into(),
                         next_session_at: Some("2026-06-19T22:39:04.5996892".into()),
                         subject_name: None,
+                        class_start_time: None,
+                        class_end_time: None,
                     }],
                     upcoming_count: 1usize,
                 }
@@ -563,6 +756,148 @@ mod ssr_tests {
         assert!(html.contains("Welcome back, Tee"), "title missing: {html}");
     }
 
+    fn timed(id: &str, title: &str, start: Option<&str>, end: Option<&str>) -> EnrolledCourse {
+        EnrolledCourse {
+            course_id: id.into(),
+            slug: id.into(),
+            title: title.into(),
+            status: "published".into(),
+            role: "teacher".into(),
+            next_session_at: None,
+            subject_name: None,
+            class_start_time: start.map(Into::into),
+            class_end_time: end.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn tiles_show_class_time_and_sort_morning_to_evening() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: vec![
+                        timed("eve", "Evening Yoga", Some("18:00"), Some("19:00")),
+                        timed("none", "Anytime Reading", None, None),
+                        timed("am", "Morning Math", Some("08:30"), Some("09:45")),
+                        timed("noon", "Lunch Lab", Some("11:30"), Some("13:00")),
+                    ],
+                    upcoming_count: 0usize,
+                    tenant_role: Some(TenantRole::Teacher),
+                    on_change_time: move |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("8:30 – 9:45 AM"), "{html}");
+        assert!(html.contains("11:30 AM – 1:00 PM"), "{html}");
+        assert!(html.contains("6:00 – 7:00 PM"), "{html}");
+        assert!(html.contains("No class time"), "{html}");
+        let pos = |t: &str| {
+            html.find(t)
+                .unwrap_or_else(|| panic!("{t} missing: {html}"))
+        };
+        assert!(pos("Morning Math") < pos("Lunch Lab"));
+        assert!(pos("Lunch Lab") < pos("Evening Yoga"));
+        assert!(pos("Evening Yoga") < pos("Anytime Reading"));
+        assert!(html.contains("course-tile--morning"), "{html}");
+        assert!(html.contains("Change time"), "{html}");
+        assert!(html.contains("Set time"), "{html}");
+    }
+
+    #[test]
+    fn change_time_hidden_for_students_and_without_handler() {
+        fn student() -> Element {
+            let mut c = timed("a", "Calc", Some("09:00"), Some("10:00"));
+            c.role = "student".into();
+            rsx! {
+                Dashboard {
+                    display_name: "Stu".to_string(),
+                    courses: vec![c],
+                    upcoming_count: 0usize,
+                    on_change_time: move |_| {},
+                }
+            }
+        }
+        fn no_handler() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: vec![timed("a", "Calc", Some("09:00"), Some("10:00"))],
+                    upcoming_count: 0usize,
+                    tenant_role: Some(TenantRole::Teacher),
+                }
+            }
+        }
+        for app in [student as fn() -> Element, no_handler] {
+            let mut vdom = VirtualDom::new(app);
+            vdom.rebuild_in_place();
+            let html = dioxus_ssr::render(&vdom);
+            assert!(html.contains("9:00 – 10:00 AM"), "{html}");
+            assert!(!html.contains("Change time"), "{html}");
+        }
+    }
+
+    #[test]
+    fn date_range_label_spans_months_and_years() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+        assert_eq!(format_date_range(d, 30), "Nov 5 – Dec 5, 2026");
+        assert_eq!(format_date_range(d, 7), "Nov 5 – Nov 12, 2026");
+        assert_eq!(format_date_range(d, 90), "Nov 5, 2026 – Feb 3, 2027");
+    }
+
+    #[test]
+    fn coming_up_lists_sessions_with_range_and_dates() {
+        fn app() -> Element {
+            let upcoming: Vec<UpcomingSession> = (0..8)
+                .map(|i| UpcomingSession {
+                    session_id: format!("s{i}"),
+                    course_title: "Calc 1".into(),
+                    title: format!("Lecture {i}"),
+                    starts_at: format!("2026-11-{:02}T15:00:00Z", 6 + i),
+                    duration_minutes: 60,
+                    status: if i == 0 {
+                        "live".into()
+                    } else {
+                        "scheduled".into()
+                    },
+                })
+                .collect();
+            rsx! {
+                Dashboard {
+                    display_name: "Tee".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 8usize,
+                    upcoming,
+                    range_days: 7,
+                    today: chrono::NaiveDate::from_ymd_opt(2026, 11, 5),
+                    tenant_role: Some(TenantRole::Teacher),
+                    on_range_change: move |_| {},
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Nov 5 – Nov 12, 2026"), "{html}");
+        assert!(html.contains("sessions in the next 7 days"), "{html}");
+        assert!(
+            html.contains("Lecture 0") && html.contains("Lecture 5"),
+            "{html}"
+        );
+        assert!(!html.contains("Lecture 6"), "list should cap at 6: {html}");
+        assert!(html.contains("+2 more in this range"), "{html}");
+        assert!(html.contains("Calc 1 · 60 min"), "{html}");
+        assert!(html.contains("upcoming-item-live"), "{html}");
+        assert!(
+            html.contains("30 days") && html.contains("90 days"),
+            "{html}"
+        );
+        assert!(html.contains("aria-pressed=\"true\""), "{html}");
+    }
+
     #[test]
     fn organization_admin_gets_operations_not_owner_billing() {
         assert_eq!(
@@ -616,6 +951,8 @@ mod ssr_tests {
                         role: "teacher".into(),
                         next_session_at: None,
                         subject_name: None,
+                        class_start_time: None,
+                        class_end_time: None,
                     }],
                     upcoming_count: 0usize,
                     show_setup_banner: false,
@@ -649,6 +986,8 @@ mod ssr_tests {
                         role: "teacher".into(),
                         next_session_at: None,
                         subject_name: None,
+                        class_start_time: None,
+                        class_end_time: None,
                     }],
                     upcoming_count: 2usize,
                     tenant_role: Some(TenantRole::Teacher),
@@ -686,6 +1025,8 @@ mod ssr_tests {
                         role: "student".into(),
                         next_session_at: None,
                         subject_name: None,
+                        class_start_time: None,
+                        class_end_time: None,
                     }],
                     upcoming_count: 1usize,
                 }

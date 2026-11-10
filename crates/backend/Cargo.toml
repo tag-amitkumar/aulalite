@@ -138,6 +138,11 @@ path = "tests/resonance_workflow.rs"
 required-features = ["db-tests"]
 
 [[test]]
+name = "public_api"
+path = "tests/public_api.rs"
+required-features = ["db-tests"]
+
+[[test]]
 name = "me_endpoint"
 path = "tests/me_endpoint.rs"
 required-features = ["db-tests"]

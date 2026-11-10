@@ -47,6 +47,42 @@ pub struct CourseDto {
     pub subject_name: Option<String>,
     /// Display names of the course's active assigned teachers.
     pub teacher_names: Vec<String>,
+    /// Regular class time as "HH:MM" (24h), or None when not set.
+    pub class_start_time: Option<String>,
+    pub class_end_time: Option<String>,
+}
+
+/// Wire format for a class time: "HH:MM", 24-hour.
+pub fn format_class_time(t: chrono::NaiveTime) -> String {
+    t.format("%H:%M").to_string()
+}
+
+/// Body for setting a course's regular class time.
+#[derive(Deserialize, Debug, Clone)]
+pub struct ClassTimeBody {
+    pub start: String,
+    pub end: String,
+}
+
+/// Parse + validate a class time pair. Accepts "HH:MM" or "HH:MM:SS"; the end
+/// must be strictly after the start (classes don't cross midnight).
+pub fn parse_class_time(
+    body: &ClassTimeBody,
+) -> Result<(chrono::NaiveTime, chrono::NaiveTime), ApiError> {
+    fn one(raw: &str, which: &str) -> Result<chrono::NaiveTime, ApiError> {
+        let raw = raw.trim();
+        chrono::NaiveTime::parse_from_str(raw, "%H:%M")
+            .or_else(|_| chrono::NaiveTime::parse_from_str(raw, "%H:%M:%S"))
+            .map_err(|_| ApiError::BadRequest(format!("class_time.{which} must be HH:MM")))
+    }
+    let start = one(&body.start, "start")?;
+    let end = one(&body.end, "end")?;
+    if end <= start {
+        return Err(ApiError::BadRequest(
+            "class_time.end must be after class_time.start".into(),
+        ));
+    }
+    Ok((start, end))
 }
 
 impl From<db::courses::CourseRow> for CourseDto {
@@ -67,6 +103,8 @@ impl From<db::courses::CourseRow> for CourseDto {
             subject_id: r.subject_id,
             subject_name: None,
             teacher_names: Vec::new(),
+            class_start_time: r.class_start_time.map(format_class_time),
+            class_end_time: r.class_end_time.map(format_class_time),
         }
     }
 }
@@ -276,6 +314,10 @@ pub struct PatchCourse {
     /// Organization admins only: add an active teacher to the course.
     #[serde(default)]
     pub teacher_user_id: Option<Uuid>,
+    /// Regular class time. Omitted = leave as-is, null = clear,
+    /// {"start":"09:00","end":"10:00"} = set.
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub class_time: Option<Option<ClassTimeBody>>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -893,6 +935,11 @@ async fn patch_inner(
     let description = sanitize_description(body.description.as_deref());
     let syllabus_md = sanitize_optional_markdown_patch(body.syllabus_md.as_ref());
     let grading_policy_md = sanitize_optional_markdown_patch(body.grading_policy_md.as_ref());
+    let class_time = match &body.class_time {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(t)) => Some(Some(parse_class_time(t)?)),
+    };
 
     let mut tx = pool
         .begin()
@@ -917,6 +964,7 @@ async fn patch_inner(
             grading_policy_md: grading_policy_md.as_ref().map(|o| o.as_deref()),
             self_enrollment_enabled: body.self_enrollment_enabled,
             subject_id: body.subject_id,
+            class_time,
         },
     )
     .await
@@ -1140,5 +1188,43 @@ mod tests {
         let dirty = "hi <script>alert(1)</script>";
         assert_eq!(sanitize_description(Some(dirty)), Some("hi".to_string()));
         assert_eq!(sanitize_description(None), None);
+    }
+}
+
+#[cfg(test)]
+mod class_time_tests {
+    use super::{format_class_time, parse_class_time, ClassTimeBody, PatchCourse};
+
+    fn body(start: &str, end: &str) -> ClassTimeBody {
+        ClassTimeBody {
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    #[test]
+    fn class_time_parses_and_round_trips() {
+        let (s, e) = parse_class_time(&body("09:00", "10:30:00")).unwrap();
+        assert_eq!(format_class_time(s), "09:00");
+        assert_eq!(format_class_time(e), "10:30");
+    }
+
+    #[test]
+    fn class_time_rejects_bad_input() {
+        assert!(parse_class_time(&body("10:00", "10:00")).is_err());
+        assert!(parse_class_time(&body("11:00", "10:00")).is_err());
+        assert!(parse_class_time(&body("9am", "10:00")).is_err());
+        assert!(parse_class_time(&body("24:00", "25:00")).is_err());
+    }
+
+    #[test]
+    fn class_time_patch_distinguishes_omitted_null_and_set() {
+        let omitted: PatchCourse = serde_json::from_str("{}").unwrap();
+        assert!(omitted.class_time.is_none());
+        let cleared: PatchCourse = serde_json::from_str(r#"{"class_time":null}"#).unwrap();
+        assert!(matches!(cleared.class_time, Some(None)));
+        let set: PatchCourse =
+            serde_json::from_str(r#"{"class_time":{"start":"08:00","end":"09:00"}}"#).unwrap();
+        assert!(matches!(set.class_time, Some(Some(_))));
     }
 }

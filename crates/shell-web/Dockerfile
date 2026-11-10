@@ -103,6 +103,16 @@ map $http_upgrade $connection_upgrade {
     '' close;
 }
 
+# Re-resolve the backend through Docker's embedded DNS instead of pinning the
+# address nginx saw at startup. With a literal `proxy_pass http://backend:8080`
+# nginx resolves once; recreating ONLY the backend container gives it a new IP
+# and every /v1 request then fails with "connection refused" (a Cloudflare 502)
+# until this container is reloaded. A variable in proxy_pass forces a lookup
+# through `resolver`, cached for `valid=`. The `proxy_pass` below carries no URI
+# part, so the original request URI is forwarded unchanged, exactly as before.
+resolver 127.0.0.11 valid=10s ipv6=off;
+resolver_timeout 5s;
+
 # Never write query strings or bearer/invitation secrets to container logs.
 # `$uri` is query-free; the map also removes the one secret-bearing path
 # segment used by course invitation acceptance.
@@ -232,7 +242,8 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 75s;
         proxy_send_timeout 75s;
-        proxy_pass http://backend:8080;
+        set $aulalite_backend "backend:8080";
+        proxy_pass http://$aulalite_backend;
     }
 
     # Live-room WebSockets can sit idle for long stretches. Isolate their long
@@ -249,7 +260,8 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
-        proxy_pass http://backend:8080;
+        set $aulalite_backend "backend:8080";
+        proxy_pass http://$aulalite_backend;
     }
 
     # Deployment-specific publishable config is regenerated on every container

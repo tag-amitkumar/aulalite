@@ -1,10 +1,13 @@
 // crates/shell-web/src/routes/dashboard.rs
-use design_system::{Button, ButtonVariant, Card, PageHeader, SkeletonCard, SkeletonLine};
+use design_system::{
+    use_toast_sender, Button, ButtonVariant, Card, PageHeader, SkeletonCard, SkeletonLine,
+    ToastLevel,
+};
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
 use features_courses::app_shell::{AppShell, ShellUser};
-use features_courses::dashboard::{Dashboard as DashboardView, EnrolledCourse};
+use features_courses::dashboard::{Dashboard as DashboardView, EnrolledCourse, UpcomingSession};
 use features_courses::org_overview::{organization_summary, OrganizationPanel};
 use features_courses::student_profile::StudentProfileCard;
 
@@ -65,6 +68,12 @@ fn DashboardFailure(props: DashboardFailureProps) -> Element {
             }
         }
     }
+}
+
+/// The viewer's local calendar date. chrono's `wasmbind` feature (enabled in
+/// this crate) reads the browser clock and zone on wasm.
+fn local_today() -> Option<chrono::NaiveDate> {
+    Some(chrono::Local::now().date_naive())
 }
 
 #[component]
@@ -131,13 +140,21 @@ pub fn Dashboard() -> Element {
             async move { api::list_my_courses(&api).await }
         }
     });
+    // "Coming up" window (days). Reading it inside the resource closure makes
+    // the schedule refetch whenever the viewer picks another range.
+    let mut range_days = use_signal(|| 30u32);
     let mut schedule_resource = use_resource({
         let api = api.clone();
         move || {
             let api = api.clone();
-            async move { api::list_my_schedule(&api).await }
+            let days = range_days();
+            async move { api::list_my_schedule_days(&api, days).await }
         }
     });
+    // Course id whose class time is being saved (drives the tile's "Saving…").
+    let mut saving_time_for: Signal<Option<String>> = use_signal(|| None);
+    let mut toast = use_toast_sender();
+    let api_for_time = api.clone();
     // Lesson progress for the resume strip. Best-effort: a failure (e.g. a
     // teacher with no student enrollments) just hides the strip.
     let mut progress_resource = use_resource({
@@ -227,16 +244,28 @@ pub fn Dashboard() -> Element {
                     role: c.role.clone(),
                     next_session_at: c.next_session_at.clone(),
                     subject_name: c.subject_name.clone(),
+                    class_start_time: c.class_start_time.clone(),
+                    class_end_time: c.class_end_time.clone(),
                 })
                 .collect()),
             Some(Err(e)) => Err(Some(format!("{e}"))),
             None => Err(None),
         }
     };
-    let schedule_state: Result<usize, Option<String>> = {
+    let schedule_state: Result<Vec<UpcomingSession>, Option<String>> = {
         let snap = schedule_resource.read_unchecked();
         match snap.as_ref() {
-            Some(Ok(s)) => Ok(s.len()),
+            Some(Ok(s)) => Ok(s
+                .iter()
+                .map(|e| UpcomingSession {
+                    session_id: e.session_id.clone(),
+                    course_title: e.course_title.clone(),
+                    title: e.title.clone(),
+                    starts_at: e.starts_at.clone(),
+                    duration_minutes: e.duration_minutes,
+                    status: e.status.clone(),
+                })
+                .collect()),
             Some(Err(e)) => Err(Some(format!("{e}"))),
             None => Err(None),
         }
@@ -266,12 +295,40 @@ pub fn Dashboard() -> Element {
     };
 
     let dashboard_body: Element = match (&courses_state, &schedule_state) {
-        (Ok(enrolled), Ok(upcoming_count)) => rsx! {
+        (Ok(enrolled), Ok(upcoming)) => rsx! {
             {resume_strip}
             DashboardView {
                 display_name: display_name.clone(),
                 courses: enrolled.clone(),
-                upcoming_count: *upcoming_count,
+                upcoming_count: upcoming.len(),
+                upcoming: upcoming.clone(),
+                range_days: range_days(),
+                today: local_today(),
+                on_range_change: move |days: u32| range_days.set(days),
+                on_change_time: move |(course_id, time): (String, Option<(String, String)>)| {
+                    let api = api_for_time.clone();
+                    spawn(async move {
+                        saving_time_for.set(Some(course_id.clone()));
+                        let result = api::set_course_class_time(
+                            &api,
+                            &course_id,
+                            time.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
+                        )
+                        .await;
+                        saving_time_for.set(None);
+                        match result {
+                            Ok(_) => {
+                                let msg = if time.is_some() { "Class time updated." } else { "Class time cleared." };
+                                toast.push(ToastLevel::Success, "Saved", msg);
+                                courses_resource.restart();
+                            }
+                            Err(e) => {
+                                toast.push(ToastLevel::Danger, "Couldn't change time", format!("{e}"));
+                            }
+                        }
+                    });
+                },
+                saving_time_for: saving_time_for(),
                 show_setup_banner: is_admin && enrolled.is_empty(),
                 tenant_role: user.tenant_role,
                 is_platform_admin: has_tenant_override,

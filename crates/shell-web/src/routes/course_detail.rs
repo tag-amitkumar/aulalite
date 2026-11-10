@@ -711,6 +711,18 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let course_slug = course.slug.clone();
     let initial_syllabus_md = course.syllabus_md.clone();
     let initial_grading_policy_md = course.grading_policy_md.clone();
+    // Class time saves on its own via its own PATCH.
+    let api_for_time = api.clone();
+    let course_id_for_time = course.id.clone();
+    let mut class_time: Signal<(Option<String>, Option<String>)> = use_signal(|| {
+        (
+            course.class_start_time.clone(),
+            course.class_end_time.clone(),
+        )
+    });
+    let mut saving_time = use_signal(|| false);
+    // Bumped after each save so the editor remounts with the saved values.
+    let mut time_editor_rev = use_signal(|| 0u32);
 
     let on_submit = move |event: FormEvent| {
         event.prevent_default();
@@ -817,6 +829,49 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                     options: course_status_options(&saved_status.read()),
                     disabled: *saving.read(),
                     on_change: move |v: String| status.set(v),
+                }
+            }
+
+            div { class: "course-class-time",
+                h3 { class: "course-class-time-title", "Class time" }
+                p { class: "muted course-class-time-help",
+                    "The regular time this course meets. Shown on dashboard tiles, which sort morning to evening."
+                }
+                {
+                    let (start, end) = class_time.read().clone();
+                    let rev = *time_editor_rev.read();
+                    rsx! {
+                        features_courses::class_time::ClassTimeEditor {
+                            key: "{rev}",
+                            start,
+                            end,
+                            saving: *saving_time.read(),
+                            on_save: move |value: Option<(String, String)>| {
+                                let api = api_for_time.clone();
+                                let course_id = course_id_for_time.clone();
+                                spawn(async move {
+                                    saving_time.set(true);
+                                    let result = api::set_course_class_time(
+                                        &api,
+                                        &course_id,
+                                        value.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
+                                    )
+                                    .await;
+                                    saving_time.set(false);
+                                    match result {
+                                        Ok(updated) => {
+                                            class_time.set((updated.class_start_time, updated.class_end_time));
+                                            *time_editor_rev.write() += 1;
+                                            toast.push(ToastLevel::Success, "Saved", "Class time updated.");
+                                        }
+                                        Err(e) => {
+                                            toast.push(ToastLevel::Danger, "Couldn't change time", format!("{e}"));
+                                        }
+                                    }
+                                });
+                            },
+                        }
+                    }
                 }
             }
 
@@ -2109,6 +2164,8 @@ mod tests {
             subject_id: None,
             subject_name: None,
             teacher_names: Vec::new(),
+            class_start_time: None,
+            class_end_time: None,
         }
     }
 
