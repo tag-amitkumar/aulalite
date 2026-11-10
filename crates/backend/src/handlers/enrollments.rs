@@ -79,6 +79,24 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
 }
 
+/// New student enrollments require a published course (see
+/// `db::courses::accepts_student_enrollment`). Runs in the tenant-scoped tx.
+async fn require_course_accepts_students(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM courses WHERE id = $1")
+        .bind(course_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    match status {
+        Some(status) if db::courses::accepts_student_enrollment(&status) => Ok(()),
+        Some(_) => Err(ApiError::Conflict("course_not_published".into())),
+        None => Err(ApiError::CourseNotFound),
+    }
+}
+
 // Production handlers
 async fn create_code(
     State(s): State<AppState>,
@@ -367,6 +385,7 @@ async fn redeem_inner(
             return Err(ApiError::EnrollmentCodeInvalid);
         }
     }
+    require_course_accepts_students(&mut tx, looked_up.course_id).await?;
 
     let activation = db::enrollments::ensure_tenant_membership_student(
         &mut tx,
@@ -900,6 +919,11 @@ async fn accept_invitation_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(inv.tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Staff (teacher/TA) invitations may be accepted on a draft course; a
+    // student joins only a published one.
+    if inv.role == "student" {
+        require_course_accepts_students(&mut tx, inv.course_id).await?;
+    }
 
     let activation =
         db::enrollments::ensure_tenant_membership_student(&mut tx, inv.tenant_id, ctx.user_id)

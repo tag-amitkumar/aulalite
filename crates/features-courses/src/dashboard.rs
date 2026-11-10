@@ -35,6 +35,8 @@ pub struct EnrolledCourse {
     pub status: String,
     pub role: String,
     pub next_session_at: Option<String>,
+    /// The course subject, shown before the status when set.
+    pub subject_name: Option<String>,
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -54,6 +56,10 @@ pub struct DashboardProps {
     pub tenant_role: Option<TenantRole>,
     #[props(default)]
     pub is_platform_admin: bool,
+    /// Role panel shown right below the hero (organization summary for
+    /// organization admins, profile card for students).
+    #[props(default)]
+    pub overview: Option<Element>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +100,7 @@ fn status_label(status: &str) -> &str {
     match status {
         "draft" => "Draft",
         "published" => "Published",
+        "unpublished" => "Unpublished",
         "archived" => "Archived",
         _ => "Course",
     }
@@ -277,6 +284,9 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                     dangerous_inner_html: DASHBOARD_HERO_SVG,
                 }
             }
+            if let Some(overview) = props.overview.clone() {
+                {overview}
+            }
             // KPI strip — kinetics MetricCard tiles (glass/elevation styling
             // inherits AulaLite's brand via the design_system token bridge).
             // Layout lives on .dashboard-metrics in components.css (Cycle 7
@@ -325,7 +335,10 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                                     let title = course.title.clone();
                                     let role = course.role.clone();
                                     let role_label = course_role_label(&role);
-                                    let course_status = status_label(&course.status);
+                                    let course_status = match course.subject_name.as_deref() {
+                                        Some(subject) => format!("{subject} · {}", status_label(&course.status)),
+                                        None => status_label(&course.status).to_string(),
+                                    };
                                     // Humanize the raw backend timestamp (falls back to
                                     // the raw string if it isn't parseable).
                                     let next = course
@@ -409,6 +422,7 @@ mod ssr_tests {
                         status: "draft".into(),
                         role: "teacher".into(),
                         next_session_at: Some("Tue 5:00 PM".into()),
+                        subject_name: None,
                     }],
                     upcoming_count: 1usize,
                 }
@@ -424,6 +438,53 @@ mod ssr_tests {
     }
 
     #[test]
+    fn overview_renders_between_the_hero_and_the_metrics() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Ola".to_string(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 0usize,
+                    overview: Some(rsx! { p { "Overview probe" } }),
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        let hero = html.find("Welcome back, Ola").expect("hero");
+        let probe = html.find("Overview probe").expect("overview missing");
+        let metrics = html.find("dashboard-metrics").expect("metrics");
+        assert!(hero < probe && probe < metrics, "{html}");
+    }
+
+    #[test]
+    fn course_row_shows_subject_with_status() {
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: "Sam".to_string(),
+                    courses: vec![EnrolledCourse {
+                        course_id: "c1".into(),
+                        slug: "physics-11".into(),
+                        title: "Physics 11".into(),
+                        status: "published".into(),
+                        role: "student".into(),
+                        next_session_at: None,
+                        subject_name: Some("Physics".into()),
+                    }],
+                    upcoming_count: 0usize,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Physics 11"), "{html}");
+        assert!(html.contains("Physics · Published"), "{html}");
+    }
+
+    #[test]
     fn next_session_timestamp_renders_humanized() {
         fn app() -> Element {
             rsx! {
@@ -436,6 +497,7 @@ mod ssr_tests {
                         status: "published".into(),
                         role: "teacher".into(),
                         next_session_at: Some("2026-06-19T22:39:04.5996892".into()),
+                        subject_name: None,
                     }],
                     upcoming_count: 1usize,
                 }
@@ -553,6 +615,7 @@ mod ssr_tests {
                         status: "published".into(),
                         role: "teacher".into(),
                         next_session_at: None,
+                        subject_name: None,
                     }],
                     upcoming_count: 0usize,
                     show_setup_banner: false,
@@ -585,6 +648,7 @@ mod ssr_tests {
                         status: "published".into(),
                         role: "teacher".into(),
                         next_session_at: None,
+                        subject_name: None,
                     }],
                     upcoming_count: 2usize,
                     tenant_role: Some(TenantRole::Teacher),
@@ -621,6 +685,7 @@ mod ssr_tests {
                         status: "published".into(),
                         role: "student".into(),
                         next_session_at: None,
+                        subject_name: None,
                     }],
                     upcoming_count: 1usize,
                 }

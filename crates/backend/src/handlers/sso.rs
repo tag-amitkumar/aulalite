@@ -36,8 +36,8 @@ use crate::error::ApiError;
 use crate::services::oidc;
 use crate::AppState;
 
-/// State for the UNAUTHENTICATED SSO router. Mirrors `DevLoginState`: it carries
-/// only what the public start/callback handlers need.
+/// State for the UNAUTHENTICATED SSO router. It carries only what the public
+/// start/callback handlers need.
 #[derive(Clone)]
 pub struct SsoState {
     pub pool: PgPool,

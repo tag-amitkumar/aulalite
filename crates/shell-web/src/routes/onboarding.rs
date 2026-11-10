@@ -80,7 +80,7 @@ pub fn Onboarding() -> Element {
         move |(email, cb): (String, EventHandler<Result<(), String>>)| {
             let api = api.clone();
             spawn(async move {
-                match api::create_member_invitation(&api, &email, "teacher").await {
+                match api::create_member_invitation(&api, &email, "teacher", None).await {
                     Ok(_) => cb.call(Ok(())),
                     Err(e) => cb.call(Err(format!("{e}"))),
                 }
@@ -101,6 +101,9 @@ pub fn Onboarding() -> Element {
                     } else {
                         Some(&description)
                     },
+                    subject_id: None,
+                    teacher_user_id: None,
+                    status: None,
                 };
                 match api::create_course(&api, &body).await {
                     Ok(c) => cb.call(Ok(c.slug)),

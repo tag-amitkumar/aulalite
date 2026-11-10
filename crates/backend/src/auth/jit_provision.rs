@@ -54,7 +54,7 @@ pub async fn ensure_user(
 /// Provision an authenticated identity and, when explicitly enabled by the
 /// Firebase authentication path, create its first academy workspace.
 ///
-/// Keep self-service opt-in at the call site: SSO, LTI, local-login fixtures,
+/// Keep self-service opt-in at the call site: SSO, LTI,
 /// and other synthetic identities also use [`ensure_user`] but must never
 /// become academy owners merely because they lack a membership.
 pub async fn ensure_user_with_self_service(

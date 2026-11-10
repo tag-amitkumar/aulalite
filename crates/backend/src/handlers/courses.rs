@@ -15,6 +15,15 @@ use crate::AppState;
 pub struct CreateCourse {
     pub title: String,
     pub description: Option<String>,
+    /// Optional subject of the caller's organization.
+    #[serde(default)]
+    pub subject_id: Option<Uuid>,
+    /// Organization admins only: an active teacher to assign to the course.
+    #[serde(default)]
+    pub teacher_user_id: Option<Uuid>,
+    /// `draft` (default) or `published` ("Save as draft" / "Publish").
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -34,6 +43,10 @@ pub struct CourseDto {
     /// Whether any active tenant member can self-enroll from the catalog.
     pub self_enrollment_enabled: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub subject_id: Option<Uuid>,
+    pub subject_name: Option<String>,
+    /// Display names of the course's active assigned teachers.
+    pub teacher_names: Vec<String>,
 }
 
 impl From<db::courses::CourseRow> for CourseDto {
@@ -51,6 +64,73 @@ impl From<db::courses::CourseRow> for CourseDto {
             grading_policy_md: r.grading_policy_md,
             self_enrollment_enabled: r.self_enrollment_enabled,
             created_at: r.created_at,
+            subject_id: r.subject_id,
+            subject_name: None,
+            teacher_names: Vec::new(),
+        }
+    }
+}
+
+impl CourseDto {
+    fn with_extras(
+        mut self,
+        extras: &std::collections::HashMap<Uuid, db::courses::CourseExtras>,
+    ) -> Self {
+        if let Some(extra) = extras.get(&self.id) {
+            self.subject_name = extra.subject_name.clone();
+            self.teacher_names = extra.teacher_names.clone();
+        }
+        self
+    }
+}
+
+/// Load subject/teacher display data for `ids` in a tenant-scoped tx.
+async fn load_extras(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, db::courses::CourseExtras>, ApiError> {
+    let Some(tenant_id) = ctx.tenant_id else {
+        return Ok(Default::default());
+    };
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let extras = db::courses::course_extras(&mut tx, tenant_id, ids)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(extras)
+}
+
+/// A subject reference must name a subject of the caller's own organization.
+async fn require_subject_in_tenant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    subject_id: Uuid,
+) -> Result<(), ApiError> {
+    db::subjects::name_in_tenant(tx, tenant_id, subject_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map(|_| ())
+        .ok_or_else(|| ApiError::Validation("invalid_subject".into()))
+}
+
+async fn assign_teacher(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    teacher_user_id: Uuid,
+) -> Result<(), ApiError> {
+    match db::courses::assign_course_teacher(tx, tenant_id, course_id, teacher_user_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        db::courses::AssignTeacherOutcome::Assigned => Ok(()),
+        db::courses::AssignTeacherOutcome::NotATeacher => {
+            Err(ApiError::Validation("invalid_teacher".into()))
         }
     }
 }
@@ -190,6 +270,12 @@ pub struct PatchCourse {
     pub grading_policy_md: Option<Option<String>>,
     /// Catalog self-enrollment toggle (teacher/admin only; default off).
     pub self_enrollment_enabled: Option<bool>,
+    // Double-Option: omitted = leave as-is, null = clear, value = set.
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub subject_id: Option<Option<Uuid>>,
+    /// Organization admins only: add an active teacher to the course.
+    #[serde(default)]
+    pub teacher_user_id: Option<Uuid>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -503,6 +589,13 @@ async fn create_inner(
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("user has no active tenant".into()))?;
+    let status = body.status.as_deref().unwrap_or("draft");
+    if !matches!(status, "draft" | "published") {
+        return Err(ApiError::BadRequest("invalid status".into()));
+    }
+    if body.teacher_user_id.is_some() && !is_org_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
 
     // Sanitize the title before it is slugged + stored (defense-in-depth).
     let clean_title = crate::services::sanitize::clean_text(
@@ -525,6 +618,9 @@ async fn create_inner(
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
     let slug = slugger::dedup(&base, &existing);
+    if let Some(subject_id) = body.subject_id {
+        require_subject_in_tenant(&mut tx, tenant_id, subject_id).await?;
+    }
 
     let row = db::courses::insert_course(
         &mut tx,
@@ -533,6 +629,8 @@ async fn create_inner(
         &clean_title,
         clean_description.as_deref(),
         ctx.user_id,
+        body.subject_id,
+        status,
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -540,6 +638,11 @@ async fn create_inner(
     db::courses::insert_owner_membership(&mut tx, row.id, ctx.user_id, tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(teacher_user_id) = body.teacher_user_id {
+        if teacher_user_id != ctx.user_id {
+            assign_teacher(&mut tx, tenant_id, row.id, teacher_user_id).await?;
+        }
+    }
 
     db::audit::emit_audit_event(
         &mut tx,
@@ -548,11 +651,14 @@ async fn create_inner(
         "course.create",
         "course",
         row.id,
-        None,
+        Some(serde_json::json!({ "status": status })),
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    let extras = db::courses::course_extras(&mut tx, tenant_id, &[row.id])
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -577,17 +683,19 @@ async fn create_inner(
         tracing::warn!(error = %e, course_id = %row.id, "course webhook enqueue failed");
     }
 
-    Ok(Json(row.into()))
+    Ok(Json(CourseDto::from(row).with_extras(&extras)))
 }
 
 async fn list_inner(pool: &PgPool, ctx: &RequestContext) -> Result<Json<Vec<CourseDto>>, ApiError> {
     let rows = db::courses::list_for_caller(pool, ctx.user_id, ctx.tenant_id, is_org_admin(ctx))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.course.id).collect();
+    let extras = load_extras(pool, ctx, &ids).await?;
     Ok(Json(
         rows.into_iter()
             .map(|row| {
-                let mut dto = CourseDto::from(row.course);
+                let mut dto = CourseDto::from(row.course).with_extras(&extras);
                 dto.caller_course_role = row.caller_course_role;
                 dto
             })
@@ -611,7 +719,8 @@ async fn get_one_inner(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     require_can_read_course(pool, ctx, id).await?;
-    Ok(Json(row.into()))
+    let extras = load_extras(pool, ctx, &[id]).await?;
+    Ok(Json(CourseDto::from(row).with_extras(&extras)))
 }
 
 async fn modules_with_lessons_inner(
@@ -723,6 +832,9 @@ async fn patch_inner(
     if !allowed {
         return Err(ApiError::Forbidden);
     }
+    if body.teacher_user_id.is_some() && !is_org_admin(ctx) {
+        return Err(ApiError::Forbidden);
+    }
 
     if let Some(new_status) = &body.status {
         let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
@@ -789,6 +901,9 @@ async fn patch_inner(
     db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(Some(subject_id)) = body.subject_id {
+        require_subject_in_tenant(&mut tx, tenant_id, subject_id).await?;
+    }
     let updated = db::courses::update_course(
         &mut tx,
         id,
@@ -801,11 +916,15 @@ async fn patch_inner(
             syllabus_md: syllabus_md.as_ref().map(|o| o.as_deref()),
             grading_policy_md: grading_policy_md.as_ref().map(|o| o.as_deref()),
             self_enrollment_enabled: body.self_enrollment_enabled,
+            subject_id: body.subject_id,
         },
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
     .ok_or(ApiError::CourseNotFound)?;
+    if let Some(teacher_user_id) = body.teacher_user_id {
+        assign_teacher(&mut tx, tenant_id, id, teacher_user_id).await?;
+    }
 
     db::audit::emit_audit_event(
         &mut tx,
@@ -814,15 +933,20 @@ async fn patch_inner(
         "course.update",
         "course",
         id,
-        None,
+        body.status
+            .as_deref()
+            .map(|status| serde_json::json!({ "status": status })),
     )
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    let extras = db::courses::course_extras(&mut tx, tenant_id, &[id])
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(updated.into()))
+    Ok(Json(CourseDto::from(updated).with_extras(&extras)))
 }
 
 async fn delete_inner(

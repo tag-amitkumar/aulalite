@@ -36,12 +36,17 @@ pub struct InvitationDto {
     pub role: String,
     pub status: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// Organization-entered enrollment number (student invitations only).
+    pub enrollment_number: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct CreateMemberInvitation {
     pub email: String,
     pub role: String,
+    /// Students only: the organization's enrollment number for this person.
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
 }
 
 // ===========================================================================
@@ -221,6 +226,20 @@ async fn create_inner(
     if b.role == "org_admin" && !ctx.owns_organization() {
         return Err(ApiError::Forbidden);
     }
+    let enrollment_number = match b.enrollment_number.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            if b.role != "student" {
+                return Err(ApiError::Validation(
+                    "enrollment_number_only_for_students".into(),
+                ));
+            }
+            Some(
+                crate::services::validate::normalize_enrollment_number(raw)
+                    .map_err(|code| ApiError::Validation(code.into()))?,
+            )
+        }
+        _ => None,
+    };
 
     let invitation = match db::member_invitations::create_invitation_with_seat_reservation(
         pool,
@@ -228,18 +247,37 @@ async fn create_inner(
         &email,
         &b.role,
         ctx.user_id,
+        enrollment_number.as_deref(),
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    {
+    .map_err(|e| {
+        if db::org_enrollment::is_unique_violation(&e) {
+            ApiError::Conflict("enrollment_number_taken".into())
+        } else {
+            ApiError::Internal(e.to_string())
+        }
+    })? {
         db::member_invitations::SeatReservationOutcome::Reserved(invitation) => invitation,
         db::member_invitations::SeatReservationOutcome::SeatLimitReached => {
             return Err(ApiError::Conflict(SEAT_LIMIT_REACHED.into()));
+        }
+        db::member_invitations::SeatReservationOutcome::EnrollmentNumberTaken => {
+            return Err(ApiError::Conflict("enrollment_number_taken".into()));
         }
     };
     if invitation.role != b.role {
         return Err(ApiError::Conflict(
             "pending_invitation_role_conflict".into(),
+        ));
+    }
+    let same_number = match (&invitation.enrollment_number, &enrollment_number) {
+        (Some(existing), Some(requested)) => existing.eq_ignore_ascii_case(requested),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_number {
+        return Err(ApiError::Conflict(
+            "pending_invitation_enrollment_number_conflict".into(),
         ));
     }
 
@@ -299,6 +337,7 @@ async fn create_inner(
         role: invitation.role,
         status: invitation.status,
         created_at: invitation.created_at,
+        enrollment_number: invitation.enrollment_number,
     }))
 }
 
@@ -323,6 +362,7 @@ async fn list_inner(
                 role: r.role,
                 status: r.status,
                 created_at: r.created_at,
+                enrollment_number: r.enrollment_number,
             })
             .collect(),
     ))

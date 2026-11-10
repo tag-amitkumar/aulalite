@@ -3,54 +3,15 @@ use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api::{self, ApiContext};
 
-use crate::contexts::{UserContext, UserContextSignal};
+use crate::contexts::UserContextSignal;
 use crate::route_enum::Route;
+use crate::routes::portal_role::{
+    complete_role_sign_in, ChooserMode, PortalRole, RoleChooser, RoleSignInError,
+};
 
+/// The warm hero beside every sign-up panel.
 #[component]
-pub fn Signup() -> Element {
-    let nav = use_navigator();
-    let mut api_signal = use_context::<Signal<ApiContext>>();
-    let mut user_signal = use_context::<UserContextSignal>();
-    let mut provisioning_error = use_signal(|| None::<String>);
-
-    let on_success = move |token: String| {
-        provisioning_error.set(None);
-        #[cfg(target_arch = "wasm32")]
-        let base_url = api::web_api_base_url();
-        #[cfg(not(target_arch = "wasm32"))]
-        let base_url = api::native_api_base_url();
-        api_signal.set(ApiContext {
-            base_url,
-            id_token: token,
-        });
-        let api_ctx = api_signal.read().clone();
-        spawn(async move {
-            match api::get_me(&api_ctx).await {
-                Ok(dto) if dto.tenant_id.is_some() => {
-                    let destination =
-                        if matches!(dto.tenant_role.as_deref(), Some("org_owner" | "org_admin")) {
-                            Route::Onboarding {}
-                        } else {
-                            // Invitation-based signups join the academy they were
-                            // invited to and must not be sent through owner setup.
-                            Route::Dashboard {}
-                        };
-                    user_signal.set(Some(UserContext::from_dto(dto)));
-                    nav.push(destination);
-                }
-                Ok(_) => {
-                    provisioning_error.set(Some(
-                        "Your account is ready, but public workspace creation is disabled. Ask an academy administrator for an invitation, then sign in again."
-                            .into(),
-                    ));
-                }
-                Err(err) => {
-                    provisioning_error.set(Some(provisioning_failure_message(&err)));
-                }
-            }
-        });
-    };
-
+fn SignupLayout(children: Element) -> Element {
     rsx! {
         div { class: "auth-composite motion-page",
             section { class: "auth-hero-visual",
@@ -66,24 +27,111 @@ pub fn Signup() -> Element {
                         // serif wordmark drawn in CSS — dark green with a gold "Lite" on the cream stage
                         span { class: "auth-hero-wordmark", "Aula", span { class: "gold", "Lite" } }
                     }
-                    p { class: "auth-hero-kicker", "Start your academy" }
-                    h2 { "Spin up a live academy in minutes." }
-                    p { "Create courses, host live rooms, and bring your students into one polished workspace." }
+                    p { class: "auth-hero-kicker", "Join your academy" }
+                    h2 { "Your organization, your classes." }
+                    p { "Create your sign-in with the email address your organization invited. Your courses and live classes appear as soon as you sign in." }
                     div { class: "auth-hero-meta",
-                        span { strong { "No setup" } " required" }
-                        span { strong { "Live rooms" } " out of the box" }
+                        span { strong { "Invitation" } " based access" }
+                        span { strong { "Live rooms" } " in every course" }
                     }
                 }
             }
-            div { class: "auth-panel-stack",
-                features_auth::Signup { on_success: on_success }
-                if let Some(message) = provisioning_error.read().as_ref() {
-                    div { class: "ds-form-error", role: "alert",
-                        p { "{message}" }
-                        a { class: "auth-link", href: "/login", "Go to sign in" }
-                    }
+            div { class: "auth-panel-stack", {children} }
+        }
+    }
+}
+
+/// `/signup` — choose the role you are signing up for.
+#[component]
+pub fn Signup() -> Element {
+    rsx! {
+        SignupLayout { RoleChooser { mode: ChooserMode::Signup } }
+    }
+}
+
+/// `/signup/:role` — create login credentials, then confirm the role on the
+/// server. Signing up never creates an organization: access comes from the
+/// organization's invitation for this email.
+#[component]
+pub fn SignupAs(role: String) -> Element {
+    let nav = use_navigator();
+    let mut api_signal = use_context::<Signal<ApiContext>>();
+    let mut user_signal = use_context::<UserContextSignal>();
+    let mut provisioning_error = use_signal(|| None::<String>);
+    let portal = PortalRole::from_slug(&role);
+
+    let on_success = move |token: String| {
+        let Some(portal) = portal else {
+            return;
+        };
+        provisioning_error.set(None);
+        #[cfg(target_arch = "wasm32")]
+        let base_url = api::web_api_base_url();
+        #[cfg(not(target_arch = "wasm32"))]
+        let base_url = api::native_api_base_url();
+        api_signal.set(ApiContext {
+            base_url,
+            id_token: token,
+        });
+        let api_ctx = api_signal.read().clone();
+        spawn(async move {
+            match complete_role_sign_in(&api_ctx, portal).await {
+                Ok(user) => {
+                    let destination = if matches!(
+                        user.tenant_role,
+                        Some(core_types::TenantRole::OrgOwner | core_types::TenantRole::OrgAdmin)
+                    ) {
+                        Route::Onboarding {}
+                    } else {
+                        // Invitation-based signups join the academy they were
+                        // invited to and must not be sent through owner setup.
+                        Route::Dashboard {}
+                    };
+                    user_signal.set(Some(user));
+                    nav.push(destination);
+                }
+                Err(RoleSignInError::Mismatch(message)) => {
+                    api_signal.set(crate::routes::signed_out_api_context());
+                    provisioning_error.set(Some(message));
+                }
+                Err(RoleSignInError::Api(err)) => {
+                    provisioning_error.set(Some(provisioning_failure_message(&err)));
                 }
             }
+        });
+    };
+
+    let Some(portal) = portal else {
+        nav.replace(Route::Signup {});
+        return rsx! { p { "Redirecting…" } };
+    };
+    let notice = match portal {
+        PortalRole::Organization => {
+            "Organizations are registered by invitation from the AulaLite team. If your organization was registered with your email address, create your account with that email to manage it."
+        }
+        PortalRole::Teacher => {
+            "Use the email address your organization invited as a teacher."
+        }
+        PortalRole::Student => {
+            "Use the email address your organization invited. Your enrollment number and courses appear after you sign in."
+        }
+    };
+
+    rsx! {
+        SignupLayout {
+            features_auth::Signup {
+                on_success: on_success,
+                kicker: format!("{} account", portal.label()),
+                title: format!("Create your {} account", portal.label().to_lowercase()),
+                subtitle: notice.to_string(),
+            }
+            if let Some(message) = provisioning_error.read().as_ref() {
+                div { class: "ds-form-error", role: "alert",
+                    p { "{message}" }
+                    a { class: "auth-link", href: "/login/{portal.slug()}", "Go to sign in" }
+                }
+            }
+            a { class: "auth-link", href: "/signup", "← Choose a different role" }
         }
     }
 }
@@ -97,7 +145,7 @@ fn provisioning_failure_message(err: &api::ApiError) -> String {
         "Firebase did not provide an email address for this account. Use an email-based account or contact support."
             .into()
     } else {
-        "We created your sign-in, but could not finish setting up your academy. Please try signing in again; if the problem continues, contact support."
+        "We created your sign-in, but could not finish setting up your access. Please try signing in again; if the problem continues, contact your organization."
             .into()
     }
 }

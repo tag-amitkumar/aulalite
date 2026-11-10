@@ -89,8 +89,6 @@ services:
       RESEND_FROM: ${RESEND_FROM:?set a verified transactional sender identity}
       MEDIAMTX_PUBLIC_WEBRTC_URL: ${MEDIAMTX_PUBLIC_WEBRTC_URL:?set the public HTTPS WebRTC signaling URL}
       MEDIAMTX_PUBLIC_HLS_URL: ${MEDIAMTX_PUBLIC_HLS_URL:?set the public HTTPS HLS URL}
-      LOCAL_LOGIN_BYPASS_ENABLED: "false"
-      LOCAL_AUDIT_SEED_ENABLED: "false"
       # Deliberately NOT `${RUST_LOG:-...}`: that form resolves against the same
       # .env as the base file, so a .env copied from .env.example (which ships
       # `backend=debug`) would still win. The escape hatch uses a distinct name

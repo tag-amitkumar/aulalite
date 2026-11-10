@@ -61,7 +61,7 @@ pub fn CourseList(props: CourseListProps) -> Element {
             }
             if props.is_teacher {
                 div { class: "filter-chips",
-                    for chip in &["all", "draft", "published", "archived"] {
+                    for chip in &["all", "draft", "published", "unpublished", "archived"] {
                         {
                             let me = (*chip).to_string();
                             let active = *filter.read() == me;
@@ -116,7 +116,7 @@ pub fn CourseList(props: CourseListProps) -> Element {
                                             tone: match course.status.as_str() {
                                                 "draft" => BadgeTone::Neutral,
                                                 "published" => BadgeTone::Success,
-                                                "archived" => BadgeTone::Warning,
+                                                "unpublished" | "archived" => BadgeTone::Warning,
                                                 _ => BadgeTone::Neutral,
                                             },
                                         }

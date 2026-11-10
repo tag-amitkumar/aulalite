@@ -156,6 +156,7 @@ fn membership_table(mems: &[MembershipDto]) -> Element {
                     th { scope: "col", class: "ui-data-table-th", "Member" }
                     th { scope: "col", class: "ui-data-table-th", "Role" }
                     th { scope: "col", class: "ui-data-table-th", "Status" }
+                    th { scope: "col", class: "ui-data-table-th", "Enrollment no." }
                     th { scope: "col", class: "ui-data-table-th", "Joined" }
                 }
             }
@@ -168,6 +169,7 @@ fn membership_table(mems: &[MembershipDto]) -> Element {
                             .filter(|s| !s.is_empty())
                             .or_else(|| m.email.clone())
                             .unwrap_or_else(|| "(no name)".into());
+                        let number = m.enrollment_number.clone().unwrap_or_else(|| "—".into());
                         rsx! {
                             tr { class: "ui-data-table-row", key: "{m.user_id}",
                                 td { class: "ui-data-table-cell", "{member}" }
@@ -177,6 +179,7 @@ fn membership_table(mems: &[MembershipDto]) -> Element {
                                 td { class: "ui-data-table-cell",
                                     Badge { label: status_label(&m.status), tone: status_tone(&m.status) }
                                 }
+                                td { class: "ui-data-table-cell", "{number}" }
                                 td { class: "ui-data-table-cell", "{format_ts(&m.joined_at)}" }
                             }
                         }
@@ -328,6 +331,7 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
     let columns = vec![
         DataTableColumn::new("email", "Email"),
         DataTableColumn::new("role", "Role"),
+        DataTableColumn::new("enrollment_number", "Enrollment no."),
         DataTableColumn::new("status", "Status"),
     ];
     let rows: Vec<DataTableRow> = invites
@@ -338,6 +342,7 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
                 vec![
                     inv.email.clone(),
                     role_label(&inv.role),
+                    inv.enrollment_number.clone().unwrap_or_else(|| "—".into()),
                     status_label(&inv.status),
                 ],
             )
@@ -524,7 +529,10 @@ pub fn AdminTenant() -> Element {
     // Member-invite form state.
     let mut member_invite_email = use_signal(String::new);
     let mut member_invite_role = use_signal(|| "teacher".to_string());
+    let mut member_invite_number = use_signal(String::new);
     let mut member_inviting = use_signal(|| false);
+    // Per-student enrollment number edits on the members list (user id → draft).
+    let mut number_drafts = use_signal(std::collections::HashMap::<String, String>::new);
 
     // Ownership transfer is intentionally a separate ceremony from ordinary
     // role editing: select an existing active administrator, review the
@@ -547,6 +555,7 @@ pub fn AdminTenant() -> Element {
     let mut editing_live_auto_end = use_signal(|| true);
     let mut editing_live_grace = use_signal(|| api::DEFAULT_LIVE_AUTO_END_GRACE_MINUTES);
     let mut editing_live_warning = use_signal(|| api::DEFAULT_LIVE_END_WARNING_MINUTES);
+    let mut editing_org_type = use_signal(String::new);
     let mut name_loaded = use_signal(|| false);
     let mut saving_tenant = use_signal(|| false);
 
@@ -562,6 +571,7 @@ pub fn AdminTenant() -> Element {
             editing_live_auto_end.set(t.live_auto_end_enabled);
             editing_live_grace.set(t.live_auto_end_grace_minutes);
             editing_live_warning.set(t.live_end_warning_minutes);
+            editing_org_type.set(t.organization_type.clone());
             name_loaded.set(true);
         }
     }
@@ -610,6 +620,15 @@ pub fn AdminTenant() -> Element {
                                 let uid_reset = user_id.clone();
                                 let reset_name = name.clone();
                                 let editable = can_edit_membership(m, viewer_is_owner);
+                                let is_student = m.role == "student";
+                                let api_number = api_for_member.clone();
+                                let uid_number_input = user_id.clone();
+                                let uid_number_save = user_id.clone();
+                                let number_draft = number_drafts
+                                    .read()
+                                    .get(&user_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| m.enrollment_number.clone().unwrap_or_default());
                                 let access_note = if m.role == "org_owner" {
                                     Some("Owner · use the transfer control below")
                                 } else if m.role == "org_admin" && !viewer_is_owner {
@@ -690,6 +709,55 @@ pub fn AdminTenant() -> Element {
                                                                     ToastLevel::Danger,
                                                                     "Status change failed",
                                                                     format!("{err}"),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                            }
+                                        }
+                                        if is_student {
+                                            label { class: "membership-editor-field",
+                                                span { class: "membership-editor-field-label", "Enrollment no." }
+                                                Input {
+                                                    value: number_draft.clone(),
+                                                    input_type: "text".to_string(),
+                                                    placeholder: "Not assigned".to_string(),
+                                                    disabled: !editable,
+                                                    on_input: move |v: String| {
+                                                        number_drafts.write().insert(uid_number_input.clone(), v);
+                                                    },
+                                                }
+                                            }
+                                            Button {
+                                                label: "Save number".to_string(),
+                                                variant: ButtonVariant::Secondary,
+                                                disabled: !editable,
+                                                on_click: move |_| {
+                                                    let api = api_number.clone();
+                                                    let uid = uid_number_save.clone();
+                                                    let value = number_draft.trim().to_string();
+                                                    let mut toast = toast;
+                                                    spawn(async move {
+                                                        let number = (!value.is_empty()).then_some(value.as_str());
+                                                        match api::set_enrollment_number(&api, &uid, number).await {
+                                                            Ok(saved) => {
+                                                                toast.push(
+                                                                    ToastLevel::Success,
+                                                                    "Enrollment number saved",
+                                                                    saved
+                                                                        .enrollment_number
+                                                                        .map(|n| format!("Enrollment number: {n}"))
+                                                                        .unwrap_or_else(|| "Enrollment number cleared.".into()),
+                                                                );
+                                                                number_drafts.write().remove(&uid);
+                                                                memberships.restart();
+                                                            }
+                                                            Err(err) => {
+                                                                toast.push(
+                                                                    ToastLevel::Danger,
+                                                                    "Could not save the number",
+                                                                    api::enrollment_error_message(&err),
                                                                 );
                                                             }
                                                         }
@@ -1274,11 +1342,17 @@ pub fn AdminTenant() -> Element {
                     if email.is_empty() {
                         return;
                     }
+                    // Only a student invitation carries an enrollment number.
+                    let number = (role == "student")
+                        .then(|| member_invite_number.read().trim().to_string())
+                        .filter(|n| !n.is_empty());
                     let api = api_for_member_invite.clone();
                     let mut toast = toast;
                     member_inviting.set(true);
                     spawn(async move {
-                        match api::create_member_invitation(&api, &email, &role).await {
+                        match api::create_member_invitation(&api, &email, &role, number.as_deref())
+                            .await
+                        {
                             Ok(_) => {
                                 toast.push(
                                     ToastLevel::Success,
@@ -1286,15 +1360,18 @@ pub fn AdminTenant() -> Element {
                                     format!("Invitation sent to {email}."),
                                 );
                                 member_invite_email.set(String::new());
+                                member_invite_number.set(String::new());
                                 member_invites.restart();
                                 billing.restart();
                             }
                             Err(err) => {
-                                toast.push(
-                                    ToastLevel::Danger,
-                                    "Invite failed",
-                                    invite_error_message(&err),
-                                );
+                                let message = if api::api_error_body_contains(&err, "enrollment_number")
+                                {
+                                    api::enrollment_error_message(&err)
+                                } else {
+                                    invite_error_message(&err)
+                                };
+                                toast.push(ToastLevel::Danger, "Invite failed", message);
                             }
                         }
                         member_inviting.set(false);
@@ -1320,6 +1397,18 @@ pub fn AdminTenant() -> Element {
                     options: member_role_opts,
                     disabled: *member_inviting.read() || seat_blocked,
                     on_change: move |v: String| member_invite_role.set(v),
+                }
+                if *member_invite_role.read() == "student" {
+                    label { r#for: "member-invite-number", "Enrollment number" }
+                    Input {
+                        id: "member-invite-number".to_string(),
+                        name: "member_enrollment_number".to_string(),
+                        value: member_invite_number.read().clone(),
+                        input_type: "text".to_string(),
+                        placeholder: "e.g. RES-2026-001".to_string(),
+                        disabled: *member_inviting.read() || seat_blocked,
+                        on_input: move |v: String| member_invite_number.set(v),
+                    }
                 }
                 Button {
                     label: if *member_inviting.read() { "Sending…".to_string() } else { "Send invite".to_string() },
@@ -1385,6 +1474,8 @@ pub fn AdminTenant() -> Element {
                                 live_auto_end_enabled: Some(*editing_live_auto_end.read()),
                                 live_auto_end_grace_minutes: Some(grace),
                                 live_end_warning_minutes: Some(warning),
+                                organization_type: Some(editing_org_type.read().clone())
+                                    .filter(|kind| !kind.is_empty()),
                             };
                             saving_tenant.set(true);
                             spawn(async move {
@@ -1413,6 +1504,19 @@ pub fn AdminTenant() -> Element {
                             value: "{editing_name}",
                             disabled: *saving_tenant.read(),
                             oninput: move |e| editing_name.set(e.value()),
+                        }
+                        label { r#for: "tenant-organization-type", "Organization type" }
+                        Select {
+                            id: "tenant-organization-type".to_string(),
+                            value: editing_org_type.read().clone(),
+                            options: vec![
+                                SelectOption { value: "educational_institution".to_string(), label: "Educational institution".to_string() },
+                                SelectOption { value: "coaching_centre".to_string(), label: "Coaching centre".to_string() },
+                                SelectOption { value: "independent_tutor".to_string(), label: "Independent tutor".to_string() },
+                                SelectOption { value: "other".to_string(), label: "Other".to_string() },
+                            ],
+                            disabled: *saving_tenant.read(),
+                            on_change: move |v: String| editing_org_type.set(v),
                         }
                         label {
                             input {
@@ -1570,7 +1674,48 @@ mod ssr_tests {
             role: "teacher".into(),
             status: "active".into(),
             joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: None,
         }]
+    }
+
+    #[test]
+    fn membership_table_shows_enrollment_number_column() {
+        let mems = vec![MembershipDto {
+            user_id: "u-2".into(),
+            email: Some("s@x".into()),
+            display_name: Some("Sam".into()),
+            role: "student".into(),
+            status: "active".into(),
+            joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: Some("RES-001".into()),
+        }];
+        fn app_inner(mems: Vec<MembershipDto>) -> Element {
+            membership_table(&mems)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, mems);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Enrollment no."), "got: {html}");
+        assert!(html.contains("RES-001"), "got: {html}");
+    }
+
+    #[test]
+    fn member_invitations_table_shows_enrollment_number() {
+        let invites = vec![InvitationDto {
+            id: "mi-2".into(),
+            email: "stu@example.com".into(),
+            role: "student".into(),
+            status: "pending".into(),
+            created_at: "2026-05-29T00:00:00Z".into(),
+            enrollment_number: Some("RES-002".into()),
+        }];
+        fn app_inner(invites: Vec<InvitationDto>) -> Element {
+            member_invitations_table(&invites)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, invites);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("RES-002"), "got: {html}");
     }
 
     #[test]
@@ -1640,6 +1785,7 @@ mod ssr_tests {
             role: role.into(),
             status: status.into(),
             joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: None,
         };
         let members = vec![
             member("owner", "org_owner", "active"),
@@ -1661,6 +1807,7 @@ mod ssr_tests {
             role: role.into(),
             status: "active".into(),
             joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: None,
         };
         assert!(!can_edit_membership(&member("org_owner"), true));
         assert!(!can_edit_membership(&member("org_owner"), false));
@@ -1691,6 +1838,7 @@ mod ssr_tests {
                 role: "teacher".into(),
                 status: "active".into(),
                 joined_at: "2026-01-01".into(),
+                enrollment_number: None,
             },
             MembershipDto {
                 user_id: "s-1".into(),
@@ -1699,6 +1847,7 @@ mod ssr_tests {
                 role: "student".into(),
                 status: "active".into(),
                 joined_at: "2026-01-01".into(),
+                enrollment_number: None,
             },
         ];
         let opts = student_options(&mems);
@@ -1844,6 +1993,7 @@ mod ssr_tests {
             role: "teacher".into(),
             status: "pending".into(),
             created_at: "2026-05-29T00:00:00Z".into(),
+            enrollment_number: None,
         }];
         fn app_inner(invites: Vec<InvitationDto>) -> Element {
             member_invitations_table(&invites)

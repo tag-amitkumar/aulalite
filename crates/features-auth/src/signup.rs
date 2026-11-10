@@ -6,6 +6,12 @@ use dioxus::prelude::*;
 #[derive(Props, Clone, PartialEq)]
 pub struct SignupProps {
     pub on_success: EventHandler<String>,
+    #[props(default = "AulaLite Academy".to_string())]
+    pub kicker: String,
+    #[props(default = "Create your AulaLite account".to_string())]
+    pub title: String,
+    #[props(default = "Join your courses and live sessions with a secure academy profile.".to_string())]
+    pub subtitle: String,
 }
 
 #[component]
@@ -21,9 +27,9 @@ pub fn Signup(props: SignupProps) -> Element {
         div { class: "auth-screen auth-signup-card motion-page",
             Card {
                 PageHeader {
-                    kicker: "AulaLite Academy".to_string(),
-                    title: "Create your AulaLite account".to_string(),
-                    subtitle: "Join your courses and live sessions with a secure academy profile.".to_string(),
+                    kicker: props.kicker.clone(),
+                    title: props.title.clone(),
+                    subtitle: props.subtitle.clone(),
                     variant: PageHeaderVariant::Hero,
                 }
                 form {

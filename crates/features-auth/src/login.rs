@@ -9,37 +9,17 @@ use features_courses::api::{self, ApiContext};
 
 pub mod login_internals {
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum LocalAttempt {
-        Ok(String),
-        Err(String),
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum LoginOutcome {
-        Token {
-            token: String,
-            persist_local_token: bool,
-        },
+        Token { token: String },
         Err(String),
     }
 
-    pub fn decide_outcome(
-        local: LocalAttempt,
-        firebase: Option<Result<String, String>>,
-    ) -> LoginOutcome {
-        match local {
-            LocalAttempt::Ok(token) => LoginOutcome::Token {
-                token,
-                persist_local_token: true,
-            },
-            LocalAttempt::Err(_) => match firebase {
-                Some(Ok(token)) => LoginOutcome::Token {
-                    token,
-                    persist_local_token: false,
-                },
-                Some(Err(msg)) => LoginOutcome::Err(format!("Sign in failed: {msg}")),
-                None => LoginOutcome::Err("Sign in failed".into()),
-            },
+    /// Sign-in is Firebase-only (the local-login bypass was removed), so the
+    /// identity provider's result maps directly to the login outcome.
+    pub fn outcome_from_firebase(result: Result<String, String>) -> LoginOutcome {
+        match result {
+            Ok(token) => LoginOutcome::Token { token },
+            Err(msg) => LoginOutcome::Err(format!("Sign in failed: {msg}")),
         }
     }
 
@@ -91,7 +71,6 @@ pub fn Login(props: LoginProps) -> Element {
     let error = use_signal(|| None::<String>);
     let submitting = use_signal(|| false);
     let primary_token = use_signal(|| None::<String>);
-    let primary_token_is_local = use_signal(|| false);
     let mut mfa_code = use_signal(String::new);
     let mut remember_device = use_signal(|| true);
     let mfa_required = use_signal(|| false);
@@ -150,7 +129,6 @@ pub fn Login(props: LoginProps) -> Element {
                                 mfa_code,
                                 remember_device,
                                 primary_token,
-                                primary_token_is_local,
                                 error,
                                 submitting,
                                 form_success,
@@ -188,7 +166,6 @@ pub fn Login(props: LoginProps) -> Element {
                                     mfa_code,
                                     remember_device,
                                     primary_token,
-                                    primary_token_is_local,
                                     error,
                                     submitting,
                                     form_success,
@@ -200,7 +177,6 @@ pub fn Login(props: LoginProps) -> Element {
                                     email,
                                     password,
                                     primary_token,
-                                    primary_token_is_local,
                                     mfa_required,
                                     error,
                                     submitting,
@@ -274,7 +250,6 @@ fn submit_login(
     email: Signal<String>,
     password: Signal<String>,
     mut primary_token: Signal<Option<String>>,
-    mut primary_token_is_local: Signal<bool>,
     mut mfa_required: Signal<bool>,
     mut error: Signal<Option<String>>,
     mut submitting: Signal<bool>,
@@ -286,177 +261,68 @@ fn submit_login(
     let password_value = password.read().clone();
 
     primary_token.set(None);
-    primary_token_is_local.set(false);
     mfa_required.set(false);
     submitting.set(true);
     error.set(None);
 
+    let sign_in = async move {
+        use login_internals::{outcome_from_firebase, LoginOutcome};
+        use platform_bridge::PlatformBridge;
+
+        // Firebase is the only sign-in path (web JS SDK or the native REST
+        // bridge); the backend verifies the resulting ID token on /v1/me.
+        #[cfg(target_arch = "wasm32")]
+        let bridge = platform_bridge::web::WebBridge;
+        #[cfg(not(target_arch = "wasm32"))]
+        let bridge = platform_bridge::native::NativeBridge;
+        let firebase = bridge
+            .sign_in_email_password(&email_value, &password_value)
+            .await
+            .map_err(|e| format!("{e}"));
+        match outcome_from_firebase(firebase) {
+            LoginOutcome::Token { token } => {
+                let check_ctx = accepted_api_context(&api_ctx, token.clone());
+                match api::get_me(&check_ctx).await {
+                    Ok(_) => on_success.call(token),
+                    Err(err) => match login_internals::classify_me_error(&err) {
+                        login_internals::MeCheckOutcome::MfaRequired => {
+                            match attempt_trusted_device_stepup(&email_value, &check_ctx).await {
+                                Ok(Some(stepup_token)) => on_success.call(stepup_token),
+                                Ok(None) => {
+                                    primary_token.set(Some(token));
+                                    mfa_required.set(true);
+                                    error.set(None);
+                                }
+                                Err(stepup_err) => {
+                                    let msg = format!("{stepup_err}");
+                                    toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
+                                    error.set(Some(msg));
+                                }
+                            }
+                        }
+                        login_internals::MeCheckOutcome::Failed(msg) => {
+                            toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
+                            error.set(Some(msg));
+                        }
+                        login_internals::MeCheckOutcome::Ok => {}
+                    },
+                }
+            }
+            LoginOutcome::Err(msg) => {
+                // Surface server-side signin failures as a transient toast in
+                // addition to the inline FormError. Client-side field validation
+                // (e.g. empty inputs) is handled by FormError only.
+                toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
+                error.set(Some(msg));
+            }
+        }
+        submitting.set(false);
+    };
+
     #[cfg(target_arch = "wasm32")]
-    {
-        use login_internals::{decide_outcome, LocalAttempt, LoginOutcome};
-        use platform_bridge::PlatformBridge;
-
-        wasm_bindgen_futures::spawn_local(async move {
-            let local = match api::local_login(&api_ctx, &email_value, &password_value).await {
-                Ok(resp) => LocalAttempt::Ok(resp.id_token),
-                Err(e) => LocalAttempt::Err(e),
-            };
-            let firebase = match &local {
-                LocalAttempt::Ok(_) => None,
-                LocalAttempt::Err(_) => {
-                    let bridge = platform_bridge::web::WebBridge;
-                    Some(
-                        bridge
-                            .sign_in_email_password(&email_value, &password_value)
-                            .await
-                            .map_err(|e| format!("{e}")),
-                    )
-                }
-            };
-            match decide_outcome(local, firebase) {
-                LoginOutcome::Token {
-                    token,
-                    persist_local_token,
-                } => {
-                    let check_ctx = accepted_api_context(&api_ctx, token.clone());
-                    match api::get_me(&check_ctx).await {
-                        Ok(_) => finish_accepted_login(
-                            &email_value,
-                            token,
-                            persist_local_token,
-                            &check_ctx,
-                            on_success,
-                        ),
-                        Err(err) => match login_internals::classify_me_error(&err) {
-                            login_internals::MeCheckOutcome::MfaRequired => {
-                                match attempt_trusted_device_stepup(&email_value, &check_ctx).await
-                                {
-                                    Ok(Some(stepup_token)) => finish_accepted_login(
-                                        &email_value,
-                                        stepup_token,
-                                        persist_local_token,
-                                        &check_ctx,
-                                        on_success,
-                                    ),
-                                    Ok(None) => {
-                                        primary_token.set(Some(token));
-                                        primary_token_is_local.set(persist_local_token);
-                                        mfa_required.set(true);
-                                        error.set(None);
-                                    }
-                                    Err(stepup_err) => {
-                                        let msg = format!("{stepup_err}");
-                                        toast.push(
-                                            ToastLevel::Danger,
-                                            "Sign-in failed",
-                                            msg.clone(),
-                                        );
-                                        error.set(Some(msg));
-                                    }
-                                }
-                            }
-                            login_internals::MeCheckOutcome::Failed(msg) => {
-                                toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
-                                error.set(Some(msg));
-                            }
-                            login_internals::MeCheckOutcome::Ok => {}
-                        },
-                    }
-                }
-                LoginOutcome::Err(msg) => {
-                    // Surface server-side signin failures as a transient toast in
-                    // addition to the inline FormError. Client-side field validation
-                    // (e.g. empty inputs) is handled by FormError only.
-                    toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
-                    error.set(Some(msg));
-                }
-            }
-            submitting.set(false);
-        });
-    }
-
+    wasm_bindgen_futures::spawn_local(sign_in);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        use login_internals::{decide_outcome, LocalAttempt, LoginOutcome};
-        use platform_bridge::PlatformBridge;
-
-        dioxus::prelude::spawn(async move {
-            // Same precedence as web: try the backend local-login bypass first,
-            // then fall back to Firebase (here via the native REST bridge).
-            let local = match api::local_login(&api_ctx, &email_value, &password_value).await {
-                Ok(resp) => LocalAttempt::Ok(resp.id_token),
-                Err(e) => LocalAttempt::Err(e),
-            };
-            let firebase = match &local {
-                LocalAttempt::Ok(_) => None,
-                LocalAttempt::Err(_) => {
-                    let bridge = platform_bridge::native::NativeBridge;
-                    Some(
-                        bridge
-                            .sign_in_email_password(&email_value, &password_value)
-                            .await
-                            .map_err(|e| format!("{e}")),
-                    )
-                }
-            };
-            match decide_outcome(local, firebase) {
-                LoginOutcome::Token {
-                    token,
-                    persist_local_token,
-                } => {
-                    let check_ctx = accepted_api_context(&api_ctx, token.clone());
-                    match api::get_me(&check_ctx).await {
-                        Ok(_) => finish_accepted_login(
-                            &email_value,
-                            token,
-                            persist_local_token,
-                            &check_ctx,
-                            on_success,
-                        ),
-                        Err(err) => match login_internals::classify_me_error(&err) {
-                            login_internals::MeCheckOutcome::MfaRequired => {
-                                match attempt_trusted_device_stepup(&email_value, &check_ctx).await
-                                {
-                                    Ok(Some(stepup_token)) => finish_accepted_login(
-                                        &email_value,
-                                        stepup_token,
-                                        persist_local_token,
-                                        &check_ctx,
-                                        on_success,
-                                    ),
-                                    Ok(None) => {
-                                        primary_token.set(Some(token));
-                                        primary_token_is_local.set(persist_local_token);
-                                        mfa_required.set(true);
-                                        error.set(None);
-                                    }
-                                    Err(stepup_err) => {
-                                        let msg = format!("{stepup_err}");
-                                        toast.push(
-                                            ToastLevel::Danger,
-                                            "Sign-in failed",
-                                            msg.clone(),
-                                        );
-                                        error.set(Some(msg));
-                                    }
-                                }
-                            }
-                            login_internals::MeCheckOutcome::Failed(msg) => {
-                                toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
-                                error.set(Some(msg));
-                            }
-                            login_internals::MeCheckOutcome::Ok => {}
-                        },
-                    }
-                }
-                LoginOutcome::Err(msg) => {
-                    toast.push(ToastLevel::Danger, "Sign-in failed", msg.clone());
-                    error.set(Some(msg));
-                }
-            }
-            submitting.set(false);
-        });
-    }
+    dioxus::prelude::spawn(sign_in);
 }
 
 fn accepted_api_context(api_ctx: &ApiContext, token: String) -> ApiContext {
@@ -464,34 +330,6 @@ fn accepted_api_context(api_ctx: &ApiContext, token: String) -> ApiContext {
         base_url: api_ctx.base_url.clone(),
         id_token: token,
     }
-}
-
-fn finish_accepted_login(
-    email_value: &str,
-    token: String,
-    persist_local_token: bool,
-    api_ctx: &ApiContext,
-    on_success: EventHandler<String>,
-) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if persist_local_token {
-            platform_bridge::web::persist_local_token(&token);
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if persist_local_token {
-            // Local/dev credentials have no provider refresh token. Keep the
-            // session in the same OS-protected store as Firebase credentials
-            // so native development does not log out on every app restart.
-            let _ = platform_bridge::native::NativeBridge::persist_local_development_token(&token);
-        }
-    }
-    let _ = persist_local_token;
-    let _ = email_value;
-    let _ = api_ctx;
-    on_success.call(token);
 }
 
 fn stored_trusted_device_token(email: &str) -> Option<String> {
@@ -543,7 +381,6 @@ fn submit_mfa_challenge(
     mfa_code: Signal<String>,
     remember_device: Signal<bool>,
     primary_token: Signal<Option<String>>,
-    primary_token_is_local: Signal<bool>,
     mut error: Signal<Option<String>>,
     mut submitting: Signal<bool>,
     on_success: EventHandler<String>,
@@ -582,13 +419,7 @@ fn submit_mfa_challenge(
                         device_token,
                     );
                 }
-                finish_accepted_login(
-                    &email_value,
-                    resp.stepup_token,
-                    *primary_token_is_local.read(),
-                    &challenge_ctx,
-                    on_success,
-                );
+                on_success.call(resp.stepup_token);
             }
             Err(err) => {
                 let msg = format!("{err}");

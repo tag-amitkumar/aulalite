@@ -7,12 +7,14 @@ use features_courses::api::ApiContext;
 use crate::contexts::UserContextSignal;
 
 pub mod login;
-pub use login::{Login, ParentLogin};
+pub use login::{Login, LoginAs, ParentLogin};
+
+pub mod portal_role;
 
 pub mod forgot;
 pub mod signup;
 pub use forgot::Forgot;
-pub use signup::Signup;
+pub use signup::{Signup, SignupAs};
 
 pub mod dashboard;
 pub use dashboard::Dashboard;
@@ -100,6 +102,9 @@ pub use admin_notification_deliveries::AdminNotificationDeliveries;
 
 pub mod admin_tenant;
 pub use admin_tenant::AdminTenant;
+
+pub mod admin_enrollments;
+pub use admin_enrollments::AdminEnrollments;
 
 pub mod admin_files;
 pub use admin_files::AdminFiles;

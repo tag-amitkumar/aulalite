@@ -34,6 +34,8 @@ pub struct InvitationRow {
     pub created_by: Option<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub accepted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Organization-entered enrollment number (student invitations only).
+    pub enrollment_number: Option<String>,
 }
 
 /// Result of atomically reserving a seat with a tenant invitation.
@@ -44,6 +46,9 @@ pub enum SeatReservationOutcome {
     Reserved(InvitationRow),
     /// The tenant uses blocking overages and has no unreserved seat left.
     SeatLimitReached,
+    /// The requested enrollment number already identifies a member or a
+    /// pending invitation of this organization.
+    EnrollmentNumberTaken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,10 +59,10 @@ pub enum RevokeInvitationOutcome {
 }
 
 const INVITATION_SELECT: &str = "SELECT id, tenant_id, email::text AS email, role, status, \
-     created_by, created_at, accepted_at FROM tenant_invitations";
+     created_by, created_at, accepted_at, enrollment_number FROM tenant_invitations";
 
 const INVITATION_RETURNING: &str = "id, tenant_id, email::text AS email, role, status, \
-     created_by, created_at, accepted_at";
+     created_by, created_at, accepted_at, enrollment_number";
 
 /// Create a pending invitation only when the tenant has capacity for another
 /// reserved seat.
@@ -73,6 +78,7 @@ pub async fn create_invitation_with_seat_reservation(
     email: &str,
     role: &str,
     created_by: Uuid,
+    enrollment_number: Option<&str>,
 ) -> sqlx::Result<SeatReservationOutcome> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.user_id', $1, true)")
@@ -107,6 +113,14 @@ pub async fn create_invitation_with_seat_reservation(
         return Ok(SeatReservationOutcome::Reserved(existing));
     }
 
+    // The number check shares the tenant lock with every other number writer.
+    if let Some(number) = enrollment_number {
+        if crate::db::org_enrollment::number_in_use(&mut tx, tenant_id, number, None).await? {
+            tx.rollback().await?;
+            return Ok(SeatReservationOutcome::EnrollmentNumberTaken);
+        }
+    }
+
     let usage = crate::db::seats::seat_usage_in_tx(&mut tx, tenant_id).await?;
     if usage.would_block() {
         // No state changed, but an explicit rollback releases the row lock
@@ -116,14 +130,15 @@ pub async fn create_invitation_with_seat_reservation(
     }
 
     let invitation = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO tenant_invitations (tenant_id, email, role, created_by)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO tenant_invitations (tenant_id, email, role, created_by, enrollment_number)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING {INVITATION_RETURNING}"
     )))
     .bind(tenant_id)
     .bind(email)
     .bind(role)
     .bind(created_by)
+    .bind(enrollment_number)
     .fetch_one(&mut *tx)
     .await?;
 

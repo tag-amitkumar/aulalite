@@ -1,42 +1,23 @@
 use dioxus::prelude::*;
 use features_auth::login_internals::{
-    classify_me_error, decide_outcome, LocalAttempt, LoginOutcome, MeCheckOutcome,
+    classify_me_error, outcome_from_firebase, LoginOutcome, MeCheckOutcome,
 };
 
+// Sign-in is Firebase-only: the local-login (mock authentication) bypass was
+// removed, so a Firebase result maps directly to the outcome.
 #[test]
-fn local_login_success_yields_local_token() {
-    let outcome = decide_outcome(LocalAttempt::Ok("local-token".into()), None);
+fn firebase_success_yields_token() {
+    let outcome = outcome_from_firebase(Ok("firebase-token".into()));
     assert!(matches!(
         outcome,
-        LoginOutcome::Token {
-            ref token,
-            persist_local_token: true
-        } if token == "local-token"
+        LoginOutcome::Token { ref token } if token == "firebase-token"
     ));
 }
 
 #[test]
-fn local_login_failure_falls_back_to_firebase_success() {
-    let outcome = decide_outcome(
-        LocalAttempt::Err("401".into()),
-        Some(Ok("firebase-token".into())),
-    );
-    assert!(matches!(
-        outcome,
-        LoginOutcome::Token {
-            ref token,
-            persist_local_token: false
-        } if token == "firebase-token"
-    ));
-}
-
-#[test]
-fn both_failing_yields_error_with_firebase_message() {
-    let outcome = decide_outcome(
-        LocalAttempt::Err("401".into()),
-        Some(Err("invalid password".into())),
-    );
-    assert!(matches!(outcome, LoginOutcome::Err(ref m) if m.contains("invalid password")));
+fn firebase_failure_yields_sign_in_error_with_message() {
+    let outcome = outcome_from_firebase(Err("invalid password".into()));
+    assert!(matches!(outcome, LoginOutcome::Err(ref m) if m == "Sign in failed: invalid password"));
 }
 
 #[test]

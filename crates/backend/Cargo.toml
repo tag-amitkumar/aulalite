@@ -48,11 +48,6 @@ path = "tests/attendance.rs"
 required-features = ["db-tests"]
 
 [[test]]
-name = "audit_seed"
-path = "tests/audit_seed.rs"
-required-features = ["db-tests"]
-
-[[test]]
 name = "billing"
 path = "tests/billing.rs"
 required-features = ["db-tests"]
@@ -133,13 +128,13 @@ path = "tests/live_session_series.rs"
 required-features = ["db-tests"]
 
 [[test]]
-name = "local_login_bypass"
-path = "tests/local_login_bypass.rs"
+name = "lti_state"
+path = "tests/lti_state.rs"
 required-features = ["db-tests"]
 
 [[test]]
-name = "lti_state"
-path = "tests/lti_state.rs"
+name = "resonance_workflow"
+path = "tests/resonance_workflow.rs"
 required-features = ["db-tests"]
 
 [[test]]

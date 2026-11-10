@@ -1003,71 +1003,6 @@ pub fn api_error_body_contains(err: &ApiError, needle: &str) -> bool {
     matches!(err, ApiError::Status(_, body) if body.contains(needle))
 }
 
-// --- Local-only login bypass for browser checklist testing ---
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct DevLoginProfileDto {
-    pub name: String,
-    pub email: String,
-    pub display_name: String,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct DevLoginConfigDto {
-    pub enabled: bool,
-    pub profiles: Vec<DevLoginProfileDto>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct DevLoginResponseDto {
-    pub id_token: String,
-}
-
-#[derive(serde::Serialize)]
-pub struct DevLoginRequest<'a> {
-    pub profile: &'a str,
-}
-
-pub async fn get_dev_login_config(ctx: &ApiContext) -> Result<DevLoginConfigDto, ApiError> {
-    fetch_json(ctx, "GET", "/v1/dev/login/config", None::<&()>).await
-}
-
-pub async fn dev_login(ctx: &ApiContext, profile: &str) -> Result<DevLoginResponseDto, ApiError> {
-    fetch_json(
-        ctx,
-        "POST",
-        "/v1/dev/login",
-        Some(&DevLoginRequest { profile }),
-    )
-    .await
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct LocalLoginResponse {
-    pub id_token: String,
-}
-
-#[derive(serde::Serialize)]
-struct LocalLoginRequest<'a> {
-    email: &'a str,
-    password: &'a str,
-}
-
-pub async fn local_login(
-    ctx: &ApiContext,
-    email: &str,
-    password: &str,
-) -> Result<LocalLoginResponse, String> {
-    fetch_json::<LocalLoginResponse>(
-        ctx,
-        "POST",
-        "/v1/auth/local-login",
-        Some(&LocalLoginRequest { email, password }),
-    )
-    .await
-    .map_err(|e| e.to_string())
-}
-
 /// Dioxus hook that reads the Signal-wrapped ApiContext from context and
 /// returns a fresh clone. The call is repeated each render so it stays
 /// reactive inside Dioxus components.
@@ -1086,6 +1021,10 @@ pub struct MyCourseDto {
     pub status: String,
     pub role: String,
     pub next_session_at: Option<String>,
+    #[serde(default)]
+    pub subject_name: Option<String>,
+    #[serde(default)]
+    pub teacher_names: Vec<String>,
 }
 
 pub async fn list_my_courses(ctx: &ApiContext) -> Result<Vec<MyCourseDto>, ApiError> {
@@ -1130,6 +1069,14 @@ pub struct CourseDto {
     #[serde(default)]
     pub self_enrollment_enabled: bool,
     pub created_at: String,
+    /// Optional subject of the organization (default for older payloads).
+    #[serde(default)]
+    pub subject_id: Option<String>,
+    #[serde(default)]
+    pub subject_name: Option<String>,
+    /// Display names of the course's active assigned teachers.
+    #[serde(default)]
+    pub teacher_names: Vec<String>,
 }
 
 /// Mirrors the backend `CourseSyllabusDto` from
@@ -1212,6 +1159,14 @@ pub async fn list_courses(ctx: &ApiContext) -> Result<Vec<CourseDto>, ApiError> 
 pub struct CreateCourseBody<'a> {
     pub title: &'a str,
     pub description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<&'a str>,
+    /// Organization admins only: an active teacher to assign.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teacher_user_id: Option<&'a str>,
+    /// `draft` (server default) or `published`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'a str>,
 }
 
 #[derive(serde::Serialize, Default)]
@@ -1232,6 +1187,12 @@ pub struct PatchCourseBody<'a> {
     /// Catalog self-enrollment toggle (teacher/org-admin only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_enrollment_enabled: Option<bool>,
+    /// Double-Option: omitted = leave alone, Some(None) = clear, Some(Some) = set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<Option<&'a str>>,
+    /// Organization admins only: add an active teacher to the course.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teacher_user_id: Option<&'a str>,
 }
 
 #[derive(serde::Serialize)]
@@ -1888,6 +1849,9 @@ pub struct TenantDto {
     #[serde(default = "default_live_end_warning_minutes")]
     pub live_end_warning_minutes: i32,
     pub created_at: String,
+    /// One of educational_institution | coaching_centre | independent_tutor | other.
+    #[serde(default)]
+    pub organization_type: String,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -1898,6 +1862,9 @@ pub struct MembershipDto {
     pub role: String,
     pub status: String,
     pub joined_at: String,
+    /// Organization-entered enrollment number (students only).
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -1925,6 +1892,8 @@ pub struct PatchTenantBody {
     pub live_auto_end_grace_minutes: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_end_warning_minutes: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_type: Option<String>,
 }
 
 pub async fn patch_my_tenant(
@@ -2702,28 +2671,265 @@ pub struct InvitationDto {
     pub role: String,
     pub status: String,
     pub created_at: String,
+    /// Organization-entered enrollment number (student invitations only).
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
 }
 
 #[derive(serde::Serialize)]
 pub struct CreateMemberInvitationBody {
     pub email: String,
     pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enrollment_number: Option<String>,
 }
 
 /// `POST /v1/admin/member-invitations` — invite a tenant member with the given
-/// role. The backend seat-checks first and returns 409 `seat_limit_reached`
-/// when the tenant is at/over its seat cap (only enforced when overage behavior
-/// is "block").
+/// role (students may carry the organization's enrollment number). The backend
+/// seat-checks first and returns 409 `seat_limit_reached` when the tenant is
+/// at/over its seat cap (only enforced when overage behavior is "block").
 pub async fn create_member_invitation(
     ctx: &ApiContext,
     email: &str,
     role: &str,
+    enrollment_number: Option<&str>,
 ) -> Result<InvitationDto, ApiError> {
     let body = CreateMemberInvitationBody {
         email: email.trim().to_string(),
         role: role.to_string(),
+        enrollment_number: enrollment_number
+            .map(str::trim)
+            .filter(|number| !number.is_empty())
+            .map(str::to_string),
     };
     fetch_json(ctx, "POST", "/v1/admin/member-invitations", Some(&body)).await
+}
+
+// --- Resonance: subjects, organization profile, role sign-in, enrollment ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct SubjectDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// `GET /v1/subjects` — the organization's subjects, alphabetical.
+pub async fn list_subjects(ctx: &ApiContext) -> Result<Vec<SubjectDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/subjects", None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+struct CreateSubjectBody<'a> {
+    name: &'a str,
+}
+
+/// `POST /v1/subjects` — create (or reuse, by case-insensitive name) a subject.
+pub async fn create_subject(ctx: &ApiContext, name: &str) -> Result<SubjectDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/subjects",
+        Some(&CreateSubjectBody { name: name.trim() }),
+    )
+    .await
+}
+
+/// The signed-in user's active organization (every role's dashboard).
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct MyOrganizationDto {
+    pub tenant_id: String,
+    pub name: String,
+    pub slug: String,
+    pub status: String,
+    pub organization_type: String,
+    pub role: String,
+    /// The caller's own enrollment number (students), if assigned.
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
+}
+
+pub async fn get_my_organization(ctx: &ApiContext) -> Result<MyOrganizationDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/organization", None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct SelectedRoleDto {
+    pub tenant_id: String,
+    pub tenant_name: String,
+    pub role: String,
+}
+
+#[derive(serde::Serialize)]
+struct SelectRoleBody<'a> {
+    role: &'a str,
+}
+
+/// `POST /v1/me/select-role` — the server checks the chosen sign-in portal
+/// (`teacher` | `student` | `organization`) against the account's real
+/// memberships and returns the matching workspace, or 403 `role_mismatch`.
+pub async fn select_role(ctx: &ApiContext, role: &str) -> Result<SelectedRoleDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/me/select-role",
+        Some(&SelectRoleBody { role }),
+    )
+    .await
+}
+
+/// The account's real roles from a `role_mismatch` rejection, if `err` is one.
+pub fn role_mismatch_roles(err: &ApiError) -> Option<Vec<String>> {
+    let ApiError::Status(403, body) = err else {
+        return None;
+    };
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value["error"] != "role_mismatch" {
+        return None;
+    }
+    Some(
+        value["actual_roles"]
+            .as_array()?
+            .iter()
+            .filter_map(|role| role.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+#[derive(serde::Serialize)]
+struct SetEnrollmentNumberBody<'a> {
+    /// Serialized as `null` to clear the number.
+    enrollment_number: Option<&'a str>,
+}
+
+/// `PUT /v1/admin/tenant/memberships/{user_id}/enrollment-number` — set or
+/// clear (None) a student's enrollment number.
+pub async fn set_enrollment_number(
+    ctx: &ApiContext,
+    user_id: &str,
+    enrollment_number: Option<&str>,
+) -> Result<MembershipDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PUT",
+        &format!("/v1/admin/tenant/memberships/{user_id}/enrollment-number"),
+        Some(&SetEnrollmentNumberBody {
+            enrollment_number: enrollment_number
+                .map(str::trim)
+                .filter(|number| !number.is_empty()),
+        }),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+pub struct EnrollByNumberBody<'a> {
+    pub course_id: &'a str,
+    pub enrollment_number: &'a str,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct EnrollmentResultDto {
+    pub course_id: String,
+    pub course_title: String,
+    pub enrollment_number: String,
+    #[serde(default)]
+    pub student_name: Option<String>,
+    pub student_email: String,
+    /// `enrolled`, `re_enrolled` or `pending_sign_up`.
+    pub state: String,
+}
+
+/// `POST /v1/admin/enrollments` — enroll a student in a published course by
+/// enrollment number.
+pub async fn enroll_by_number(
+    ctx: &ApiContext,
+    course_id: &str,
+    enrollment_number: &str,
+) -> Result<EnrollmentResultDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/admin/enrollments",
+        Some(&EnrollByNumberBody {
+            course_id,
+            enrollment_number: enrollment_number.trim(),
+        }),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct EnrollmentRecordDto {
+    pub course_id: String,
+    pub course_title: String,
+    pub course_status: String,
+    #[serde(default)]
+    pub student_user_id: Option<String>,
+    #[serde(default)]
+    pub student_name: Option<String>,
+    pub student_email: String,
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
+    /// `active`, `removed` or `pending_sign_up`.
+    pub status: String,
+    pub enrolled_at: String,
+    #[serde(default)]
+    pub enrolled_by_name: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+/// `GET /v1/admin/enrollments[?course_id=]` — enrollment records, newest first.
+pub async fn list_enrollment_records(
+    ctx: &ApiContext,
+    course_id: Option<&str>,
+) -> Result<Vec<EnrollmentRecordDto>, ApiError> {
+    let path = match course_id {
+        Some(id) => format!("/v1/admin/enrollments?course_id={id}"),
+        None => "/v1/admin/enrollments".to_string(),
+    };
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+/// Human message for an enrollment / enrollment-number API failure.
+pub fn enrollment_error_message(err: &ApiError) -> String {
+    const MESSAGES: [(&str, &str); 7] = [
+        (
+            "course_not_published",
+            "This course is not published. Publish it before enrolling students.",
+        ),
+        (
+            "already_enrolled",
+            "This student is already enrolled in this course.",
+        ),
+        ("already_course_staff", "This person teaches this course."),
+        (
+            "student_not_found",
+            "No student with this enrollment number in your organization.",
+        ),
+        (
+            "student_suspended",
+            "This student's membership is suspended.",
+        ),
+        (
+            "invalid_enrollment_number",
+            "Enrollment numbers use letters, digits and - / _ . (max 40).",
+        ),
+        (
+            "enrollment_number_taken",
+            "Another student in your organization already has this enrollment number.",
+        ),
+    ];
+    if let ApiError::Status(_, body) = err {
+        for (code, message) in MESSAGES {
+            if body.contains(code) {
+                return message.to_string();
+            }
+        }
+    }
+    "Something went wrong. Please try again.".to_string()
 }
 
 /// `GET /v1/admin/member-invitations` — list pending member invitations.
@@ -4584,6 +4790,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn role_mismatch_roles_parses_actual_roles() {
+        let err = ApiError::Status(
+            403,
+            r#"{"error":"role_mismatch","actual_roles":["student"]}"#.into(),
+        );
+        assert_eq!(role_mismatch_roles(&err), Some(vec!["student".to_string()]));
+        let none = ApiError::Status(403, r#"{"error":"role_mismatch","actual_roles":[]}"#.into());
+        assert_eq!(role_mismatch_roles(&none), Some(Vec::new()));
+        assert_eq!(
+            role_mismatch_roles(&ApiError::Status(403, r#"{"error":"forbidden"}"#.into())),
+            None
+        );
+        assert_eq!(role_mismatch_roles(&ApiError::Network("down".into())), None);
+    }
+
+    #[test]
+    fn enrollment_error_message_maps_codes() {
+        let status = |code: u16, body: &str| ApiError::Status(code, body.into());
+        assert_eq!(
+            enrollment_error_message(&status(
+                409,
+                r#"{"error":"conflict: course_not_published"}"#
+            )),
+            "This course is not published. Publish it before enrolling students."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(409, r#"{"error":"conflict: already_enrolled"}"#)),
+            "This student is already enrolled in this course."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(
+                409,
+                r#"{"error":"conflict: already_course_staff"}"#
+            )),
+            "This person teaches this course."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(422, r#"{"error":"validation: student_not_found"}"#)),
+            "No student with this enrollment number in your organization."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(409, r#"{"error":"conflict: student_suspended"}"#)),
+            "This student's membership is suspended."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(
+                422,
+                r#"{"error":"validation: invalid_enrollment_number"}"#
+            )),
+            "Enrollment numbers use letters, digits and - / _ . (max 40)."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(
+                409,
+                r#"{"error":"conflict: enrollment_number_taken"}"#
+            )),
+            "Another student in your organization already has this enrollment number."
+        );
+        assert_eq!(
+            enrollment_error_message(&ApiError::Network("down".into())),
+            "Something went wrong. Please try again."
+        );
+    }
+
+    #[test]
+    fn course_dto_tolerates_missing_new_fields() {
+        let old = r#"{"id":"c1","slug":"s","title":"T","description":null,"status":"draft",
+            "cover_asset_id":null,"owner_user_id":"u1","created_at":"2026-01-01T00:00:00Z"}"#;
+        let dto: CourseDto = serde_json::from_str(old).unwrap();
+        assert_eq!(dto.subject_id, None);
+        assert_eq!(dto.subject_name, None);
+        assert!(dto.teacher_names.is_empty());
+
+        let new = r#"{"id":"c1","slug":"s","title":"T","description":null,"status":"unpublished",
+            "cover_asset_id":null,"owner_user_id":"u1","created_at":"2026-01-01T00:00:00Z",
+            "subject_id":"s1","subject_name":"Physics","teacher_names":["Tara"]}"#;
+        let dto: CourseDto = serde_json::from_str(new).unwrap();
+        assert_eq!(dto.subject_name.as_deref(), Some("Physics"));
+        assert_eq!(dto.teacher_names, vec!["Tara".to_string()]);
+    }
+
+    #[test]
+    fn create_course_body_omits_unset_optional_fields() {
+        let body = CreateCourseBody {
+            title: "T",
+            description: None,
+            subject_id: None,
+            teacher_user_id: None,
+            status: Some("published"),
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "title": "T", "description": null, "status": "published" })
+        );
+    }
+
+    #[test]
     fn ownership_confirmation_bodies_match_backend_contracts() {
         let transfer = TransferOwnershipBody {
             new_owner_user_id: "user-2".into(),
@@ -4632,6 +4935,8 @@ mod tests {
             syllabus_md: None,
             grading_policy_md: None,
             self_enrollment_enabled: None,
+            subject_id: None,
+            teacher_user_id: None,
         };
         assert_eq!(
             serde_json::to_value(&omitted).unwrap(),
@@ -4646,6 +4951,8 @@ mod tests {
             syllabus_md: None,
             grading_policy_md: None,
             self_enrollment_enabled: None,
+            subject_id: None,
+            teacher_user_id: None,
         };
         assert_eq!(
             serde_json::to_value(&cleared).unwrap(),
@@ -4877,10 +5184,24 @@ mod tests {
         let body = CreateMemberInvitationBody {
             email: "teach@example.com".into(),
             role: "teacher".into(),
+            enrollment_number: None,
         };
         assert_eq!(
             serde_json::to_value(&body).unwrap(),
             serde_json::json!({ "email": "teach@example.com", "role": "teacher" })
+        );
+        let student = CreateMemberInvitationBody {
+            email: "stu@example.com".into(),
+            role: "student".into(),
+            enrollment_number: Some("RES-001".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&student).unwrap(),
+            serde_json::json!({
+                "email": "stu@example.com",
+                "role": "student",
+                "enrollment_number": "RES-001"
+            })
         );
     }
 

@@ -8,19 +8,19 @@ use dioxus_router::Routable;
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
 use crate::routes::{
-    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
-    AdminIntegrations, AdminNotificationDeliveries, AdminTenant, AssignmentDetail, AssignmentEdit,
-    AssignmentGrade, AssignmentList, AssignmentNew, CatalogPage, CertificateVerifyPage,
-    CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail,
-    CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
+    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminEnrollments,
+    AdminFiles, AdminHome, AdminIntegrations, AdminNotificationDeliveries, AdminTenant,
+    AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew, CatalogPage,
+    CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
+    CourseDetail, CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
     CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
     CourseScormPage, CourseSyllabusPage, Dashboard, ErpAdmissions, ErpCampuses, ErpCirculars,
     ErpCompliance, ErpExams, ErpFees, ErpGrievances, ErpHome, ErpHostel, ErpInventory, ErpLibrary,
     ErpSmartAi, ErpSmartEngage, ErpSmartHub, ErpSmartLearn, ErpSmartOps, ErpSmartPredict, ErpStaff,
     ErpStudents, ErpTimetable, ErpTransport, ErpYears, Forgot, LessonEdit, LessonPage, LiveSession,
-    Login, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotFound, NotificationSettings,
-    Onboarding, ParentHome, ParentLogin, Platform, Privacy, QuizEditPage, QuizListPage,
-    QuizTakePage, Redeem, Search, Signup, SsoFinish, Terms, TranscriptPage,
+    Login, LoginAs, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotFound,
+    NotificationSettings, Onboarding, ParentHome, ParentLogin, Platform, Privacy, QuizEditPage,
+    QuizListPage, QuizTakePage, Redeem, Search, Signup, SignupAs, SsoFinish, Terms, TranscriptPage,
 };
 
 #[rustfmt::skip]
@@ -29,6 +29,8 @@ pub enum Route {
     #[layout(crate::native_navigation::NativeNavigationLayout)]
     #[route("/login")]
     Login {},
+    #[route("/login/:role")]
+    LoginAs { role: String },
     #[route("/parent/login")]
     ParentLogin {},
     #[route("/sso/finish")]
@@ -37,6 +39,8 @@ pub enum Route {
     LtiLanding {},
     #[route("/signup")]
     Signup {},
+    #[route("/signup/:role")]
+    SignupAs { role: String },
     #[route("/forgot")]
     Forgot {},
     #[route("/privacy")]
@@ -139,6 +143,8 @@ pub enum Route {
     AdminNotificationDeliveries {},
     #[route("/admin/tenant")]
     AdminTenant {},
+    #[route("/admin/enrollments")]
+    AdminEnrollments {},
     #[route("/admin/files")]
     AdminFiles {},
     #[route("/admin/erp")]

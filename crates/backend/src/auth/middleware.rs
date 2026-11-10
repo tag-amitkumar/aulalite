@@ -11,7 +11,6 @@ use sqlx::PgPool;
 use crate::auth::{
     identity::IdentityScope,
     jit_provision::{ensure_enterprise_user, ensure_user_with_self_service, ProvisionError},
-    local_login::LocalLoginConfig,
     super_admin::SuperAdminConfig,
     verify::Verifier,
 };
@@ -28,7 +27,6 @@ pub const TENANT_HEADER: &str = "x-aulalite-tenant";
 pub struct AuthState {
     pub pool: PgPool,
     pub verifier: Arc<Verifier>,
-    pub local_login: LocalLoginConfig,
     pub super_admins: SuperAdminConfig,
 }
 
@@ -44,11 +42,8 @@ pub async fn require_auth(
         match state.verifier.verify(&token).await {
             Ok(claims) => (claims, IdentityScope::Global, true, false),
             Err(verify_err) => {
-                // 1) local-login bypass token (dev only)
-                if let Some(c) = state.local_login.claims_for_token(&token) {
-                    (c, IdentityScope::Global, false, false)
-                } else if let Some(secret) = crate::services::oidc::session_secret_from_env() {
-                    // 2) self-signed enterprise-SSO session token (HS256)
+                if let Some(secret) = crate::services::oidc::session_secret_from_env() {
+                    // Self-signed enterprise-SSO session token (HS256).
                     let session = crate::services::oidc::verify_session_token(&secret, &token)
                         .ok_or_else(|| {
                             tracing::debug!(error = %verify_err, "bearer token rejected");

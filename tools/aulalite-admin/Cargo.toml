@@ -10,6 +10,15 @@ publish.workspace = true
 name = "aulalite-admin"
 path = "src/main.rs"
 
+[features]
+# Integration tests that run the binary against a throwaway, migrated database.
+db-tests = []
+
+[[test]]
+name = "create_tenant_db"
+path = "tests/create_tenant_db.rs"
+required-features = ["db-tests"]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive"] }

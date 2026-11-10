@@ -315,6 +315,23 @@ async fn enroll_inner(
             MAX_ROWS
         )));
     }
+    // Student rows need a published course; teacher/TA rows do not.
+    let accepts_students = {
+        let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM courses WHERE id = $1 AND tenant_id = $2")
+                .bind(course_id)
+                .bind(tenant)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        status.is_some_and(|status| db::courses::accepts_student_enrollment(&status))
+    };
 
     let mut results: Vec<RowResult> = Vec::with_capacity(rows.len());
     for (i, cols) in rows.iter().enumerate() {
@@ -352,6 +369,15 @@ async fn enroll_inner(
                 outcome: "error".into(),
                 subject: email,
                 detail: format!("invalid role: {role}"),
+            });
+            continue;
+        }
+        if role == "student" && !accepts_students {
+            results.push(RowResult {
+                row,
+                outcome: "error".into(),
+                subject: email,
+                detail: "course_not_published".into(),
             });
             continue;
         }

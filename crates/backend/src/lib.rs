@@ -25,7 +25,6 @@ use sqlx::PgPool;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::auth::local_login::LocalLoginConfig;
 use crate::auth::middleware::{require_auth, AuthState};
 use crate::auth::verify::Verifier;
 
@@ -54,7 +53,6 @@ pub struct AppState {
     pub live_room: Arc<dyn crate::services::live_room::LiveRoomBroker>,
     pub recorder: Arc<dyn crate::services::recording::RecorderTool>,
     pub recordings_dir: String,
-    pub local_login: LocalLoginConfig,
     /// Shared-secret required on the MediaMTX → backend auth callback.
     /// Set via `MEDIAMTX_AUTH_SHARED_HEADER` env. When `Some`, the
     /// `/v1/mediamtx/auth/publish` handler requires either an
@@ -88,7 +86,6 @@ pub fn router(state: AppState) -> Router {
     let auth_state = AuthState {
         pool: state.pool.clone(),
         verifier: state.verifier.clone(),
-        local_login: state.local_login.clone(),
         super_admins: state.super_admins.clone(),
     };
 
@@ -133,30 +130,9 @@ pub fn router(state: AppState) -> Router {
         None => public.route("/metrics", get(crate::services::metrics::metrics_handler)),
     };
 
-    // Dev-only routes — registered ONLY when their gating flag is true at
-    // startup. The handlers also have runtime guards (defence-in-depth), but
-    // not registering them keeps the routes invisible to scanners in prod.
-    if state.local_login.is_enabled() {
-        public = public.merge(handlers::dev_login::routes(
-            handlers::dev_login::DevLoginState {
-                pool: state.pool.clone(),
-                config: state.local_login.clone(),
-            },
-        ));
-    }
-    let audit_seed_enabled = env_bool("LOCAL_AUDIT_SEED_ENABLED");
-    if audit_seed_enabled && state.local_login.is_enabled() {
-        public = public.merge(handlers::dev_seed::routes(
-            handlers::dev_seed::DevSeedState {
-                pool: state.pool.clone(),
-                config: state.local_login.clone(),
-                enabled: audit_seed_enabled,
-            },
-        ));
-    }
     // Enterprise SSO (OIDC): unauthenticated /v1/sso/:slug/start + /callback.
     // Merged into the stateless `public` router because public_routes bakes in
-    // its own SsoState (Router<()>), exactly like dev_login::routes.
+    // its own SsoState (Router<()>).
     public = public.merge(handlers::sso::public_routes(handlers::sso::SsoState {
         pool: state.pool.clone(),
         app_origin: state.app_origin.clone(),
@@ -168,6 +144,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/me/workspaces",
             axum::routing::get(handlers::me::my_workspaces),
+        )
+        .route(
+            "/v1/me/organization",
+            axum::routing::get(handlers::me::my_organization),
+        )
+        .route(
+            "/v1/me/select-role",
+            axum::routing::post(handlers::me::select_role),
         )
         .route(
             "/v1/me/courses",
@@ -191,6 +175,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::get(handlers::me::my_transcript),
         )
         .merge(handlers::courses::routes())
+        .merge(handlers::subjects::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())
         .merge(handlers::progress::routes())
@@ -211,6 +196,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::parent::routes())
         .merge(handlers::platform::routes())
         .merge(handlers::member_invitations::routes())
+        .merge(handlers::org_enrollment::routes())
         .merge(handlers::analytics::routes())
         .merge(handlers::notifications::routes())
         .merge(handlers::search::routes())
@@ -361,17 +347,6 @@ pub fn router_for_tests() -> Router {
     Router::new().route("/healthz", get(handlers::health::healthz))
 }
 
-fn env_bool(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
-}
-
 pub fn parse_browser_origins(raw: &str) -> Result<Vec<String>, String> {
     let mut origins = Vec::new();
     for candidate in raw.split(',') {
@@ -508,5 +483,22 @@ mod tests {
         );
         assert!(parse_browser_origins("https://example.com/path").is_err());
         assert!(parse_browser_origins("").is_err());
+    }
+
+    /// The demo seed endpoint and the local-login (mock authentication)
+    /// bypass are removed: the router must not register either. Needles are
+    /// assembled at runtime so this test's own text cannot match itself.
+    #[test]
+    fn dev_routes_removed() {
+        let source = include_str!("lib.rs");
+        for module in ["dev_login", "dev_seed"] {
+            let needle = [module, "::routes"].concat();
+            assert!(
+                !source.contains(&needle),
+                "router still registers {needle}"
+            );
+        }
+        let seed_flag = ["LOCAL_AUDIT", "_SEED_ENABLED"].concat();
+        assert!(!source.contains(&seed_flag), "{seed_flag} is still read");
     }
 }

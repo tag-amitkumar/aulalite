@@ -445,12 +445,54 @@ pub struct PatchTenantBody {
     pub name: Option<String>,
     pub recording_default: Option<bool>,
     pub recording_retention_days: Option<i32>,
+    /// One of `services::validate::ORGANIZATION_TYPES`.
+    pub organization_type: Option<String>,
+}
+
+#[derive(Clone)]
+struct TenantSettingsTestState {
+    pool: PgPool,
+}
+
+/// Test-only router for the workspace settings endpoints (`GET`/`PATCH
+/// /v1/admin/tenant`) with a plain `PgPool` state for StubAuth tests.
+#[doc(hidden)]
+pub fn tenant_settings_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route(
+            "/v1/admin/tenant",
+            routing::get(get_tenant_t).patch(patch_tenant_t),
+        )
+        .with_state(TenantSettingsTestState { pool })
+}
+
+async fn get_tenant_t(
+    State(state): State<TenantSettingsTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TenantDto>, ApiError> {
+    get_tenant_inner(&state.pool, &ctx).await
+}
+
+async fn patch_tenant_t(
+    State(state): State<TenantSettingsTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(b): Json<PatchTenantBody>,
+) -> Result<Json<TenantDto>, ApiError> {
+    patch_tenant_inner(&state.pool, &ctx, b).await
 }
 
 async fn patch_tenant(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<PatchTenantBody>,
+) -> Result<Json<TenantDto>, ApiError> {
+    patch_tenant_inner(&state.pool, &ctx, b).await
+}
+
+async fn patch_tenant_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    b: PatchTenantBody,
 ) -> Result<Json<TenantDto>, ApiError> {
     if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
@@ -465,8 +507,13 @@ async fn patch_tenant(
             ));
         }
     }
+    if let Some(kind) = b.organization_type.as_deref() {
+        if !crate::services::validate::is_valid_organization_type(kind) {
+            return Err(ApiError::Validation("invalid_organization_type".into()));
+        }
+    }
 
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row: Option<(
@@ -477,25 +524,36 @@ async fn patch_tenant(
         bool,
         i32,
         chrono::DateTime<chrono::Utc>,
+        String,
     )> = sqlx::query_as(
         "UPDATE tenants
             SET name = COALESCE($2, name),
                 recording_default = COALESCE($3, recording_default),
                 recording_retention_days = COALESCE($4, recording_retention_days),
+                organization_type = COALESCE($5, organization_type),
                 updated_at = now()
           WHERE id = $1
         RETURNING id, slug, name, status, recording_default,
-                  recording_retention_days, created_at",
+                  recording_retention_days, created_at, organization_type",
     )
     .bind(tenant_id)
     .bind(b.name.as_deref())
     .bind(b.recording_default)
     .bind(b.recording_retention_days)
+    .bind(b.organization_type.as_deref())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let (id, slug, name, status, recording_default, recording_retention_days, created_at) =
-        row.ok_or(ApiError::NotFound)?;
+    let (
+        id,
+        slug,
+        name,
+        status,
+        recording_default,
+        recording_retention_days,
+        created_at,
+        organization_type,
+    ) = row.ok_or(ApiError::NotFound)?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -518,6 +576,7 @@ async fn patch_tenant(
         recording_default,
         recording_retention_days,
         created_at,
+        organization_type,
     }))
 }
 
@@ -755,6 +814,7 @@ async fn patch_membership_inner(
         }
     }
 
+    #[allow(clippy::type_complexity)]
     let row: Option<(
         Uuid,
         Option<String>,
@@ -762,16 +822,22 @@ async fn patch_membership_inner(
         String,
         String,
         chrono::DateTime<chrono::Utc>,
+        Option<String>,
     )> = sqlx::query_as(
+        // An enrollment number identifies a student; it is cleared when the
+        // member's role changes away from student.
         "WITH updated AS (
             UPDATE tenant_memberships
                 SET role = COALESCE($3, role),
                     status = COALESCE($4, status),
+                    enrollment_number = CASE WHEN COALESCE($3, role) = 'student'
+                                             THEN enrollment_number END,
                     updated_at = now()
               WHERE tenant_id = $1 AND user_id = $2
-            RETURNING tenant_id, user_id, role, status, joined_at
+            RETURNING tenant_id, user_id, role, status, joined_at, enrollment_number
          )
-         SELECT u.user_id, usr.email, usr.display_name, u.role, u.status, u.joined_at
+         SELECT u.user_id, usr.email, usr.display_name, u.role, u.status, u.joined_at,
+                u.enrollment_number
            FROM updated u
            JOIN users usr ON usr.id = u.user_id",
     )
@@ -782,7 +848,8 @@ async fn patch_membership_inner(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let (user_id, email, display_name, role, status, joined_at) = row.ok_or(ApiError::NotFound)?;
+    let (user_id, email, display_name, role, status, joined_at, enrollment_number) =
+        row.ok_or(ApiError::NotFound)?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -810,6 +877,7 @@ async fn patch_membership_inner(
         role,
         status,
         joined_at,
+        enrollment_number,
     }))
 }
 
@@ -967,11 +1035,19 @@ pub struct TenantDto {
     pub recording_default: bool,
     pub recording_retention_days: i32,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub organization_type: String,
 }
 
 async fn get_tenant(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TenantDto>, ApiError> {
+    get_tenant_inner(&state.pool, &ctx).await
+}
+
+async fn get_tenant_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
 ) -> Result<Json<TenantDto>, ApiError> {
     if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
@@ -980,7 +1056,7 @@ async fn get_tenant(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row: Option<(
@@ -991,8 +1067,10 @@ async fn get_tenant(
         bool,
         i32,
         chrono::DateTime<chrono::Utc>,
+        String,
     )> = sqlx::query_as(
-        "SELECT id, slug, name, status, recording_default, recording_retention_days, created_at
+        "SELECT id, slug, name, status, recording_default, recording_retention_days,
+                created_at, organization_type
            FROM tenants WHERE id = $1",
     )
     .bind(tenant_id)
@@ -1003,8 +1081,16 @@ async fn get_tenant(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let (id, slug, name, status, recording_default, recording_retention_days, created_at) =
-        row.ok_or(ApiError::NotFound)?;
+    let (
+        id,
+        slug,
+        name,
+        status,
+        recording_default,
+        recording_retention_days,
+        created_at,
+        organization_type,
+    ) = row.ok_or(ApiError::NotFound)?;
     Ok(Json(TenantDto {
         id,
         slug,
@@ -1013,6 +1099,7 @@ async fn get_tenant(
         recording_default,
         recording_retention_days,
         created_at,
+        organization_type,
     }))
 }
 
@@ -1024,6 +1111,8 @@ pub struct MembershipDto {
     pub role: String,
     pub status: String,
     pub joined_at: chrono::DateTime<chrono::Utc>,
+    /// Organization-entered enrollment number (students only).
+    pub enrollment_number: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1064,6 +1153,7 @@ async fn list_memberships(
     let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(
         Uuid,
         Option<String>,
@@ -1071,8 +1161,10 @@ async fn list_memberships(
         String,
         String,
         chrono::DateTime<chrono::Utc>,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT tm.user_id, u.email, u.display_name, tm.role, tm.status, tm.joined_at
+        "SELECT tm.user_id, u.email, u.display_name, tm.role, tm.status, tm.joined_at,
+                tm.enrollment_number
            FROM tenant_memberships tm
            JOIN users u ON u.id = tm.user_id
           WHERE tm.tenant_id = $1
@@ -1098,13 +1190,16 @@ async fn list_memberships(
     let memberships = rows
         .into_iter()
         .map(
-            |(user_id, email, display_name, role, status, joined_at)| MembershipDto {
-                user_id,
-                email,
-                display_name,
-                role,
-                status,
-                joined_at,
+            |(user_id, email, display_name, role, status, joined_at, enrollment_number)| {
+                MembershipDto {
+                    user_id,
+                    email,
+                    display_name,
+                    role,
+                    status,
+                    joined_at,
+                    enrollment_number,
+                }
             },
         )
         .collect();

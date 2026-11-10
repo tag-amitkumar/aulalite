@@ -48,8 +48,8 @@ async fn invite_then_accept_email_link() {
         .await
         .unwrap();
     let course: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
-         VALUES ($1, $2, 'C', $3) RETURNING id",
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'C', $3, 'published') RETURNING id",
     )
     .bind(tenant)
     .bind(format!("c-{}", uuid::Uuid::new_v4()))
@@ -158,8 +158,8 @@ async fn accept_rejects_when_email_mismatch() {
         .await
         .unwrap();
     let course: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
-         VALUES ($1,$2,'C2',$3) RETURNING id",
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'C2', $3, 'published') RETURNING id",
     )
     .bind(tenant)
     .bind(format!("c2-{}", uuid::Uuid::new_v4()))
@@ -233,8 +233,8 @@ async fn acceptance_respects_seat_cap_and_keeps_invitation_pending() {
         .await
         .unwrap();
     let course: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
-         VALUES ($1, $2, 'Seat capped course', $3) RETURNING id",
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'Seat capped course', $3, 'published') RETURNING id",
     )
     .bind(tenant)
     .bind(format!("seat-course-{}", uuid::Uuid::new_v4()))
@@ -348,8 +348,8 @@ async fn revoke_invitation_rejects_an_id_from_a_sibling_course() {
         .await
         .unwrap();
     let authorized_course: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
-         VALUES ($1, $2, 'Authorized', $3) RETURNING id",
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'Authorized', $3, 'published') RETURNING id",
     )
     .bind(tenant)
     .bind(format!("authorized-{}", uuid::Uuid::new_v4()))
@@ -358,8 +358,8 @@ async fn revoke_invitation_rejects_an_id_from_a_sibling_course() {
     .await
     .unwrap();
     let sibling_course: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
-         VALUES ($1, $2, 'Sibling', $3) RETURNING id",
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'Sibling', $3, 'published') RETURNING id",
     )
     .bind(tenant)
     .bind(format!("sibling-{}", uuid::Uuid::new_v4()))

@@ -23,6 +23,8 @@ pub struct CourseRow {
     pub self_enrollment_enabled: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Optional subject of the same organization (migration 20261104000093).
+    pub subject_id: Option<Uuid>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -36,8 +38,9 @@ pub struct CourseAccessRow {
 /// anywhere we'd otherwise hand-write `*`.
 const COURSE_COLS: &str = "id, tenant_id, slug, title, description, status, visibility, \
      cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, self_enrollment_enabled, \
-     created_at, updated_at";
+     created_at, updated_at, subject_id";
 
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_course(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -45,11 +48,13 @@ pub async fn insert_course(
     title: &str,
     description: Option<&str>,
     owner_user_id: Uuid,
+    subject_id: Option<Uuid>,
+    status: &str,
 ) -> sqlx::Result<CourseRow> {
     sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
-            (tenant_id, slug, title, description, owner_user_id)
-         VALUES ($1, $2, $3, $4, $5)
+            (tenant_id, slug, title, description, owner_user_id, subject_id, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING {COURSE_COLS}"
     )))
     .bind(tenant_id)
@@ -57,8 +62,111 @@ pub async fn insert_course(
     .bind(title)
     .bind(description)
     .bind(owner_user_id)
+    .bind(subject_id)
+    .bind(status)
     .fetch_one(&mut **tx)
     .await
+}
+
+/// Display data a course list/detail shows beside the row itself.
+#[derive(Debug, Clone, Default)]
+pub struct CourseExtras {
+    pub subject_name: Option<String>,
+    pub teacher_names: Vec<String>,
+}
+
+/// Subject names and active assigned teachers for `course_ids`, in one round
+/// trip each. Runs inside the caller's tenant-scoped transaction.
+pub async fn course_extras(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_ids: &[Uuid],
+) -> sqlx::Result<std::collections::HashMap<Uuid, CourseExtras>> {
+    let mut extras: std::collections::HashMap<Uuid, CourseExtras> = course_ids
+        .iter()
+        .map(|id| (*id, CourseExtras::default()))
+        .collect();
+    if course_ids.is_empty() {
+        return Ok(extras);
+    }
+    let subjects: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT c.id, s.name
+           FROM courses c
+           JOIN subjects s ON s.id = c.subject_id AND s.tenant_id = c.tenant_id
+          WHERE c.tenant_id = $1 AND c.id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(course_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (course_id, name) in subjects {
+        if let Some(entry) = extras.get_mut(&course_id) {
+            entry.subject_name = Some(name);
+        }
+    }
+    let teachers: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT cm.course_id, COALESCE(NULLIF(btrim(u.display_name), ''), u.email::text)
+           FROM course_memberships cm
+           JOIN users u ON u.id = cm.user_id
+          WHERE cm.tenant_id = $1
+            AND cm.course_id = ANY($2)
+            AND cm.role = 'teacher'
+            AND cm.status = 'active'
+          ORDER BY 2",
+    )
+    .bind(tenant_id)
+    .bind(course_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (course_id, name) in teachers {
+        if let Some(entry) = extras.get_mut(&course_id) {
+            entry.teacher_names.push(name);
+        }
+    }
+    Ok(extras)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AssignTeacherOutcome {
+    Assigned,
+    /// The user is not an active teacher of this organization.
+    NotATeacher,
+}
+
+/// Add `teacher_user_id` as an active teacher of the course. Assignment only
+/// adds a teacher; nobody is removed. Runs in the caller's tenant-scoped tx.
+pub async fn assign_course_teacher(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    teacher_user_id: Uuid,
+) -> sqlx::Result<AssignTeacherOutcome> {
+    let is_teacher: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM tenant_memberships
+             WHERE tenant_id = $1 AND user_id = $2
+               AND role = 'teacher' AND status = 'active'
+         )",
+    )
+    .bind(tenant_id)
+    .bind(teacher_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !is_teacher {
+        return Ok(AssignTeacherOutcome::NotATeacher);
+    }
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
+         VALUES ($1, $2, $3, 'teacher', 'active')
+         ON CONFLICT (course_id, user_id) DO UPDATE
+            SET role = 'teacher', status = 'active'",
+    )
+    .bind(course_id)
+    .bind(teacher_user_id)
+    .bind(tenant_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(AssignTeacherOutcome::Assigned)
 }
 
 pub async fn insert_owner_membership(
@@ -167,6 +275,7 @@ pub struct UpdateCourse<'a> {
     pub syllabus_md: Option<Option<&'a str>>,
     pub grading_policy_md: Option<Option<&'a str>>,
     pub self_enrollment_enabled: Option<bool>,
+    pub subject_id: Option<Option<Uuid>>,
 }
 
 pub async fn update_course(
@@ -183,6 +292,7 @@ pub async fn update_course(
                 syllabus_md       = CASE WHEN $7 THEN $8 ELSE syllabus_md END,
                 grading_policy_md = CASE WHEN $9 THEN $10 ELSE grading_policy_md END,
                 self_enrollment_enabled = COALESCE($11, self_enrollment_enabled),
+                subject_id        = CASE WHEN $12 THEN $13 ELSE subject_id END,
                 updated_at        = now()
           WHERE id = $1
         RETURNING {COURSE_COLS}"
@@ -198,6 +308,8 @@ pub async fn update_course(
     .bind(u.grading_policy_md.is_some())
     .bind(u.grading_policy_md.flatten())
     .bind(u.self_enrollment_enabled)
+    .bind(u.subject_id.is_some())
+    .bind(u.subject_id.flatten())
     .fetch_optional(&mut **tx)
     .await
 }
@@ -591,9 +703,9 @@ pub async fn duplicate_course(
     let new_course = sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
             (tenant_id, slug, title, description, status, visibility,
-             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md)
+             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, subject_id)
          SELECT $1, $2, $3, description, 'draft', visibility,
-                cover_asset_id, $4, syllabus_md, grading_policy_md
+                cover_asset_id, $4, syllabus_md, grading_policy_md, subject_id
            FROM courses
           WHERE id = $5
          RETURNING {COURSE_COLS}"
@@ -888,15 +1000,40 @@ pub async fn duplicate_course(
     Ok(new_course)
 }
 
-/// Allowed status transitions: draft → published → archived. Never backward.
+/// Only a published course accepts NEW student enrollments (code redemption,
+/// student invitations, bulk import, catalog and enroll-by-number). Existing
+/// enrollments, staff assignment and course access are unaffected.
+pub fn accepts_student_enrollment(status: &str) -> bool {
+    status == "published"
+}
+
+/// Allowed status transitions: draft → published → archived, plus
+/// published ⇄ unpublished (and unpublished → archived). Never back to draft.
 pub fn is_valid_status_transition(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
         ("draft", "draft")
             | ("published", "published")
+            | ("unpublished", "unpublished")
             | ("archived", "archived")
             | ("draft", "published")
+            | ("published", "unpublished")
+            | ("unpublished", "published")
             | ("published", "archived")
+            | ("unpublished", "archived")
             | ("draft", "archived")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepts_student_enrollment;
+
+    #[test]
+    fn only_published_courses_accept_new_student_enrollments() {
+        assert!(accepts_student_enrollment("published"));
+        for status in ["draft", "unpublished", "archived", ""] {
+            assert!(!accepts_student_enrollment(status), "{status:?}");
+        }
+    }
 }

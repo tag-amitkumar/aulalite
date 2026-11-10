@@ -595,6 +595,30 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
     }
 }
 
+/// Status choices offered for a course whose SAVED status is `current`: the
+/// status itself plus the transitions the server allows (never back to draft).
+pub(crate) fn course_status_options(current: &str) -> Vec<SelectOption> {
+    let values: &[&str] = match current {
+        "published" => &["published", "unpublished", "archived"],
+        "unpublished" => &["unpublished", "published", "archived"],
+        "archived" => &["archived"],
+        _ => &["draft", "published", "archived"],
+    };
+    values
+        .iter()
+        .map(|value| SelectOption {
+            value: value.to_string(),
+            label: match *value {
+                "draft" => "Draft",
+                "published" => "Published",
+                "unpublished" => "Unpublished",
+                _ => "Archived",
+            }
+            .to_string(),
+        })
+        .collect()
+}
+
 #[component]
 fn CourseEditTab(course: api::CourseDto) -> Element {
     let api = use_api();
@@ -603,6 +627,70 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut title = use_signal(|| course.title.clone());
     let mut description = use_signal(|| course.description.clone().unwrap_or_default());
     let mut status = use_signal(|| course.status.clone());
+    // Status options follow the last SAVED status, refreshed after each save.
+    let mut saved_status = use_signal(|| course.status.clone());
+    let mut subject = use_signal(|| course.subject_id.clone().unwrap_or_default());
+    let mut teacher_pick = use_signal(String::new);
+    let is_org_admin = try_use_context::<crate::contexts::UserContextSignal>()
+        .and_then(|ctx| ctx.read().as_ref().map(|u| u.can_manage_organization()))
+        .unwrap_or(false);
+    let subjects_res = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::list_subjects(&api).await }
+        }
+    });
+    let teachers_res = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move {
+                if is_org_admin {
+                    api::list_tenant_memberships(&api)
+                        .await
+                        .map(|list| list.memberships)
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+        }
+    });
+    let mut subject_options = vec![SelectOption {
+        value: String::new(),
+        label: "No subject".to_string(),
+    }];
+    if let Some(Ok(list)) = subjects_res.read().as_ref() {
+        subject_options.extend(list.iter().map(|s| SelectOption {
+            value: s.id.clone(),
+            label: s.name.clone(),
+        }));
+    }
+    let mut teacher_options = vec![SelectOption {
+        value: String::new(),
+        label: "Keep current teachers".to_string(),
+    }];
+    if let Some(Ok(members)) = teachers_res.read().as_ref() {
+        teacher_options.extend(
+            members
+                .iter()
+                .filter(|m| m.role == "teacher" && m.status == "active")
+                .map(|m| SelectOption {
+                    value: m.user_id.clone(),
+                    label: m
+                        .display_name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| m.email.clone())
+                        .unwrap_or_else(|| m.user_id.clone()),
+                }),
+        );
+    }
+    let assigned_teachers = if course.teacher_names.is_empty() {
+        "No teacher assigned yet".to_string()
+    } else {
+        course.teacher_names.join(", ")
+    };
     let mut saving = use_signal(|| false);
     let mut error: Signal<Option<String>> = use_signal(|| None);
     let mut saved = use_signal(|| false);
@@ -637,16 +725,26 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
             let title_value = title.read().clone();
             let description_value = description.read().clone();
             let status_value = status.read().clone();
+            let subject_value = subject.read().clone();
+            let teacher_value = teacher_pick.read().clone();
             let body = api::PatchCourseBody {
                 title: Some(title_value.as_str()),
                 description: Some(description_value.as_str()),
                 status: Some(status_value.as_str()),
+                subject_id: Some(if subject_value.is_empty() {
+                    None
+                } else {
+                    Some(subject_value.as_str())
+                }),
+                teacher_user_id: (!teacher_value.is_empty()).then_some(teacher_value.as_str()),
                 ..Default::default()
             };
 
             match api::patch_course(&api, &course_id, &body).await {
                 Ok(_) => {
                     saved.set(true);
+                    saved_status.set(status_value.clone());
+                    teacher_pick.set(String::new());
                     toast.push(ToastLevel::Success, "Saved", "Course settings updated.");
                     if status_value == "published" && !was_published {
                         just_published.set(true);
@@ -691,14 +789,32 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                 }
             }
 
+            Field { label: "Subject".to_string(),
+                Select {
+                    value: subject.read().clone(),
+                    options: subject_options,
+                    disabled: *saving.read(),
+                    on_change: move |v: String| subject.set(v),
+                }
+            }
+
+            if is_org_admin {
+                Field {
+                    label: "Assign a teacher".to_string(),
+                    helper: format!("Currently: {assigned_teachers}"),
+                    Select {
+                        value: teacher_pick.read().clone(),
+                        options: teacher_options,
+                        disabled: *saving.read(),
+                        on_change: move |v: String| teacher_pick.set(v),
+                    }
+                }
+            }
+
             Field { label: "Status".to_string(),
                 Select {
                     value: status.read().clone(),
-                    options: vec![
-                        SelectOption { value: "draft".to_string(), label: "Draft".to_string() },
-                        SelectOption { value: "published".to_string(), label: "Published".to_string() },
-                        SelectOption { value: "archived".to_string(), label: "Archived".to_string() },
-                    ],
+                    options: course_status_options(&saved_status.read()),
                     disabled: *saving.read(),
                     on_change: move |v: String| status.set(v),
                 }
@@ -1990,7 +2106,35 @@ mod tests {
             syllabus_md: None,
             grading_policy_md: None,
             self_enrollment_enabled: false,
+            subject_id: None,
+            subject_name: None,
+            teacher_names: Vec::new(),
         }
+    }
+
+    #[test]
+    fn course_status_options_follow_transitions() {
+        let values = |status: &str| -> Vec<String> {
+            course_status_options(status)
+                .into_iter()
+                .map(|option| option.value)
+                .collect()
+        };
+        assert_eq!(values("draft"), ["draft", "published", "archived"]);
+        assert_eq!(
+            values("published"),
+            ["published", "unpublished", "archived"]
+        );
+        assert_eq!(
+            values("unpublished"),
+            ["unpublished", "published", "archived"]
+        );
+        assert_eq!(values("archived"), ["archived"]);
+        let labels: Vec<String> = course_status_options("published")
+            .into_iter()
+            .map(|option| option.label)
+            .collect();
+        assert_eq!(labels, ["Published", "Unpublished", "Archived"]);
     }
 
     fn user(
@@ -2097,13 +2241,19 @@ mod tests {
             html.contains("<select"),
             "html missing status select: {html}"
         );
+        // A published course offers only its valid next statuses; going back
+        // to draft is refused by the server, so it is not offered.
         assert!(
-            html.contains(r#"option value="draft""#),
-            "html missing draft status option: {html}"
+            !html.contains(r#"option value="draft""#),
+            "published course must not offer draft: {html}"
         );
         assert!(
             html.contains(r#"option value="published""#),
             "html missing published status option: {html}"
+        );
+        assert!(
+            html.contains(r#"option value="unpublished""#),
+            "html missing unpublished status option: {html}"
         );
         assert!(
             html.contains(r#"option value="archived""#),

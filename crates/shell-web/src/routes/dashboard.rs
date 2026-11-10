@@ -5,6 +5,8 @@ use dioxus_router::use_navigator;
 use features_courses::api;
 use features_courses::app_shell::{AppShell, ShellUser};
 use features_courses::dashboard::{Dashboard as DashboardView, EnrolledCourse};
+use features_courses::org_overview::{organization_summary, OrganizationPanel};
+use features_courses::student_profile::StudentProfileCard;
 
 use crate::route_enum::Route;
 use crate::routes::{use_api, use_user_context};
@@ -146,6 +148,67 @@ pub fn Dashboard() -> Element {
         }
     });
 
+    // Role panels: the organization summary for organization admins and the
+    // profile card (with the enrollment number) for students. Best-effort: a
+    // failure hides the panel, never the dashboard.
+    let is_org_admin = context.can_manage_organization() && context.tenant_id.is_some();
+    let is_student = context.tenant_role == Some(core_types::TenantRole::Student);
+    let organization_resource = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move {
+                if is_org_admin || is_student {
+                    api::get_my_organization(&api).await.ok()
+                } else {
+                    None
+                }
+            }
+        }
+    });
+    let org_counts_resource = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move {
+                if !is_org_admin {
+                    return None;
+                }
+                let memberships = api::list_tenant_memberships(&api).await.ok()?;
+                let courses = api::list_courses(&api).await.ok()?;
+                Some((memberships.memberships, courses))
+            }
+        }
+    });
+    let organization: Option<api::MyOrganizationDto> = {
+        let snap = organization_resource.read_unchecked();
+        snap.as_ref().cloned().flatten()
+    };
+    let overview: Option<Element> = match organization {
+        Some(org) if is_org_admin => {
+            let snap = org_counts_resource.read_unchecked();
+            snap.as_ref()
+                .and_then(|counts| counts.as_ref())
+                .map(|(memberships, courses)| {
+                    let summary = organization_summary(
+                        &org,
+                        memberships,
+                        courses.iter().map(|course| course.status.as_str()),
+                    );
+                    rsx! { OrganizationPanel { summary } }
+                })
+        }
+        Some(org) if is_student => Some(rsx! {
+            StudentProfileCard {
+                name: context.display_name.clone(),
+                email: context.email.clone(),
+                organization: org.name.clone(),
+                enrollment_number: org.enrollment_number.clone(),
+            }
+        }),
+        _ => None,
+    };
+
     let display_name = user.display_name.clone();
 
     // Tri-state for both resources: loading | error | data. Errors must be
@@ -163,6 +226,7 @@ pub fn Dashboard() -> Element {
                     status: c.status.clone(),
                     role: c.role.clone(),
                     next_session_at: c.next_session_at.clone(),
+                    subject_name: c.subject_name.clone(),
                 })
                 .collect()),
             Some(Err(e)) => Err(Some(format!("{e}"))),
@@ -211,6 +275,7 @@ pub fn Dashboard() -> Element {
                 show_setup_banner: is_admin && enrolled.is_empty(),
                 tenant_role: user.tenant_role,
                 is_platform_admin: has_tenant_override,
+                overview: overview.clone(),
             }
         },
         (Err(Some(_)), _) | (_, Err(Some(_))) => rsx! {

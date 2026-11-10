@@ -16,31 +16,6 @@ pub use crate::live_room_whip::{describe_media_fetch_failure, set_ice_servers, I
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionIceServers(pub Vec<IceServerConfig>);
 
-/// The ICE list a viewer peer is actually built with: the explicit per-call
-/// list when one was handed down, otherwise the browser-wide registry. An empty
-/// result means the hard-coded public STUN fallback.
-pub fn effective_ice_servers(explicit: &[IceServerConfig]) -> Vec<IceServerConfig> {
-    if explicit.is_empty() {
-        crate::live_room_whip::current_ice_servers()
-    } else {
-        explicit.to_vec()
-    }
-}
-
-/// Whether a viewer peer built from `explicit` can use a TURN relay. A relay
-/// candidate needs an allocation round trip to a third-party server before its
-/// first connectivity check, so such a viewer is given longer to find a working
-/// ICE path before it gives up on WebRTC.
-pub fn relay_configured(explicit: &[IceServerConfig]) -> bool {
-    effective_ice_servers(explicit)
-        .iter()
-        .flat_map(|server| server.urls.iter())
-        .any(|url| {
-            let url = url.trim().to_ascii_lowercase();
-            url.starts_with("turn:") || url.starts_with("turns:")
-        })
-}
-
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use wasm_bindgen::JsCast;
@@ -71,7 +46,11 @@ mod imp {
         let cfg = RtcConfiguration::new();
         let servers = js_sys::Array::new();
 
-        let installed = super::effective_ice_servers(explicit);
+        let installed = if explicit.is_empty() {
+            crate::live_room_whip::current_ice_servers()
+        } else {
+            explicit.to_vec()
+        };
         if installed.is_empty() {
             let urls = js_sys::Array::new();
             for u in STUN_URLS {

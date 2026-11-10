@@ -25,14 +25,6 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["aula", "features"], js_name = detachHls)]
     fn detach_hls(video_id: &str);
-
-    // `catch` on both: a page still running an older feature-loader.js lacks
-    // them, and a missing warm-up must never break the join.
-    #[wasm_bindgen(js_namespace = ["aula", "features"], js_name = prewarmHls, catch)]
-    fn prewarm_hls(video_id: &str, source: &str) -> Result<(), wasm_bindgen::JsValue>;
-
-    #[wasm_bindgen(js_namespace = ["aula", "features"], js_name = cancelHlsPrewarm, catch)]
-    fn cancel_hls_prewarm(video_id: &str) -> Result<(), wasm_bindgen::JsValue>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1707,91 +1699,6 @@ async fn transient_banner_delay() {
     crate::live_room_native::delay(5_000).await;
 }
 
-/// How often a student's view checks whether its WebRTC viewer has connected.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const WEBRTC_WATCH_POLL_MS: u32 = 250;
-
-/// How long a viewer keeps waiting for WebRTC while not one of its ICE
-/// connectivity checks has been answered, before it switches to HLS.
-///
-/// A reachable MediaMTX answers the first check within a round trip of the
-/// answer being applied (measured: under 0.5s on the LAN), so silence for this
-/// long means no candidate pair works from this network. That is every student
-/// outside the media server's network on a deployment without TURN: the node is
-/// behind carrier-grade NAT, it can only advertise private and loopback
-/// addresses, and the browser would sit in `checking` for ~30s before declaring
-/// `failed`. Students used to stare at a black stage for a fixed 12s window
-/// before HLS even started.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const WEBRTC_NO_PATH_GRACE_MS: u32 = 2_000;
-
-/// The same grace when a TURN relay is configured: the browser first has to
-/// allocate a relay on a third-party server, which costs extra round trips
-/// before its first connectivity check can be answered.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const WEBRTC_NO_PATH_GRACE_TURN_MS: u32 = 5_000;
-
-/// Ceiling for a viewer that HAS a working ICE path (a check was answered) but
-/// has not finished DTLS. It is on its way to the low-latency path, so it keeps
-/// the old, generous window rather than being pushed onto HLS.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const WEBRTC_ESTABLISH_LIMIT_MS: u32 = 12_000;
-
-/// What the WebRTC connection watch does after one poll.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WebrtcWatch {
-    /// Media flows over WebRTC; stop watching.
-    Connected,
-    /// Not decided yet; poll again.
-    Wait,
-    /// Switch this viewer to HLS now.
-    FallBack,
-}
-
-/// Decide, from the peer connection's own state, whether a viewer's WebRTC
-/// attempt has succeeded, failed, or deserves more time.
-///
-/// `connection_state` / `ice_connection_state` are the browser's
-/// `RTCPeerConnection.connectionState` / `.iceConnectionState` strings, and
-/// `waited_ms` counts from the moment the WHEP answer was applied. Pure, so the
-/// timing policy is unit-testable on the host.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-fn webrtc_watch_step(
-    connection_state: &str,
-    ice_connection_state: &str,
-    waited_ms: u32,
-    relay_configured: bool,
-) -> WebrtcWatch {
-    match connection_state {
-        "connected" => return WebrtcWatch::Connected,
-        "failed" | "closed" => return WebrtcWatch::FallBack,
-        _ => {}
-    }
-    // ICE reports `connected` as soon as one candidate pair's check has been
-    // answered: the server is reachable and only the DTLS handshake remains.
-    let path_found = matches!(ice_connection_state, "connected" | "completed");
-    let limit = if path_found {
-        WEBRTC_ESTABLISH_LIMIT_MS
-    } else if relay_configured {
-        WEBRTC_NO_PATH_GRACE_TURN_MS
-    } else {
-        WEBRTC_NO_PATH_GRACE_MS
-    };
-    if waited_ms >= limit {
-        WebrtcWatch::FallBack
-    } else {
-        WebrtcWatch::Wait
-    }
-}
-
-/// Drop the HLS players warmed up for this viewer's surfaces (no-op if none).
-#[cfg(target_arch = "wasm32")]
-fn cancel_hls_prewarms() {
-    let _ = cancel_hls_prewarm("live-room-main-video");
-    let _ = cancel_hls_prewarm("live-room-screen-video");
-}
-
 /// Switch this viewer to HLS after the WebRTC peer connection has failed.
 ///
 /// WebRTC stays the primary path: this runs only once ICE has actually failed
@@ -1823,7 +1730,9 @@ async fn fall_back_to_hls(
         return;
     };
     on_hls.set(true);
-    web_sys::console::info_1(&"live: WebRTC unreachable, switching this viewer to HLS".into());
+    web_sys::console::info_1(
+        &"live: WebRTC unreachable, switching this viewer to HLS".into(),
+    );
     // Drop the dead WHEP stream from BOTH surfaces before handing them to
     // hls.js. A `<video>` whose `srcObject` is set ignores `src` entirely, so
     // an element still bound to the failed MediaStream silently plays nothing
@@ -2136,24 +2045,6 @@ fn render_webrtc(
                 // Raised by `fall_back_to_hls` once hls.js owns this viewer's
                 // surfaces; the screen loop below reads it.
                 let on_hls = std::rc::Rc::new(std::cell::Cell::new(false));
-                // Warm the HLS players alongside the WebRTC attempt (prewarmHls
-                // in feature-loader.js). Through the edge, the WHEP exchange is
-                // itself a ~1s round trip and the HLS playlists and first
-                // fragment are several more, so starting both together is what
-                // lets a viewer that has to switch find its picture already
-                // fetched. Only a viewer with the connection watch below can
-                // switch, so only it warms; the player script downloads in the
-                // background while the offer is created and sent.
-                if session.is_some() {
-                    for (video_id, url) in [
-                        ("live-room-main-video", &props_hls_main),
-                        ("live-room-screen-video", &props_hls_screen),
-                    ] {
-                        if let Some(url) = url.as_deref().filter(|u| !u.is_empty()) {
-                            let _ = prewarm_hls(video_id, url);
-                        }
-                    }
-                }
                 // WHEP-negotiate WITHOUT holding a session-signal guard, then
                 // install the viewer with a short synchronous swap (closing
                 // any replaced viewer on its owned value).
@@ -2166,7 +2057,6 @@ fn render_webrtc(
                 {
                     Ok(viewer) => viewer,
                     Err(e) => {
-                        cancel_hls_prewarms();
                         web_sys::console::error_1(&format!("attach_main failed: {e}").into());
                         video_error
                             .set(Some(format!("Couldn't connect to the video stream ({e})")));
@@ -2195,53 +2085,53 @@ fn render_webrtc(
                     let hls_main = props_hls_main.clone();
                     let hls_screen = props_hls_screen.clone();
                     let on_hls = on_hls.clone();
-                    let relay = crate::live_room_whep::relay_configured(&ice_servers);
                     wasm_bindgen_futures::spawn_local(async move {
-                        // Decide from what ICE reports, not from a fixed timer
-                        // (see `webrtc_watch_step`). A student outside the media
-                        // server's network gets no answer to a single
-                        // connectivity check, and the browser would take ~30s to
-                        // call that `failed`; such a viewer now moves to HLS
-                        // within ~2s instead of watching a black stage for 12s.
-                        // A viewer whose checks ARE answered is on its way to
-                        // the low-latency feed and keeps waiting for it. The
-                        // class itself is never torn down here.
+                        // A reachable WebRTC path connects within a few seconds,
+                        // TURN included. When none is reachable (a student
+                        // outside the media server's network with no TURN), the
+                        // browser takes ~30s to declare `failed`, and the student
+                        // stared at a black stage for all of it before HLS
+                        // started. 12s still leaves a slow network several times
+                        // the usual connect time, and a late fallback only costs
+                        // HLS latency. The class itself is never torn down here.
                         let mut waited_ms = 0u32;
                         loop {
-                            gloo_timers::future::TimeoutFuture::new(WEBRTC_WATCH_POLL_MS).await;
-                            waited_ms = waited_ms.saturating_add(WEBRTC_WATCH_POLL_MS);
+                            gloo_timers::future::TimeoutFuture::new(2_000).await;
+                            waited_ms = waited_ms.saturating_add(2_000);
                             let Some(pc) = session_sig.read().main_viewer_pc() else {
-                                // Viewer replaced or room torn down.
-                                cancel_hls_prewarms();
-                                return;
+                                return; // viewer replaced or room torn down
                             };
-                            // Neither state is in this web-sys feature set; read
-                            // the JS properties directly.
-                            let read = |name: &str| {
-                                js_sys::Reflect::get(&pc, &wasm_bindgen::JsValue::from_str(name))
-                                    .ok()
-                                    .and_then(|v| v.as_string())
-                                    .unwrap_or_default()
-                            };
-                            match webrtc_watch_step(
-                                &read("connectionState"),
-                                &read("iceConnectionState"),
-                                waited_ms,
-                                relay,
-                            ) {
-                                WebrtcWatch::Connected => {
-                                    // The low-latency path won: the warm HLS
-                                    // players are not needed.
-                                    cancel_hls_prewarms();
+                            // `connectionState` is not in this web-sys feature
+                            // set; read the JS property directly.
+                            let state = js_sys::Reflect::get(
+                                &pc,
+                                &wasm_bindgen::JsValue::from_str("connectionState"),
+                            )
+                            .ok()
+                            .and_then(|v| v.as_string())
+                            .unwrap_or_default();
+                            match state.as_str() {
+                                "connected" => {
                                     err.set(None);
                                     return;
                                 }
-                                WebrtcWatch::FallBack => {
+                                "failed" | "closed" => {
                                     fall_back_to_hls(&hls_main, &hls_screen, &on_hls, &mut err)
                                         .await;
                                     return;
                                 }
-                                WebrtcWatch::Wait => {}
+                                _ => {
+                                    if waited_ms >= 12_000 {
+                                        fall_back_to_hls(
+                                            &hls_main,
+                                            &hls_screen,
+                                            &on_hls,
+                                            &mut err,
+                                        )
+                                        .await;
+                                        return;
+                                    }
+                                }
                             }
                         }
                     });
@@ -2318,107 +2208,107 @@ fn render_webrtc(
                                 gloo_timers::future::TimeoutFuture::new(5_000).await;
                                 continue;
                             }
-                            match crate::live_room_whep::view_with_ice(
-                                &screen_url,
-                                &viewer_jwt,
-                                &ice_servers,
-                            )
-                            .await
-                            {
-                                Ok(mut screen_viewer) => {
-                                    // The fallback can land while this handshake was
-                                    // in flight; the same rule applies.
-                                    if on_hls.get() {
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            let _ = screen_viewer.close().await;
-                                        });
-                                        break;
-                                    }
-                                    let prev_screen =
-                                        session_sig.write().set_screen_viewer(screen_viewer);
-                                    if let Some(mut prev) = prev_screen {
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            let _ = prev.close().await;
-                                        });
-                                    }
-                                    let stream = session_sig.read().screen_remote_stream();
-                                    if let (Some(stream), Some(doc)) =
-                                        (stream, web_sys::window().and_then(|w| w.document()))
-                                    {
-                                        if let Some(el) =
-                                            doc.get_element_by_id("live-room-screen-video")
-                                        {
-                                            use wasm_bindgen::JsCast;
-                                            if let Ok(media_el) =
-                                                el.dyn_into::<web_sys::HtmlMediaElement>()
-                                            {
-                                                attach_remote_stream(&media_el, &stream);
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    web_sys::console::debug_1(
-                                        &format!("screen WHEP inactive or unavailable: {e}").into(),
-                                    );
-                                    // Nothing published yet — wait and look again.
-                                    gloo_timers::future::TimeoutFuture::new(5_000).await;
-                                    continue;
-                                }
-                            }
-                            // Attached. Stay on this share until it ends, then look
-                            // for the next one: MediaMTX closes every reader when the
-                            // teacher stops sharing, and a single attach used to miss
-                            // any later share until the page was reloaded. A brief
-                            // `disconnected` is tolerated; it often recovers.
-                            let mut disconnected_polls = 0u32;
-                            loop {
-                                gloo_timers::future::TimeoutFuture::new(2_000).await;
+                        match crate::live_room_whep::view_with_ice(
+                            &screen_url,
+                            &viewer_jwt,
+                            &ice_servers,
+                        )
+                        .await
+                        {
+                            Ok(mut screen_viewer) => {
+                                // The fallback can land while this handshake was
+                                // in flight; the same rule applies.
                                 if on_hls.get() {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let _ = screen_viewer.close().await;
+                                    });
                                     break;
                                 }
-                                if web_sys::window()
-                                    .and_then(|w| w.document())
-                                    .and_then(|d| d.get_element_by_id("live-room-screen-video"))
-                                    .is_none()
+                                let prev_screen =
+                                    session_sig.write().set_screen_viewer(screen_viewer);
+                                if let Some(mut prev) = prev_screen {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let _ = prev.close().await;
+                                    });
+                                }
+                                let stream = session_sig.read().screen_remote_stream();
+                                if let (Some(stream), Some(doc)) =
+                                    (stream, web_sys::window().and_then(|w| w.document()))
                                 {
-                                    break;
-                                }
-                                let Some(pc) = session_sig.read().screen_viewer_pc() else {
-                                    break;
-                                };
-                                let state = js_sys::Reflect::get(
-                                    &pc,
-                                    &wasm_bindgen::JsValue::from_str("connectionState"),
-                                )
-                                .ok()
-                                .and_then(|v| v.as_string())
-                                .unwrap_or_default();
-                                match state.as_str() {
-                                    "failed" | "closed" => break,
-                                    "disconnected" => {
-                                        disconnected_polls += 1;
-                                        if disconnected_polls >= 3 {
-                                            break;
+                                    if let Some(el) =
+                                        doc.get_element_by_id("live-room-screen-video")
+                                    {
+                                        use wasm_bindgen::JsCast;
+                                        if let Ok(media_el) =
+                                            el.dyn_into::<web_sys::HtmlMediaElement>()
+                                        {
+                                            attach_remote_stream(&media_el, &stream);
                                         }
                                     }
-                                    _ => disconnected_polls = 0,
                                 }
                             }
+                            Err(e) => {
+                                web_sys::console::debug_1(
+                                    &format!("screen WHEP inactive or unavailable: {e}").into(),
+                                );
+                                // Nothing published yet — wait and look again.
+                                gloo_timers::future::TimeoutFuture::new(5_000).await;
+                                continue;
+                            }
+                        }
+                        // Attached. Stay on this share until it ends, then look
+                        // for the next one: MediaMTX closes every reader when the
+                        // teacher stops sharing, and a single attach used to miss
+                        // any later share until the page was reloaded. A brief
+                        // `disconnected` is tolerated; it often recovers.
+                        let mut disconnected_polls = 0u32;
+                        loop {
+                            gloo_timers::future::TimeoutFuture::new(2_000).await;
                             if on_hls.get() {
                                 break;
                             }
-                            // Clear the finished share so the stage hands back to
-                            // the camera instead of freezing on its last frame.
-                            if let Some(el) = web_sys::window()
+                            if web_sys::window()
                                 .and_then(|w| w.document())
                                 .and_then(|d| d.get_element_by_id("live-room-screen-video"))
+                                .is_none()
                             {
-                                use wasm_bindgen::JsCast;
-                                if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
-                                    media_el.set_src_object(None);
-                                }
+                                break;
                             }
+                            let Some(pc) = session_sig.read().screen_viewer_pc() else {
+                                break;
+                            };
+                            let state = js_sys::Reflect::get(
+                                &pc,
+                                &wasm_bindgen::JsValue::from_str("connectionState"),
+                            )
+                            .ok()
+                            .and_then(|v| v.as_string())
+                            .unwrap_or_default();
+                            match state.as_str() {
+                                "failed" | "closed" => break,
+                                "disconnected" => {
+                                    disconnected_polls += 1;
+                                    if disconnected_polls >= 3 {
+                                        break;
+                                    }
+                                }
+                                _ => disconnected_polls = 0,
+                            }
+                        }
+                        if on_hls.get() {
+                            break;
+                        }
+                        // Clear the finished share so the stage hands back to
+                        // the camera instead of freezing on its last frame.
+                        if let Some(el) = web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.get_element_by_id("live-room-screen-video"))
+                        {
+                            use wasm_bindgen::JsCast;
+                            if let Ok(media_el) = el.dyn_into::<web_sys::HtmlMediaElement>() {
+                                media_el.set_src_object(None);
+                            }
+                        }
                         }
                     }
                 }
@@ -2764,108 +2654,6 @@ mod tests {
             created_at: "now".into(),
             deleted: false,
         }
-    }
-
-    #[test]
-    fn webrtc_watch_settles_as_soon_as_the_peer_connects_or_fails() {
-        assert_eq!(
-            webrtc_watch_step("connected", "connected", 250, false),
-            WebrtcWatch::Connected
-        );
-        for state in ["failed", "closed"] {
-            assert_eq!(
-                webrtc_watch_step(state, "failed", 250, false),
-                WebrtcWatch::FallBack,
-                "{state} must switch to HLS at once"
-            );
-        }
-    }
-
-    #[test]
-    fn webrtc_watch_moves_an_unreachable_viewer_to_hls_within_the_grace() {
-        // No connectivity check answered: a student outside the media server's
-        // network. They used to wait 12s; now the grace decides.
-        for ice in ["new", "checking", "disconnected"] {
-            assert_eq!(
-                webrtc_watch_step(
-                    "connecting",
-                    ice,
-                    WEBRTC_NO_PATH_GRACE_MS - WEBRTC_WATCH_POLL_MS,
-                    false
-                ),
-                WebrtcWatch::Wait
-            );
-            assert_eq!(
-                webrtc_watch_step("connecting", ice, WEBRTC_NO_PATH_GRACE_MS, false),
-                WebrtcWatch::FallBack,
-                "ice={ice}"
-            );
-        }
-        // The point of the change: never back to a multi-second blind wait.
-        const _: () = assert!(WEBRTC_NO_PATH_GRACE_MS <= 2_000);
-    }
-
-    #[test]
-    fn webrtc_watch_gives_a_turn_relay_time_to_allocate() {
-        assert_eq!(
-            webrtc_watch_step("connecting", "checking", WEBRTC_NO_PATH_GRACE_MS, true),
-            WebrtcWatch::Wait
-        );
-        assert_eq!(
-            webrtc_watch_step("connecting", "checking", WEBRTC_NO_PATH_GRACE_TURN_MS, true),
-            WebrtcWatch::FallBack
-        );
-    }
-
-    #[test]
-    fn webrtc_watch_keeps_a_viewer_that_found_a_path_on_webrtc() {
-        // A check was answered (ICE connected/completed) and only DTLS is
-        // outstanding: never push such a viewer onto the high-latency path early.
-        for ice in ["connected", "completed"] {
-            assert_eq!(
-                webrtc_watch_step("connecting", ice, WEBRTC_NO_PATH_GRACE_TURN_MS, false),
-                WebrtcWatch::Wait
-            );
-            assert_eq!(
-                webrtc_watch_step(
-                    "connecting",
-                    ice,
-                    WEBRTC_ESTABLISH_LIMIT_MS - WEBRTC_WATCH_POLL_MS,
-                    true
-                ),
-                WebrtcWatch::Wait
-            );
-            assert_eq!(
-                webrtc_watch_step("connecting", ice, WEBRTC_ESTABLISH_LIMIT_MS, false),
-                WebrtcWatch::FallBack
-            );
-        }
-    }
-
-    #[test]
-    fn relay_is_detected_from_turn_urls_only() {
-        let stun = IceServerConfig {
-            urls: vec!["stun:stun.l.google.com:19302".into()],
-            username: None,
-            credential: None,
-        };
-        let turn = |url: &str| IceServerConfig {
-            urls: vec![url.into()],
-            username: Some("u".into()),
-            credential: Some("c".into()),
-        };
-        assert!(!crate::live_room_whep::relay_configured(
-            std::slice::from_ref(&stun)
-        ));
-        assert!(crate::live_room_whep::relay_configured(&[
-            stun.clone(),
-            turn("turn:turn.example.com:3478?transport=udp")
-        ]));
-        assert!(crate::live_room_whep::relay_configured(&[turn(
-            " TURNS:turn.example.com:443"
-        )]));
-        // Nothing handed down and no registry on the host: STUN-only defaults.
-        assert!(!crate::live_room_whep::relay_configured(&[]));
     }
 
     #[test]

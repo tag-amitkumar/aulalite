@@ -1,12 +1,189 @@
 use axum::extract::{Extension, Query, State};
-use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{routing, Json, Router};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::context::RequestContext;
 use crate::db;
 use crate::error::ApiError;
+use crate::services::validate::PortalRole;
 use crate::AppState;
+
+/// The caller's active organization as shown on every role's dashboard. The
+/// enrollment number is the caller's own (students), never anyone else's.
+#[derive(Debug, Serialize)]
+pub struct MyOrganizationDto {
+    pub tenant_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub status: String,
+    pub organization_type: String,
+    pub role: String,
+    pub enrollment_number: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SelectRoleBody {
+    pub role: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SelectedRoleDto {
+    pub tenant_id: Uuid,
+    pub tenant_name: String,
+    pub role: String,
+}
+
+pub async fn my_organization(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MyOrganizationDto>, ApiError> {
+    my_organization_inner(&state.pool, &ctx).await
+}
+
+/// `POST /v1/me/select-role` — validate the sign-in portal the user chose
+/// (teacher / student / organization) against their real, active memberships.
+pub async fn select_role(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<SelectRoleBody>,
+) -> Result<Response, ApiError> {
+    select_role_inner(&state.pool, &ctx, body).await
+}
+
+#[derive(Clone)]
+struct OrganizationTestState {
+    pool: PgPool,
+}
+
+/// Test-only router for the organization profile and role-selection
+/// endpoints, driven under StubAuth by the integration tests.
+#[doc(hidden)]
+pub fn organization_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/me/organization", routing::get(my_organization_t))
+        .route("/v1/me/select-role", routing::post(select_role_t))
+        .route("/v1/me/courses", routing::get(my_courses_t))
+        .with_state(OrganizationTestState { pool })
+}
+
+async fn my_courses_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<MyCourse>>, ApiError> {
+    my_courses_inner(&state.pool, &ctx).await
+}
+
+async fn my_organization_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MyOrganizationDto>, ApiError> {
+    my_organization_inner(&state.pool, &ctx).await
+}
+
+async fn select_role_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<SelectRoleBody>,
+) -> Result<Response, ApiError> {
+    select_role_inner(&state.pool, &ctx, body).await
+}
+
+async fn my_organization_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<MyOrganizationDto>, ApiError> {
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::NotFound)?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row: Option<(Uuid, String, String, String, String, String, Option<String>)> =
+        sqlx::query_as(
+            "SELECT t.id, t.name, t.slug, t.status, t.organization_type,
+                    tm.role, tm.enrollment_number
+               FROM tenants t
+               JOIN tenant_memberships tm
+                 ON tm.tenant_id = t.id
+                AND tm.user_id = $2
+                AND tm.status = 'active'
+              WHERE t.id = $1",
+        )
+        .bind(tenant_id)
+        .bind(ctx.user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let (tenant_id, name, slug, status, organization_type, role, enrollment_number) =
+        row.ok_or(ApiError::NotFound)?;
+    Ok(Json(MyOrganizationDto {
+        tenant_id,
+        name,
+        slug,
+        status,
+        organization_type,
+        role,
+        enrollment_number,
+    }))
+}
+
+async fn select_role_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    body: SelectRoleBody,
+) -> Result<Response, ApiError> {
+    let portal = PortalRole::parse(body.role.trim())
+        .ok_or_else(|| ApiError::BadRequest("invalid_portal_role".into()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Active memberships the caller may actually enter (billing gate applied).
+    let workspaces: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT tenant_id, name, role FROM list_my_workspaces()")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mut matching = workspaces
+        .iter()
+        .filter(|(_, _, role)| portal.matches_tenant_role(role));
+    let chosen = matching
+        .clone()
+        .find(|(tenant_id, _, _)| Some(*tenant_id) == ctx.tenant_id)
+        .or_else(|| matching.next());
+
+    match chosen {
+        Some((tenant_id, tenant_name, role)) => Ok(Json(SelectedRoleDto {
+            tenant_id: *tenant_id,
+            tenant_name: tenant_name.clone(),
+            role: role.clone(),
+        })
+        .into_response()),
+        None => {
+            let mut actual_roles: Vec<String> =
+                workspaces.into_iter().map(|(_, _, role)| role).collect();
+            actual_roles.sort();
+            actual_roles.dedup();
+            Ok((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "role_mismatch",
+                    "actual_roles": actual_roles,
+                })),
+            )
+                .into_response())
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct MeResponse {
@@ -88,17 +265,28 @@ pub struct MyCourse {
     pub status: String,
     pub role: String,
     pub next_session_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub subject_name: Option<String>,
+    /// Display names of the course's active assigned teachers.
+    pub teacher_names: Vec<String>,
 }
 
 pub async fn my_courses(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<Vec<MyCourse>>, ApiError> {
+    my_courses_inner(&state.pool, &ctx).await
+}
+
+pub(crate) async fn my_courses_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<Vec<MyCourse>>, ApiError> {
     // Wrap reads in a tx with RLS GUCs so this works under the
     // non-superuser `aulalite_app` role (see migration 20260517000020).
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, ctx.tenant_id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(
         Uuid,
         String,
@@ -106,6 +294,8 @@ pub async fn my_courses(
         String,
         String,
         Option<chrono::DateTime<chrono::Utc>>,
+        Option<String>,
+        Vec<String>,
     )> = sqlx::query_as(
         r#"
             SELECT
@@ -114,9 +304,20 @@ pub async fn my_courses(
                 (SELECT MIN(starts_at) FROM live_sessions
                   WHERE course_id = c.id
                     AND starts_at >= now()
-                    AND status IN ('scheduled','live')) AS next_session_at
+                    AND status IN ('scheduled','live')) AS next_session_at,
+                s.name AS subject_name,
+                ARRAY(
+                    SELECT COALESCE(NULLIF(btrim(u.display_name), ''), u.email::text)
+                      FROM course_memberships t
+                      JOIN users u ON u.id = t.user_id
+                     WHERE t.course_id = c.id
+                       AND t.role = 'teacher'
+                       AND t.status = 'active'
+                     ORDER BY 1
+                ) AS teacher_names
               FROM course_memberships cm
               JOIN courses c ON c.id = cm.course_id
+              LEFT JOIN subjects s ON s.id = c.subject_id AND s.tenant_id = c.tenant_id
              WHERE cm.user_id = $1 AND cm.status = 'active'
              ORDER BY c.title
             "#,
@@ -131,13 +332,24 @@ pub async fn my_courses(
     Ok(Json(
         rows.into_iter()
             .map(
-                |(course_id, slug, title, status, role, next_session_at)| MyCourse {
+                |(
                     course_id,
                     slug,
                     title,
                     status,
                     role,
                     next_session_at,
+                    subject_name,
+                    teacher_names,
+                )| MyCourse {
+                    course_id,
+                    slug,
+                    title,
+                    status,
+                    role,
+                    next_session_at,
+                    subject_name,
+                    teacher_names,
                 },
             )
             .collect(),
