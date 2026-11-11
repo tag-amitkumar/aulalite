@@ -1098,6 +1098,14 @@ select:disabled {
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
 
+/* The live class has the app menu and top bar like every other page. Its top
+   bar scrolls away instead of sticking, so when the Whiteboard tab scrolls the
+   stage to the top the board still gets the whole window height. */
+.app-main:has(.live-room-view) > .app-topbar,
+.app-main:has(.live-room-broadcast) > .app-topbar {
+  position: static;
+}
+
 /* Fill the page height as well as its width, so the class does not sit in the
    top half of a tall window. Scoped to the room's own classes, which exist only
    on this route — the live room renders full-bleed, outside the padded reading
@@ -1911,6 +1919,15 @@ select:disabled {
   max-height: calc(100vh - 200px);
   max-height: calc(100dvh - 200px);
   object-fit: contain;
+}
+/* Inside the app shell the 72px top bar sits above the class on wide screens,
+   so the video starts about 85px lower: keep the same room under it. */
+@media (min-width: 1180px) {
+  .app-content .live-room-view .live-pip:not(.live-pip--docked) .live-video-main,
+  .app-content .live-room-view .live-stage-surface--camera .live-video-main {
+    max-height: calc(100vh - 285px);
+    max-height: calc(100dvh - 285px);
+  }
 }
 
 /* Small screens: stack with the camera on top rather than squeeze the content. */

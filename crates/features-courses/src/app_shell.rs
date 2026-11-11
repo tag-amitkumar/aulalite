@@ -120,7 +120,17 @@ pub struct ShellUser {
 pub struct AppShellProps {
     pub user: ShellUser,
     pub on_signout: EventHandler<()>,
+    /// Never open the first-run tour on this page (the live class page: it
+    /// would pop up over a class in progress).
+    #[props(default)]
+    pub hide_tour: bool,
     pub children: Element,
+}
+
+/// Whether the first-run tour opens: for eligible roles until they dismiss it,
+/// and never on a page that hides it.
+pub fn should_open_tour(eligible: bool, dismissed: bool, hidden: bool) -> bool {
+    eligible && !dismissed && !hidden
 }
 
 /// Shell-level sign-out supplied by the root route layout. It clears the
@@ -407,6 +417,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
         );
     let mut tour_open = use_signal(|| false);
     let mut tour_active = use_signal(|| 0usize);
+    let hide_tour = props.hide_tour;
     use_future(move || {
         let api = api;
         async move {
@@ -416,7 +427,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 theme_pref.set(pref);
                 apply_theme_preference(pref);
                 apply_density_preference(&prefs.density);
-                if tour_eligible && !prefs.tour_dismissed {
+                if should_open_tour(tour_eligible, prefs.tour_dismissed, hide_tour) {
                     tour_open.set(true);
                 }
             }
@@ -1136,6 +1147,16 @@ mod ssr_tests {
         assert_eq!(display_initials("Aisha Malik"), "AM");
         assert_eq!(display_initials("Aula"), "AU");
         assert_eq!(display_initials("  "), "A");
+    }
+
+    #[test]
+    fn tour_never_opens_where_it_is_hidden() {
+        // eligible, dismissed, hidden
+        assert!(should_open_tour(true, false, false));
+        assert!(!should_open_tour(true, true, false));
+        assert!(!should_open_tour(false, false, false));
+        // The live class page hides it: never over a class in progress.
+        assert!(!should_open_tour(true, false, true));
     }
 
     #[test]
