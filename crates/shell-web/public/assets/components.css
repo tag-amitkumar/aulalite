@@ -1766,6 +1766,16 @@ select:disabled {
   .live-stage-body--split .live-stage-surface--whiteboard { max-height: 40vh; }
 }
 
+/* Student Camera + Board: the board is the main surface (70%) and the teacher's
+   video sits beside it (30%), level with the top of the board rather than
+   floating mid-way down the taller pane. Phones keep the stacked layout above. */
+@media (min-width: 701px) {
+  .live-room-view .live-stage-body--split {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
+  }
+  .live-room-view .live-stage-body--split video { object-position: center top; }
+}
+
 /* --- Floating self/teacher PiP (sibling of the surfaces) ------------------ */
 /* Inline (occupies the camera region) on the Camera tab; absolute corner
    overlay on other tabs. */

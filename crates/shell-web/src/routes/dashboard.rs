@@ -6,7 +6,7 @@ use design_system::{
 use dioxus::prelude::*;
 use dioxus_router::use_navigator;
 use features_courses::api;
-use features_courses::app_shell::{AppShell, ShellUser};
+use features_courses::app_shell::{AppShell, ShellFirstName, ShellUser};
 use features_courses::dashboard::{Dashboard as DashboardView, EnrolledCourse, UpcomingSession};
 use features_courses::first_name_prompt::{save_error_message, FirstNamePrompt};
 use features_courses::org_overview::{organization_summary, OrganizationPanel};
@@ -109,6 +109,8 @@ pub fn Dashboard() -> Element {
     let mut signout = crate::routes::use_signout_action();
     let api = use_api();
     let user_ctx = use_user_context();
+    // The first name every page's header shows (provided at the app root).
+    let shared_first_name = try_consume_context::<ShellFirstName>();
 
     if user_ctx.read().is_none() {
         return rsx! { crate::routes::landing::Landing {} };
@@ -142,7 +144,10 @@ pub fn Dashboard() -> Element {
                 section { class: "page-stack motion-page platform-entry",
                     PageHeader {
                         kicker: "Elementors operations".to_string(),
-                        title: format!("Welcome back, {}", context.display_name),
+                        title: match shared_first_name.and_then(|shared| shared.0.read().clone()) {
+                            Some(name) => format!("Welcome back, {name}"),
+                            None => "Welcome back".to_string(),
+                        },
                         subtitle: "Manage organizations, platform health, and provisioning from the operator console.".to_string(),
                     }
                     Card {
@@ -424,7 +429,13 @@ pub fn Dashboard() -> Element {
                         let result = api::save_my_first_name(&api, &name).await;
                         saving_first_name.set(false);
                         match result {
-                            Ok(prefs) => saved_first_name.set(prefs.first_name),
+                            Ok(prefs) => {
+                                // Every page's header shows it from now on.
+                                if let Some(ShellFirstName(mut header)) = shared_first_name {
+                                    header.set(prefs.first_name.clone());
+                                }
+                                saved_first_name.set(prefs.first_name);
+                            }
                             Err(e) => first_name_error.set(Some(save_error_message(&e))),
                         }
                     });
