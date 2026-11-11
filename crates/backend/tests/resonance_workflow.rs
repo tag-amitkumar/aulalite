@@ -1125,3 +1125,75 @@ async fn course_invite_accept_blocked_for_student_on_draft() {
     .await;
     assert_eq!(code, StatusCode::OK, "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// First name shown on the dashboards (saved once through the profile
+// preferences endpoint)
+// ---------------------------------------------------------------------------
+
+async fn stored_first_name(pool: &PgPool, user: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT first_name FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn first_name_is_unset_until_saved_then_persists_the_first_word_only() {
+    let pool = pool().await;
+    let (tenant, owner) = org_with_owner(&pool).await;
+    let app = me_app(&pool, owner, Some(tenant), Some("org_owner")).await;
+
+    let (status, body) = fire(&app, "GET", "/v1/me/preferences", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["first_name"], Value::Null, "{body}");
+
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        "/v1/me/preferences",
+        Some(json!({ "first_name": "  Shivam   Singh " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["first_name"], json!("Shivam"));
+    // Persisted on the user's profile row, not just echoed back.
+    assert_eq!(
+        stored_first_name(&pool, owner).await.as_deref(),
+        Some("Shivam")
+    );
+
+    // Other preference changes leave it alone, and later reads return it.
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        "/v1/me/preferences",
+        Some(json!({ "theme": "dark" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["first_name"], json!("Shivam"));
+    let (_, body) = fire(&app, "GET", "/v1/me/preferences", None).await;
+    assert_eq!(body["first_name"], json!("Shivam"));
+}
+
+#[tokio::test]
+async fn first_name_rejects_blank_email_and_overlong_input() {
+    let pool = pool().await;
+    let (tenant, owner) = org_with_owner(&pool).await;
+    let app = me_app(&pool, owner, Some(tenant), Some("org_owner")).await;
+
+    let overlong = "x".repeat(41);
+    for bad in ["", "   ", "shivam@example.com", overlong.as_str()] {
+        let (status, body) = fire(
+            &app,
+            "PATCH",
+            "/v1/me/preferences",
+            Some(json!({ "first_name": bad })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+    }
+    assert_eq!(stored_first_name(&pool, owner).await, None);
+}

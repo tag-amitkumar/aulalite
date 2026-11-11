@@ -43,6 +43,34 @@ async fn first_call_creates_user() {
 }
 
 #[tokio::test]
+async fn sign_in_never_overwrites_a_saved_first_name() {
+    let pool = fixtures::pool().await;
+    let uid = format!("fbuid_{}", uuid::Uuid::new_v4());
+    let email = format!("u_{}@example.test", uuid::Uuid::new_v4());
+    let user = ensure_user(&pool, &claims(&uid, &email, None))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET first_name = 'Shivam' WHERE id = $1")
+        .bind(user.user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A later sign-in whose token carries a different display name.
+    ensure_user(&pool, &claims(&uid, &email, Some("Someone Else")))
+        .await
+        .unwrap();
+
+    let first_name: Option<String> =
+        sqlx::query_scalar("SELECT first_name FROM users WHERE id = $1")
+            .bind(user.user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(first_name.as_deref(), Some("Shivam"));
+}
+
+#[tokio::test]
 async fn second_call_is_idempotent_and_updates_last_seen() {
     let pool = fixtures::pool().await;
     let uid = format!("fbuid_{}", uuid::Uuid::new_v4());

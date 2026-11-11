@@ -8,6 +8,7 @@ use dioxus_router::use_navigator;
 use features_courses::api;
 use features_courses::app_shell::{AppShell, ShellUser};
 use features_courses::dashboard::{Dashboard as DashboardView, EnrolledCourse, UpcomingSession};
+use features_courses::first_name_prompt::{save_error_message, FirstNamePrompt};
 use features_courses::org_overview::{organization_summary, OrganizationPanel};
 use features_courses::student_profile::StudentProfileCard;
 
@@ -74,6 +75,32 @@ fn DashboardFailure(props: DashboardFailureProps) -> Element {
 /// this crate) reads the browser clock and zone on wasm.
 fn local_today() -> Option<chrono::NaiveDate> {
     Some(chrono::Local::now().date_naive())
+}
+
+/// The dashboard greets the user by the first name saved in their profile,
+/// never by the account's full name or email. A name saved during this visit
+/// wins over the profile loaded before it.
+fn dashboard_first_name(
+    saved: Option<String>,
+    loaded: Option<&api::PreferencesDto>,
+) -> Option<String> {
+    saved.or_else(|| loaded.and_then(|prefs| prefs.first_name.clone()))
+}
+
+/// The header user on the dashboard: the first name only (blank until one is
+/// saved) and no email address.
+fn dashboard_shell_user(account: &ShellUser, first_name: Option<&str>) -> ShellUser {
+    ShellUser {
+        display_name: first_name.unwrap_or_default().to_string(),
+        email: String::new(),
+        ..account.clone()
+    }
+}
+
+/// Ask "What should we call you?" once the profile has loaded without a name,
+/// and not again during this visit after the user closed the prompt.
+fn should_ask_first_name(first_name: Option<&str>, profile_loaded: bool, closed: bool) -> bool {
+    first_name.is_none() && profile_loaded && !closed
 }
 
 #[component]
@@ -165,6 +192,39 @@ pub fn Dashboard() -> Element {
         }
     });
 
+    // The first name the dashboard greets the user by, from their profile.
+    // Until one is saved the dashboard asks "What should we call you?" and
+    // shows no name at all (never the email).
+    let preferences_resource = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::get_my_preferences(&api).await }
+        }
+    });
+    let mut saved_first_name: Signal<Option<String>> = use_signal(|| None);
+    let mut saving_first_name = use_signal(|| false);
+    let mut first_name_error: Signal<Option<String>> = use_signal(|| None);
+    let mut first_name_prompt_closed = use_signal(|| false);
+    let api_for_name = api.clone();
+    let (first_name, profile_loaded) = {
+        let snap = preferences_resource.read_unchecked();
+        let loaded = match snap.as_ref() {
+            Some(Ok(prefs)) => Some(prefs),
+            _ => None,
+        };
+        (
+            dashboard_first_name(saved_first_name(), loaded),
+            loaded.is_some(),
+        )
+    };
+    let ask_first_name = should_ask_first_name(
+        first_name.as_deref(),
+        profile_loaded,
+        first_name_prompt_closed(),
+    );
+    let user = dashboard_shell_user(&user, first_name.as_deref());
+
     // Role panels: the organization summary for organization admins and the
     // profile card (with the enrollment number) for students. Best-effort: a
     // failure hides the panel, never the dashboard.
@@ -217,8 +277,7 @@ pub fn Dashboard() -> Element {
         }
         Some(org) if is_student => Some(rsx! {
             StudentProfileCard {
-                name: context.display_name.clone(),
-                email: context.email.clone(),
+                name: first_name.clone(),
                 organization: org.name.clone(),
                 enrollment_number: org.enrollment_number.clone(),
             }
@@ -352,6 +411,25 @@ pub fn Dashboard() -> Element {
             user: user,
             on_signout: move |_| signout(),
             { dashboard_body }
+            FirstNamePrompt {
+                open: ask_first_name,
+                saving: saving_first_name(),
+                error: first_name_error(),
+                on_close: move |_| first_name_prompt_closed.set(true),
+                on_save: move |name: String| {
+                    let api = api_for_name.clone();
+                    spawn(async move {
+                        saving_first_name.set(true);
+                        first_name_error.set(None);
+                        let result = api::save_my_first_name(&api, &name).await;
+                        saving_first_name.set(false);
+                        match result {
+                            Ok(prefs) => saved_first_name.set(prefs.first_name),
+                            Err(e) => first_name_error.set(Some(save_error_message(&e))),
+                        }
+                    });
+                },
+            }
         }
     }
 }
@@ -381,5 +459,60 @@ mod ui_state_tests {
         assert!(html.contains("role=\"alert\""));
         assert!(html.contains("Try again"));
         assert!(html.contains("Your work is safe"));
+    }
+
+    #[test]
+    fn dashboard_header_shows_the_first_name_and_never_the_email() {
+        let account = ShellUser {
+            display_name: "shivam.singh@example.com".into(),
+            email: "shivam.singh@example.com".into(),
+            tenant_role: Some(core_types::TenantRole::Student),
+            is_platform_admin: false,
+        };
+        let shown = dashboard_shell_user(&account, Some("Shivam"));
+        assert_eq!(shown.display_name, "Shivam");
+        assert_eq!(shown.email, "");
+        assert_eq!(shown.tenant_role, account.tenant_role);
+        assert_eq!(shown.is_platform_admin, account.is_platform_admin);
+
+        // Before a first name is saved the header shows no name at all.
+        let unnamed = dashboard_shell_user(&account, None);
+        assert_eq!(unnamed.display_name, "");
+        assert_eq!(unnamed.email, "");
+    }
+
+    #[test]
+    fn a_just_saved_first_name_wins_over_the_loaded_profile() {
+        let unnamed = api::PreferencesDto {
+            theme: "system".into(),
+            density: "comfortable".into(),
+            tour_dismissed: false,
+            first_name: None,
+        };
+        let named = api::PreferencesDto {
+            first_name: Some("Asha".into()),
+            ..unnamed.clone()
+        };
+        assert_eq!(dashboard_first_name(None, None), None);
+        assert_eq!(dashboard_first_name(None, Some(&unnamed)), None);
+        assert_eq!(
+            dashboard_first_name(None, Some(&named)).as_deref(),
+            Some("Asha")
+        );
+        assert_eq!(
+            dashboard_first_name(Some("Shivam".into()), Some(&unnamed)).as_deref(),
+            Some("Shivam")
+        );
+    }
+
+    #[test]
+    fn first_name_prompt_opens_only_for_a_loaded_profile_without_a_name() {
+        assert!(should_ask_first_name(None, true, false));
+        // Saved already: never asked again.
+        assert!(!should_ask_first_name(Some("Shivam"), true, false));
+        // Profile still loading, or it failed to load.
+        assert!(!should_ask_first_name(None, false, false));
+        // Closed for this visit.
+        assert!(!should_ask_first_name(None, true, true));
     }
 }

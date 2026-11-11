@@ -346,7 +346,11 @@ pub fn Dashboard(props: DashboardProps) -> Element {
                 div { class: "dashboard-hero-body",
                     PageHeader {
                         kicker: kicker.to_string(),
-                        title: format!("Welcome back, {}", props.display_name),
+                        title: if props.display_name.trim().is_empty() {
+                            "Welcome back".to_string()
+                        } else {
+                            format!("Welcome back, {}", props.display_name)
+                        },
                         subtitle: subtitle.to_string(),
                         variant: PageHeaderVariant::Hero,
                     }
@@ -624,6 +628,26 @@ mod ssr_tests {
         assert!(html.contains("/courses/calc-1"));
         // Non-timestamp strings pass through the formatter untouched.
         assert!(html.contains("Next: Tue 5:00 PM"), "fallback lost: {html}");
+    }
+
+    #[test]
+    fn greeting_without_a_first_name_shows_no_name() {
+        // Until the user has told us what to call them, the hero greets them
+        // without a name (never with their email address).
+        fn app() -> Element {
+            rsx! {
+                Dashboard {
+                    display_name: String::new(),
+                    courses: Vec::<EnrolledCourse>::new(),
+                    upcoming_count: 0usize,
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new(app);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Welcome back"), "{html}");
+        assert!(!html.contains("Welcome back,"), "dangling comma: {html}");
     }
 
     #[test]

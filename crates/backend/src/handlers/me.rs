@@ -67,7 +67,26 @@ pub fn organization_router_for_tests(pool: PgPool) -> Router {
         .route("/v1/me/organization", routing::get(my_organization_t))
         .route("/v1/me/select-role", routing::post(select_role_t))
         .route("/v1/me/courses", routing::get(my_courses_t))
+        .route(
+            "/v1/me/preferences",
+            routing::get(my_preferences_t).patch(patch_my_preferences_t),
+        )
         .with_state(OrganizationTestState { pool })
+}
+
+async fn my_preferences_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    my_preferences_inner(&state.pool, ctx.user_id).await
+}
+
+async fn patch_my_preferences_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(patch): Json<PreferencesPatch>,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    patch_my_preferences_inner(&state.pool, ctx.user_id, patch).await
 }
 
 async fn my_courses_t(
@@ -644,6 +663,9 @@ pub struct PreferencesResponse {
     pub theme: String,
     pub density: String,
     pub tour_dismissed: bool,
+    /// The name the user asked to be called by on the dashboards; `None` until
+    /// they have been asked (the dashboard then asks once).
+    pub first_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -651,6 +673,38 @@ pub struct PreferencesPatch {
     pub theme: Option<String>,
     pub density: Option<String>,
     pub tour_dismissed: Option<bool>,
+    /// Saved as its first word ("Shivam Singh" -> "Shivam").
+    #[serde(default)]
+    pub first_name: Option<String>,
+}
+
+/// Longest first name accepted, in characters.
+const MAX_FIRST_NAME_CHARS: usize = 40;
+
+/// The first name shown on the dashboards: the first word of what the user
+/// typed ("Shivam Singh" -> "Shivam"). Rejects blank input, anything that
+/// looks like an email address, control characters and overlong names.
+fn normalize_first_name(raw: &str) -> Result<String, ApiError> {
+    let first = raw.split_whitespace().next().unwrap_or("");
+    if first.is_empty() {
+        return Err(ApiError::BadRequest("first name is required".into()));
+    }
+    if first.contains('@') {
+        return Err(ApiError::BadRequest(
+            "enter your name, not your email address".into(),
+        ));
+    }
+    if first.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest(
+            "first name contains invalid characters".into(),
+        ));
+    }
+    if first.chars().count() > MAX_FIRST_NAME_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "first name must be at most {MAX_FIRST_NAME_CHARS} characters"
+        )));
+    }
+    Ok(first.to_string())
 }
 
 const THEMES: [&str; 3] = ["system", "light", "dark"];
@@ -673,17 +727,27 @@ pub async fn my_preferences(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<PreferencesResponse>, ApiError> {
-    let (theme, density, tour_dismissed): (String, String, bool) = sqlx::query_as(
-        "SELECT theme_preference, density_preference, tour_dismissed FROM users WHERE id = $1",
-    )
-    .bind(ctx.user_id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    my_preferences_inner(&state.pool, ctx.user_id).await
+}
+
+async fn my_preferences_inner(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    let (theme, density, tour_dismissed, first_name): (String, String, bool, Option<String>) =
+        sqlx::query_as(
+            "SELECT theme_preference, density_preference, tour_dismissed, first_name \
+             FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(PreferencesResponse {
         theme,
         density,
         tour_dismissed,
+        first_name,
     }))
 }
 
@@ -692,32 +756,51 @@ pub async fn patch_my_preferences(
     Extension(ctx): Extension<RequestContext>,
     Json(patch): Json<PreferencesPatch>,
 ) -> Result<Json<PreferencesResponse>, ApiError> {
+    patch_my_preferences_inner(&state.pool, ctx.user_id, patch).await
+}
+
+async fn patch_my_preferences_inner(
+    pool: &PgPool,
+    user_id: Uuid,
+    patch: PreferencesPatch,
+) -> Result<Json<PreferencesResponse>, ApiError> {
     validate_preference(&patch.theme, &THEMES, "theme")?;
     validate_preference(&patch.density, &DENSITIES, "density")?;
-    let (theme, density, tour_dismissed): (String, String, bool) = sqlx::query_as(
-        "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
-         density_preference = COALESCE($3, density_preference), \
-         tour_dismissed = COALESCE($4, tour_dismissed) \
-         WHERE id = $1 RETURNING theme_preference, density_preference, tour_dismissed",
-    )
-    .bind(ctx.user_id)
-    .bind(patch.theme)
-    .bind(patch.density)
-    .bind(patch.tour_dismissed)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let first_name = patch
+        .first_name
+        .as_deref()
+        .map(normalize_first_name)
+        .transpose()?;
+    let (theme, density, tour_dismissed, first_name): (String, String, bool, Option<String>) =
+        sqlx::query_as(
+            "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
+             density_preference = COALESCE($3, density_preference), \
+             tour_dismissed = COALESCE($4, tour_dismissed), \
+             first_name = COALESCE($5, first_name) \
+             WHERE id = $1 \
+             RETURNING theme_preference, density_preference, tour_dismissed, first_name",
+        )
+        .bind(user_id)
+        .bind(patch.theme)
+        .bind(patch.density)
+        .bind(patch.tour_dismissed)
+        .bind(first_name)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(PreferencesResponse {
         theme,
         density,
         tour_dismissed,
+        first_name,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        letter_for_percent, normalize_schedule_days, validate_preference, DENSITIES, THEMES,
+        letter_for_percent, normalize_first_name, normalize_schedule_days, validate_preference,
+        DENSITIES, THEMES,
     };
 
     #[test]
@@ -749,6 +832,30 @@ mod tests {
     fn preference_validation_rejects_unknown_values() {
         assert!(validate_preference(&Some("midnight".into()), &THEMES, "theme").is_err());
         assert!(validate_preference(&Some("dense".into()), &DENSITIES, "density").is_err());
+    }
+
+    #[test]
+    fn first_name_keeps_only_the_first_word() {
+        assert_eq!(normalize_first_name("Shivam Singh").unwrap(), "Shivam");
+        assert_eq!(
+            normalize_first_name("  shivam \t singh  ").unwrap(),
+            "shivam"
+        );
+        assert_eq!(normalize_first_name("Zoë").unwrap(), "Zoë");
+        assert_eq!(
+            normalize_first_name("Anne-Marie O'Neil").unwrap(),
+            "Anne-Marie"
+        );
+    }
+
+    #[test]
+    fn first_name_rejects_blank_email_control_and_overlong_input() {
+        assert!(normalize_first_name("").is_err());
+        assert!(normalize_first_name("   ").is_err());
+        assert!(normalize_first_name("shivam@example.com").is_err());
+        assert!(normalize_first_name("bell\u{7}").is_err());
+        assert!(normalize_first_name(&"x".repeat(41)).is_err());
+        assert!(normalize_first_name(&"x".repeat(40)).is_ok());
     }
 
     #[test]

@@ -3310,6 +3310,10 @@ pub struct PreferencesDto {
     pub density: String,
     #[serde(default)]
     pub tour_dismissed: bool,
+    /// The name the dashboard greets the user by (the first word only).
+    /// `None` until they answer "What should we call you?".
+    #[serde(default)]
+    pub first_name: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -3320,6 +3324,17 @@ struct PreferencesPatchBody {
     density: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tour_dismissed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_name: Option<String>,
+}
+
+fn first_name_patch(name: &str) -> PreferencesPatchBody {
+    PreferencesPatchBody {
+        theme: None,
+        density: None,
+        tour_dismissed: None,
+        first_name: Some(name.to_string()),
+    }
 }
 
 /// `GET /v1/me/preferences` — the caller's persisted UI preferences.
@@ -3338,6 +3353,7 @@ pub async fn patch_my_preferences(
         theme,
         density,
         tour_dismissed: None,
+        first_name: None,
     };
     fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
 }
@@ -3348,8 +3364,21 @@ pub async fn dismiss_tour(ctx: &ApiContext) -> Result<PreferencesDto, ApiError> 
         theme: None,
         density: None,
         tour_dismissed: Some(true),
+        first_name: None,
     };
     fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
+}
+
+/// `PATCH /v1/me/preferences` — save the name the dashboard greets the user
+/// by. The server keeps only its first word and rejects an email address.
+pub async fn save_my_first_name(ctx: &ApiContext, name: &str) -> Result<PreferencesDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        "/v1/me/preferences",
+        Some(&first_name_patch(name)),
+    )
+    .await
 }
 
 // --- Lesson progress (learning-suite Cycle 2) ---
@@ -5915,5 +5944,31 @@ mod native_tests {
         assert_eq!(normalized_workspace_id("   "), None);
         assert_eq!(normalized_workspace_id("not-a-uuid"), None);
         assert_eq!(normalized_workspace_id(&"a".repeat(20_000)), None);
+    }
+
+    #[test]
+    fn preferences_dto_reads_the_saved_first_name() {
+        let saved: PreferencesDto = serde_json::from_str(
+            r#"{"theme":"system","density":"comfortable","tour_dismissed":true,"first_name":"Shivam"}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.first_name.as_deref(), Some("Shivam"));
+
+        let unset: PreferencesDto = serde_json::from_str(
+            r#"{"theme":"system","density":"comfortable","tour_dismissed":false,"first_name":null}"#,
+        )
+        .unwrap();
+        assert_eq!(unset.first_name, None);
+
+        // A backend that predates the field still decodes.
+        let older: PreferencesDto =
+            serde_json::from_str(r#"{"theme":"dark","density":"compact"}"#).unwrap();
+        assert_eq!(older.first_name, None);
+    }
+
+    #[test]
+    fn first_name_patch_sends_only_the_name() {
+        let body = serde_json::to_value(first_name_patch("Shivam Singh")).unwrap();
+        assert_eq!(body, serde_json::json!({ "first_name": "Shivam Singh" }));
     }
 }

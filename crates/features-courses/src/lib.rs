@@ -34,6 +34,7 @@ pub mod course_progress;
 pub mod dashboard;
 pub mod error_messages;
 pub mod file_asset_image;
+pub mod first_name_prompt;
 pub mod invite_modal;
 pub mod lesson_editor;
 pub mod onboarding_wizard;
