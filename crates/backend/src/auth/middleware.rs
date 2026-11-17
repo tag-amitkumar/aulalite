@@ -30,6 +30,23 @@ pub struct AuthState {
     pub super_admins: SuperAdminConfig,
 }
 
+/// Resolve a bearer that is not a Firebase ID token: first a self-signed
+/// enterprise-SSO session, then an invite session (token-accept sign-in).
+/// Each path is available only when its own secret is configured.
+fn resolve_server_session(
+    token: &str,
+    sso_secret: Option<&str>,
+    invite_secret: Option<&str>,
+) -> Option<crate::services::oidc::VerifiedSession> {
+    sso_secret
+        .and_then(|secret| crate::services::oidc::verify_session_token(secret, token))
+        .or_else(|| {
+            invite_secret.and_then(|secret| {
+                crate::services::invite_session::verify_invite_session(secret, token)
+            })
+        })
+}
+
 pub async fn require_auth(
     State(state): State<AuthState>,
     mut req: Request,
@@ -42,23 +59,21 @@ pub async fn require_auth(
         match state.verifier.verify(&token).await {
             Ok(claims) => (claims, IdentityScope::Global, true, false),
             Err(verify_err) => {
-                if let Some(secret) = crate::services::oidc::session_secret_from_env() {
-                    // Self-signed enterprise-SSO session token (HS256).
-                    let session = crate::services::oidc::verify_session_token(&secret, &token)
-                        .ok_or_else(|| {
-                            tracing::debug!(error = %verify_err, "bearer token rejected");
-                            ApiError::Unauthorized("invalid bearer token".into())
-                        })?;
-                    (
-                        session.claims,
-                        session.identity_scope,
-                        false,
-                        session.mfa_verified,
-                    )
-                } else {
+                let session = resolve_server_session(
+                    &token,
+                    crate::services::oidc::session_secret_from_env().as_deref(),
+                    crate::services::invite_session::invite_session_secret_from_env().as_deref(),
+                )
+                .ok_or_else(|| {
                     tracing::debug!(error = %verify_err, "bearer token rejected");
-                    return Err(ApiError::Unauthorized("invalid bearer token".into()));
-                }
+                    ApiError::Unauthorized("invalid bearer token".into())
+                })?;
+                (
+                    session.claims,
+                    session.identity_scope,
+                    false,
+                    session.mfa_verified,
+                )
             }
         };
 
@@ -393,8 +408,53 @@ mod tests {
         requested_tenant_id, resolve_self_service_signup, should_require_mfa_step_up,
         TENANT_HEADER,
     };
+    use crate::auth::identity::IdentityScope;
     use crate::auth::jit_provision::ProvisionError;
     use crate::error::ApiError;
+
+    #[test]
+    fn invite_session_resolves_as_global_verified_identity() {
+        let token = crate::services::invite_session::mint_invite_session(
+            "invite-secret",
+            "invitee@example.test",
+            None,
+        )
+        .unwrap();
+        let s = super::resolve_server_session(&token, Some("sso-secret"), Some("invite-secret"))
+            .expect("invite session accepted");
+        assert_eq!(s.claims.email.as_deref(), Some("invitee@example.test"));
+        assert_eq!(s.claims.email_verified, Some(true));
+        assert!(s.claims.sub.starts_with("invite-"));
+        assert!(matches!(s.identity_scope, IdentityScope::Global));
+        assert!(!s.mfa_verified);
+        // Also accepted when SSO is not configured at all.
+        assert!(super::resolve_server_session(&token, None, Some("invite-secret")).is_some());
+        // Never accepted without the invite secret.
+        assert!(super::resolve_server_session(&token, Some("invite-secret"), None).is_none());
+    }
+
+    #[test]
+    fn sso_session_still_resolves_and_garbage_is_rejected() {
+        let sso = crate::services::oidc::mint_session_token(
+            "sso-secret",
+            "enterprise-sso-x",
+            "e@example.test",
+            None,
+            IdentityScope::Global,
+            true,
+        )
+        .unwrap();
+        let s = super::resolve_server_session(&sso, Some("sso-secret"), Some("invite-secret"))
+            .expect("sso session accepted");
+        assert!(s.mfa_verified);
+        assert!(super::resolve_server_session(
+            "garbage",
+            Some("sso-secret"),
+            Some("invite-secret")
+        )
+        .is_none());
+        assert!(super::resolve_server_session(&sso, None, None).is_none());
+    }
 
     static MFA_ENV_LOCK: Mutex<()> = Mutex::new(());
 
