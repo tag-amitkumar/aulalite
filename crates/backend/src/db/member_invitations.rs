@@ -87,6 +87,35 @@ pub async fn lookup_tenant_invitation_by_token(
     ))
 }
 
+/// Issue a fresh invite token for the PENDING invitation of `email` in
+/// `tenant_id` (used for platform owner invitations, which are created by
+/// SECURITY DEFINER provisioning functions). Returns the raw token, or `None`
+/// when no such pending invitation exists.
+pub async fn issue_token_for_pending_email(
+    pool: &PgPool,
+    actor_user_id: Uuid,
+    tenant_id: Uuid,
+    email: &str,
+) -> sqlx::Result<Option<String>> {
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, Some(tenant_id)).await?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tenant_invitations
+          WHERE tenant_id = $1 AND lower(email::text) = lower($2) AND status = 'pending'
+          ORDER BY created_at DESC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(email)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let raw = match id {
+        Some(id) => Some(issue_token(&mut tx, id).await?),
+        None => None,
+    };
+    tx.commit().await?;
+    Ok(raw)
+}
+
 /// Give the invitation a fresh token (storing only its hash) and return the
 /// raw token. Re-issuing an invite therefore invalidates the previous link.
 async fn issue_token(

@@ -521,7 +521,30 @@ async fn enroll_one(
         s.app_origin.trim_end_matches('/'),
         token
     );
-    match s.email_link_sender.send_invite(email, &continue_url).await {
+    let mailer = crate::services::invite_delivery::InviteMailer::from_env(
+        s.email_link_sender.clone(),
+        s.email_notifier.clone(),
+    );
+    let facts = crate::services::invite_delivery::InviteFacts {
+        tenant_id: tenant,
+        inviter_user_id: ctx.user_id,
+        course_id: Some(course_id),
+        student_user_id: None,
+        role: Some(role.to_string()),
+        expires_at: Some(expires_at),
+    };
+    let sent = mailer
+        .deliver(
+            &s.pool,
+            &s.app_origin,
+            email,
+            &continue_url,
+            Some(&token),
+            crate::services::invite_delivery::course_invite_kind(role),
+            &facts,
+        )
+        .await;
+    match sent {
         Ok(()) => Ok(RowResult {
             row: 0,
             outcome: "invited".into(),

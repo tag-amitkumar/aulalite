@@ -625,9 +625,24 @@ pub fn invitation_router_for_tests(
     sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
     app_origin: String,
 ) -> Router {
+    invitation_router_for_tests_with_mailer(
+        pool,
+        crate::services::invite_delivery::InviteMailer::firebase_only(sender),
+        app_origin,
+    )
+}
+
+/// Like [`invitation_router_for_tests`] with an explicit mailer, so tests can
+/// exercise both sides of `INVITE_TOKEN_ACCEPT`.
+#[doc(hidden)]
+pub fn invitation_router_for_tests_with_mailer(
+    pool: PgPool,
+    mailer: crate::services::invite_delivery::InviteMailer,
+    app_origin: String,
+) -> Router {
     let state = TestInviteState {
         pool,
-        sender,
+        mailer,
         app_origin,
     };
     Router::new()
@@ -649,7 +664,7 @@ pub fn invitation_router_for_tests(
 #[derive(Clone)]
 struct TestInviteState {
     pool: PgPool,
-    sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
+    mailer: crate::services::invite_delivery::InviteMailer,
     app_origin: String,
 }
 
@@ -661,7 +676,10 @@ async fn create_invitation_h(
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
     create_invitation_inner(
         &s.pool,
-        s.email_link_sender.as_ref(),
+        &crate::services::invite_delivery::InviteMailer::from_env(
+            s.email_link_sender.clone(),
+            s.email_notifier.clone(),
+        ),
         &s.app_origin,
         &ctx,
         cid,
@@ -698,7 +716,7 @@ async fn create_invitation_t(
     Path(cid): Path<Uuid>,
     Json(b): Json<CreateInvitation>,
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
-    create_invitation_inner(&s.pool, s.sender.as_ref(), &s.app_origin, &ctx, cid, b).await
+    create_invitation_inner(&s.pool, &s.mailer, &s.app_origin, &ctx, cid, b).await
 }
 async fn list_invitations_t(
     State(s): State<TestInviteState>,
@@ -725,7 +743,7 @@ async fn accept_invitation_t(
 
 async fn create_invitation_inner(
     pool: &PgPool,
-    sender: &dyn crate::services::invitations::EmailLinkSender,
+    mailer: &crate::services::invite_delivery::InviteMailer,
     app_origin: &str,
     ctx: &RequestContext,
     course_id: Uuid,
@@ -805,8 +823,23 @@ async fn create_invitation_inner(
         app_origin.trim_end_matches('/'),
         token
     );
-    sender
-        .send_invite(&b.email, &continue_url)
+    mailer
+        .deliver(
+            pool,
+            app_origin,
+            &b.email,
+            &continue_url,
+            Some(&token),
+            crate::services::invite_delivery::course_invite_kind(&b.role),
+            &crate::services::invite_delivery::InviteFacts {
+                tenant_id,
+                inviter_user_id: ctx.user_id,
+                course_id: Some(course_id),
+                student_user_id: None,
+                role: Some(b.role.clone()),
+                expires_at: Some(expires_at),
+            },
+        )
         .await
         .map_err(|e| ApiError::Internal(format!("email send failed: {e}")))?;
 

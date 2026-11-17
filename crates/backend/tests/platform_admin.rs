@@ -464,3 +464,121 @@ async fn non_platform_admin_forbidden_on_all_endpoints() {
     .await;
     assert_eq!(status, 403);
 }
+
+// ---- INVITE_TOKEN_ACCEPT: contextual owner-invite emails -------------------
+
+fn mailer_platform_app(
+    pool: &sqlx::PgPool,
+    admin: Uuid,
+    email: String,
+    mailer: backend::services::invite_delivery::InviteMailer,
+) -> axum::Router {
+    build_test_app(
+        backend::handlers::platform::router_for_tests_with_mailer(
+            pool.clone(),
+            mailer,
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: format!("fb-{}", Uuid::new_v4()),
+            email,
+            tenant_id: None,
+            tenant_role: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn platform_owner_invites_send_contextual_email_when_flag_on() {
+    let pool = pool().await;
+    let (admin, _, em) = create_user(&pool).await;
+    make_platform_admin(&pool, admin).await;
+    let (mailer, link, notifier) = test_invite_mailer(true);
+    let app = mailer_platform_app(&pool, admin, em, mailer);
+    let slug = format!("ctx-{}", Uuid::new_v4().simple());
+    let owner_email = format!("owner-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/platform/tenants",
+        Some(json!({ "slug": slug, "name": "Acme School", "admin_email": owner_email })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let tenant: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (to, subject, _, text) = notifier.calls().last().unwrap().clone();
+    assert_eq!(to, owner_email);
+    assert_eq!(
+        subject,
+        "You’ve been invited to administer Acme School on AulaLite"
+    );
+    let found = backend::db::member_invitations::lookup_tenant_invitation_by_token(
+        &pool,
+        &accept_token_from(&text),
+    )
+    .await
+    .unwrap()
+    .expect("owner invite token resolves");
+    assert_eq!(
+        (found.tenant_id, found.role.as_str()),
+        (tenant, "org_owner")
+    );
+
+    let corrected = format!("owner2-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/platform/tenants/{tenant}/pending-owner-invitation"),
+        Some(json!({ "email": corrected, "confirmation": "REPLACE OWNER INVITATION" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (to, subject, _, text) = notifier.calls().last().unwrap().clone();
+    assert_eq!(to, corrected);
+    assert_eq!(
+        subject,
+        "You’ve been invited to administer Acme School on AulaLite"
+    );
+    let found = backend::db::member_invitations::lookup_tenant_invitation_by_token(
+        &pool,
+        &accept_token_from(&text),
+    )
+    .await
+    .unwrap()
+    .expect("replacement owner invite token resolves");
+    assert_eq!(found.email, corrected);
+    assert_eq!(notifier.calls().len(), 2);
+    assert!(link.calls().is_empty());
+}
+
+#[tokio::test]
+async fn platform_owner_invite_uses_firebase_link_when_flag_off() {
+    let pool = pool().await;
+    let (admin, _, em) = create_user(&pool).await;
+    make_platform_admin(&pool, admin).await;
+    let (mailer, link, notifier) = test_invite_mailer(false);
+    let app = mailer_platform_app(&pool, admin, em, mailer);
+    let owner_email = format!("owner-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/platform/tenants",
+        Some(json!({
+            "slug": format!("off-{}", Uuid::new_v4().simple()),
+            "name": "Off School",
+            "admin_email": owner_email
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        link.calls(),
+        vec![(
+            owner_email,
+            "http://localhost:3000/accept-invite".to_string()
+        )]
+    );
+    assert!(notifier.calls().is_empty());
+}

@@ -160,6 +160,43 @@ pub async fn bind_test_server(router: Router, auth: StubAuth) -> std::net::Socke
     addr
 }
 
+/// An invite mailer with the `INVITE_TOKEN_ACCEPT` decision injected, plus
+/// the two recording mocks behind it (Firebase link sender, Resend notifier).
+#[allow(dead_code)]
+pub fn test_invite_mailer(
+    token_accept: bool,
+) -> (
+    backend::services::invite_delivery::InviteMailer,
+    std::sync::Arc<backend::services::invitations::mock::MockEmailLinkSender>,
+    std::sync::Arc<backend::services::notifications::mock::MockEmailNotifier>,
+) {
+    let link =
+        std::sync::Arc::new(backend::services::invitations::mock::MockEmailLinkSender::new());
+    let notifier =
+        std::sync::Arc::new(backend::services::notifications::mock::MockEmailNotifier::new());
+    (
+        backend::services::invite_delivery::InviteMailer {
+            link_sender: link.clone(),
+            notifier: notifier.clone(),
+            token_accept,
+        },
+        link,
+        notifier,
+    )
+}
+
+/// The raw invite token from the accept URL in a composed email's text part.
+#[allow(dead_code)]
+pub fn accept_token_from(text: &str) -> String {
+    let start =
+        text.find("/accept-invite/").expect("accept url in email") + "/accept-invite/".len();
+    text[start..]
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap()
+        .to_string()
+}
+
 /// Fire an HTTP request against the test app, return (status, json body).
 pub async fn fire(
     app: &Router,

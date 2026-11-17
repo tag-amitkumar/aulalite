@@ -736,3 +736,145 @@ async fn accept_session_requires_secret() {
     assert_eq!(status, 503, "{body}");
     assert!(body.get("session_token").is_none());
 }
+
+// ---- INVITE_TOKEN_ACCEPT: contextual course-invite emails ------------------
+
+/// Tenant "Resonance Learning", teacher "Priya Sharma", course
+/// "Class 10 Physics"; returns a teacher app using `mailer`.
+async fn named_course_app(
+    pool: &sqlx::PgPool,
+    mailer: backend::services::invite_delivery::InviteMailer,
+) -> (uuid::Uuid, axum::Router) {
+    let tenant = create_tenant(pool).await;
+    sqlx::query("UPDATE tenants SET name = 'Resonance Learning' WHERE id = $1")
+        .bind(tenant)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (teacher, fb_t, em_t) = create_user(pool).await;
+    sqlx::query("UPDATE users SET display_name = 'Priya Sharma' WHERE id = $1")
+        .bind(teacher)
+        .execute(pool)
+        .await
+        .unwrap();
+    attach_membership(pool, tenant, teacher, "teacher").await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let course: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'Class 10 Physics', $3, 'published') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(format!("physics-{}", uuid::Uuid::new_v4()))
+    .bind(teacher)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
+         VALUES ($1, $2, $3, 'teacher')",
+    )
+    .bind(course)
+    .bind(teacher)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let app = build_test_app(
+        backend::handlers::enrollments::invitation_router_for_tests_with_mailer(
+            pool.clone(),
+            mailer,
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb_t,
+            email: em_t,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    (course, app)
+}
+
+#[tokio::test]
+async fn course_invite_sends_contextual_email_when_flag_on() {
+    let pool = pool().await;
+    let (mailer, link, notifier) = test_invite_mailer(true);
+    let (course, app) = named_course_app(&pool, mailer).await;
+    let invite_email = format!("ctx-{}@example.test", uuid::Uuid::new_v4());
+
+    for (role, subject) in [
+        (
+            "student",
+            "Priya Sharma invited you to join “Class 10 Physics” at Resonance Learning",
+        ),
+        (
+            "ta",
+            "Priya Sharma invited you to assist with “Class 10 Physics” at Resonance Learning",
+        ),
+    ] {
+        let email = format!("{role}-{invite_email}");
+        let (status, body) = fire(
+            &app,
+            "POST",
+            &format!("/v1/courses/{course}/invitations"),
+            Some(json!({ "email": email, "role": role })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let (to, got_subject, html, text) = notifier.calls().last().unwrap().clone();
+        assert_eq!(to, email);
+        assert_eq!(got_subject, subject);
+        assert!(html.contains("Resonance Learning") && html.contains("Priya Sharma"));
+        assert!(text.contains("This invitation expires on"), "{text}");
+
+        // The emailed token is the one accept-session redeems.
+        let raw = accept_token_from(&text);
+        let (status, body) = fire(
+            &accept_app(&pool, Some(INVITE_SECRET)),
+            "POST",
+            "/v1/invitations/accept-session",
+            Some(json!({ "token": raw })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["email"].as_str().unwrap(), email);
+    }
+    assert!(
+        link.calls().is_empty(),
+        "no Firebase email-link when flag on"
+    );
+}
+
+#[tokio::test]
+async fn course_invite_uses_firebase_link_when_flag_off() {
+    let pool = pool().await;
+    let (mailer, link, notifier) = test_invite_mailer(false);
+    let (course, app) = named_course_app(&pool, mailer).await;
+    let email = format!("off-{}@example.test", uuid::Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/invitations"),
+        Some(json!({ "email": email, "role": "teacher" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let calls = link.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, email);
+    assert!(calls[0]
+        .1
+        .starts_with("http://localhost:3000/accept-invite/"));
+    assert!(
+        notifier.calls().is_empty(),
+        "no composed email when flag off"
+    );
+}

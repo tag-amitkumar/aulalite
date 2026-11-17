@@ -704,3 +704,100 @@ async fn tenant_invitation_round_trips_by_token() {
             .is_none()
     );
 }
+
+// ---- INVITE_TOKEN_ACCEPT: contextual member-invite emails ------------------
+
+async fn named_admin_app(
+    pool: &sqlx::PgPool,
+    mailer: backend::services::invite_delivery::InviteMailer,
+) -> (Uuid, axum::Router) {
+    let tenant = create_tenant(pool).await;
+    sqlx::query("UPDATE tenants SET name = 'Resonance Learning' WHERE id = $1")
+        .bind(tenant)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (admin, _, em_a) = create_user(pool).await;
+    sqlx::query("UPDATE users SET display_name = 'Priya Sharma' WHERE id = $1")
+        .bind(admin)
+        .execute(pool)
+        .await
+        .unwrap();
+    attach_membership(pool, tenant, admin, "org_admin").await;
+    let app = build_test_app(
+        backend::handlers::member_invitations::router_for_tests_with_mailer(
+            pool.clone(),
+            mailer,
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: admin,
+            firebase_uid: format!("fb-{}", Uuid::new_v4()),
+            email: em_a,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::OrgAdmin),
+        },
+    );
+    (tenant, app)
+}
+
+#[tokio::test]
+async fn member_invite_sends_contextual_email_when_flag_on() {
+    let pool = pool().await;
+    let (mailer, link, notifier) = test_invite_mailer(true);
+    let (tenant, app) = named_admin_app(&pool, mailer).await;
+    let email = format!("ctx-teacher-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/admin/member-invitations",
+        Some(json!({ "email": email, "role": "teacher" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.get("raw_token").is_none(),
+        "raw token never in API JSON"
+    );
+    assert!(link.calls().is_empty());
+    let calls = notifier.calls();
+    assert_eq!(calls.len(), 1);
+    let (to, subject, html, text) = calls[0].clone();
+    assert_eq!(to, email);
+    assert_eq!(
+        subject,
+        "Priya Sharma invited you to join Resonance Learning as a teacher"
+    );
+    assert!(html.contains("staff seat"), "{html}");
+    let found = backend::db::member_invitations::lookup_tenant_invitation_by_token(
+        &pool,
+        &accept_token_from(&text),
+    )
+    .await
+    .unwrap()
+    .expect("emailed token resolves");
+    assert_eq!(found.tenant_id, tenant);
+    assert_eq!(found.email, email);
+}
+
+#[tokio::test]
+async fn member_invite_uses_firebase_link_when_flag_off() {
+    let pool = pool().await;
+    let (mailer, link, notifier) = test_invite_mailer(false);
+    let (_, app) = named_admin_app(&pool, mailer).await;
+    let email = format!("off-teacher-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/admin/member-invitations",
+        Some(json!({ "email": email, "role": "teacher" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        link.calls(),
+        vec![(email, "http://localhost:3000/accept-invite".to_string())]
+    );
+    assert!(notifier.calls().is_empty());
+}

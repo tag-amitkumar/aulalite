@@ -118,9 +118,23 @@ pub fn router_for_tests(
     sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
     app_origin: String,
 ) -> Router {
+    router_for_tests_with_mailer(
+        pool,
+        crate::services::invite_delivery::InviteMailer::firebase_only(sender),
+        app_origin,
+    )
+}
+
+/// Like [`router_for_tests`] with an explicit mailer (both flag states).
+#[doc(hidden)]
+pub fn router_for_tests_with_mailer(
+    pool: PgPool,
+    mailer: crate::services::invite_delivery::InviteMailer,
+    app_origin: String,
+) -> Router {
     let state = TestState {
         pool,
-        sender,
+        mailer,
         app_origin,
     };
     Router::new()
@@ -138,7 +152,7 @@ pub fn router_for_tests(
 #[derive(Clone)]
 struct TestState {
     pool: PgPool,
-    sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
+    mailer: crate::services::invite_delivery::InviteMailer,
     app_origin: String,
 }
 
@@ -153,7 +167,10 @@ async fn create_member_invitation(
 ) -> Result<Json<InvitationDto>, ApiError> {
     create_inner(
         &s.pool,
-        s.email_link_sender.as_ref(),
+        &crate::services::invite_delivery::InviteMailer::from_env(
+            s.email_link_sender.clone(),
+            s.email_notifier.clone(),
+        ),
         &s.app_origin,
         &ctx,
         b,
@@ -185,7 +202,7 @@ async fn create_member_invitation_t(
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<CreateMemberInvitation>,
 ) -> Result<Json<InvitationDto>, ApiError> {
-    create_inner(&s.pool, s.sender.as_ref(), &s.app_origin, &ctx, b).await
+    create_inner(&s.pool, &s.mailer, &s.app_origin, &ctx, b).await
 }
 
 async fn list_member_invitations_t(
@@ -209,7 +226,7 @@ async fn revoke_member_invitation_t(
 
 async fn create_inner(
     pool: &PgPool,
-    sender: &dyn crate::services::invitations::EmailLinkSender,
+    mailer: &crate::services::invite_delivery::InviteMailer,
     app_origin: &str,
     ctx: &RequestContext,
     b: CreateMemberInvitation,
@@ -315,7 +332,25 @@ async fn create_inner(
     // failed send (e.g. Firebase's daily email quota) keeps the invitation and
     // tells the admin, who can revoke it from the pending list to free the seat.
     let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
-    let email_sent = match sender.send_invite(&email, &continue_url).await {
+    let email_sent = match mailer
+        .deliver(
+            pool,
+            app_origin,
+            &email,
+            &continue_url,
+            invitation.raw_token.as_deref(),
+            crate::services::invite_email::InviteEmailKind::OrgMember,
+            &crate::services::invite_delivery::InviteFacts {
+                tenant_id,
+                inviter_user_id: ctx.user_id,
+                course_id: None,
+                student_user_id: None,
+                role: Some(invitation.role.clone()),
+                expires_at: None,
+            },
+        )
+        .await
+    {
         Ok(()) => true,
         Err(send_err) => {
             tracing::warn!(

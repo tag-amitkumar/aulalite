@@ -25,8 +25,12 @@ pub struct InviteEmailContext<'a> {
     pub role: Option<&'a str>,
     pub student: Option<&'a str>,
     pub accept_url: &'a str,
-    pub expiry: &'a str,
+    /// Human-readable expiry date; `None` for invitations that never expire
+    /// (member/parent), which drops the "expires on" sentence.
+    pub expiry: Option<&'a str>,
 }
+
+const IGNORE_LINE: &str = "If you weren’t expecting it, you can safely ignore this email.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposedEmail {
@@ -166,17 +170,25 @@ pub fn build_invite_email(kind: InviteEmailKind, ctx: &InviteEmailContext) -> Co
     };
 
     let (headline, [p1, p2]) = copy(kind, ctx.role, &raw);
+    let text_footer = match ctx.expiry {
+        Some(expiry) => format!("This invitation expires on {expiry}. {IGNORE_LINE}"),
+        None => IGNORE_LINE.to_string(),
+    };
     let text = format!(
-        "AulaLite\n\n{headline}\n\n{p1}\n\n{p2}\n\nAccept invitation: {url}\n\n\
-         This invitation expires on {expiry}. If you weren’t expecting it, you can safely ignore this email.\n",
+        "AulaLite\n\n{headline}\n\n{p1}\n\n{p2}\n\nAccept invitation: {url}\n\n{text_footer}\n",
         url = ctx.accept_url,
-        expiry = ctx.expiry,
     );
 
     let (headline, [p1, p2]) = copy(kind, ctx.role, &escaped);
     let href = html_attr_escape(ctx.accept_url);
     let url_text = html_escape(ctx.accept_url);
-    let expiry = html_escape(ctx.expiry);
+    let html_footer = match ctx.expiry {
+        Some(expiry) => format!(
+            "This invitation expires on <strong>{}</strong>. {IGNORE_LINE}",
+            html_escape(expiry)
+        ),
+        None => IGNORE_LINE.to_string(),
+    };
     let html = format!(
         "<!doctype html><html><body style=\"margin:0;padding:24px;background:#f6f4ef;\
 font-family:Helvetica,Arial,sans-serif;color:#1f1d1a;\">\
@@ -188,8 +200,7 @@ font-family:Helvetica,Arial,sans-serif;color:#1f1d1a;\">\
 <p style=\"margin:0 0 12px;\"><a href=\"{href}\" style=\"display:inline-block;background:#1f1d1a;\
 color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600;\">Accept invitation</a></p>\
 <p style=\"margin:0 0 24px;font-size:13px;color:#5c5852;word-break:break-all;\">{url_text}</p>\
-<p style=\"margin:0;font-size:12px;color:#5c5852;\">This invitation expires on <strong>{expiry}</strong>. \
-If you weren’t expecting it, you can safely ignore this email.</p>\
+<p style=\"margin:0;font-size:12px;color:#5c5852;\">{html_footer}</p>\
 </div></body></html>"
     );
 
@@ -214,7 +225,18 @@ mod tests {
             role: Some("teacher"),
             student: Some("Aarav"),
             accept_url: URL,
-            expiry: "28 November 2026",
+            expiry: Some("28 November 2026"),
+        }
+    }
+
+    #[test]
+    fn invites_without_expiry_omit_the_expiry_sentence() {
+        let mut c = ctx();
+        c.expiry = None;
+        let email = build_invite_email(InviteEmailKind::ParentLink, &c);
+        for part in [&email.html, &email.text] {
+            assert!(!part.contains("expires"), "{part}");
+            assert!(part.contains("If you weren’t expecting it, you can safely ignore this email."));
         }
     }
 

@@ -201,9 +201,23 @@ pub fn router_for_tests(
     sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
     app_origin: String,
 ) -> Router {
+    router_for_tests_with_mailer(
+        pool,
+        crate::services::invite_delivery::InviteMailer::firebase_only(sender),
+        app_origin,
+    )
+}
+
+/// Like [`router_for_tests`] with an explicit mailer (both flag states).
+#[doc(hidden)]
+pub fn router_for_tests_with_mailer(
+    pool: PgPool,
+    mailer: crate::services::invite_delivery::InviteMailer,
+    app_origin: String,
+) -> Router {
     let state = TestState {
         pool,
-        sender,
+        mailer,
         app_origin,
     };
     Router::new()
@@ -238,7 +252,7 @@ pub fn router_for_tests(
 #[derive(Clone)]
 struct TestState {
     pool: PgPool,
-    sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
+    mailer: crate::services::invite_delivery::InviteMailer,
     app_origin: String,
 }
 
@@ -293,7 +307,10 @@ async fn create_parent_invitation(
 ) -> Result<Json<ParentInvitationDto>, ApiError> {
     create_parent_invitation_inner(
         &s.pool,
-        s.email_link_sender.as_ref(),
+        &crate::services::invite_delivery::InviteMailer::from_env(
+            s.email_link_sender.clone(),
+            s.email_notifier.clone(),
+        ),
         &s.app_origin,
         &ctx,
         b,
@@ -366,7 +383,7 @@ async fn create_parent_invitation_t(
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<CreateParentInvitation>,
 ) -> Result<Json<ParentInvitationDto>, ApiError> {
-    create_parent_invitation_inner(&s.pool, s.sender.as_ref(), &s.app_origin, &ctx, b).await
+    create_parent_invitation_inner(&s.pool, &s.mailer, &s.app_origin, &ctx, b).await
 }
 
 async fn list_parent_invitations_t(
@@ -519,7 +536,7 @@ async fn child_gamification_inner(
 
 async fn create_parent_invitation_inner(
     pool: &PgPool,
-    sender: &dyn crate::services::invitations::EmailLinkSender,
+    mailer: &crate::services::invite_delivery::InviteMailer,
     app_origin: &str,
     ctx: &RequestContext,
     b: CreateParentInvitation,
@@ -587,8 +604,23 @@ async fn create_parent_invitation_inner(
     // provisioning still accepts the pending invitation by verified email;
     // the continue URL only controls the product experience around that flow.
     let continue_url = format!("{}/parent/login", app_origin.trim_end_matches('/'));
-    sender
-        .send_invite(&b.parent_email, &continue_url)
+    mailer
+        .deliver(
+            pool,
+            app_origin,
+            &b.parent_email,
+            &continue_url,
+            invitation.raw_token.as_deref(),
+            crate::services::invite_email::InviteEmailKind::ParentLink,
+            &crate::services::invite_delivery::InviteFacts {
+                tenant_id,
+                inviter_user_id: ctx.user_id,
+                course_id: None,
+                student_user_id: Some(invitation.student_user_id),
+                role: None,
+                expires_at: None,
+            },
+        )
         .await
         .map_err(|e| ApiError::Internal(format!("email send failed: {e}")))?;
 
