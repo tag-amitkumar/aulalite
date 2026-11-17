@@ -34,7 +34,7 @@ fn provider_http_client() -> reqwest::Client {
 /// Replacements are applied in order with `&` FIRST so the entities introduced
 /// by the later replacements (e.g. `&lt;`) are not themselves re-escaped:
 ///   `&` -> `&amp;`, `<` -> `&lt;`, `>` -> `&gt;`, `"` -> `&quot;`, `'` -> `&#x27;`
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -49,7 +49,7 @@ fn html_escape(s: &str) -> String {
 /// so it stays usable as a link target. We deliberately do NOT escape `'` here
 /// (the attribute is double-quoted) and we keep everything else verbatim. `&`
 /// is escaped FIRST for the same reason as in [`html_escape`].
-fn html_attr_escape(s: &str) -> String {
+pub(crate) fn html_attr_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
