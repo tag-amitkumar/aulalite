@@ -176,7 +176,7 @@ async fn accept_rejects_when_email_mismatch() {
     .bind(tenant)
     .bind(course)
     .bind(&real_email)
-    .bind(&token)
+    .bind(backend::services::invite_token::hash_invite_token(&token))
     .bind(teacher)
     .execute(&mut *tx)
     .await
@@ -428,4 +428,99 @@ async fn revoke_invitation_rejects_an_id_from_a_sibling_course() {
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(status, "pending");
+}
+
+/// Creates a tenant, a teacher and a published course the teacher teaches,
+/// and returns a teacher-authenticated invitation app with its mail mock.
+async fn course_with_teacher_app(
+    pool: &sqlx::PgPool,
+) -> (
+    uuid::Uuid,
+    axum::Router,
+    std::sync::Arc<backend::services::invitations::mock::MockEmailLinkSender>,
+) {
+    let tenant = create_tenant(pool).await;
+    let (teacher, fb_t, em_t) = create_user(pool).await;
+    attach_membership(pool, tenant, teacher, "teacher").await;
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let course: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'Hashed', $3, 'published') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(format!("hashed-{}", uuid::Uuid::new_v4()))
+    .bind(teacher)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role)
+         VALUES ($1, $2, $3, 'teacher')",
+    )
+    .bind(course)
+    .bind(teacher)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let mock =
+        std::sync::Arc::new(backend::services::invitations::mock::MockEmailLinkSender::new());
+    let app = build_test_app(
+        backend::handlers::enrollments::invitation_router_for_tests(
+            pool.clone(),
+            mock.clone(),
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id: teacher,
+            firebase_uid: fb_t,
+            email: em_t,
+            tenant_id: Some(tenant),
+            tenant_role: Some(core_types::TenantRole::Teacher),
+        },
+    );
+    (course, app, mock)
+}
+
+#[tokio::test]
+async fn invite_token_is_hashed_at_rest() {
+    let pool = pool().await;
+    let (course, app, mock) = course_with_teacher_app(&pool).await;
+    let invite_email = format!("hashed-{}@example.test", uuid::Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/invitations"),
+        Some(json!({ "email": invite_email, "role": "student" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let invitation_id: uuid::Uuid = body["invitation_id"].as_str().unwrap().parse().unwrap();
+    let raw = mock.calls()[0].1.rsplit('/').next().unwrap().to_string();
+
+    let stored: String = sqlx::query_scalar("SELECT token FROM course_invitations WHERE id = $1")
+        .bind(invitation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(stored, raw, "raw token must never be stored");
+    assert_eq!(
+        stored,
+        backend::services::invite_token::hash_invite_token(&raw)
+    );
+
+    let looked_up = backend::db::enrollments::lookup_invitation_bypass_rls(&pool, &raw)
+        .await
+        .unwrap()
+        .expect("lookup by raw token finds the invitation");
+    assert_eq!(looked_up.invitation_id, invitation_id);
 }
