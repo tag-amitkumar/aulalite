@@ -1686,6 +1686,48 @@ pub async fn accept_invitation(ctx: &ApiContext, token: &str) -> Result<Redeemed
     .await
 }
 
+/// `POST /v1/invitations/accept-session` result: either a short-lived invite
+/// session (`session_token`) or `already_registered` for an email that
+/// already has an AulaLite account.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AcceptSessionDto {
+    #[serde(default)]
+    pub session_token: Option<String>,
+    pub email: String,
+    #[serde(default)]
+    pub already_registered: bool,
+    /// `course` | `member` | `parent`: only course invitations are accepted
+    /// by token; the others are accepted on the first authenticated call.
+    #[serde(default)]
+    pub invite_kind: String,
+}
+
+/// Exchange an emailed invite token for an invite session (no auth needed).
+pub async fn accept_invite_session(
+    ctx: &ApiContext,
+    token: &str,
+) -> Result<AcceptSessionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/invitations/accept-session",
+        Some(&serde_json::json!({ "token": token })),
+    )
+    .await
+}
+
+/// Relink the invite identity behind `ctx` (an invite session) to the
+/// person's new Firebase account.
+pub async fn claim_identity(ctx: &ApiContext, firebase_id_token: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/me/claim-identity",
+        Some(&serde_json::json!({ "firebase_id_token": firebase_id_token })),
+    )
+    .await
+}
+
 pub async fn redeem_enrollment_code(ctx: &ApiContext, code: &str) -> Result<RedeemedDto, ApiError> {
     #[derive(serde::Serialize)]
     struct Body<'a> {
@@ -4878,6 +4920,23 @@ pub async fn platform_replace_pending_owner_invitation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_session_dto_decodes_both_shapes() {
+        let minted: AcceptSessionDto = serde_json::from_str(
+            r#"{"session_token":"jwt","email":"a@x.test","invite_kind":"course"}"#,
+        )
+        .unwrap();
+        assert_eq!(minted.invite_kind, "course");
+        assert_eq!(minted.session_token.as_deref(), Some("jwt"));
+        assert_eq!(minted.email, "a@x.test");
+        assert!(!minted.already_registered);
+
+        let existing: AcceptSessionDto =
+            serde_json::from_str(r#"{"already_registered":true,"email":"a@x.test"}"#).unwrap();
+        assert!(existing.already_registered);
+        assert_eq!(existing.session_token, None);
+    }
 
     #[test]
     fn role_mismatch_roles_parses_actual_roles() {

@@ -55,27 +55,33 @@ pub struct AcceptSessionRequest {
     pub token: String,
 }
 
-/// The invited email for a pending, usable invitation with this raw token.
-async fn pending_invite_email(pool: &PgPool, raw: &str) -> Result<Option<String>, ApiError> {
+/// The invited email and invitation kind (`course` | `member` | `parent`)
+/// for a pending, usable invitation with this raw token. The kind tells the
+/// SPA whether to call the course accept-by-token endpoint (member/parent
+/// invites are accepted by the verified-email JIT instead).
+async fn pending_invite(
+    pool: &PgPool,
+    raw: &str,
+) -> Result<Option<(String, &'static str)>, ApiError> {
     let db_err = |e: sqlx::Error| ApiError::Internal(e.to_string());
     if let Some(inv) = crate::db::enrollments::lookup_invitation_bypass_rls(pool, raw)
         .await
         .map_err(db_err)?
     {
         let usable = inv.status == "pending" && inv.expires_at > chrono::Utc::now();
-        return Ok(usable.then_some(inv.email));
+        return Ok(usable.then_some((inv.email, "course")));
     }
     if let Some(inv) = crate::db::member_invitations::lookup_tenant_invitation_by_token(pool, raw)
         .await
         .map_err(db_err)?
     {
-        return Ok((inv.status == "pending").then_some(inv.email));
+        return Ok((inv.status == "pending").then_some((inv.email, "member")));
     }
     if let Some(inv) = crate::db::parent::lookup_parent_invitation_by_token(pool, raw)
         .await
         .map_err(db_err)?
     {
-        return Ok((inv.status == "pending").then_some(inv.parent_email));
+        return Ok((inv.status == "pending").then_some((inv.parent_email, "parent")));
     }
     Ok(None)
 }
@@ -114,15 +120,25 @@ pub async fn accept_session(
         return Err(ApiError::NotFound);
     }
 
-    let email = pending_invite_email(&state.pool, token)
+    let (email, invite_kind) = pending_invite(&state.pool, token)
         .await?
         .ok_or(ApiError::NotFound)?;
 
     if has_real_global_account(&state.pool, &email).await? {
-        return Ok(Json(json!({ "already_registered": true, "email": email })).into_response());
+        return Ok(Json(json!({
+            "already_registered": true,
+            "email": email,
+            "invite_kind": invite_kind,
+        }))
+        .into_response());
     }
 
     let session_token = crate::services::invite_session::mint_invite_session(secret, &email, None)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(Json(json!({ "session_token": session_token, "email": email })).into_response())
+    Ok(Json(json!({
+        "session_token": session_token,
+        "email": email,
+        "invite_kind": invite_kind,
+    }))
+    .into_response())
 }

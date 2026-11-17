@@ -611,6 +611,7 @@ async fn accept_session_mints_verified_session_for_course_invite() {
     let (status, body) = post_accept_session(&accept_app(&pool, Some(INVITE_SECRET)), &raw).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["email"].as_str().unwrap(), invite_email);
+    assert_eq!(body["invite_kind"], "course", "{body}");
     assert!(body.get("already_registered").is_none(), "{body}");
     let session = body["session_token"]
         .as_str()
@@ -654,6 +655,7 @@ async fn accept_session_mints_for_member_and_parent_invites() {
     let (status, body) = post_accept_session(&app, member.raw_token.as_deref().unwrap()).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["email"].as_str().unwrap(), member_email);
+    assert_eq!(body["invite_kind"], "member", "{body}");
     assert!(body["session_token"].is_string(), "{body}");
 
     let parent_email = format!("parent-{}@example.test", uuid::Uuid::new_v4());
@@ -674,6 +676,7 @@ async fn accept_session_mints_for_member_and_parent_invites() {
     let (status, body) = post_accept_session(&app, parent.raw_token.as_deref().unwrap()).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["email"].as_str().unwrap(), parent_email);
+    assert_eq!(body["invite_kind"], "parent", "{body}");
     assert!(body["session_token"].is_string(), "{body}");
 }
 
