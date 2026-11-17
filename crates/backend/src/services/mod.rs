@@ -7,6 +7,7 @@ pub mod google_drive;
 pub mod ice;
 pub mod invitations;
 pub mod invite_email;
+pub mod invite_session;
 pub mod invite_token;
 pub mod live_room;
 pub mod live_room_redis;
