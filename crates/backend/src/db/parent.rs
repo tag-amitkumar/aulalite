@@ -31,6 +31,61 @@ pub struct InvitationRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub accepted_at: Option<chrono::DateTime<chrono::Utc>>,
     pub seat_reserved: bool,
+    /// The raw invite token, present only on the row returned by creation
+    /// (the database stores its SHA-256 hash). Never serialized.
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub raw_token: Option<String>,
+}
+
+/// A parent invitation found by its invite token. Parent invitations have no
+/// expiry column: they stay valid while `status = 'pending'`.
+#[derive(Debug, Clone)]
+pub struct LookedUpParentInvite {
+    pub invitation_id: Uuid,
+    pub tenant_id: Uuid,
+    pub parent_email: String,
+    pub student_user_id: Uuid,
+    pub status: String,
+}
+
+/// Find a parent invitation by the raw invite token (hashed before matching),
+/// bypassing RLS through the `lookup_parent_invitation_by_token` definer.
+pub async fn lookup_parent_invitation_by_token(
+    pool: &PgPool,
+    raw: &str,
+) -> sqlx::Result<Option<LookedUpParentInvite>> {
+    let row: Option<(Uuid, Uuid, String, Uuid, String)> = sqlx::query_as(
+        "SELECT invitation_id, tenant_id, parent_email::text, student_user_id, status
+           FROM lookup_parent_invitation_by_token($1)",
+    )
+    .bind(crate::services::invite_token::hash_invite_token(raw))
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(invitation_id, tenant_id, parent_email, student_user_id, status)| LookedUpParentInvite {
+            invitation_id,
+            tenant_id,
+            parent_email,
+            student_user_id,
+            status,
+        },
+    ))
+}
+
+/// Give the invitation a fresh token (storing only its hash) and return the
+/// raw token. Re-issuing an invite therefore invalidates the previous link.
+async fn issue_token(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    invitation_id: Uuid,
+) -> sqlx::Result<String> {
+    let raw = crate::db::enrollments::generate_invitation_token();
+    sqlx::query("UPDATE parent_invitations SET token = $1 WHERE id = $2")
+        .bind(crate::services::invite_token::hash_invite_token(&raw))
+        .bind(invitation_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(raw)
 }
 
 #[derive(Debug)]
@@ -96,7 +151,8 @@ pub async fn create_invitation(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(row) = existing.as_ref().filter(|row| row.seat_reserved) {
-        let row = row.clone();
+        let mut row = row.clone();
+        row.raw_token = Some(issue_token(&mut tx, row.id).await?);
         tx.commit().await?;
         return Ok(ParentInvitationReservationOutcome::Reserved(row));
     }
@@ -135,11 +191,12 @@ pub async fn create_invitation(
         return Ok(ParentInvitationReservationOutcome::SeatLimitReached);
     }
 
-    if let Some(row) = existing {
+    if let Some(mut row) = existing {
         sqlx::query("UPDATE parent_invitations SET seat_reserved = true WHERE id = $1")
             .bind(row.id)
             .execute(&mut *tx)
             .await?;
+        row.raw_token = Some(issue_token(&mut tx, row.id).await?);
         tx.commit().await?;
         return Ok(ParentInvitationReservationOutcome::Reserved(row));
     }
@@ -163,7 +220,7 @@ pub async fn create_invitation(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let row = match inserted {
+    let mut row = match inserted {
         Some(row) => row,
         None => {
             // Collided with the existing pending row — re-select it.
@@ -181,6 +238,7 @@ pub async fn create_invitation(
             .await?
         }
     };
+    row.raw_token = Some(issue_token(&mut tx, row.id).await?);
 
     tx.commit().await?;
     Ok(ParentInvitationReservationOutcome::Reserved(row))

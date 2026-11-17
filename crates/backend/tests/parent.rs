@@ -628,3 +628,56 @@ async fn parent_invitation_cannot_repurpose_an_existing_admin() {
     .unwrap();
     assert_eq!(link_count, 0);
 }
+
+#[tokio::test]
+async fn parent_invitation_round_trips_by_token() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, _, _) = create_user(&pool).await;
+    let (student, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let parent_email = format!("tok-parent-{}@example.test", Uuid::new_v4());
+
+    let outcome = backend::db::parent::create_invitation(
+        &pool,
+        tenant,
+        &parent_email,
+        student,
+        Some("mother"),
+        admin,
+    )
+    .await
+    .unwrap();
+    let row = match outcome {
+        backend::db::parent::ParentInvitationReservationOutcome::Reserved(row) => row,
+        other => panic!("expected a reservation, got {other:?}"),
+    };
+    let raw = row
+        .raw_token
+        .clone()
+        .expect("creation returns the raw token");
+
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT token FROM parent_invitations WHERE id = $1")
+            .bind(row.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let stored = stored.expect("new rows always carry a token");
+    assert_ne!(stored, raw, "raw token must never be stored");
+    assert_eq!(
+        stored,
+        backend::services::invite_token::hash_invite_token(&raw)
+    );
+
+    let found = backend::db::parent::lookup_parent_invitation_by_token(&pool, &raw)
+        .await
+        .unwrap()
+        .expect("lookup by raw token finds the invitation");
+    assert_eq!(found.invitation_id, row.id);
+    assert_eq!(found.tenant_id, tenant);
+    assert_eq!(found.parent_email, parent_email);
+    assert_eq!(found.student_user_id, student);
+    assert_eq!(found.status, "pending");
+}

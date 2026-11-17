@@ -652,3 +652,55 @@ async fn lower_role_invitation_cannot_demote_an_existing_admin() {
         .unwrap();
     assert_eq!(status, "revoked");
 }
+
+#[tokio::test]
+async fn tenant_invitation_round_trips_by_token() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    let email = format!("tok-teacher-{}@example.test", Uuid::new_v4());
+
+    let outcome = backend::db::member_invitations::create_invitation_with_seat_reservation(
+        &pool, tenant, &email, "teacher", admin, None,
+    )
+    .await
+    .unwrap();
+    let row = match outcome {
+        backend::db::member_invitations::SeatReservationOutcome::Reserved(row) => row,
+        other => panic!("expected a reservation, got {other:?}"),
+    };
+    let raw = row
+        .raw_token
+        .clone()
+        .expect("creation returns the raw token");
+
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT token FROM tenant_invitations WHERE id = $1")
+            .bind(row.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let stored = stored.expect("new rows always carry a token");
+    assert_ne!(stored, raw, "raw token must never be stored");
+    assert_eq!(
+        stored,
+        backend::services::invite_token::hash_invite_token(&raw)
+    );
+
+    let found = backend::db::member_invitations::lookup_tenant_invitation_by_token(&pool, &raw)
+        .await
+        .unwrap()
+        .expect("lookup by raw token finds the invitation");
+    assert_eq!(found.invitation_id, row.id);
+    assert_eq!(found.tenant_id, tenant);
+    assert_eq!(found.email, email);
+    assert_eq!(found.role, "teacher");
+    assert_eq!(found.status, "pending");
+    assert!(
+        backend::db::member_invitations::lookup_tenant_invitation_by_token(&pool, "nope")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

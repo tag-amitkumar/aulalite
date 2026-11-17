@@ -36,6 +36,70 @@ pub struct InvitationRow {
     pub accepted_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Organization-entered enrollment number (student invitations only).
     pub enrollment_number: Option<String>,
+    /// The raw invite token, present only on the row returned by creation
+    /// (the database stores its SHA-256 hash). Never serialized.
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub raw_token: Option<String>,
+}
+
+/// A tenant invitation found by its invite token. Tenant invitations have no
+/// expiry column: they stay valid while `status = 'pending'`.
+#[derive(Debug, Clone)]
+pub struct LookedUpTenantInvite {
+    pub invitation_id: Uuid,
+    pub tenant_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Find a tenant invitation by the raw invite token (hashed before matching),
+/// bypassing RLS through the `lookup_tenant_invitation_by_token` definer.
+pub async fn lookup_tenant_invitation_by_token(
+    pool: &PgPool,
+    raw: &str,
+) -> sqlx::Result<Option<LookedUpTenantInvite>> {
+    let row: Option<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT invitation_id, tenant_id, email::text, role, status, created_at
+               FROM lookup_tenant_invitation_by_token($1)",
+    )
+    .bind(crate::services::invite_token::hash_invite_token(raw))
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(invitation_id, tenant_id, email, role, status, created_at)| LookedUpTenantInvite {
+            invitation_id,
+            tenant_id,
+            email,
+            role,
+            status,
+            created_at,
+        },
+    ))
+}
+
+/// Give the invitation a fresh token (storing only its hash) and return the
+/// raw token. Re-issuing an invite therefore invalidates the previous link.
+async fn issue_token(
+    tx: &mut Transaction<'_, Postgres>,
+    invitation_id: Uuid,
+) -> sqlx::Result<String> {
+    let raw = crate::db::enrollments::generate_invitation_token();
+    sqlx::query("UPDATE tenant_invitations SET token = $1 WHERE id = $2")
+        .bind(crate::services::invite_token::hash_invite_token(&raw))
+        .bind(invitation_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(raw)
 }
 
 /// Result of atomically reserving a seat with a tenant invitation.
@@ -109,6 +173,8 @@ pub async fn create_invitation_with_seat_reservation(
     .fetch_optional(&mut *tx)
     .await?
     {
+        let mut existing = existing;
+        existing.raw_token = Some(issue_token(&mut tx, existing.id).await?);
         tx.commit().await?;
         return Ok(SeatReservationOutcome::Reserved(existing));
     }
@@ -129,7 +195,7 @@ pub async fn create_invitation_with_seat_reservation(
         return Ok(SeatReservationOutcome::SeatLimitReached);
     }
 
-    let invitation = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
+    let mut invitation = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO tenant_invitations (tenant_id, email, role, created_by, enrollment_number)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING {INVITATION_RETURNING}"
@@ -141,6 +207,7 @@ pub async fn create_invitation_with_seat_reservation(
     .bind(enrollment_number)
     .fetch_one(&mut *tx)
     .await?;
+    invitation.raw_token = Some(issue_token(&mut tx, invitation.id).await?);
 
     tx.commit().await?;
     Ok(SeatReservationOutcome::Reserved(invitation))
