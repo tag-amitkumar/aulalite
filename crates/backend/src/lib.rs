@@ -139,6 +139,14 @@ pub fn router(state: AppState) -> Router {
         api_origin: state.api_origin.clone(),
         session_secret: crate::services::oidc::session_secret_from_env(),
     }));
+    // Token-accept sign-in: exchanges an emailed invite token for a short-lived
+    // invite session. Unauthenticated by design (the token is the credential).
+    public = public.merge(handlers::invite_accept::public_routes(
+        handlers::invite_accept::InviteAcceptState {
+            pool: state.pool.clone(),
+            session_secret: crate::services::invite_session::invite_session_secret_from_env(),
+        },
+    ));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
         .route(

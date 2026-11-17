@@ -524,3 +524,215 @@ async fn invite_token_is_hashed_at_rest() {
         .expect("lookup by raw token finds the invitation");
     assert_eq!(looked_up.invitation_id, invitation_id);
 }
+
+// ---- Token-accept: POST /v1/invitations/accept-session ---------------------
+
+const INVITE_SECRET: &str = "test-invite-session-secret";
+
+fn accept_app(pool: &sqlx::PgPool, secret: Option<&str>) -> axum::Router {
+    backend::handlers::invite_accept::router_for_tests(pool.clone(), secret.map(str::to_string))
+}
+
+async fn post_accept_session(
+    app: &axum::Router,
+    token: &str,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    fire(
+        app,
+        "POST",
+        "/v1/invitations/accept-session",
+        Some(json!({ "token": token })),
+    )
+    .await
+}
+
+/// `GET /v1/me` behind the REAL auth middleware: Firebase verification fails
+/// on a kid-less HS256 token without fetching JWKS, then the invite path runs.
+async fn me_with_bearer(
+    pool: &sqlx::PgPool,
+    bearer: &str,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    std::env::set_var("INVITE_SESSION_SECRET", INVITE_SECRET);
+    let verifier = std::sync::Arc::new(backend::auth::verify::Verifier::new(
+        backend::auth::jwks::JwksCache::new(
+            "http://127.0.0.1:9/jwks",
+            std::time::Duration::from_secs(60),
+        ),
+        "test-project",
+        "https://securetoken.google.com/test-project",
+    ));
+    let app = axum::Router::new()
+        .route("/v1/me", axum::routing::get(backend::handlers::me::me))
+        .layer(axum::middleware::from_fn_with_state(
+            backend::auth::middleware::AuthState {
+                pool: pool.clone(),
+                verifier,
+                super_admins: Default::default(),
+            },
+            backend::auth::middleware::require_auth,
+        ));
+    let req = axum::http::Request::builder()
+        .uri("/v1/me")
+        .header("authorization", format!("Bearer {bearer}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn create_course_invite(pool: &sqlx::PgPool) -> (uuid::Uuid, String, String) {
+    let (course, app, mock) = course_with_teacher_app(pool).await;
+    let invite_email = format!("accept-{}@example.test", uuid::Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        &format!("/v1/courses/{course}/invitations"),
+        Some(json!({ "email": invite_email, "role": "student" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let invitation_id = body["invitation_id"].as_str().unwrap().parse().unwrap();
+    let raw = mock.calls()[0].1.rsplit('/').next().unwrap().to_string();
+    (invitation_id, raw, invite_email)
+}
+
+#[tokio::test]
+async fn accept_session_mints_verified_session_for_course_invite() {
+    let pool = pool().await;
+    let (_, raw, invite_email) = create_course_invite(&pool).await;
+
+    let (status, body) = post_accept_session(&accept_app(&pool, Some(INVITE_SECRET)), &raw).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["email"].as_str().unwrap(), invite_email);
+    assert!(body.get("already_registered").is_none(), "{body}");
+    let session = body["session_token"]
+        .as_str()
+        .expect("session_token")
+        .to_string();
+
+    let (status, me) = me_with_bearer(&pool, &session).await;
+    assert_eq!(status, 200, "{me}");
+    assert_eq!(me["email"].as_str().unwrap(), invite_email);
+    assert!(me["firebase_uid"].as_str().unwrap().starts_with("invite-"));
+
+    let (status, _) = me_with_bearer(&pool, "garbage").await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn accept_session_mints_for_member_and_parent_invites() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (admin, _, _) = create_user(&pool).await;
+    let (student, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, admin, "org_admin").await;
+    attach_membership(&pool, tenant, student, "student").await;
+    let app = accept_app(&pool, Some(INVITE_SECRET));
+
+    let member_email = format!("member-{}@example.test", uuid::Uuid::new_v4());
+    let member = match backend::db::member_invitations::create_invitation_with_seat_reservation(
+        &pool,
+        tenant,
+        &member_email,
+        "teacher",
+        admin,
+        None,
+    )
+    .await
+    .unwrap()
+    {
+        backend::db::member_invitations::SeatReservationOutcome::Reserved(row) => row,
+        other => panic!("{other:?}"),
+    };
+    let (status, body) = post_accept_session(&app, member.raw_token.as_deref().unwrap()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["email"].as_str().unwrap(), member_email);
+    assert!(body["session_token"].is_string(), "{body}");
+
+    let parent_email = format!("parent-{}@example.test", uuid::Uuid::new_v4());
+    let parent = match backend::db::parent::create_invitation(
+        &pool,
+        tenant,
+        &parent_email,
+        student,
+        None,
+        admin,
+    )
+    .await
+    .unwrap()
+    {
+        backend::db::parent::ParentInvitationReservationOutcome::Reserved(row) => row,
+        other => panic!("{other:?}"),
+    };
+    let (status, body) = post_accept_session(&app, parent.raw_token.as_deref().unwrap()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["email"].as_str().unwrap(), parent_email);
+    assert!(body["session_token"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn accept_session_short_circuits_for_existing_account() {
+    let pool = pool().await;
+    let (_, raw, invite_email) = create_course_invite(&pool).await;
+    let (existing, _, _) = create_user(&pool).await;
+    sqlx::query("UPDATE users SET email = $1 WHERE id = $2")
+        .bind(invite_email.to_uppercase())
+        .bind(existing)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, body) = post_accept_session(&accept_app(&pool, Some(INVITE_SECRET)), &raw).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["already_registered"], true, "{body}");
+    assert_eq!(body["email"].as_str().unwrap(), invite_email);
+    assert!(body.get("session_token").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn accept_session_rejects_unknown_expired_and_accepted() {
+    let pool = pool().await;
+    let app = accept_app(&pool, Some(INVITE_SECRET));
+
+    let (status, _) = post_accept_session(&app, "not-a-real-token").await;
+    assert_eq!(status, 404);
+
+    let (expired_id, expired_raw, _) = create_course_invite(&pool).await;
+    sqlx::query(
+        "UPDATE course_invitations SET expires_at = now() - interval '1 day' WHERE id = $1",
+    )
+    .bind(expired_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, _) = post_accept_session(&app, &expired_raw).await;
+    assert_eq!(status, 404);
+
+    for final_status in ["accepted", "revoked"] {
+        let (id, raw, _) = create_course_invite(&pool).await;
+        sqlx::query("UPDATE course_invitations SET status = $1 WHERE id = $2")
+            .bind(final_status)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, _) = post_accept_session(&app, &raw).await;
+        assert_eq!(status, 404, "{final_status} invitation must not mint");
+    }
+}
+
+#[tokio::test]
+async fn accept_session_requires_secret() {
+    let pool = pool().await;
+    let (_, raw, _) = create_course_invite(&pool).await;
+    let (status, body) = post_accept_session(&accept_app(&pool, None), &raw).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.get("session_token").is_none());
+}

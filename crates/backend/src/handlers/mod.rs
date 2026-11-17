@@ -31,6 +31,7 @@ pub mod flashcards;
 pub mod gamification;
 pub mod gradebook;
 pub mod health;
+pub mod invite_accept;
 pub mod lessons;
 pub mod live_sessions;
 pub mod lti;
