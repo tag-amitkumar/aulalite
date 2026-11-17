@@ -182,6 +182,13 @@ pub fn router(state: AppState) -> Router {
             "/v1/me/transcript",
             axum::routing::get(handlers::me::my_transcript),
         )
+        // Relink an invite identity to the invitee's real Firebase account.
+        .merge(handlers::me::claim_identity_routes(
+            handlers::me::ClaimIdentityState {
+                pool: state.pool.clone(),
+                verifier: state.verifier.clone(),
+            },
+        ))
         .merge(handlers::courses::routes())
         .merge(handlers::subjects::routes())
         .merge(handlers::modules::routes())

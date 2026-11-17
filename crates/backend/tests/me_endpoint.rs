@@ -69,6 +69,241 @@ async fn stub_middleware(
     Ok(next.run(req).await)
 }
 
+// ---- POST /v1/me/claim-identity --------------------------------------------
+
+/// Stands in for Firebase ID-token verification: returns fixed claims.
+struct StubIdTokenVerifier {
+    claims: Option<backend::auth::verify::FirebaseClaims>,
+}
+
+#[async_trait::async_trait]
+impl backend::auth::verify::IdTokenVerifier for StubIdTokenVerifier {
+    async fn verify_id_token(
+        &self,
+        _token: &str,
+    ) -> Result<backend::auth::verify::FirebaseClaims, backend::auth::verify::VerifyError> {
+        self.claims
+            .clone()
+            .ok_or_else(|| backend::auth::verify::VerifyError::Invalid("stub".into()))
+    }
+}
+
+fn firebase_claims(
+    uid: &str,
+    email: &str,
+    email_verified: Option<bool>,
+) -> backend::auth::verify::FirebaseClaims {
+    backend::auth::verify::FirebaseClaims {
+        sub: uid.into(),
+        email: Some(email.into()),
+        email_verified,
+        name: None,
+        picture: None,
+        aud: "aulalite-dev".into(),
+        iss: "https://securetoken.google.com/aulalite-dev".into(),
+        exp: chrono::Utc::now().timestamp() + 600,
+        iat: chrono::Utc::now().timestamp(),
+        auth_time: None,
+    }
+}
+
+/// POST claim-identity as the caller `(firebase_uid, email)` (provisioned by
+/// the stub middleware), with Firebase verification returning `claims`.
+async fn post_claim(
+    pool: &sqlx::PgPool,
+    caller_uid: &str,
+    caller_email: &str,
+    claims: Option<backend::auth::verify::FirebaseClaims>,
+) -> (StatusCode, serde_json::Value) {
+    let stub = StubAuth {
+        pool: pool.clone(),
+        firebase_uid: caller_uid.into(),
+        email: caller_email.into(),
+    };
+    let app = backend::handlers::me::claim_identity_router_for_tests(
+        pool.clone(),
+        std::sync::Arc::new(StubIdTokenVerifier { claims }),
+    )
+    .layer(middleware::from_fn_with_state(stub, stub_middleware));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/me/claim-identity")
+                .header("authorization", "Bearer invite-session")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "firebase_id_token": "fresh-firebase-token" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn user_by_email(pool: &sqlx::PgPool, email: &str) -> Vec<(Uuid, String)> {
+    sqlx::query_as("SELECT id, firebase_uid FROM users WHERE lower(email::text) = lower($1)")
+        .bind(email)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn claim_identity_relinks_synthetic_to_real_uid() {
+    let pool = pool().await;
+    let email = format!("claim_{}@example.test", Uuid::new_v4());
+    let synthetic = backend::services::invite_session::invite_firebase_uid(&email);
+    let real_uid = format!("fbreal_{}", Uuid::new_v4());
+
+    // Provision the invite identity and give it a membership (what an invite
+    // acceptance would have attached during the first session).
+    let (_, _) = post_claim(&pool, &synthetic, &email, None).await;
+    let rows = user_by_email(&pool, &email).await;
+    assert_eq!(rows.len(), 1);
+    let (user_id, uid) = rows[0].clone();
+    assert_eq!(uid, synthetic);
+    let tenant: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenants (slug, name, ownership_initialized_at)
+         VALUES ($1, $1, NULL) RETURNING id",
+    )
+    .bind(format!("t-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
+         VALUES ($1, $2, 'student', 'active')",
+    )
+    .bind(tenant)
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, body) = post_claim(
+        &pool,
+        &synthetic,
+        &email,
+        Some(firebase_claims(
+            &real_uid,
+            &email.to_uppercase(),
+            Some(true),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let rows = user_by_email(&pool, &email).await;
+    assert_eq!(
+        rows,
+        vec![(user_id, real_uid.clone())],
+        "same row, real uid"
+    );
+    let member_of: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tenant_memberships WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .bind(tenant)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(member_of, 1, "memberships stay with the relinked row");
+}
+
+#[tokio::test]
+async fn claim_identity_rejects_email_mismatch() {
+    let pool = pool().await;
+    let email = format!("claim_{}@example.test", Uuid::new_v4());
+    let synthetic = backend::services::invite_session::invite_firebase_uid(&email);
+    let (status, body) = post_claim(
+        &pool,
+        &synthetic,
+        &email,
+        Some(firebase_claims(
+            &format!("fbreal_{}", Uuid::new_v4()),
+            "someone-else@example.test",
+            Some(true),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(user_by_email(&pool, &email).await[0].1, synthetic);
+}
+
+#[tokio::test]
+async fn claim_identity_rejects_unverified() {
+    let pool = pool().await;
+    let email = format!("claim_{}@example.test", Uuid::new_v4());
+    let synthetic = backend::services::invite_session::invite_firebase_uid(&email);
+    let real_uid = format!("fbreal_{}", Uuid::new_v4());
+    for verified in [None, Some(false)] {
+        let (status, body) = post_claim(
+            &pool,
+            &synthetic,
+            &email,
+            Some(firebase_claims(&real_uid, &email, verified)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+    // An invalid Firebase token is rejected the same way.
+    let (status, _) = post_claim(&pool, &synthetic, &email, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(user_by_email(&pool, &email).await[0].1, synthetic);
+}
+
+#[tokio::test]
+async fn claim_identity_rejects_conflicting_existing_uid() {
+    let pool = pool().await;
+    let email = format!("claim_{}@example.test", Uuid::new_v4());
+    let synthetic = backend::services::invite_session::invite_firebase_uid(&email);
+    let real_uid = format!("fbreal_{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (firebase_uid, email) VALUES ($1, $2)")
+        .bind(&real_uid)
+        .bind(format!("other_{}@example.test", Uuid::new_v4()))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, body) = post_claim(
+        &pool,
+        &synthetic,
+        &email,
+        Some(firebase_claims(&real_uid, &email, Some(true))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "identity_conflict", "{body}");
+    assert_eq!(user_by_email(&pool, &email).await[0].1, synthetic);
+}
+
+#[tokio::test]
+async fn claim_identity_rejects_a_non_invite_caller() {
+    let pool = pool().await;
+    let email = format!("claim_{}@example.test", Uuid::new_v4());
+    let caller_uid = format!("fbuid_{}", Uuid::new_v4());
+    let (status, body) = post_claim(
+        &pool,
+        &caller_uid,
+        &email,
+        Some(firebase_claims(
+            &format!("fbreal_{}", Uuid::new_v4()),
+            &email,
+            Some(true),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(user_by_email(&pool, &email).await[0].1, caller_uid);
+}
+
 #[tokio::test]
 async fn me_returns_user_after_jit_provision() {
     let pool = pool().await;

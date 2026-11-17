@@ -59,6 +59,125 @@ struct OrganizationTestState {
     pool: PgPool,
 }
 
+// ---- POST /v1/me/claim-identity (token-accept, durable identity) ----------
+
+/// State for the claim-identity relink: the pool plus the Firebase ID-token
+/// verifier for the token in the request body.
+#[derive(Clone)]
+pub struct ClaimIdentityState {
+    pub pool: PgPool,
+    pub verifier: std::sync::Arc<dyn crate::auth::verify::IdTokenVerifier>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ClaimIdentityRequest {
+    pub firebase_id_token: String,
+}
+
+/// Authenticated route (mount inside `require_auth`), state baked in so it
+/// merges into any router.
+pub fn claim_identity_routes<S>(state: ClaimIdentityState) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/v1/me/claim-identity", routing::post(claim_identity))
+        .with_state(state)
+}
+
+#[doc(hidden)]
+pub fn claim_identity_router_for_tests(
+    pool: PgPool,
+    verifier: std::sync::Arc<dyn crate::auth::verify::IdTokenVerifier>,
+) -> Router {
+    claim_identity_routes(ClaimIdentityState { pool, verifier })
+}
+
+fn claim_error(status: StatusCode, code: &'static str) -> Response {
+    (status, Json(serde_json::json!({ "error": code }))).into_response()
+}
+
+/// Relink an invite identity (synthetic `invite-…` uid, created by an invite
+/// session) to the invitee's real Firebase account, so later sign-ins with
+/// that account land on the same user row and keep every enrollment.
+///
+/// Guards: the caller must be an invite identity; the Firebase token must
+/// verify, carry `email_verified == true`, and name the caller's email; and
+/// no other user row may already hold the real uid (never merged silently).
+pub async fn claim_identity(
+    State(state): State<ClaimIdentityState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(req): Json<ClaimIdentityRequest>,
+) -> Result<Response, ApiError> {
+    if !ctx.firebase_uid.starts_with("invite-") {
+        return Ok(claim_error(
+            StatusCode::BAD_REQUEST,
+            "not_an_invite_identity",
+        ));
+    }
+    let Ok(claims) = state.verifier.verify_id_token(&req.firebase_id_token).await else {
+        return Ok(claim_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_firebase_token",
+        ));
+    };
+    if claims.email_verified != Some(true) {
+        return Ok(claim_error(
+            StatusCode::UNAUTHORIZED,
+            "email_verification_required",
+        ));
+    }
+    let same_email = claims
+        .email
+        .as_deref()
+        .is_some_and(|e| e.trim().eq_ignore_ascii_case(ctx.email.trim()));
+    if !same_email {
+        return Ok(claim_error(StatusCode::BAD_REQUEST, "email_mismatch"));
+    }
+    if claims.sub.starts_with("invite-") || claims.sub.is_empty() {
+        return Ok(claim_error(StatusCode::BAD_REQUEST, "invalid_firebase_uid"));
+    }
+
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE firebase_uid = $1 AND id <> $2)",
+    )
+    .bind(&claims.sub)
+    .bind(ctx.user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if taken {
+        return Ok(claim_error(StatusCode::CONFLICT, "identity_conflict"));
+    }
+    let relinked =
+        sqlx::query("UPDATE users SET firebase_uid = $1 WHERE id = $2 AND firebase_uid = $3")
+            .bind(&claims.sub)
+            .bind(ctx.user_id)
+            .bind(&ctx.firebase_uid)
+            .execute(&mut *tx)
+            .await;
+    match relinked {
+        Ok(done) if done.rows_affected() == 1 => {}
+        // Lost a race (row already relinked) or the unique index on
+        // firebase_uid fired: same outcome as a pre-existing holder.
+        Ok(_) => return Ok(claim_error(StatusCode::CONFLICT, "identity_conflict")),
+        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
+            return Ok(claim_error(StatusCode::CONFLICT, "identity_conflict"));
+        }
+        Err(e) => return Err(ApiError::Internal(e.to_string())),
+    }
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tracing::info!(user_id = %ctx.user_id, "invite identity relinked to its Firebase account");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 /// Test-only router for the organization profile and role-selection
 /// endpoints, driven under StubAuth by the integration tests.
 #[doc(hidden)]
