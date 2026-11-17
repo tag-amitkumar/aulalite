@@ -6,6 +6,7 @@ pub mod file_assets;
 pub mod google_drive;
 pub mod ice;
 pub mod invitations;
+pub mod invite_token;
 pub mod live_room;
 pub mod live_room_redis;
 pub mod lti;
