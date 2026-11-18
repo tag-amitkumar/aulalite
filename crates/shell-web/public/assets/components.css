@@ -9951,6 +9951,7 @@ body:has(.live-room-broadcast)::after { display: none; }
   /* A <select> is as wide as its longest option (a long course name made the
      enrollments filter 471px in a header row that could not wrap). */
   select, .ds-select { max-width: 100%; min-width: 0; }
+  .page-stack { grid-template-columns: minmax(0, 1fr); }
   .card-header { flex-wrap: wrap; }
   .card-header > * { min-width: 0; max-width: 100%; }
   .ds-file-picker input[type="file"] { max-width: 100%; }
