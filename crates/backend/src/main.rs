@@ -72,6 +72,14 @@ async fn main() -> anyhow::Result<()> {
                 "SSO_SESSION_SECRET must contain at least 32 characters in production; it signs SSO, LTI, and MFA step-up sessions"
             );
         }
+        backend::services::invite_flags::validate_production_invite_config(
+            backend::services::invite_flags::invite_token_accept_enabled(),
+            std::env::var("INVITE_SESSION_SECRET").ok().as_deref(),
+            session_secret.as_deref(),
+        )
+        .map_err(|error| {
+            anyhow::anyhow!("invite token-accept configuration is invalid: {error}")
+        })?;
 
         backend::services::secret_box::validate_required_key().map_err(|error| {
             anyhow::anyhow!("AULALITE_DATA_ENCRYPTION_KEY configuration is invalid: {error}")
