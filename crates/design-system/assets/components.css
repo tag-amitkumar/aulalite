@@ -9920,3 +9920,160 @@ body:has(.live-room-broadcast)::after { display: none; }
 /* Tiles keep their own height so an open time editor doesn't stretch its row. */
 .course-tiles { align-items: start; }
 .course-tile-initial { flex: none; }
+
+/* ========================================================================
+   Release 8: phone fixes (measured 2026-11-18 with a headless audit of
+   every signed-out, organization, teacher and student page at 360/390px).
+   Deliberately LAST and additive: nothing above is edited.
+   ======================================================================== */
+
+/* Wide data tables (members, invitations, gradebook, analytics data) made
+   mobile browsers zoom the WHOLE page out (360px phone laid out at ~500px,
+   so every page under them read small and the tour card sat off-screen).
+   On phones and small tablets each table scrolls sideways inside itself. */
+@media (max-width: 900px) {
+  .ui-data-table,
+  .admin-tenant-page table,
+  .members-table,
+  .gradebook table,
+  .chart-data-expander table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chart-data-expander { max-width: 100%; overflow-x: auto; }
+  /* Charts carry a screen-reader copy of their data as a visually hidden
+     table; a table ignores width:1px, so the hidden copy (~760px) widened
+     the page. Clip it to the chart. */
+  .ui-chart, .analytics-chart-clamp { max-width: 100%; overflow-x: clip; }
+  .ds-file-picker input[type="file"] { max-width: 100%; }
+
+  /* iOS zooms the page in when a focused field's text is under 16px and
+     never zooms back out: keep every form field at 16px on touch screens. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea,
+  .ds-select,
+  .ds-input,
+  .topbar-search-input {
+    font-size: 16px;
+  }
+}
+
+/* Tap targets on touch screens: small buttons, segmented controls, tabs and
+   card links were 17-28px tall. 44px is the WCAG 2.5.8 / platform minimum. */
+@media (max-width: 900px), (pointer: coarse) {
+  .theme-toggle-option,
+  .upcoming-range-option,
+  .course-tile-time-button,
+  .live-stage-tab,
+  .live-dock-tab,
+  .broadcast-fx-btn,
+  .ds-button--sm,
+  .module-delete,
+  .search-form-submit,
+  .ds-tab {
+    min-height: 44px;
+  }
+  .dashboard-card-link,
+  .auth-link,
+  .assignment-list__title,
+  .calendar-course {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .course-tile-link { display: block; padding-block: 0.6rem; }
+}
+
+/* Small print that went below 11px. */
+.ui-chart-tick { font-size: 10px; }
+.upcoming-item-live { font-size: 11px; }
+
+/* Organization settings form had no layout rules at all: labels and fields
+   ran together inline ("Display name [....] Organization type"). */
+.tenant-settings-form {
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+  max-width: 40rem;
+}
+.tenant-settings-form > label {
+  margin-top: var(--space-2, 0.5rem);
+  font-weight: 600;
+}
+.tenant-settings-form > label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  font-weight: 500;
+}
+.tenant-settings-form > input:not([type="checkbox"]),
+.tenant-settings-form > .ds-select,
+.tenant-settings-form > select { width: 100%; max-width: 100%; }
+.tenant-settings-form > button { justify-self: start; margin-top: var(--space-3, 0.75rem); }
+.tenant-live-end-policy { display: grid; gap: var(--space-2, 0.5rem); min-width: 0; }
+.tenant-live-end-policy input:not([type="checkbox"]) { width: 100%; max-width: 12rem; }
+
+/* Sign-in pages (/login/teacher, /student, /organization, /signup, /forgot):
+   under 900px the card and the "Choose a different role" link sat side by
+   side, squeezing the form into a 220px column. Stack them, link first. */
+@media (max-width: 900px) {
+  .auth-panel-stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3, 0.75rem);
+  }
+  .auth-panel-stack > .auth-link { order: -1; align-self: flex-start; }
+  .auth-panel-stack > .auth-screen { max-width: 32rem; margin-inline: auto; width: 100%; }
+}
+/* Phones: the hero took ~450px before the form. Keep the brand and headline,
+   drop the illustration, the paragraph and the meta line. */
+@media (max-width: 560px) {
+  .auth-hero-art,
+  .auth-hero-copy > p:not(.auth-hero-kicker),
+  .auth-hero-meta { display: none; }
+  .auth-hero-visual { padding: var(--space-6, 1.5rem) var(--space-5, 1.25rem) var(--space-5, 1.25rem); }
+  .auth-hero-copy h2 { font-size: clamp(1.9rem, 8vw, 2.4rem); }
+  .auth-panel-stack { margin-top: 0; }
+}
+
+/* Phone header: the account row and the search row were two rows (~110px)
+   under the nav strip on every page. One row: search box, bell, avatar,
+   Sign out. The theme switch follows the phone's own light/dark setting
+   ("System") and stays available on wider screens. */
+@media (max-width: 560px) {
+  .app-topbar { flex-wrap: nowrap; align-items: center; }
+  .topbar-search { order: 1; flex: 1 1 auto; min-width: 0; }
+  .topbar-search-submit { display: none; }
+  .user-menu { order: 2; width: auto; flex: 0 0 auto; gap: var(--space-2, 0.5rem); }
+  .user-menu .theme-toggle,
+  .user-menu .locale-switcher { display: none; }
+
+  /* Teacher's live page: the status pills wrapped into three rows above the
+     camera. One swipeable row instead. */
+  .live-room-health-strip__items {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .live-room-health-strip__items::-webkit-scrollbar { display: none; }
+  .live-room-health-strip__item { flex: 0 0 auto; }
+
+}
+
+/* The first-run tour card: left:50% plus a fixed 328px width ended past the
+   right edge on any screen under ~656px, so phones zoomed the whole page out
+   (to ~711px on the enrollments page) on every new user's first visit. */
+@media (max-width: 700px) {
+  .ui-tour-panel--center {
+    left: 12px !important;
+    right: 12px !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: translateY(-50%) !important;
+  }
+}
+/* === End release 8 phone fixes === */
