@@ -9946,8 +9946,13 @@ body:has(.live-room-broadcast)::after { display: none; }
   .chart-data-expander { max-width: 100%; overflow-x: auto; }
   /* Charts carry a screen-reader copy of their data as a visually hidden
      table; a table ignores width:1px, so the hidden copy (~760px) widened
-     the page. Clip it to the chart. */
-  .ui-chart, .analytics-chart-clamp { max-width: 100%; overflow-x: clip; }
+     the page. As a block it keeps its 1px clipped box. */
+  .ui-chart > table.visually-hidden { display: block; }
+  /* A <select> is as wide as its longest option (a long course name made the
+     enrollments filter 471px in a header row that could not wrap). */
+  select, .ds-select { max-width: 100%; min-width: 0; }
+  .card-header { flex-wrap: wrap; }
+  .card-header > * { min-width: 0; max-width: 100%; }
   .ds-file-picker input[type="file"] { max-width: 100%; }
 
   /* iOS zooms the page in when a focused field's text is under 16px and
