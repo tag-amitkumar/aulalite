@@ -550,7 +550,7 @@ async fn send_owner_invite(
     email: &str,
 ) -> Result<(), ApiError> {
     let raw_token = if mailer.token_accept {
-        db::member_invitations::issue_token_for_pending_email(pool, actor_user_id, tenant_id, email)
+        db::platform::issue_owner_invitation_token(pool, actor_user_id, tenant_id, email)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
     } else {

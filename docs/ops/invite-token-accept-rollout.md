@@ -31,10 +31,7 @@ Firebase must still allow email/password sign-up (the claim step creates the per
 
 ## Cutover order
 
-1. **Migrations** (`20261114000010`, `20261114000020`): additive token columns and lookup functions.
-   *Caveat:* course-invite tokens are hashed at rest from `20261114000010` on and existing rows are **not** backfilled, so course-invite links emailed before this deploy stop resolving even with the flag off. Before deploying, list pending course invitations and plan to re-send them (re-sending issues a fresh link):
-   `SELECT id, email, course_id, created_at FROM course_invitations WHERE status = 'pending' AND expires_at > now();`
-   Member and parent invitations are unaffected (they are accepted by verified email).
+1. **Migrations** (`20261114000010`, `20261114000020`, `20261114000030`): additive token columns, lookup and token-issuing functions. Course-invite tokens are hashed at rest from here on; `20261114000030` hashes the raw tokens of existing rows, so course-invite links emailed before the deploy keep working.
 2. **Deploy with the flag off.** Behaviour stays identical to today (Firebase links); the new endpoints exist but are unused.
 3. **Provision Resend** and prove it: send a real email from the live environment to a mailbox you control, from `RESEND_FROM`. **Resend must be live before the flip**; with the flag on there is no Firebase fallback per send, so if Resend fails the invitation is recorded but its email never arrives (re-send once Resend works).
 4. **Set `INVITE_SESSION_SECRET`** (`openssl rand -base64 48`), then **flip `INVITE_TOKEN_ACCEPT=on`** and recreate the backend in a quiet window: no class live (`live_sessions.status = 'live'`), because a backend restart invalidates live/recorded video tokens.

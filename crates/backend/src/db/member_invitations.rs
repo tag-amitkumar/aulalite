@@ -87,38 +87,9 @@ pub async fn lookup_tenant_invitation_by_token(
     ))
 }
 
-/// Issue a fresh invite token for the PENDING invitation of `email` in
-/// `tenant_id` (used for platform owner invitations, which are created by
-/// SECURITY DEFINER provisioning functions). Returns the raw token, or `None`
-/// when no such pending invitation exists.
-pub async fn issue_token_for_pending_email(
-    pool: &PgPool,
-    actor_user_id: Uuid,
-    tenant_id: Uuid,
-    email: &str,
-) -> sqlx::Result<Option<String>> {
-    let mut tx = crate::db::begin_with_context(pool, actor_user_id, Some(tenant_id)).await?;
-    let id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM tenant_invitations
-          WHERE tenant_id = $1 AND lower(email::text) = lower($2) AND status = 'pending'
-          ORDER BY created_at DESC
-          LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(email)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let raw = match id {
-        Some(id) => Some(issue_token(&mut tx, id).await?),
-        None => None,
-    };
-    tx.commit().await?;
-    Ok(raw)
-}
-
 /// Give the invitation a fresh token (storing only its hash) and return the
 /// raw token. Re-issuing an invite therefore invalidates the previous link.
-async fn issue_token(
+async fn rotate_token(
     tx: &mut Transaction<'_, Postgres>,
     invitation_id: Uuid,
 ) -> sqlx::Result<String> {
@@ -165,6 +136,12 @@ const INVITATION_RETURNING: &str = "id, tenant_id, email::text AS email, role, s
 /// emails cannot both observe and reserve the final seat. An existing pending
 /// invite is returned before the capacity check: retrying the same request is
 /// idempotent and does not reserve another seat.
+///
+/// `issue_token` (= `INVITE_TOKEN_ACCEPT`): give the invitation a fresh
+/// accept token, returned once in `raw_token`. Off, no token is written, as
+/// before the feature. A retry only rotates the token of a pending row with
+/// the requested role: a role conflict is answered by the caller without
+/// touching the row (privileged rows are trigger-protected).
 pub async fn create_invitation_with_seat_reservation(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -172,6 +149,7 @@ pub async fn create_invitation_with_seat_reservation(
     role: &str,
     created_by: Uuid,
     enrollment_number: Option<&str>,
+    issue_token: bool,
 ) -> sqlx::Result<SeatReservationOutcome> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.user_id', $1, true)")
@@ -203,7 +181,9 @@ pub async fn create_invitation_with_seat_reservation(
     .await?
     {
         let mut existing = existing;
-        existing.raw_token = Some(issue_token(&mut tx, existing.id).await?);
+        if issue_token && existing.role == role {
+            existing.raw_token = Some(rotate_token(&mut tx, existing.id).await?);
+        }
         tx.commit().await?;
         return Ok(SeatReservationOutcome::Reserved(existing));
     }
@@ -236,7 +216,9 @@ pub async fn create_invitation_with_seat_reservation(
     .bind(enrollment_number)
     .fetch_one(&mut *tx)
     .await?;
-    invitation.raw_token = Some(issue_token(&mut tx, invitation.id).await?);
+    if issue_token {
+        invitation.raw_token = Some(rotate_token(&mut tx, invitation.id).await?);
+    }
 
     tx.commit().await?;
     Ok(SeatReservationOutcome::Reserved(invitation))

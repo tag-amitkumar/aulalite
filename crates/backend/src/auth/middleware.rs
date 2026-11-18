@@ -77,6 +77,16 @@ pub async fn require_auth(
             }
         };
 
+    // A temporary invite session (token-accept) is only for an email with no
+    // real login yet. Once one exists (claimed, or created since the session
+    // was minted) the session is superseded: the person signs in normally.
+    if !is_firebase_identity && claims.sub.starts_with("invite-") {
+        let email = claims.email.as_deref().unwrap_or_default();
+        if crate::handlers::invite_accept::has_real_global_account(&state.pool, email).await? {
+            return Err(ApiError::Unauthorized("invite_session_superseded".into()));
+        }
+    }
+
     let user = match identity_scope {
         IdentityScope::Global => {
             ensure_user_with_self_service(

@@ -662,7 +662,7 @@ async fn tenant_invitation_round_trips_by_token() {
     let email = format!("tok-teacher-{}@example.test", Uuid::new_v4());
 
     let outcome = backend::db::member_invitations::create_invitation_with_seat_reservation(
-        &pool, tenant, &email, "teacher", admin, None,
+        &pool, tenant, &email, "teacher", admin, None, true,
     )
     .await
     .unwrap();
@@ -779,6 +779,89 @@ async fn member_invite_sends_contextual_email_when_flag_on() {
     .expect("emailed token resolves");
     assert_eq!(found.tenant_id, tenant);
     assert_eq!(found.email, email);
+}
+
+fn runtime_member_app(
+    pool: &sqlx::PgPool,
+    user_id: Uuid,
+    tenant: Uuid,
+    role: core_types::TenantRole,
+    mailer: backend::services::invite_delivery::InviteMailer,
+) -> axum::Router {
+    build_test_app(
+        backend::handlers::member_invitations::router_for_tests_with_mailer(
+            pool.clone(),
+            mailer,
+            "http://localhost:3000".into(),
+        ),
+        StubAuth {
+            pool: pool.clone(),
+            user_id,
+            firebase_uid: format!("fb-{}", Uuid::new_v4()),
+            email: format!("rt-{}@example.test", Uuid::new_v4()),
+            tenant_id: Some(tenant),
+            tenant_role: Some(role),
+        },
+    )
+}
+
+/// Flag off must behave exactly as before this feature: no invite-token
+/// writes, so re-posting an email that already has a pending org_admin
+/// invitation as a non-owner still answers the role conflict (the ownership
+/// trigger would reject a token rotation on that row in production).
+#[tokio::test]
+async fn flag_off_reinvite_of_a_pending_admin_keeps_the_role_conflict() {
+    let owner_pool = pool().await;
+    let tenant = create_tenant(&owner_pool).await;
+    let (owner, _, _) = create_user(&owner_pool).await;
+    let (admin, _, _) = create_user(&owner_pool).await;
+    attach_membership(&owner_pool, tenant, owner, "org_owner").await;
+    attach_membership(&owner_pool, tenant, admin, "org_admin").await;
+    let runtime = runtime_role_pool().await;
+    let email = format!("pending-admin-{}@example.test", Uuid::new_v4());
+
+    let (mailer, _, _) = test_invite_mailer(false);
+    let owner_app = runtime_member_app(
+        &runtime,
+        owner,
+        tenant,
+        core_types::TenantRole::OrgOwner,
+        mailer,
+    );
+    let (status, body) = fire(
+        &owner_app,
+        "POST",
+        "/v1/admin/member-invitations",
+        Some(json!({ "email": email, "role": "org_admin" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let token_is_null: bool = sqlx::query_scalar(
+        "SELECT token IS NULL FROM tenant_invitations WHERE tenant_id = $1 AND email = $2",
+    )
+    .bind(tenant)
+    .bind(&email)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    assert!(token_is_null, "flag off issues no invite token");
+
+    let (mailer, _, _) = test_invite_mailer(false);
+    let admin_app = runtime_member_app(
+        &runtime,
+        admin,
+        tenant,
+        core_types::TenantRole::OrgAdmin,
+        mailer,
+    );
+    let (status, body) = fire(
+        &admin_app,
+        "POST",
+        "/v1/admin/member-invitations",
+        Some(json!({ "email": email, "role": "teacher" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
 }
 
 #[tokio::test]

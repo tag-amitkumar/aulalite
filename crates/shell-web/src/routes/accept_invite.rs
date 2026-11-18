@@ -34,10 +34,26 @@ fn claim_failure(error: &ApiError) -> String {
             "That login is already linked to another AulaLite account. Sign in with it instead."
                 .into()
         }
-        ApiError::Status(400 | 401, _) => {
+        // The invite session expired or was superseded while the person
+        // verified. Their new login exists, and signing in with it keeps the
+        // invitation (the server relinks the invite account by email).
+        ApiError::Status(401, _) => {
+            "Your setup link expired. Sign in with the password you just created; your invitation is kept.".into()
+        }
+        ApiError::Status(400, _) => {
             "We couldn’t confirm that email address. Please try again.".into()
         }
         other => format!("We couldn’t finish setting up your login ({other})."),
+    }
+}
+
+/// Firebase sign-up failures. An existing login for the invited email is not
+/// a dead end: signing in with it carries the invitation over.
+fn signup_failure(error: &str) -> String {
+    if error.contains("already exists") {
+        "You already have a login for this email. Sign in with it; your invitation is kept.".into()
+    } else {
+        error.to_string()
     }
 }
 
@@ -136,6 +152,7 @@ pub fn AcceptInvite(token: String) -> Element {
             if session.already_registered {
                 state.set(AcceptState::AlreadyRegistered {
                     email: session.email,
+                    course: session.invite_kind == "course",
                 });
                 return;
             }
@@ -226,24 +243,32 @@ pub fn AcceptInvite(token: String) -> Element {
             let firebase_token = match create_firebase_login(&signup_email, &password).await {
                 Ok(t) => t,
                 Err(e) => {
-                    state.set(retry(e));
+                    state.set(retry(signup_failure(&e)));
                     return;
                 }
             };
-            if let Err(e) = api::claim_identity(&ctx, &firebase_token).await {
-                state.set(retry(claim_failure(&e)));
-                return;
+            let real = ApiContext {
+                base_url: ctx.base_url.clone(),
+                id_token: firebase_token.clone(),
+            };
+            let claimed = api::claim_identity(&ctx, &firebase_token).await;
+            // The new login may already own the account (the server relinks
+            // an invite account on that login's first request), so a failed
+            // claim is only a failure if the login is not linked.
+            let me = api::get_me(&real).await;
+            let linked = matches!(&me, Ok(me) if !is_invite_identity(&me.firebase_uid));
+            if let Err(e) = claimed {
+                if !linked {
+                    state.set(retry(claim_failure(&e)));
+                    return;
+                }
             }
             // From now on the person is their real Firebase account.
             forget_session();
-            let real = ApiContext {
-                base_url: ctx.base_url.clone(),
-                id_token: firebase_token,
-            };
             if let Some(mut api_signal) = api_signal {
                 api_signal.set(real.clone());
             }
-            if let (Some(mut user_signal), Ok(me)) = (user_signal, api::get_me(&real).await) {
+            if let (Some(mut user_signal), Ok(me)) = (user_signal, me) {
                 user_signal.set(Some(UserContext::from_dto(me)));
             }
             state.set(AcceptState::Done {
@@ -279,5 +304,17 @@ mod tests {
                 .contains("isn’t available")
         );
         assert!(claim_failure(&ApiError::Status(409, String::new())).contains("already linked"));
+        // The invite session expired (or was superseded) while the person
+        // verified: their new password works, and sign-in keeps the invite.
+        assert!(claim_failure(&ApiError::Status(401, String::new()))
+            .contains("Sign in with the password you just created"));
+    }
+
+    #[test]
+    fn an_existing_login_for_the_email_points_to_sign_in() {
+        let message = signup_failure("an account already exists for this email");
+        assert!(message.contains("Sign in"), "{message}");
+        assert!(message.contains("invitation is kept"), "{message}");
+        assert_eq!(signup_failure("weak password"), "weak password");
     }
 }

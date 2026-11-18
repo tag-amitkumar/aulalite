@@ -20,9 +20,12 @@ pub enum AcceptState {
         reason: String,
     },
     /// Token-accept: the invited email already has an AulaLite account, so
-    /// the person signs in with it (acceptance then runs by verified email).
+    /// the person signs in with it. Member and parent invitations are then
+    /// accepted by verified email; a course invitation (`course`) only by its
+    /// link, so that person opens the link again once signed in.
     AlreadyRegistered {
         email: String,
+        course: bool,
     },
     /// Token-accept: the invite session is in hand; accepting the invitation.
     Establishing,
@@ -161,13 +164,19 @@ pub fn AcceptInvite(props: AcceptInviteProps) -> Element {
                     AcceptState::Establishing => rsx! {
                         Loading { message: "Setting up your invitation…".to_string() }
                     },
-                    AcceptState::AlreadyRegistered { email } => rsx! {
+                    AcceptState::AlreadyRegistered { email, course } => rsx! {
                         EmptyState {
                             variant: EmptyStateVariant::Accent,
                             title: "Sign in to accept".to_string(),
-                            description: format!(
-                                "You already have an AulaLite account for {email}. Sign in with it and your invitation is accepted automatically."
-                            ),
+                            description: if *course {
+                                format!(
+                                    "You already have an AulaLite account for {email}. Sign in with it, then open this invitation link again to join the course."
+                                )
+                            } else {
+                                format!(
+                                    "You already have an AulaLite account for {email}. Sign in with it and your invitation is accepted automatically."
+                                )
+                            },
                             cta: rsx! {
                                 a { class: "ds-button ds-button--primary", href: "/login", "Sign in" }
                             },
@@ -290,9 +299,23 @@ mod tests {
     fn accept_page_shows_sign_in_cta_when_already_registered() {
         let html = render(AcceptState::AlreadyRegistered {
             email: "asha@example.test".into(),
+            course: false,
         });
         assert!(html.contains("already have an AulaLite account"), "{html}");
         assert!(html.contains("asha@example.test"), "{html}");
+        assert!(html.contains("accepted automatically"), "{html}");
         assert!(html.contains("href=\"/login\""), "{html}");
+    }
+
+    /// Course invitations are accepted by their link, not by email at
+    /// sign-in: the person must come back to the link after signing in.
+    #[test]
+    fn already_registered_course_invitee_is_told_to_reopen_the_link() {
+        let html = render(AcceptState::AlreadyRegistered {
+            email: "asha@example.test".into(),
+            course: true,
+        });
+        assert!(html.contains("open this invitation link again"), "{html}");
+        assert!(!html.contains("accepted automatically"), "{html}");
     }
 }

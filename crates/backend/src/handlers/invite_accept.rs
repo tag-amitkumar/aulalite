@@ -87,7 +87,7 @@ async fn pending_invite(
 }
 
 /// Whether `email` already belongs to a real (non-invite) global identity.
-async fn has_real_global_account(pool: &PgPool, email: &str) -> Result<bool, ApiError> {
+pub(crate) async fn has_real_global_account(pool: &PgPool, email: &str) -> Result<bool, ApiError> {
     sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM users

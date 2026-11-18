@@ -270,6 +270,7 @@ async fn create_inner(
         &b.role,
         ctx.user_id,
         enrollment_number.as_deref(),
+        mailer.token_accept,
     )
     .await
     .map_err(|e| {

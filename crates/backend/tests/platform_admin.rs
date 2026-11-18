@@ -553,6 +553,62 @@ async fn platform_owner_invites_send_contextual_email_when_flag_on() {
     assert!(link.calls().is_empty());
 }
 
+/// Production connects as `aulalite_app`, where the ownership trigger rejects
+/// any direct write to an `org_owner` invitation: the owner token must be
+/// issued through a SECURITY DEFINER path.
+#[tokio::test]
+async fn platform_owner_invite_tokens_issue_under_the_runtime_role() {
+    let owner_pool = pool().await;
+    let (admin, _, em) = create_user(&owner_pool).await;
+    make_platform_admin(&owner_pool, admin).await;
+    let runtime = runtime_role_pool().await;
+    let (mailer, _, notifier) = test_invite_mailer(true);
+    let app = mailer_platform_app(&runtime, admin, em, mailer);
+    let slug = format!("rt-{}", Uuid::new_v4().simple());
+    let owner_email = format!("owner-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "POST",
+        "/v1/platform/tenants",
+        Some(json!({ "slug": slug, "name": "Runtime School", "admin_email": owner_email })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let tenant: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (_, _, _, text) = notifier.calls().last().unwrap().clone();
+    let found = backend::db::member_invitations::lookup_tenant_invitation_by_token(
+        &owner_pool,
+        &accept_token_from(&text),
+    )
+    .await
+    .unwrap()
+    .expect("owner invite token resolves");
+    assert_eq!(
+        (found.tenant_id, found.role.as_str()),
+        (tenant, "org_owner")
+    );
+
+    let corrected = format!("owner2-{}@example.test", Uuid::new_v4());
+    let (status, body) = fire(
+        &app,
+        "PATCH",
+        &format!("/v1/platform/tenants/{tenant}/pending-owner-invitation"),
+        Some(json!({ "email": corrected, "confirmation": "REPLACE OWNER INVITATION" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (to, _, _, text) = notifier.calls().last().unwrap().clone();
+    assert_eq!(to, corrected);
+    let found = backend::db::member_invitations::lookup_tenant_invitation_by_token(
+        &owner_pool,
+        &accept_token_from(&text),
+    )
+    .await
+    .unwrap()
+    .expect("replacement owner invite token resolves");
+    assert_eq!(found.email, corrected);
+}
+
 #[tokio::test]
 async fn platform_owner_invite_uses_firebase_link_when_flag_off() {
     let pool = pool().await;

@@ -603,6 +603,105 @@ async fn create_course_invite(pool: &sqlx::PgPool) -> (uuid::Uuid, String, Strin
     (invitation_id, raw, invite_email)
 }
 
+/// The synthetic invite account (and what it was enrolled in) follows the
+/// person to their real Firebase login even when claim-identity never ran:
+/// a late claim, a closed tab, an expired invite session, or a Firebase
+/// account that existed before the invitation.
+#[tokio::test]
+async fn first_firebase_login_relinks_the_invite_account() {
+    let pool = pool().await;
+    let (_, raw, invite_email) = create_course_invite(&pool).await;
+    let (_, body) = post_accept_session(&accept_app(&pool, Some(INVITE_SECRET)), &raw).await;
+    let session = body["session_token"].as_str().unwrap().to_string();
+    let (status, me) = me_with_bearer(&pool, &session).await;
+    assert_eq!(status, 200, "{me}");
+    let synthetic_id = me["user_id"].as_str().unwrap().to_string();
+
+    let real_uid = format!("fb-real-{}", uuid::Uuid::new_v4());
+    let user = backend::auth::jit_provision::ensure_user(
+        &pool,
+        &backend::auth::verify::FirebaseClaims {
+            sub: real_uid.clone(),
+            email: Some(invite_email.clone()),
+            email_verified: Some(true),
+            name: None,
+            picture: None,
+            aud: "test-project".into(),
+            iss: "https://securetoken.google.com/test-project".into(),
+            exp: chrono::Utc::now().timestamp() + 3600,
+            iat: chrono::Utc::now().timestamp(),
+            auth_time: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        user.user_id.to_string(),
+        synthetic_id,
+        "same account, not a new one"
+    );
+    assert_eq!(user.firebase_uid, real_uid);
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE lower(email::text) = lower($1)")
+            .bind(&invite_email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 1, "no parallel account");
+}
+
+/// Once a real login owns the email, a still-valid invite session must stop
+/// working instead of minting a fresh synthetic account.
+#[tokio::test]
+async fn invite_session_is_rejected_once_a_real_account_exists() {
+    let pool = pool().await;
+    let (_, raw, invite_email) = create_course_invite(&pool).await;
+    let (_, body) = post_accept_session(&accept_app(&pool, Some(INVITE_SECRET)), &raw).await;
+    let session = body["session_token"].as_str().unwrap().to_string();
+    sqlx::query("INSERT INTO users (firebase_uid, email) VALUES ($1, $2)")
+        .bind(format!("fb-{}", uuid::Uuid::new_v4()))
+        .bind(&invite_email)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = me_with_bearer(&pool, &session).await;
+    assert_eq!(status, 401, "{body}");
+}
+
+/// Course invitations created before token hashing hold the raw token; the
+/// backfill hashes exactly those rows so their emailed links keep working.
+#[tokio::test]
+async fn legacy_raw_course_tokens_are_hashed_by_the_backfill() {
+    let pool = pool().await;
+    let (legacy_id, _, _) = create_course_invite(&pool).await;
+    let (_, current_raw, _) = create_course_invite(&pool).await;
+    let legacy_raw = backend::db::enrollments::generate_invitation_token();
+    sqlx::query("UPDATE course_invitations SET token = $1 WHERE id = $2")
+        .bind(&legacy_raw)
+        .bind(legacy_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query("SELECT hash_legacy_course_invitation_tokens()")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let legacy = backend::db::enrollments::lookup_invitation_bypass_rls(&pool, &legacy_raw)
+        .await
+        .unwrap()
+        .expect("legacy link resolves after the backfill");
+    assert_eq!(legacy.invitation_id, legacy_id);
+    assert!(
+        backend::db::enrollments::lookup_invitation_bypass_rls(&pool, &current_raw)
+            .await
+            .unwrap()
+            .is_some(),
+        "already-hashed rows are left alone"
+    );
+}
+
 #[tokio::test]
 async fn accept_session_mints_verified_session_for_course_invite() {
     let pool = pool().await;
@@ -645,6 +744,7 @@ async fn accept_session_mints_for_member_and_parent_invites() {
         "teacher",
         admin,
         None,
+        true,
     )
     .await
     .unwrap()

@@ -94,6 +94,28 @@ pub async fn ensure_user_with_self_service(
     // acceptance sees the just-created user. `email` here comes from the
     // verified token claims (see the `ok_or(MissingEmail)` above).
     let mut tx = pool.begin().await?;
+
+    // Token-accept: an invitee who accepted under a temporary invite identity
+    // (`invite-<sha256(email)>`) and now signs in with a real login for the
+    // same verified email takes that account over: its enrollments and
+    // memberships follow. This makes a missed or late claim-identity harmless
+    // (closed tab, expired invite session, a login that existed beforehand).
+    // Both credentials prove control of the same inbox, so no trust is added.
+    if !claims.sub.starts_with("invite-") {
+        sqlx::query(
+            "UPDATE users SET firebase_uid = $1
+              WHERE firebase_uid = $2
+                AND deleted_at IS NULL
+                AND identity_kind = 'global'
+                AND identity_tenant_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM users taken WHERE taken.firebase_uid = $1)",
+        )
+        .bind(&claims.sub)
+        .bind(crate::services::invite_session::invite_firebase_uid(&email))
+        .execute(&mut *tx)
+        .await?;
+    }
+
     let upserted = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
         r#"
         INSERT INTO users (firebase_uid, email, display_name, last_seen_at)

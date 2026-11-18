@@ -24,6 +24,27 @@ pub async fn pool() -> PgPool {
         .unwrap()
 }
 
+/// A pool whose connections run as the production runtime role
+/// (`aulalite_app`). The fixture pool connects as the schema owner, which
+/// bypasses RLS and the ownership triggers, so it cannot catch statements
+/// production would reject.
+#[allow(dead_code)]
+pub async fn runtime_role_pool() -> PgPool {
+    let url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://aulalite:changeme@localhost:55432/aulalite".into());
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE aulalite_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap()
+}
+
 pub async fn create_tenant(pool: &PgPool) -> Uuid {
     let slug = format!("t-{}", Uuid::new_v4());
     // Integration fixtures intentionally model a pre-ownership legacy shell;
