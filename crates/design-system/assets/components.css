@@ -10083,3 +10083,55 @@ body:has(.live-room-broadcast)::after { display: none; }
   }
 }
 /* === End release 8 phone fixes === */
+
+/* ========================================================================
+   Release 9: landing page on phones and tablets (measured 2026-11-19 at
+   320-430px). Every piece of text and every card stays inside its section.
+   ======================================================================== */
+
+/* Hero: the copy and the photo card sat side by side under 68rem, so on a
+   phone the copy was squeezed to ~190px and the card (with "Room health" and
+   the live-room caption) was pushed past the right edge and cut off. Stack
+   them: copy first, card below at full width. */
+@media (max-width: 68rem) {
+  .marketing-hero { flex-direction: column; align-items: stretch; }
+  .marketing-hero__copy { width: 100%; max-width: 100%; }
+  .marketing-hero__visual { max-width: 100%; }
+  /* The tilted "Room health" note hung past the card's left edge. */
+  .marketing-hero__note { left: 0.75rem; max-width: calc(100% - 1.5rem); }
+}
+@media (max-width: 42.5rem) {
+  .marketing-hero__visual { margin-top: 2.5rem; height: 22rem; }
+  .marketing-hero__note { min-width: 0; }
+  .marketing-hero__caption { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .marketing-hero__caption div { min-width: 0; }
+  .marketing-hero__caption strong,
+  .marketing-hero__caption div span { overflow-wrap: anywhere; }
+}
+
+/* "The room is the operating system." was dark ink on the dark green card
+   (".marketing-page a { color: inherit }" outranked the card's own colour). */
+.marketing-page .marketing-feature--primary { color: #f8fcf9; }
+
+/* "Start with Starter" was a dark-ink outline button on the dark Starter card. */
+.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark {
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #f8fcf9 !important;
+}
+.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark:hover {
+  border-color: #f8fcf9;
+  color: var(--marketing-ink) !important;
+  background: #f8fcf9;
+}
+
+/* Testimonial portraits: the img height attribute beat aspect-ratio, so each
+   circle became a 250px-tall oval that ran into the quote below it. */
+.marketing-testimonials__portraits img { height: auto; }
+
+/* Long words never push past a card on narrow screens. */
+@media (max-width: 42.5rem) {
+  .marketing-page h1, .marketing-page h2, .marketing-page h3,
+  .marketing-page p, .marketing-page li, .marketing-page blockquote { overflow-wrap: break-word; }
+  .marketing-price { white-space: normal; }
+}
+/* === End release 9 landing fixes === */
