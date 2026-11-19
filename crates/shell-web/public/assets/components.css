@@ -10085,7 +10085,8 @@ body:has(.live-room-broadcast)::after { display: none; }
 /* === End release 8 phone fixes === */
 
 /* ========================================================================
-   Release 9: landing page on phones and tablets (measured 2026-11-19 at
+   Release 9: landing page on phones and tablets ONLY (every rule sits in a
+   max-width media query; desktop above 68rem is unchanged) (measured 2026-11-19 at
    320-430px). Every piece of text and every card stays inside its section.
    ======================================================================== */
 
@@ -10109,24 +10110,27 @@ body:has(.live-room-broadcast)::after { display: none; }
   .marketing-hero__caption div span { overflow-wrap: anywhere; }
 }
 
-/* "The room is the operating system." was dark ink on the dark green card
-   (".marketing-page a { color: inherit }" outranked the card's own colour). */
-.marketing-page .marketing-feature--primary { color: #f8fcf9; }
+/* Phones and tablets only: desktop keeps its current look. */
+@media (max-width: 68rem) {
+  /* "The room is the operating system." was dark ink on the dark green card
+     (".marketing-page a { color: inherit }" outranked the card's own colour). */
+  .marketing-page .marketing-feature--primary { color: #f8fcf9; }
 
-/* "Start with Starter" was a dark-ink outline button on the dark Starter card. */
-.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark {
-  border-color: rgba(255, 255, 255, 0.4);
-  color: #f8fcf9 !important;
-}
-.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark:hover {
-  border-color: #f8fcf9;
-  color: var(--marketing-ink) !important;
-  background: #f8fcf9;
-}
+  /* "Start with Starter" was a dark-ink outline button on the dark Starter card. */
+  .marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark {
+    border-color: rgba(255, 255, 255, 0.4);
+    color: #f8fcf9 !important;
+  }
+  .marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark:hover {
+    border-color: #f8fcf9;
+    color: var(--marketing-ink) !important;
+    background: #f8fcf9;
+  }
 
-/* Testimonial portraits: the img height attribute beat aspect-ratio, so each
-   circle became a 250px-tall oval that ran into the quote below it. */
-.marketing-testimonials__portraits img { height: auto; }
+  /* Testimonial portraits: the img height attribute beat aspect-ratio, so each
+     circle became a 250px-tall oval that ran into the quote below it. */
+  .marketing-testimonials__portraits img { height: auto; }
+}
 
 /* Long words never push past a card on narrow screens. */
 @media (max-width: 42.5rem) {
