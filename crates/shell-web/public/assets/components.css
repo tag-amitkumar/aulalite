@@ -10170,3 +10170,19 @@ body:has(.live-room-broadcast)::after { display: none; }
   .marketing-page .marketing-nav__actions .marketing-link:hover { border-color: #f8fcf9; }
 }
 /* === End release 9b landing sign-in === */
+
+/* Release 9c: the same two colour fixes on desktop (phones got them in 9).
+   "The room is the operating system." was dark ink on the dark green card
+   (".marketing-page a { color: inherit }" outranked the card's own colour),
+   and "Start with Starter" was a dark-ink outline button on the dark card. */
+.marketing-page .marketing-feature--primary { color: #f8fcf9; }
+.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark {
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #f8fcf9 !important;
+}
+.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark:hover {
+  border-color: #f8fcf9;
+  color: var(--marketing-ink) !important;
+  background: #f8fcf9;
+}
+/* === End release 9c desktop colours === */
