@@ -116,6 +116,47 @@ pub async fn ensure_user_with_self_service(
         .await?;
     }
 
+    // Re-created login: someone signed up, deleted their Firebase login before
+    // doing anything (or support deleted it), and signed up again. Firebase
+    // issues a new UID for the same verified email, and the untouched old row
+    // would otherwise refuse them forever with `email_already_linked`. Hand
+    // that row to the new login ONLY when it was never used for anything:
+    // no organization or course membership of any status, no parent link, no
+    // personal workspace, no second factor, not a platform admin. Anything
+    // with real data still fails closed below; accounts are never merged.
+    // Both logins prove control of the same verified inbox.
+    if !claims.sub.starts_with("invite-") {
+        let taken_over = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE users u SET firebase_uid = $1
+              WHERE u.email = $2::citext
+                AND u.firebase_uid <> $1
+                AND u.firebase_uid NOT LIKE 'invite-%'
+                AND u.deleted_at IS NULL
+                AND u.identity_kind = 'global'
+                AND u.identity_tenant_id IS NULL
+                AND NOT u.is_platform_admin
+                AND NOT EXISTS (SELECT 1 FROM users taken WHERE taken.firebase_uid = $1)
+                AND NOT EXISTS (SELECT 1 FROM tenant_memberships m WHERE m.user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM course_memberships c WHERE c.user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM parent_links p
+                                 WHERE p.parent_user_id = u.id OR p.student_user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.personal_owner_user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM user_mfa f WHERE f.user_id = u.id)
+              RETURNING u.id",
+        )
+        .bind(&claims.sub)
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(user_id) = taken_over {
+            tracing::info!(
+                user_id = %user_id,
+                firebase_uid = %claims.sub,
+                "unused account with this verified email handed to the new login"
+            );
+        }
+    }
+
     let upserted = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
         r#"
         INSERT INTO users (firebase_uid, email, display_name, last_seen_at)
