@@ -160,7 +160,7 @@ pub fn RoleChooser(mode: ChooserMode) -> Element {
         ChooserMode::Signup => (
             "/signup",
             "Create your account",
-            "Choose your role. You join the organization that invited your email address.",
+            "Choose your role. Teachers and students join the organization that invited them; choose Organization to start your own academy.",
         ),
     };
     rsx! {
@@ -262,5 +262,7 @@ mod tests {
         for role in PortalRole::ALL {
             assert!(html.contains(&format!("/signup/{}", role.slug())), "{html}");
         }
+        // Self-service signup is on: an organization is no longer invite-only.
+        assert!(html.contains("start your own academy"), "{html}");
     }
 }

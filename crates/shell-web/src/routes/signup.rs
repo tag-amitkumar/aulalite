@@ -29,9 +29,9 @@ fn SignupLayout(children: Element) -> Element {
                     }
                     p { class: "auth-hero-kicker", "Join your academy" }
                     h2 { "Your organization, your classes." }
-                    p { "Create your sign-in with the email address your organization invited. Your courses and live classes appear as soon as you sign in." }
+                    p { "Start your own academy, or sign up with the email address your organization invited. Your courses and live classes appear as soon as you sign in." }
                     div { class: "auth-hero-meta",
-                        span { strong { "Invitation" } " based access" }
+                        span { strong { "Your own academy" } " or by invitation" }
                         span { strong { "Live rooms" } " in every course" }
                     }
                 }
@@ -105,17 +105,7 @@ pub fn SignupAs(role: String) -> Element {
         nav.replace(Route::Signup {});
         return rsx! { p { "Redirecting…" } };
     };
-    let notice = match portal {
-        PortalRole::Organization => {
-            "Organizations are registered by invitation from the AulaLite team. If your organization was registered with your email address, create your account with that email to manage it."
-        }
-        PortalRole::Teacher => {
-            "Use the email address your organization invited as a teacher."
-        }
-        PortalRole::Student => {
-            "Use the email address your organization invited. Your enrollment number and courses appear after you sign in."
-        }
-    };
+    let notice = signup_notice(portal);
 
     rsx! {
         SignupLayout {
@@ -150,10 +140,33 @@ fn provisioning_failure_message(err: &api::ApiError) -> String {
     }
 }
 
+/// The note under the sign-up form for each portal.
+pub(crate) fn signup_notice(portal: PortalRole) -> &'static str {
+    match portal {
+        PortalRole::Organization => {
+            "Create your account to start your own academy: it is set up for you when you first sign in, with a 14-day trial. If your organization is already registered with your email address, use that email to manage it."
+        }
+        PortalRole::Teacher => {
+            "Use the email address your organization invited as a teacher."
+        }
+        PortalRole::Student => {
+            "Use the email address your organization invited. Your enrollment number and courses appear after you sign in."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::provisioning_failure_message;
     use features_courses::api::ApiError;
+
+    #[test]
+    fn organization_signup_notice_offers_a_self_service_academy() {
+        let notice = super::signup_notice(crate::routes::portal_role::PortalRole::Organization);
+        assert!(notice.contains("your own academy"), "{notice}");
+        assert!(notice.contains("14-day trial"), "{notice}");
+        assert!(!notice.contains("registered by invitation"), "{notice}");
+    }
 
     #[test]
     fn verification_failure_has_an_actionable_message() {
