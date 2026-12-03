@@ -928,6 +928,24 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     let dock_tab = use_signal(|| DockTab::Chat);
     let mut dock_collapsed = use_signal(|| false);
 
+    // Full-screen class mode (while live). `focus` drives the layout; the
+    // browser's own full screen is requested with it, and leaving that (Esc)
+    // ends focus mode too. Leaving the page leaves full screen.
+    let mut focus = use_signal(|| false);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut focus = focus;
+        use_future(move || async move {
+            let mut watcher = dioxus::document::eval(FULLSCREEN_WATCH_JS);
+            while let Ok(still_full) = watcher.recv::<bool>().await {
+                if !still_full {
+                    focus.set(false);
+                }
+            }
+        });
+    }
+    use_drop(exit_browser_fullscreen);
+
     // Unread chat marker (nice-to-have). Compared against message count.
     let chat_seen = use_signal(|| 0usize);
 
@@ -1147,30 +1165,47 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
         });
     };
 
+    // While live, the page heading goes and the health summary moves into the
+    // stage's top row, so the board gets the height.
+    let is_live = matches!(current, PublishState::Live { .. });
+    let on_toggle_focus = move |_| {
+        let next = !focus();
+        focus.set(next);
+        if next {
+            request_browser_fullscreen();
+        } else {
+            exit_browser_fullscreen();
+        }
+    };
+
     rsx! {
-        div { class: if dock_collapsed() { "live-room-broadcast live-room-broadcast--dock-collapsed" } else { "live-room-broadcast" },
-            PageHeader {
-                kicker: "Live session".to_string(),
-                title: "Broadcast".to_string(),
-                subtitle: "Go live when you're ready. Students join automatically.".to_string(),
-                as_tag: HeadingLevel::H2,
+        div { class: broadcast_root_class(dock_collapsed(), is_live, focus()),
+            if !is_live {
+                PageHeader {
+                    kicker: "Live session".to_string(),
+                    title: "Broadcast".to_string(),
+                    subtitle: "Go live when you're ready. Students join automatically.".to_string(),
+                    as_tag: HeadingLevel::H2,
+                }
             }
 
-            if show_health {
+            if show_health && (!is_live || diagnostics_open() || health_error_snapshot.is_some()) {
                 section { class: "live-room-health-console", "aria-label": "Broadcast health console",
-                    div { class: "live-room-health-console__summary",
-                        crate::live_room_health::LiveRoomHealthStrip {
-                            model: health_model.clone(),
-                        }
-                        button {
-                            r#type: "button",
-                            class: "live-room-health-console__toggle",
-                            "aria-expanded": diagnostics_open().to_string(),
-                            onclick: move |_| {
-                                let next = !diagnostics_open();
-                                diagnostics_open.set(next);
-                            },
-                            if diagnostics_open() { "Hide diagnostics" } else { "Room diagnostics" }
+                    if !is_live {
+                        div { class: "live-room-health-console__summary",
+                            crate::live_room_health::LiveRoomHealthStrip {
+                                model: health_model.clone(),
+                            }
+                            button {
+                                r#type: "button",
+                                class: "live-room-health-console__toggle",
+                                "aria-expanded": diagnostics_open().to_string(),
+                                onclick: move |_| {
+                                    let next = !diagnostics_open();
+                                    diagnostics_open.set(next);
+                                },
+                                if diagnostics_open() { "Hide diagnostics" } else { "Room diagnostics" }
+                            }
                         }
                     }
                     if let Some(message) = health_error_snapshot.clone() {
@@ -1212,68 +1247,94 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                     PublishState::Live { main_active, screen_active } => rsx! {
                         // Stage tab bar: Camera always; Screen only while sharing;
                         // Whiteboard always. Edge-triggered auto-switch (see above)
-                        // handles Camera<->Screen on share start/stop.
-                        nav {
-                            class: "live-stage-tabs",
-                            role: "tablist",
-                            "aria-label": "Stage view",
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                id: "stage-tab-camera",
-                                "aria-controls": "stage-panel-camera",
-                                class: if *stage_tab.read() == StageTab::Camera { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
-                                "aria-selected": (*stage_tab.read() == StageTab::Camera).to_string(),
-                                onclick: move |_| { stage_tab.set(StageTab::Camera); },
-                                "Camera"
-                            }
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                id: "stage-tab-screen",
-                                "aria-controls": "stage-panel-screen",
-                                class: if !screen_active { "live-stage-tab live-stage-tab--disabled" } else if *stage_tab.read() == StageTab::Screen { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
-                                "aria-selected": (*stage_tab.read() == StageTab::Screen).to_string(),
-                                disabled: !screen_active,
-                                onclick: move |_| { stage_tab.set(StageTab::Screen); },
-                                "Screen"
-                            }
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                id: "stage-tab-whiteboard",
-                                "aria-controls": "stage-panel-whiteboard",
-                                class: if *stage_tab.read() == StageTab::Whiteboard { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
-                                "aria-selected": (*stage_tab.read() == StageTab::Whiteboard).to_string(),
-                                onclick: move |_| {
-                                    stage_tab.set(StageTab::Whiteboard);
-                                    scroll_stage_to_top();
-                                },
-                                "Whiteboard"
-                            }
-                        }
-                        div { class: "broadcast-status",
-                            Badge {
-                                label: "\u{25cf} LIVE".to_string(),
-                                tone: BadgeTone::Live,
-                            }
-                            span {
-                                class: "live-rec-badge",
-                                title: "This session is being recorded",
-                                "\u{25cf} REC"
-                            }
-                            crate::live_room_stats::NetworkQualityBadge { quality: *quality.read() }
-                            if main_active {
-                                Badge {
-                                    label: "camera+mic".to_string(),
-                                    tone: BadgeTone::Success,
+                        // handles Camera<->Screen on share start/stop. Tabs, status
+                        // badges, room health and Full screen share one top row.
+                        div { class: "broadcast-topbar",
+                            nav {
+                                class: "live-stage-tabs",
+                                role: "tablist",
+                                "aria-label": "Stage view",
+                                button {
+                                    r#type: "button",
+                                    role: "tab",
+                                    id: "stage-tab-camera",
+                                    "aria-controls": "stage-panel-camera",
+                                    class: if *stage_tab.read() == StageTab::Camera { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                                    "aria-selected": (*stage_tab.read() == StageTab::Camera).to_string(),
+                                    onclick: move |_| { stage_tab.set(StageTab::Camera); },
+                                    "Camera"
+                                }
+                                button {
+                                    r#type: "button",
+                                    role: "tab",
+                                    id: "stage-tab-screen",
+                                    "aria-controls": "stage-panel-screen",
+                                    class: if !screen_active { "live-stage-tab live-stage-tab--disabled" } else if *stage_tab.read() == StageTab::Screen { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                                    "aria-selected": (*stage_tab.read() == StageTab::Screen).to_string(),
+                                    disabled: !screen_active,
+                                    onclick: move |_| { stage_tab.set(StageTab::Screen); },
+                                    "Screen"
+                                }
+                                button {
+                                    r#type: "button",
+                                    role: "tab",
+                                    id: "stage-tab-whiteboard",
+                                    "aria-controls": "stage-panel-whiteboard",
+                                    class: if *stage_tab.read() == StageTab::Whiteboard { "live-stage-tab live-stage-tab--active" } else { "live-stage-tab" },
+                                    "aria-selected": (*stage_tab.read() == StageTab::Whiteboard).to_string(),
+                                    onclick: move |_| {
+                                        stage_tab.set(StageTab::Whiteboard);
+                                        scroll_stage_to_top();
+                                    },
+                                    "Whiteboard"
                                 }
                             }
-                            if screen_active {
+                            div { class: "broadcast-status",
                                 Badge {
-                                    label: "screen".to_string(),
-                                    tone: BadgeTone::Info,
+                                    label: "\u{25cf} LIVE".to_string(),
+                                    tone: BadgeTone::Live,
                                 }
+                                span {
+                                    class: "live-rec-badge",
+                                    title: "This session is being recorded",
+                                    "\u{25cf} REC"
+                                }
+                                crate::live_room_stats::NetworkQualityBadge { quality: *quality.read() }
+                                if main_active {
+                                    Badge {
+                                        label: "camera+mic".to_string(),
+                                        tone: BadgeTone::Success,
+                                    }
+                                }
+                                if screen_active {
+                                    Badge {
+                                        label: "screen".to_string(),
+                                        tone: BadgeTone::Info,
+                                    }
+                                }
+                            }
+                            if show_health {
+                                crate::live_room_health::LiveRoomHealthStrip {
+                                    model: health_model.clone(),
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "live-room-health-console__toggle",
+                                    "aria-expanded": diagnostics_open().to_string(),
+                                    onclick: move |_| {
+                                        let next = !diagnostics_open();
+                                        diagnostics_open.set(next);
+                                    },
+                                    if diagnostics_open() { "Hide diagnostics" } else { "Room diagnostics" }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "broadcast-fullscreen-toggle",
+                                "aria-pressed": focus().to_string(),
+                                title: if focus() { "Leave full screen (Esc)" } else { "Full screen: only the board, camera, chat and class controls" },
+                                onclick: on_toggle_focus,
+                                if focus() { "Exit full screen" } else { "Full screen" }
                             }
                         }
                         // ALWAYS-displayed positioning context. Holds the camera /
@@ -1374,7 +1435,7 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                     role: "tabpanel",
                                     id: "stage-panel-whiteboard",
                                     "aria-labelledby": "stage-tab-whiteboard",
-                                    key: "wb-{dock_collapsed()}-{pip_hidden()}",
+                                    key: "wb-{dock_collapsed()}-{pip_hidden()}-{focus()}",
                                     crate::live_room_whiteboard::LiveRoomWhiteboard {
                                         state: sidebar_state.read().whiteboard.clone(),
                                         is_teacher: true,
@@ -1915,6 +1976,56 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
 /// opens, so the board (sized to fit the window height) is fully visible on
 /// laptop screens instead of being pushed below the fold by the page header.
 /// Web only; a no-op elsewhere.
+/// Classes for the broadcast root. `--live` while publishing (compact top, no
+/// page heading); `--focus` is the full-screen class mode, which only exists
+/// while live.
+fn broadcast_root_class(dock_collapsed: bool, live: bool, focus: bool) -> String {
+    let mut class = String::from("live-room-broadcast");
+    if dock_collapsed {
+        class.push_str(" live-room-broadcast--dock-collapsed");
+    }
+    if live {
+        class.push_str(" live-room-broadcast--live");
+        if focus {
+            class.push_str(" live-room-broadcast--focus");
+        }
+    }
+    class
+}
+
+/// Reports every `fullscreenchange` as "is the page still full screen?" so
+/// leaving the browser's full screen (Esc) also ends full-screen class mode.
+#[cfg(target_arch = "wasm32")]
+const FULLSCREEN_WATCH_JS: &str = r#"
+const onChange = () => dioxus.send(!!document.fullscreenElement);
+document.addEventListener("fullscreenchange", onChange);
+try { await new Promise(() => {}); }
+finally { document.removeEventListener("fullscreenchange", onChange); }
+"#;
+
+/// Ask the browser for real full screen (the whole document, so toasts and
+/// overlays stay visible). Must run inside the click handler: browsers only
+/// allow it during a user gesture. A refusal (iOS Safari, an iframe) is fine:
+/// full-screen class mode still hides the app menu and top bar.
+fn request_browser_fullscreen() {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(window) = web_sys::window() {
+        window.scroll_to_with_x_and_y(0.0, 0.0);
+        if let Some(root) = window.document().and_then(|d| d.document_element()) {
+            let _ = root.request_fullscreen();
+        }
+    }
+}
+
+fn exit_browser_fullscreen() {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if doc.fullscreen_element().is_some() {
+            doc.exit_fullscreen();
+        }
+    }
+}
+
 fn scroll_stage_to_top() {
     #[cfg(target_arch = "wasm32")]
     if let Some(stage) = web_sys::window().and_then(|w| w.document()).and_then(|d| {
@@ -3335,5 +3446,20 @@ mod tests {
     #[test]
     fn breakout_participants_empty_when_none() {
         assert!(breakout_participants(&None).is_empty());
+    }
+
+    #[test]
+    fn broadcast_root_class_flags() {
+        assert_eq!(broadcast_root_class(false, false, false), "live-room-broadcast");
+        let all = broadcast_root_class(true, true, true);
+        for modifier in [
+            "live-room-broadcast--dock-collapsed",
+            "live-room-broadcast--live",
+            "live-room-broadcast--focus",
+        ] {
+            assert!(all.split(' ').any(|c| c == modifier), "{all} lacks {modifier}");
+        }
+        // Full-screen class mode only exists while live.
+        assert!(!broadcast_root_class(false, false, true).contains("--focus"));
     }
 }
