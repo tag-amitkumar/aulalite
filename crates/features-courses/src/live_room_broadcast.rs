@@ -931,19 +931,61 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     // Full-screen class mode (while live). `focus` drives the layout; the
     // browser's own full screen is requested with it, and leaving that (Esc)
     // ends focus mode too. Leaving the page leaves full screen.
+    // A real `fullscreenchange` listener, not `document::eval`: the site's CSP
+    // has no 'unsafe-eval', so eval throws and takes the page's wasm with it.
     let mut focus = use_signal(|| false);
     #[cfg(target_arch = "wasm32")]
     {
-        let mut focus = focus;
-        use_future(move || async move {
-            let mut watcher = dioxus::document::eval(FULLSCREEN_WATCH_JS);
-            while let Ok(still_full) = watcher.recv::<bool>().await {
-                if !still_full {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::JsCast;
+
+        type FullscreenClosure = Closure<dyn FnMut(web_sys::Event)>;
+        let listener: Rc<RefCell<Option<FullscreenClosure>>> =
+            use_hook(|| Rc::new(RefCell::new(None)));
+        let listener_setup = listener.clone();
+        let listener_drop = listener.clone();
+        use_effect(move || {
+            if listener_setup.borrow().is_some() {
+                return;
+            }
+            let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                return;
+            };
+            let mut focus = focus;
+            let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_evt: web_sys::Event| {
+                let still_full = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.fullscreen_element())
+                    .is_some();
+                if !still_full && *focus.peek() {
                     focus.set(false);
                 }
+            });
+            if doc
+                .add_event_listener_with_callback(
+                    "fullscreenchange",
+                    closure.as_ref().unchecked_ref(),
+                )
+                .is_ok()
+            {
+                *listener_setup.borrow_mut() = Some(closure);
             }
         });
+        use_drop(move || {
+            if let Some(closure) = listener_drop.borrow_mut().take() {
+                if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                    let _ = doc.remove_event_listener_with_callback(
+                        "fullscreenchange",
+                        closure.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+            exit_browser_fullscreen();
+        });
     }
+    #[cfg(not(target_arch = "wasm32"))]
     use_drop(exit_browser_fullscreen);
 
     // Unread chat marker (nice-to-have). Compared against message count.
@@ -1787,6 +1829,11 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 variant: ButtonVariant::Danger,
                                 on_click: move |_| on_end.call(()),
                             }
+                        }
+                        // Reactions + polls sit in their own row so full-screen
+                        // mode can lift the class controls above the board while
+                        // these stay below it.
+                        div { class: "broadcast-extras",
                             crate::live_room_reactions::ReactionBar {
                                 on_react: EventHandler::new(on_react),
                             }
@@ -1972,10 +2019,6 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
     }
 }
 
-/// Bring the teacher's stage to the top of the window when the Whiteboard tab
-/// opens, so the board (sized to fit the window height) is fully visible on
-/// laptop screens instead of being pushed below the fold by the page header.
-/// Web only; a no-op elsewhere.
 /// Classes for the broadcast root. `--live` while publishing (compact top, no
 /// page heading); `--focus` is the full-screen class mode, which only exists
 /// while live.
@@ -1992,16 +2035,6 @@ fn broadcast_root_class(dock_collapsed: bool, live: bool, focus: bool) -> String
     }
     class
 }
-
-/// Reports every `fullscreenchange` as "is the page still full screen?" so
-/// leaving the browser's full screen (Esc) also ends full-screen class mode.
-#[cfg(target_arch = "wasm32")]
-const FULLSCREEN_WATCH_JS: &str = r#"
-const onChange = () => dioxus.send(!!document.fullscreenElement);
-document.addEventListener("fullscreenchange", onChange);
-try { await new Promise(() => {}); }
-finally { document.removeEventListener("fullscreenchange", onChange); }
-"#;
 
 /// Ask the browser for real full screen (the whole document, so toasts and
 /// overlays stay visible). Must run inside the click handler: browsers only
@@ -2026,6 +2059,10 @@ fn exit_browser_fullscreen() {
     }
 }
 
+/// Bring the teacher's stage to the top of the window when the Whiteboard tab
+/// opens, so the board (sized to fit the window height) is fully visible on
+/// laptop screens instead of being pushed below the fold by the page header.
+/// Web only; a no-op elsewhere.
 fn scroll_stage_to_top() {
     #[cfg(target_arch = "wasm32")]
     if let Some(stage) = web_sys::window().and_then(|w| w.document()).and_then(|d| {
@@ -3450,14 +3487,20 @@ mod tests {
 
     #[test]
     fn broadcast_root_class_flags() {
-        assert_eq!(broadcast_root_class(false, false, false), "live-room-broadcast");
+        assert_eq!(
+            broadcast_root_class(false, false, false),
+            "live-room-broadcast"
+        );
         let all = broadcast_root_class(true, true, true);
         for modifier in [
             "live-room-broadcast--dock-collapsed",
             "live-room-broadcast--live",
             "live-room-broadcast--focus",
         ] {
-            assert!(all.split(' ').any(|c| c == modifier), "{all} lacks {modifier}");
+            assert!(
+                all.split(' ').any(|c| c == modifier),
+                "{all} lacks {modifier}"
+            );
         }
         // Full-screen class mode only exists while live.
         assert!(!broadcast_root_class(false, false, true).contains("--focus"));

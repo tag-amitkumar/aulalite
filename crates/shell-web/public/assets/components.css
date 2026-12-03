@@ -10186,3 +10186,166 @@ body:has(.live-room-broadcast)::after { display: none; }
   background: #f8fcf9;
 }
 /* === End release 9c desktop colours === */
+
+/* ===========================================================================
+   Teacher broadcast while live: compact top + full-screen class mode
+   (release 12). Scoped to the teacher's broadcast root; the student view is
+   untouched. The board keeps its 5:3 box everywhere so strokes map
+   one-to-one onto the students' boards.
+   =========================================================================== */
+
+/* --- Live, normal view -------------------------------------------------------
+   One row at the top of the stage: tabs, LIVE/REC/quality badges, room health,
+   Room diagnostics and Full screen. On the Whiteboard tab the camera is a tile
+   in the stage's top-right corner, so the board gets the whole stage width. */
+.live-room-broadcast--live {
+  --bc-top: 250px;
+  --bc-cam-w: 168px;
+  --bc-cam-h: 95px;
+}
+.live-room-broadcast--live .live-room-broadcast-controls {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+.broadcast-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.live-room-broadcast-controls:has(.live-pip--docked) .broadcast-topbar {
+  min-height: var(--bc-cam-h);
+  padding-right: calc(var(--bc-cam-w) + var(--space-2));
+}
+.live-room-broadcast-controls:has(.live-pip--docked.live-pip--hidden) .broadcast-topbar {
+  min-height: 0;
+  padding-right: 84px;
+}
+.broadcast-topbar .live-stage-tabs { align-self: center; flex: 0 0 auto; }
+.broadcast-topbar .broadcast-status { flex: 0 0 auto; gap: var(--space-1); }
+.broadcast-topbar .live-room-health-strip { flex: 0 1 auto; }
+.broadcast-topbar .live-room-health-strip__items { gap: 0.3rem; }
+.broadcast-topbar .live-room-health-strip__item {
+  min-height: 26px;
+  padding: 0.18rem 0.5rem;
+  border-color: var(--color-on-ink-subtle);
+  background: transparent;
+  color: var(--color-on-ink-strong);
+}
+.broadcast-topbar .live-room-health-strip__label { color: var(--color-on-ink-strong); }
+/* A healthy check is its green dot; only problems spell out their status. */
+.broadcast-topbar .health-status--ok .live-room-health-strip__status,
+.broadcast-topbar .health-status--not-applicable .live-room-health-strip__status { display: none; }
+.broadcast-topbar .live-room-health-strip__quality { display: none; }
+.broadcast-topbar .live-room-health-console__toggle,
+.broadcast-fullscreen-toggle {
+  min-height: 30px;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--color-on-ink-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: 750;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.broadcast-topbar .live-room-health-console__toggle:hover { background: var(--color-on-ink-subtle); transform: none; }
+.broadcast-fullscreen-toggle {
+  border-color: #fff;
+  background: #fff;
+  color: var(--color-ink-stage-deep);
+}
+.broadcast-fullscreen-toggle:hover { background: var(--color-gold-100, #f6ecd2); }
+
+.live-room-broadcast--live .live-stage-body--board,
+.live-room-broadcast--live .live-stage-body--cam-hidden {
+  display: block;
+  position: static;
+}
+.live-room-broadcast--live .live-stage-body--board > .live-pip--docked {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  width: var(--bc-cam-w);
+  z-index: 3;
+}
+.live-room-broadcast--live .live-stage-body--board > .live-pip--docked.live-pip--hidden { width: auto; }
+
+/* The board: no "WHITEBOARD" title, compact tools that wrap rather than hide. */
+.live-room-broadcast--live .live-stage-surface--whiteboard .live-room-whiteboard { padding: var(--space-2); }
+.live-room-broadcast--live .live-room-whiteboard .live-panel-title { display: none; }
+.live-room-broadcast--live .whiteboard-toolbar { gap: 4px var(--space-1); padding: 0 0 var(--space-2); }
+.live-room-broadcast--live .whiteboard-toolbar-group { flex-wrap: nowrap; }
+.live-room-broadcast--live .whiteboard-toolbar .whiteboard-tool { padding-inline: 8px; }
+@media (min-width: 701px) {
+  .live-room-broadcast--live .live-room-broadcast-controls .live-stage-surface--whiteboard .whiteboard-canvas {
+    width: min(100%, calc((100vh - var(--bc-top)) * 5 / 3));
+    width: min(100%, calc((100dvh - var(--bc-top)) * 5 / 3));
+  }
+}
+.live-room-broadcast--live .broadcast-controls { margin-top: 0; gap: var(--space-2); }
+.broadcast-extras {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+/* --- Full-screen class mode --------------------------------------------------
+   The app menu and top bar disappear and the room takes the whole window (the
+   browser's own full screen is requested too). The class controls move up under
+   the status row; reactions and polls stay below the board (the stage scrolls);
+   chat keeps the side. */
+body:has(.live-room-broadcast--focus) .app-side,
+body:has(.live-room-broadcast--focus) .app-topbar,
+body:has(.live-room-broadcast--focus) .app-side-footer { display: none !important; }
+body:has(.live-room-broadcast--focus) .app-shell-layout { display: block; min-height: 100dvh; }
+body:has(.live-room-broadcast--focus) .app-main { width: 100%; max-width: none; margin: 0; }
+body:has(.live-room-broadcast--focus) .app-content {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: var(--space-2);
+}
+.live-room-broadcast--focus {
+  --bc-top: 260px;
+  --bc-room-h: calc(100dvh - 2 * var(--space-2));
+  min-height: 0;
+  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr) clamp(260px, 22vw, 360px);
+}
+.live-room-broadcast--focus.live-room-broadcast--dock-collapsed { grid-template-columns: minmax(0, 1fr) max-content; }
+@media (max-width: 720px) {
+  .live-room-broadcast--focus,
+  .live-room-broadcast--focus.live-room-broadcast--dock-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .live-room-broadcast--focus .live-room-broadcast-controls { height: auto; overflow: visible; }
+}
+.live-room-broadcast--focus > .live-room-health-console { margin-bottom: 0; }
+.live-room-broadcast--focus .live-room-broadcast-controls {
+  height: var(--bc-room-h);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.live-room-broadcast--focus .broadcast-topbar { order: 1; }
+.live-room-broadcast--focus .broadcast-controls { order: 2; }
+.live-room-broadcast--focus .live-stage-body { order: 3; flex: 0 0 auto; }
+.live-room-broadcast--focus .broadcast-extras { order: 4; padding-top: var(--space-3); }
+.live-room-broadcast--focus .broadcast-copy,
+.live-room-broadcast--focus .broadcast-capability-note { display: none; }
+@media (min-width: 701px) {
+  .live-room-broadcast--focus .live-room-broadcast-controls .live-stage-surface--whiteboard .whiteboard-canvas {
+    width: min(100%, calc((100vh - var(--bc-top)) * 5 / 3));
+    width: min(100%, calc((100dvh - var(--bc-top)) * 5 / 3));
+  }
+}
+.live-room-broadcast--focus .live-room-sidebars {
+  max-height: var(--bc-room-h);
+  overflow-y: auto;
+}
