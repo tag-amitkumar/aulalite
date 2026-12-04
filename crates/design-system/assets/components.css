@@ -10199,7 +10199,8 @@ body:has(.live-room-broadcast)::after { display: none; }
    Room diagnostics and Full screen. On the Whiteboard tab the camera is a tile
    in the stage's top-right corner, so the board gets the whole stage width. */
 .live-room-broadcast--live {
-  --bc-top: 250px;
+  --bc-top: 292px;
+  --bc-classbar-h: 34px;
   --bc-cam-w: 168px;
   --bc-cam-h: 95px;
 }
@@ -10271,7 +10272,7 @@ body:has(.live-room-broadcast)::after { display: none; }
 }
 .live-room-broadcast--live .live-stage-body--board > .live-pip--docked {
   position: absolute;
-  top: var(--space-3);
+  top: calc(var(--space-3) + var(--bc-classbar-h) + var(--space-2));
   right: var(--space-3);
   width: var(--bc-cam-w);
   z-index: 3;
@@ -10315,7 +10316,7 @@ body:has(.live-room-broadcast--focus) .app-content {
   padding: var(--space-2);
 }
 .live-room-broadcast--focus {
-  --bc-top: 260px;
+  --bc-top: 302px;
   --bc-room-h: calc(100dvh - 2 * var(--space-2));
   min-height: 0;
   gap: var(--space-2);
@@ -10333,6 +10334,7 @@ body:has(.live-room-broadcast--focus) .app-content {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+.live-room-broadcast--focus .broadcast-classbar { order: 0; }
 .live-room-broadcast--focus .broadcast-topbar { order: 1; }
 .live-room-broadcast--focus .broadcast-controls { order: 2; }
 .live-room-broadcast--focus .live-stage-body { order: 3; flex: 0 0 auto; }
@@ -10349,3 +10351,60 @@ body:has(.live-room-broadcast--focus) .app-content {
   max-height: var(--bc-room-h);
   overflow-y: auto;
 }
+
+/* Teacher poll composer: a card in the right column, under the chat panel. */
+.live-dock-poll {
+  align-self: start;
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+}
+.live-dock-poll .live-poll-composer { display: grid; gap: var(--space-2); }
+.live-dock-poll .live-poll-eyebrow {
+  font-family: var(--font-display, inherit);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.live-dock-poll input { width: 100%; box-sizing: border-box; }
+.live-dock--collapsed .live-dock-poll { display: none; }
+
+/* Class bar: which course is live (left) and Fullscreen in the stage's
+   top-right corner. The camera tile sits just below it. */
+.broadcast-classbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--bc-classbar-h);
+  min-width: 0;
+}
+.broadcast-classbar__info {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.broadcast-classbar__eyebrow {
+  flex: 0 0 auto;
+  color: var(--color-on-ink-muted, rgba(255, 255, 255, 0.7));
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.broadcast-classbar__title {
+  margin: 0;
+  overflow: hidden;
+  color: #fff;
+  font-family: var(--font-display, inherit);
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.broadcast-classbar .broadcast-fullscreen-toggle { flex: 0 0 auto; }

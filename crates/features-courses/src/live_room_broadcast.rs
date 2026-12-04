@@ -98,6 +98,10 @@ struct BroadcastSidebarState {
 pub struct LiveRoomBroadcastProps {
     pub session_id: String,
     pub status: SessionStatus,
+    /// Shown at the top of the stage while live so the teacher sees which
+    /// class is on air. Empty shows only the "Live class" label.
+    #[props(default)]
+    pub course_title: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -1290,7 +1294,25 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                         // Stage tab bar: Camera always; Screen only while sharing;
                         // Whiteboard always. Edge-triggered auto-switch (see above)
                         // handles Camera<->Screen on share start/stop. Tabs, status
-                        // badges, room health and Full screen share one top row.
+                        // badges and room health share the rows under the class bar.
+                        // Class bar: which course is on air, and Fullscreen in
+                        // the stage's top-right corner (camera tile sits below).
+                        div { class: "broadcast-classbar",
+                            div { class: "broadcast-classbar__info",
+                                span { class: "broadcast-classbar__eyebrow", "Live class" }
+                                if !props.course_title.is_empty() {
+                                    h2 { class: "broadcast-classbar__title", title: "{props.course_title}", "{props.course_title}" }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "broadcast-fullscreen-toggle",
+                                "aria-pressed": focus().to_string(),
+                                title: if focus() { "Leave full screen (Esc)" } else { "Full screen: only the board, camera, chat and class controls" },
+                                onclick: on_toggle_focus,
+                                if focus() { "Exit Fullscreen" } else { "Fullscreen" }
+                            }
+                        }
                         div { class: "broadcast-topbar",
                             nav {
                                 class: "live-stage-tabs",
@@ -1356,9 +1378,8 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 }
                             }
                             if show_health {
-                                crate::live_room_health::LiveRoomHealthStrip {
-                                    model: health_model.clone(),
-                                }
+                                // Button before the dots: the narrower pair keeps
+                                // the top bar to two lines at common widths.
                                 button {
                                     r#type: "button",
                                     class: "live-room-health-console__toggle",
@@ -1369,14 +1390,9 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                     },
                                     if diagnostics_open() { "Hide diagnostics" } else { "Room diagnostics" }
                                 }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "broadcast-fullscreen-toggle",
-                                "aria-pressed": focus().to_string(),
-                                title: if focus() { "Leave full screen (Esc)" } else { "Full screen: only the board, camera, chat and class controls" },
-                                onclick: on_toggle_focus,
-                                if focus() { "Exit full screen" } else { "Full screen" }
+                                crate::live_room_health::LiveRoomHealthStrip {
+                                    model: health_model.clone(),
+                                }
                             }
                         }
                         // ALWAYS-displayed positioning context. Holds the camera /
@@ -1830,19 +1846,12 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                                 on_click: move |_| on_end.call(()),
                             }
                         }
-                        // Reactions + polls sit in their own row so full-screen
-                        // mode can lift the class controls above the board while
-                        // these stay below it.
+                        // Reactions sit in their own row so full-screen mode can
+                        // lift the class controls above the board while they stay
+                        // below it. The poll composer lives in the right column.
                         div { class: "broadcast-extras",
                             crate::live_room_reactions::ReactionBar {
                                 on_react: EventHandler::new(on_react),
-                            }
-                            // Teacher poll composer: editor when idle, live tally +
-                            // End control while a poll runs.
-                            crate::live_room_polls::PollComposer {
-                                active: sidebar_state.read().polls.active.clone(),
-                                on_start: EventHandler::new(on_start_poll),
-                                on_end: EventHandler::new(on_end_poll),
                             }
                         }
                     },
@@ -2011,6 +2020,18 @@ pub fn LiveRoomBroadcast(props: LiveRoomBroadcastProps) -> Element {
                             on_assign: EventHandler::new(on_breakout_assign),
                             on_open: EventHandler::new(on_breakout_open),
                             on_close: EventHandler::new(on_breakout_close),
+                        }
+                    }
+                }
+                // Teacher poll composer under the panels, in the column's open
+                // space (visible in full screen too): editor when idle, live
+                // tally + End control while a poll runs. Hidden when collapsed.
+                if is_live {
+                    div { class: "live-dock-poll",
+                        crate::live_room_polls::PollComposer {
+                            active: sidebar_state.read().polls.active.clone(),
+                            on_start: EventHandler::new(on_start_poll),
+                            on_end: EventHandler::new(on_end_poll),
                         }
                     }
                 }

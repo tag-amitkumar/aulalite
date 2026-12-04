@@ -80,6 +80,7 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                 crate::live_room_broadcast::LiveRoomBroadcast {
                     session_id: props.session_id.clone(),
                     status: props.status.clone(),
+                    course_title: props.course_title.clone(),
                 }
             }
         },
