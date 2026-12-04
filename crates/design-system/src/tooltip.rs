@@ -31,7 +31,10 @@ pub fn Tooltip(props: TooltipProps) -> Element {
     // announced only by keyboard focus heuristics in some assistive tech.
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
-    let id = format!("ds-tt-{}", N.fetch_add(1, Ordering::Relaxed));
+    // Allocated inside `use_hook` so the id is minted once per component
+    // instance instead of once per render (same shape as the `ds-modal-*` /
+    // `ds-sheet-*` ids elsewhere in the crate).
+    let id = use_hook(|| format!("ds-tt-{}", N.fetch_add(1, Ordering::Relaxed)));
     rsx! {
         span {
             class: "ds-tooltip-wrap",

@@ -116,11 +116,29 @@ pub struct ShellUser {
     pub is_platform_admin: bool,
 }
 
+/// The signed-in person's saved first name, shown in the header of every page
+/// (`None` until they answer "What should we call you?"); the header never
+/// shows the email or the full account name. Provided once at the app root:
+/// `AppShell` fills it from the profile on every page and the dashboard updates
+/// it right after a save.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ShellFirstName(pub Signal<Option<String>>);
+
 #[derive(Props, Clone, PartialEq)]
 pub struct AppShellProps {
     pub user: ShellUser,
     pub on_signout: EventHandler<()>,
+    /// Never open the first-run tour on this page (the live class page: it
+    /// would pop up over a class in progress).
+    #[props(default)]
+    pub hide_tour: bool,
     pub children: Element,
+}
+
+/// Whether the first-run tour opens: for eligible roles until they dismiss it,
+/// and never on a page that hides it.
+pub fn should_open_tour(eligible: bool, dismissed: bool, hidden: bool) -> bool {
+    eligible && !dismissed && !hidden
 }
 
 /// Shell-level sign-out supplied by the root route layout. It clears the
@@ -323,7 +341,14 @@ pub fn AppShell(props: AppShellProps) -> Element {
     ));
 
     let current_path = current_browser_path(router);
-    let user_initials = display_initials(&props.user.display_name);
+    // The header shows the saved first name on every page, never the email or
+    // the full account name (blank until a name is saved).
+    let local_first_name = use_signal(|| None::<String>);
+    let mut first_name = try_consume_context::<ShellFirstName>()
+        .map(|shared| shared.0)
+        .unwrap_or(local_first_name);
+    let header_name = first_name.read().clone().unwrap_or_default();
+    let user_initials = display_initials(&header_name);
     let operations_expanded = operations_menu
         .iter()
         .any(|(_, href, _)| nav_link_is_active(&current_path, href));
@@ -407,6 +432,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
         );
     let mut tour_open = use_signal(|| false);
     let mut tour_active = use_signal(|| 0usize);
+    let hide_tour = props.hide_tour;
     use_future(move || {
         let api = api;
         async move {
@@ -416,7 +442,9 @@ pub fn AppShell(props: AppShellProps) -> Element {
                 theme_pref.set(pref);
                 apply_theme_preference(pref);
                 apply_density_preference(&prefs.density);
-                if tour_eligible && !prefs.tour_dismissed {
+                // Whoever is signed in now: their saved name, or none.
+                first_name.set(prefs.first_name.clone());
+                if should_open_tour(tour_eligible, prefs.tour_dismissed, hide_tour) {
                     tour_open.set(true);
                 }
             }
@@ -638,8 +666,7 @@ pub fn AppShell(props: AppShellProps) -> Element {
                         }
                         span { class: "user-avatar", aria_hidden: "true", "{user_initials}" }
                         div { class: "user-meta",
-                            span { class: "user-name", "{props.user.display_name}" }
-                            span { class: "user-email", "{props.user.email}" }
+                            span { class: "user-name", "{header_name}" }
                         }
                         button { class: "linkish", onclick: move |_| on_signout(), "Sign out" }
                     }
@@ -1136,6 +1163,62 @@ mod ssr_tests {
         assert_eq!(display_initials("Aisha Malik"), "AM");
         assert_eq!(display_initials("Aula"), "AU");
         assert_eq!(display_initials("  "), "A");
+    }
+
+    #[test]
+    fn tour_never_opens_where_it_is_hidden() {
+        // eligible, dismissed, hidden
+        assert!(should_open_tour(true, false, false));
+        assert!(!should_open_tour(true, true, false));
+        assert!(!should_open_tour(false, false, false));
+        // The live class page hides it: never over a class in progress.
+        assert!(!should_open_tour(true, false, true));
+    }
+
+    fn render_header(first_name: Option<&'static str>) -> String {
+        #[derive(Props, Clone, PartialEq)]
+        struct HarnessProps {
+            first_name: Option<&'static str>,
+        }
+        #[component]
+        fn Harness(props: HarnessProps) -> Element {
+            let name = props.first_name.map(str::to_string);
+            use_context_provider(move || ShellFirstName(Signal::new(name)));
+            rsx! {
+                AppShell {
+                    user: ShellUser {
+                        display_name: "Shivam Singh".into(),
+                        email: "shivam.singh@example.com".into(),
+                        tenant_role: Some(core_types::TenantRole::Teacher),
+                        is_platform_admin: false,
+                    },
+                    on_signout: |_| {},
+                    div { "page body" }
+                }
+            }
+        }
+        let mut vdom = VirtualDom::new_with_props(Harness, HarnessProps { first_name });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn header_shows_the_saved_first_name_on_every_page_and_never_the_email() {
+        let html = render_header(Some("Shivam"));
+        assert!(html.contains(r#"class="user-name">Shivam<"#), "{html}");
+        assert!(
+            html.contains(">SH<"),
+            "initials from the first name: {html}"
+        );
+        assert!(!html.contains("shivam.singh@example.com"), "{html}");
+        assert!(!html.contains("Shivam Singh"), "{html}");
+        assert!(!html.contains("user-email"), "{html}");
+
+        // Before a name is saved: no name at all, still never the email.
+        let html = render_header(None);
+        assert!(!html.contains("shivam.singh@example.com"), "{html}");
+        assert!(!html.contains("Shivam Singh"), "{html}");
+        assert!(html.contains("page body"), "{html}");
     }
 
     #[test]

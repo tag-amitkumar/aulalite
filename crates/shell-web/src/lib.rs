@@ -19,6 +19,8 @@ use dioxus_router::Router;
 #[component]
 pub fn App() -> Element {
     let auth = auth_bootstrap::use_auth_bootstrap();
+    // The first name in every page's header (see `ShellFirstName`).
+    use_context_provider(|| features_courses::app_shell::ShellFirstName(Signal::new(None)));
 
     rsx! {
         design_system::NativeBaseStyles {}

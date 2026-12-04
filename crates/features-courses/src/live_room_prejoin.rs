@@ -2,8 +2,8 @@
 //! Pre-join device test + picker.
 //!
 //! Renders a self-view camera preview, a live mic-level meter, and
-//! camera / mic / speaker `<select>` dropdowns, then fires `on_join` with the
-//! chosen `{ camera_id, mic_id }` when the operator clicks "Go live".
+//! camera / mic `<select>` dropdowns, then fires `on_join` with the chosen
+//! `{ camera_id, mic_id }` when the operator clicks "Go live".
 //!
 //! Browser builds use `web_sys`; native Dioxus renderers run the equivalent
 //! capture/analyser flow inside their WebView through `live_room_native`.
@@ -22,7 +22,6 @@ use dioxus::prelude::*;
 pub struct PrejoinChoice {
     pub camera_id: String,
     pub mic_id: String,
-    pub speaker_id: String,
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -71,10 +70,8 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
     // Device lists + current selections.
     let cameras = use_signal(Vec::<MediaDevice>::new);
     let mics = use_signal(Vec::<MediaDevice>::new);
-    let speakers = use_signal(Vec::<MediaDevice>::new);
     let camera_id = use_signal(String::new);
     let mic_id = use_signal(String::new);
-    let speaker_id = use_signal(String::new);
     // Mic level 0..=100, driven by the analyser RAF/interval loop.
     let mic_level = use_signal(|| 0u32);
     // Surfaced when getUserMedia is blocked/denied.
@@ -82,16 +79,15 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
 
     #[cfg(target_arch = "wasm32")]
     {
-        imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, mic_level, error);
+        imp::use_prejoin_media(cameras, mics, camera_id, mic_id, mic_level, error);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native_imp::use_prejoin_media(cameras, mics, speakers, camera_id, mic_id, error);
+        native_imp::use_prejoin_media(cameras, mics, camera_id, mic_id, error);
     }
 
     let snapshot_cameras = cameras.read().clone();
     let snapshot_mics = mics.read().clone();
-    let snapshot_speakers = speakers.read().clone();
     // Show a one-tap flip control on mobile (or whenever 2+ cameras exist). It
     // cycles `camera_id` to the next enumerated camera, which re-fires the
     // capture effect against the new deviceId. Best-effort: on a phone the
@@ -100,8 +96,6 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
         || crate::live_room_devices::has_multiple_cameras(&snapshot_cameras);
     let camera_opts = device_options(&snapshot_cameras);
     let mic_opts = device_options(&snapshot_mics);
-    let speaker_opts = device_options(&snapshot_speakers);
-    let has_speaker_picker = !speaker_opts.is_empty();
 
     let level = (*mic_level.read()).clamp(0, 100);
     let level_pct = format!("{level}%");
@@ -118,7 +112,6 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
         on_join.call(PrejoinChoice {
             camera_id: camera_id.read().clone(),
             mic_id: mic_id.read().clone(),
-            speaker_id: speaker_id.read().clone(),
         });
     };
 
@@ -186,19 +179,6 @@ pub fn LiveRoomPrejoin(props: LiveRoomPrejoinProps) -> Element {
                         },
                     }
                 }
-                if has_speaker_picker {
-                    label { class: "prejoin-field",
-                        span { class: "prejoin-field-label", "Speaker" }
-                        Select {
-                            value: speaker_id.read().clone(),
-                            options: speaker_opts,
-                            on_change: move |v: String| {
-                                let mut speaker_id = speaker_id;
-                                speaker_id.set(v);
-                            },
-                        }
-                    }
-                }
             }
 
             div { class: "prejoin-actions",
@@ -238,11 +218,9 @@ mod native_imp {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn use_prejoin_media(
         mut cameras: Signal<Vec<MediaDevice>>,
         mut mics: Signal<Vec<MediaDevice>>,
-        mut speakers: Signal<Vec<MediaDevice>>,
         mut camera_id: Signal<String>,
         mut mic_id: Signal<String>,
         mut error: Signal<Option<String>>,
@@ -267,7 +245,10 @@ mod native_imp {
                 match crate::live_room_native::start_prejoin(&selected_camera, &selected_mic).await
                 {
                     Ok(result) if !stopped.get() => {
-                        let (cams, microphones, outputs) =
+                        // Output devices are enumerated by the bridge but not
+                        // surfaced: routing playback needs `setSinkId`, which
+                        // neither renderer wires up yet.
+                        let (cams, microphones, _outputs) =
                             partition_by_kind(&map_devices(result.devices));
                         if camera_id.read().is_empty() {
                             if let Some(first) = cams.first() {
@@ -281,7 +262,6 @@ mod native_imp {
                         }
                         cameras.set(cams);
                         mics.set(microphones);
-                        speakers.set(outputs);
                         error.set(None);
                     }
                     Err(message) if !stopped.get() => error.set(Some(message)),
@@ -300,11 +280,10 @@ mod native_imp {
 mod imp {
     use crate::live_room_devices::{partition_by_kind, MediaDevice};
     use dioxus::prelude::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast, JsValue};
-    use wasm_bindgen_futures::JsFuture;
 
     /// Per-mount media handles we must release on unmount or device-switch:
     /// the live preview stream, the audio analyser graph, and the interval id
@@ -342,11 +321,9 @@ mod imp {
     /// Hook orchestrating prejoin media: getUserMedia → preview + analyser,
     /// then enumerate devices into the dropdown signals. Re-opens capture when
     /// `camera_id` / `mic_id` change. Releases everything on unmount.
-    #[allow(clippy::too_many_arguments)]
     pub fn use_prejoin_media(
         mut cameras: Signal<Vec<MediaDevice>>,
         mut mics: Signal<Vec<MediaDevice>>,
-        mut speakers: Signal<Vec<MediaDevice>>,
         mut camera_id: Signal<String>,
         mut mic_id: Signal<String>,
         mic_level: Signal<u32>,
@@ -355,10 +332,21 @@ mod imp {
         let handles: Rc<RefCell<PreviewHandles>> =
             use_hook(|| Rc::new(RefCell::new(PreviewHandles::default())));
 
+        // Generation counter: bumped on every effect re-run and on unmount.
+        // Each spawned capture task owns its generation and bails after EVERY
+        // await when it has gone stale, so a slow `getUserMedia` can never
+        // write into a torn-down or superseded handles cell — without this,
+        // unmounting during a pending GUM left the camera indicator on after
+        // leaving prejoin, and a rapid device switch let the stale task
+        // resolve last and orphan a live stream no teardown would ever stop.
+        let generation: Rc<Cell<u64>> = use_hook(|| Rc::new(Cell::new(0)));
+
         // Release on unmount.
         {
             let handles_drop = handles.clone();
+            let generation_drop = generation.clone();
             use_drop(move || {
+                generation_drop.set(generation_drop.get().wrapping_add(1));
                 handles_drop.borrow_mut().teardown();
             });
         }
@@ -366,10 +354,18 @@ mod imp {
         // (Re)open capture whenever the selected camera / mic changes. Reading
         // the signals inside the effect subscribes us to those changes.
         let handles_eff = handles.clone();
+        let generation_eff = generation.clone();
         use_effect(move || {
             let want_camera = camera_id.read().clone();
             let want_mic = mic_id.read().clone();
             let handles_eff = handles_eff.clone();
+            let generation_eff = generation_eff.clone();
+            let my_gen = generation_eff.get().wrapping_add(1);
+            generation_eff.set(my_gen);
+            let is_stale = {
+                let generation_eff = generation_eff.clone();
+                move || generation_eff.get() != my_gen
+            };
             wasm_bindgen_futures::spawn_local(async move {
                 // Tear down any prior capture before opening the next.
                 handles_eff.borrow_mut().teardown();
@@ -380,103 +376,48 @@ mod imp {
                 let media = match win.navigator().media_devices() {
                     Ok(m) => m,
                     Err(e) => {
-                        error.set(Some(format!("Media devices unavailable: {e:?}")));
-                        return;
-                    }
-                };
-
-                // ENUMERATE FIRST.
-                //
-                // Previously this asked for `{audio: true, video: true}` and
-                // let the browser sort it out. That request is all-or-nothing:
-                // a machine with a microphone but no camera rejects the whole
-                // call with NotFoundError, so the teacher lost their audio too
-                // and the message named neither device. Enumerating first costs
-                // one call and lets us ask only for what exists -- and, when
-                // nothing exists, skip getUserMedia entirely and say so.
-                //
-                // Labels are empty until a permission has been granted, but we
-                // only need kinds and ids here; the labelled re-enumeration
-                // still happens after capture succeeds, below.
-                let pre = crate::live_room_devices::enumerate().await;
-                let (pre_cams, pre_mics, _) = partition_by_kind(&pre);
-                log_capture(&format!(
-                    "enumerateDevices (pre-capture): {} camera(s), {} microphone(s)",
-                    pre_cams.len(),
-                    pre_mics.len()
-                ));
-
-                let plan = match crate::live_room_capture::plan_capture(
-                    &pre_cams,
-                    &pre_mics,
-                    &want_camera,
-                    &want_mic,
-                ) {
-                    crate::live_room_capture::CaptureDecision::NoInputDevices => {
-                        log_capture(
-                            "no camera and no microphone present -- not calling getUserMedia",
-                        );
-                        cameras.set(pre_cams);
-                        mics.set(pre_mics);
-                        error.set(Some(crate::live_room_capture::no_input_devices_message()));
-                        return;
-                    }
-                    crate::live_room_capture::CaptureDecision::Capture(p) => p,
-                };
-                log_capture(&format!("requesting {}", plan.summary()));
-
-                let stream = match open_capture(&media, &plan).await {
-                    Ok(s) => s,
-                    Err(kind) => {
-                        // Overconstrained means the chosen deviceId matched
-                        // nothing. That is recoverable exactly once: drop the
-                        // ids and let the browser choose. Any other failure is
-                        // reported as-is -- retrying a denied permission or
-                        // absent hardware just fails again, slower.
-                        if kind.is_retryable_without_device_id()
-                            && (plan.camera_id.is_some() || plan.mic_id.is_some())
-                        {
-                            log_capture("constraints unsatisfiable; retrying with browser defaults");
-                            let relaxed = crate::live_room_capture::CapturePlan {
-                                camera_id: None,
-                                mic_id: None,
-                                ..plan.clone()
-                            };
-                            match open_capture(&media, &relaxed).await {
-                                Ok(s) => {
-                                    // The stored ids are stale; clear them so
-                                    // the dropdowns re-seed from what is live.
-                                    camera_id.set(String::new());
-                                    mic_id.set(String::new());
-                                    s
-                                }
-                                Err(k2) => {
-                                    error.set(Some(crate::live_room_capture::gum_failure_message(
-                                        k2,
-                                    )));
-                                    return;
-                                }
-                            }
-                        } else {
-                            error.set(Some(crate::live_room_capture::gum_failure_message(kind)));
-                            return;
+                        if !is_stale() {
+                            error.set(Some(format!("Media devices unavailable: {e:?}")));
                         }
+                        return;
                     }
                 };
-                log_capture(&format!(
-                    "getUserMedia OK: {}",
-                    describe_tracks(&stream)
-                ));
-                // A partial capture is real, publishable media -- but say so,
-                // rather than letting the teacher discover it mid-class.
-                if plan.is_complete() {
-                    error.set(None);
-                } else {
-                    error.set(Some(format!(
-                        "Broadcasting with {} -- the missing device was not found on this computer.",
-                        plan.summary()
-                    )));
+
+                // Build constraints honoring any chosen device ids.
+                let constraints = build_constraints(&want_camera, &want_mic);
+                // Bounded, exactly like every other capture path. The staleness
+                // guard below only protects against a LATER attempt superseding
+                // this one — on its own it never fires if the promise simply
+                // never settles (permission prompt left open, camera held by
+                // another app), which left the device check spinning forever.
+                // This is the screen most teachers meet the bug on, and routing
+                // it through the shared helper also means the failure is worded
+                // the same here as in the live room.
+                let stream = match crate::live_room_devices::get_user_media_with_timeout(
+                    &media,
+                    &constraints,
+                    crate::live_room_devices::DEFAULT_GET_USER_MEDIA_TIMEOUT_MS,
+                )
+                .await
+                {
+                    Ok(stream) => stream,
+                    Err(message) => {
+                        // Already a teacher-readable sentence from the shared
+                        // helper — do not re-humanize it.
+                        if !is_stale() {
+                            error.set(Some(message));
+                        }
+                        return;
+                    }
+                };
+                if is_stale() {
+                    // Superseded by a newer device switch (or unmounted) while
+                    // GUM was pending — stop the freshly opened tracks so the
+                    // camera does not stay on, and never touch shared state.
+                    stop_all_tracks(&stream);
+                    return;
                 }
+                error.set(None);
 
                 // Wire the stream onto the preview <video>.
                 if let Some(doc) = win.document() {
@@ -496,7 +437,13 @@ mod imp {
                 // populated). Seed the selected ids from the active tracks so
                 // the dropdowns reflect what is actually live.
                 let devices = crate::live_room_devices::enumerate().await;
-                let (cams, ms, sps) = partition_by_kind(&devices);
+                if is_stale() {
+                    // A newer capture task owns the dropdowns now.
+                    return;
+                }
+                // Output devices are dropped: routing playback needs
+                // `setSinkId`, which neither renderer wires up yet.
+                let (cams, ms, _sps) = partition_by_kind(&devices);
 
                 // Default-select the first of each list if nothing chosen yet.
                 if camera_id.read().is_empty() {
@@ -512,97 +459,40 @@ mod imp {
 
                 cameras.set(cams);
                 mics.set(ms);
-                speakers.set(sps);
             });
         });
     }
 
-    /// getUserMedia constraints honoring optional exact device ids.
-    /// One tagged console line per capture stage. The publisher failing is
-    /// nearly always diagnosed from a teacher's console after the fact, and
-    /// previously the only trace was a single humanized sentence with no
-    /// record of what was asked for or what came back.
-    pub(super) fn log_capture(msg: &str) {
-        web_sys::console::log_1(&format!("[live_room_capture] {msg}").into());
-    }
-
-    /// `kind:readyState` for every track, e.g. `audio:live, video:live`.
-    pub(super) fn describe_tracks(stream: &web_sys::MediaStream) -> String {
+    /// Stop every track of a `MediaStream` so the browser releases capture.
+    fn stop_all_tracks(stream: &web_sys::MediaStream) {
         let tracks = stream.get_tracks();
-        let mut parts = Vec::new();
         for i in 0..tracks.length() {
             if let Ok(t) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
-                parts.push(format!("{}:{}", t.kind(), format!("{:?}", t.ready_state()).to_lowercase()));
+                t.stop();
             }
-        }
-        if parts.is_empty() {
-            "no tracks".to_string()
-        } else {
-            parts.join(", ")
         }
     }
 
-    /// Build constraints from a plan. Only asks for a track kind the plan says
-    /// exists, so a missing camera can never sink the microphone request.
-    fn build_constraints(
-        plan: &crate::live_room_capture::CapturePlan,
-    ) -> web_sys::MediaStreamConstraints {
+    /// getUserMedia constraints honoring optional exact device ids.
+    fn build_constraints(camera_id: &str, mic_id: &str) -> web_sys::MediaStreamConstraints {
         let constraints = web_sys::MediaStreamConstraints::new();
 
-        if plan.want_video {
-            match plan.camera_id.as_deref() {
-                Some(id) => {
-                    let vc = web_sys::MediaTrackConstraints::new();
-                    vc.set_device_id(&JsValue::from_str(id));
-                    constraints.set_video(vc.as_ref());
-                }
-                None => constraints.set_video(&JsValue::TRUE),
-            }
+        if camera_id.is_empty() {
+            constraints.set_video(&JsValue::TRUE);
         } else {
-            constraints.set_video(&JsValue::FALSE);
+            let vc = web_sys::MediaTrackConstraints::new();
+            vc.set_device_id(&JsValue::from_str(camera_id));
+            constraints.set_video(vc.as_ref());
         }
 
-        if plan.want_audio {
-            match plan.mic_id.as_deref() {
-                Some(id) => {
-                    let ac = web_sys::MediaTrackConstraints::new();
-                    ac.set_device_id(&JsValue::from_str(id));
-                    constraints.set_audio(ac.as_ref());
-                }
-                None => constraints.set_audio(&JsValue::TRUE),
-            }
+        if mic_id.is_empty() {
+            constraints.set_audio(&JsValue::TRUE);
         } else {
-            constraints.set_audio(&JsValue::FALSE);
+            let ac = web_sys::MediaTrackConstraints::new();
+            ac.set_device_id(&JsValue::from_str(mic_id));
+            constraints.set_audio(ac.as_ref());
         }
         constraints
-    }
-
-    /// Run `getUserMedia` for a plan, classifying any rejection. No unwrap and
-    /// no panic on any path -- a failed capture is an expected outcome here.
-    pub(super) async fn open_capture(
-        media: &web_sys::MediaDevices,
-        plan: &crate::live_room_capture::CapturePlan,
-    ) -> Result<web_sys::MediaStream, crate::live_room_capture::GumFailure> {
-        let constraints = build_constraints(plan);
-        let promise = media
-            .get_user_media_with_constraints(&constraints)
-            .map_err(|e| classify_js(&e))?;
-        match JsFuture::from(promise).await {
-            Ok(v) => v
-                .dyn_into::<web_sys::MediaStream>()
-                .map_err(|_| crate::live_room_capture::GumFailure::Unknown),
-            Err(e) => Err(classify_js(&e)),
-        }
-    }
-
-    /// Pull `.name` off a DOMException and classify it.
-    pub(super) fn classify_js(e: &JsValue) -> crate::live_room_capture::GumFailure {
-        let name = js_sys::Reflect::get(e, &JsValue::from_str("name"))
-            .ok()
-            .and_then(|v| v.as_string())
-            .unwrap_or_default();
-        log_capture(&format!("getUserMedia rejected: {name} ({e:?})"));
-        crate::live_room_capture::classify_gum_failure(&name)
     }
 
     /// Build an AudioContext → analyser graph off the stream's audio track and
@@ -673,11 +563,27 @@ mod imp {
         drop(tick);
     }
 
-    // `humanize_gum_error` used to live here. It collapsed NotFoundError and
-    // OverconstrainedError into one sentence, which hid the one failure worth
-    // retrying, and it was a second, untested copy of the wording. Both jobs
-    // now belong to `live_room_capture::{classify_gum_failure,
-    // gum_failure_message}`, which are unit-tested.
+    /// Turn a getUserMedia rejection into a user-facing message. The error is a
+    /// DOMException; its `name` tells us why.
+    fn humanize_gum_error(e: &JsValue) -> String {
+        let name = js_sys::Reflect::get(e, &JsValue::from_str("name"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        match name.as_str() {
+            "NotAllowedError" | "SecurityError" => {
+                "Camera/microphone access was blocked. Allow access in your browser, then reload."
+                    .to_string()
+            }
+            "NotFoundError" | "OverconstrainedError" => {
+                "No camera or microphone was found.".to_string()
+            }
+            "NotReadableError" => {
+                "Your camera or microphone is already in use by another app.".to_string()
+            }
+            _ => "Couldn't start your camera and microphone.".to_string(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -756,6 +662,5 @@ mod tests {
         let c = PrejoinChoice::default();
         assert!(c.camera_id.is_empty());
         assert!(c.mic_id.is_empty());
-        assert!(c.speaker_id.is_empty());
     }
 }

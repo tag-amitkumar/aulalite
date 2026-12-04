@@ -125,6 +125,39 @@ pub mod mock {
             Ok(())
         }
     }
+
+    /// A sender whose every send fails the way an exhausted Firebase daily
+    /// email quota does. Records the attempts like `MockEmailLinkSender`.
+    #[derive(Clone, Default)]
+    pub struct FailingEmailLinkSender {
+        pub calls: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl FailingEmailLinkSender {
+        pub fn new() -> Self {
+            Self::default()
+        }
+        pub fn calls(&self) -> Vec<(String, String)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl EmailLinkSender for FailingEmailLinkSender {
+        async fn send_invite(
+            &self,
+            email: &str,
+            continue_url: &str,
+        ) -> Result<(), super::SendError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((email.to_string(), continue_url.to_string()));
+            Err(super::SendError::Firebase(
+                "400 Bad Request: QUOTA_EXCEEDED : Exceeded daily quota for email sign-in.".into(),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]

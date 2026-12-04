@@ -78,20 +78,27 @@ where
     }
 }
 
+/// Soft-deletes one chat message. The predicate is pinned to `session_id` as
+/// well as the message id: the caller's teacher check is scoped to the socket's
+/// own session, and RLS only narrows to the tenant, so without this a teacher
+/// on session A could delete a known message id belonging to session B in the
+/// same tenant. A foreign (or already-deleted) id returns `Ok(None)`.
 pub async fn soft_delete(
     tx: &mut Transaction<'_, Postgres>,
+    session_id: Uuid,
     message_id: Uuid,
     deleted_by: Uuid,
 ) -> sqlx::Result<Option<ChatMessageRow>> {
     sqlx::query_as::<_, ChatMessageRow>(
         "UPDATE live_room_messages
             SET deleted_at = now(), deleted_by_user_id = $2
-          WHERE id = $1 AND deleted_at IS NULL
+          WHERE id = $1 AND session_id = $3 AND deleted_at IS NULL
         RETURNING id, tenant_id, session_id, sender_user_id, body, created_at,
                   deleted_at, deleted_by_user_id",
     )
     .bind(message_id)
     .bind(deleted_by)
+    .bind(session_id)
     .fetch_optional(&mut **tx)
     .await
 }

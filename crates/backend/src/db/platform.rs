@@ -206,6 +206,29 @@ pub async fn replace_pending_owner_invitation(
     Ok(row)
 }
 
+/// Issue a fresh accept token for the tenant's PENDING owner invitation of
+/// `email` through the platform-admin-checked SECURITY DEFINER function
+/// (owner invitations are definer-only under the runtime role). Stores only
+/// the hash; returns the raw token, or `None` when no such invitation exists.
+pub async fn issue_owner_invitation_token(
+    pool: &PgPool,
+    actor_user_id: Uuid,
+    tenant_id: Uuid,
+    email: &str,
+) -> sqlx::Result<Option<String>> {
+    let raw = crate::db::enrollments::generate_invitation_token();
+    let mut tx = crate::db::begin_with_context(pool, actor_user_id, None).await?;
+    let issued: bool =
+        sqlx::query_scalar("SELECT platform_issue_owner_invitation_token($1, $2, $3)")
+            .bind(tenant_id)
+            .bind(email)
+            .bind(crate::services::invite_token::hash_invite_token(&raw))
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(issued.then_some(raw))
+}
+
 pub async fn list_tenant_owner_candidates(
     pool: &PgPool,
     tenant_id: Uuid,

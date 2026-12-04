@@ -16,6 +16,7 @@ use features_courses::app_shell::{AppShell, ShellUser};
 use features_courses::bulk_import::BulkImport;
 use features_courses::code_modal::CodeModal;
 use features_courses::course_builder::{CourseBuilder, LessonNode, ModuleNode};
+use features_courses::course_cover_editor::CourseCoverEditor;
 use features_courses::course_detail::CourseDetail as CourseDetailView;
 use features_courses::course_people::{
     ActiveCode, CoursePeople as CoursePeopleView, Member, PendingInvite,
@@ -221,12 +222,7 @@ fn StartNowSlots(props: StartNowSlotsProps) -> Element {
         }
     } else {
         match &poll_snapshot {
-            // "Live now" requires a stream the media server confirms is
-            // flowing, not merely a session row with status = live. The row is
-            // written the instant the teacher presses Start and survives a
-            // failed WHIP publish, so gating on it alone advertised classes
-            // that no student could ever watch.
-            PollState::Active(info) if info.stream_ready => {
+            PollState::Active(info) => {
                 let active_id = info.session_id.clone();
                 let title = info.title.clone();
                 rsx! {
@@ -599,13 +595,102 @@ pub(crate) fn render_with_tab(slug: String, active_tab: &'static str) -> Element
     }
 }
 
+/// Status choices offered for a course whose SAVED status is `current`: the
+/// status itself plus the transitions the server allows (never back to draft).
+pub(crate) fn course_status_options(current: &str) -> Vec<SelectOption> {
+    let values: &[&str] = match current {
+        "published" => &["published", "unpublished", "archived"],
+        "unpublished" => &["unpublished", "published", "archived"],
+        "archived" => &["archived"],
+        _ => &["draft", "published", "archived"],
+    };
+    values
+        .iter()
+        .map(|value| SelectOption {
+            value: value.to_string(),
+            label: match *value {
+                "draft" => "Draft",
+                "published" => "Published",
+                "unpublished" => "Unpublished",
+                _ => "Archived",
+            }
+            .to_string(),
+        })
+        .collect()
+}
+
 #[component]
 fn CourseEditTab(course: api::CourseDto) -> Element {
     let api = use_api();
     let api_for_delete = api.clone();
+    let api_for_cover = api.clone();
     let mut title = use_signal(|| course.title.clone());
     let mut description = use_signal(|| course.description.clone().unwrap_or_default());
     let mut status = use_signal(|| course.status.clone());
+    // Status options follow the last SAVED status, refreshed after each save.
+    let mut saved_status = use_signal(|| course.status.clone());
+    let mut subject = use_signal(|| course.subject_id.clone().unwrap_or_default());
+    let mut teacher_pick = use_signal(String::new);
+    let is_org_admin = try_use_context::<crate::contexts::UserContextSignal>()
+        .and_then(|ctx| ctx.read().as_ref().map(|u| u.can_manage_organization()))
+        .unwrap_or(false);
+    let subjects_res = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move { api::list_subjects(&api).await }
+        }
+    });
+    let teachers_res = use_resource({
+        let api = api.clone();
+        move || {
+            let api = api.clone();
+            async move {
+                if is_org_admin {
+                    api::list_tenant_memberships(&api)
+                        .await
+                        .map(|list| list.memberships)
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+        }
+    });
+    let mut subject_options = vec![SelectOption {
+        value: String::new(),
+        label: "No subject".to_string(),
+    }];
+    if let Some(Ok(list)) = subjects_res.read().as_ref() {
+        subject_options.extend(list.iter().map(|s| SelectOption {
+            value: s.id.clone(),
+            label: s.name.clone(),
+        }));
+    }
+    let mut teacher_options = vec![SelectOption {
+        value: String::new(),
+        label: "Keep current teachers".to_string(),
+    }];
+    if let Some(Ok(members)) = teachers_res.read().as_ref() {
+        teacher_options.extend(
+            members
+                .iter()
+                .filter(|m| m.role == "teacher" && m.status == "active")
+                .map(|m| SelectOption {
+                    value: m.user_id.clone(),
+                    label: m
+                        .display_name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| m.email.clone())
+                        .unwrap_or_else(|| m.user_id.clone()),
+                }),
+        );
+    }
+    let assigned_teachers = if course.teacher_names.is_empty() {
+        "No teacher assigned yet".to_string()
+    } else {
+        course.teacher_names.join(", ")
+    };
     let mut saving = use_signal(|| false);
     let mut error: Signal<Option<String>> = use_signal(|| None);
     let mut saved = use_signal(|| false);
@@ -615,12 +700,29 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
     let mut just_published = use_signal(|| false);
     let was_published = course.status == "published";
     let mut toast = use_toast_sender();
+    // Cover uploads save on their own (the picker has no Save button), so the
+    // current asset id lives in a signal that the PATCH updates on success.
+    let mut cover_asset_id = use_signal(|| course.cover_asset_id.clone());
     let course_id = course.id.clone();
     let course_id_for_delete = course.id.clone();
     let course_id_for_syllabus = course.id.clone();
+    let course_id_for_cover = course.id.clone();
+    let course_id_for_cover_patch = course.id.clone();
     let course_slug = course.slug.clone();
     let initial_syllabus_md = course.syllabus_md.clone();
     let initial_grading_policy_md = course.grading_policy_md.clone();
+    // Class time saves on its own via its own PATCH.
+    let api_for_time = api.clone();
+    let course_id_for_time = course.id.clone();
+    let mut class_time: Signal<(Option<String>, Option<String>)> = use_signal(|| {
+        (
+            course.class_start_time.clone(),
+            course.class_end_time.clone(),
+        )
+    });
+    let mut saving_time = use_signal(|| false);
+    // Bumped after each save so the editor remounts with the saved values.
+    let mut time_editor_rev = use_signal(|| 0u32);
 
     let on_submit = move |event: FormEvent| {
         event.prevent_default();
@@ -635,16 +737,26 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
             let title_value = title.read().clone();
             let description_value = description.read().clone();
             let status_value = status.read().clone();
+            let subject_value = subject.read().clone();
+            let teacher_value = teacher_pick.read().clone();
             let body = api::PatchCourseBody {
                 title: Some(title_value.as_str()),
                 description: Some(description_value.as_str()),
                 status: Some(status_value.as_str()),
+                subject_id: Some(if subject_value.is_empty() {
+                    None
+                } else {
+                    Some(subject_value.as_str())
+                }),
+                teacher_user_id: (!teacher_value.is_empty()).then_some(teacher_value.as_str()),
                 ..Default::default()
             };
 
             match api::patch_course(&api, &course_id, &body).await {
                 Ok(_) => {
                     saved.set(true);
+                    saved_status.set(status_value.clone());
+                    teacher_pick.set(String::new());
                     toast.push(ToastLevel::Success, "Saved", "Course settings updated.");
                     if status_value == "published" && !was_published {
                         just_published.set(true);
@@ -689,16 +801,77 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                 }
             }
 
+            Field { label: "Subject".to_string(),
+                Select {
+                    value: subject.read().clone(),
+                    options: subject_options,
+                    disabled: *saving.read(),
+                    on_change: move |v: String| subject.set(v),
+                }
+            }
+
+            if is_org_admin {
+                Field {
+                    label: "Assign a teacher".to_string(),
+                    helper: format!("Currently: {assigned_teachers}"),
+                    Select {
+                        value: teacher_pick.read().clone(),
+                        options: teacher_options,
+                        disabled: *saving.read(),
+                        on_change: move |v: String| teacher_pick.set(v),
+                    }
+                }
+            }
+
             Field { label: "Status".to_string(),
                 Select {
                     value: status.read().clone(),
-                    options: vec![
-                        SelectOption { value: "draft".to_string(), label: "Draft".to_string() },
-                        SelectOption { value: "published".to_string(), label: "Published".to_string() },
-                        SelectOption { value: "archived".to_string(), label: "Archived".to_string() },
-                    ],
+                    options: course_status_options(&saved_status.read()),
                     disabled: *saving.read(),
                     on_change: move |v: String| status.set(v),
+                }
+            }
+
+            div { class: "course-class-time",
+                h3 { class: "course-class-time-title", "Class time" }
+                p { class: "muted course-class-time-help",
+                    "The regular time this course meets. Shown on dashboard tiles, which sort morning to evening."
+                }
+                {
+                    let (start, end) = class_time.read().clone();
+                    let rev = *time_editor_rev.read();
+                    rsx! {
+                        features_courses::class_time::ClassTimeEditor {
+                            key: "{rev}",
+                            start,
+                            end,
+                            saving: *saving_time.read(),
+                            on_save: move |value: Option<(String, String)>| {
+                                let api = api_for_time.clone();
+                                let course_id = course_id_for_time.clone();
+                                spawn(async move {
+                                    saving_time.set(true);
+                                    let result = api::set_course_class_time(
+                                        &api,
+                                        &course_id,
+                                        value.as_ref().map(|(s, e)| (s.as_str(), e.as_str())),
+                                    )
+                                    .await;
+                                    saving_time.set(false);
+                                    match result {
+                                        Ok(updated) => {
+                                            class_time.set((updated.class_start_time, updated.class_end_time));
+                                            *time_editor_rev.write() += 1;
+                                            toast.push(ToastLevel::Success, "Saved", "Class time updated.");
+                                        }
+                                        Err(e) => {
+                                            toast.push(ToastLevel::Danger, "Couldn't change time", format!("{e}"));
+                                        }
+                                    }
+                                });
+                            },
+                        }
+                    }
                 }
             }
 
@@ -720,6 +893,35 @@ fn CourseEditTab(course: api::CourseDto) -> Element {
                         "Schedule your first live class →"
                     }
                 }
+            }
+            CourseCoverEditor {
+                course_id: course_id_for_cover,
+                current_cover_asset_id: cover_asset_id.read().clone(),
+                on_changed: move |asset_id: String| {
+                    let api = api_for_cover.clone();
+                    let course_id = course_id_for_cover_patch.clone();
+                    spawn(async move {
+                        let body = api::PatchCourseBody {
+                            cover_asset_id: Some(Some(asset_id.as_str())),
+                            ..Default::default()
+                        };
+                        match api::patch_course(&api, &course_id, &body).await {
+                            Ok(_) => {
+                                cover_asset_id.set(Some(asset_id.clone()));
+                                toast.push(
+                                    ToastLevel::Success,
+                                    "Cover updated",
+                                    "The new cover image is live.",
+                                );
+                            }
+                            Err(e) => {
+                                let msg = format!("{e}");
+                                toast.push(ToastLevel::Danger, "Cover update failed", msg.clone());
+                                error.set(Some(msg));
+                            }
+                        }
+                    });
+                },
             }
             features_courses::course_syllabus::CourseSyllabusSettings {
                 course_id: course_id_for_syllabus.clone(),
@@ -1820,7 +2022,6 @@ fn recording_row(r: &api::CourseRecordingListItemDto, course_slug: &str) -> Elem
     let when = format_session_ts(&r.starts_at);
     let status = recording_status_label(&r.processing_status);
     let is_available = r.has_playback && r.processing_status == "available";
-    let audio_only = r.has_video == Some(false);
     let href = format!("/courses/{course_slug}/sessions/{}", r.session_id);
     rsx! {
         li { class: "recording-item",
@@ -1830,20 +2031,8 @@ fn recording_row(r: &api::CourseRecordingListItemDto, course_slug: &str) -> Elem
             }
             div { class: "row-2",
                 span { class: "muted", "{duration} · {status}" }
-                // Flag it in the LIST, not just the player: the point is to set
-                // the expectation before someone clicks "Watch replay" and
-                // finds a black rectangle. Only an explicit false qualifies --
-                // an unprobed recording must not be labelled.
-                if audio_only {
-                    span { class: "recording-badge recording-badge--audio-only",
-                        title: "This recording has no video track - only the audio was saved.",
-                        "Audio only"
-                    }
-                }
                 if is_available {
-                    a { class: "ds-button ds-button--secondary", href: "{href}",
-                        if audio_only { "Listen to replay" } else { "Watch replay" }
-                    }
+                    a { class: "ds-button ds-button--secondary", href: "{href}", "Watch replay" }
                 }
             }
         }
@@ -1972,7 +2161,37 @@ mod tests {
             syllabus_md: None,
             grading_policy_md: None,
             self_enrollment_enabled: false,
+            subject_id: None,
+            subject_name: None,
+            teacher_names: Vec::new(),
+            class_start_time: None,
+            class_end_time: None,
         }
+    }
+
+    #[test]
+    fn course_status_options_follow_transitions() {
+        let values = |status: &str| -> Vec<String> {
+            course_status_options(status)
+                .into_iter()
+                .map(|option| option.value)
+                .collect()
+        };
+        assert_eq!(values("draft"), ["draft", "published", "archived"]);
+        assert_eq!(
+            values("published"),
+            ["published", "unpublished", "archived"]
+        );
+        assert_eq!(
+            values("unpublished"),
+            ["unpublished", "published", "archived"]
+        );
+        assert_eq!(values("archived"), ["archived"]);
+        let labels: Vec<String> = course_status_options("published")
+            .into_iter()
+            .map(|option| option.label)
+            .collect();
+        assert_eq!(labels, ["Published", "Unpublished", "Archived"]);
     }
 
     fn user(
@@ -2079,17 +2298,38 @@ mod tests {
             html.contains("<select"),
             "html missing status select: {html}"
         );
+        // A published course offers only its valid next statuses; going back
+        // to draft is refused by the server, so it is not offered.
         assert!(
-            html.contains(r#"option value="draft""#),
-            "html missing draft status option: {html}"
+            !html.contains(r#"option value="draft""#),
+            "published course must not offer draft: {html}"
         );
         assert!(
             html.contains(r#"option value="published""#),
             "html missing published status option: {html}"
         );
         assert!(
+            html.contains(r#"option value="unpublished""#),
+            "html missing unpublished status option: {html}"
+        );
+        assert!(
             html.contains(r#"option value="archived""#),
             "html missing archived status option: {html}"
+        );
+        // The cover editor is mounted here (nothing else reaches it), so the
+        // edit tab must render its heading, its generated-cover fallback, and
+        // the file input that uploads a replacement.
+        assert!(
+            html.contains("Cover image"),
+            "html missing cover editor: {html}"
+        );
+        assert!(
+            html.contains("Using a generated cover."),
+            "html missing generated-cover fallback: {html}"
+        );
+        assert!(
+            html.contains("ds-file-picker"),
+            "html missing cover file picker: {html}"
         );
     }
 

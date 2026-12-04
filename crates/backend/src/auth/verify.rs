@@ -14,6 +14,21 @@ pub enum VerifyError {
     MissingKid,
 }
 
+/// Verifies a Firebase ID token presented in a request body (as opposed to
+/// the bearer the auth middleware checks). [`Verifier`] is the production
+/// implementation; tests substitute a stub.
+#[async_trait::async_trait]
+pub trait IdTokenVerifier: Send + Sync {
+    async fn verify_id_token(&self, token: &str) -> Result<FirebaseClaims, VerifyError>;
+}
+
+#[async_trait::async_trait]
+impl IdTokenVerifier for Verifier {
+    async fn verify_id_token(&self, token: &str) -> Result<FirebaseClaims, VerifyError> {
+        self.verify(token).await
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct FirebaseClaims {
     pub sub: String,

@@ -43,6 +43,34 @@ async fn first_call_creates_user() {
 }
 
 #[tokio::test]
+async fn sign_in_never_overwrites_a_saved_first_name() {
+    let pool = fixtures::pool().await;
+    let uid = format!("fbuid_{}", uuid::Uuid::new_v4());
+    let email = format!("u_{}@example.test", uuid::Uuid::new_v4());
+    let user = ensure_user(&pool, &claims(&uid, &email, None))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET first_name = 'Shivam' WHERE id = $1")
+        .bind(user.user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A later sign-in whose token carries a different display name.
+    ensure_user(&pool, &claims(&uid, &email, Some("Someone Else")))
+        .await
+        .unwrap();
+
+    let first_name: Option<String> =
+        sqlx::query_scalar("SELECT first_name FROM users WHERE id = $1")
+            .bind(user.user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(first_name.as_deref(), Some("Shivam"));
+}
+
+#[tokio::test]
 async fn second_call_is_idempotent_and_updates_last_seen() {
     let pool = fixtures::pool().await;
     let uid = format!("fbuid_{}", uuid::Uuid::new_v4());
@@ -206,4 +234,84 @@ async fn unverified_email_is_rejected_before_user_or_invitation_mutation() {
     .await
     .unwrap();
     assert_eq!(membership_count, 0, "invite must not grant a membership");
+}
+
+/// Someone signs up, deletes their Firebase login before doing anything, and
+/// signs up again with the same verified email: the new login gets a new UID.
+/// The untouched old account must not block them with `email_already_linked`.
+#[tokio::test]
+async fn new_login_takes_over_an_unused_account_with_the_same_email() {
+    let pool = fixtures::pool().await;
+    let (old_id, old_uid, email) = fixtures::create_user(&pool).await;
+    let new_uid = format!("fbuid-new-{}", uuid::Uuid::new_v4());
+
+    let user = ensure_user(&pool, &claims(&new_uid, &email, Some("Again")))
+        .await
+        .expect("an unused account is taken over, not a 409");
+
+    assert_eq!(user.user_id, old_id, "the existing row is reused");
+    assert_eq!(user.firebase_uid, new_uid);
+    let old_uid_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE firebase_uid = $1")
+            .bind(&old_uid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        old_uid_rows, 0,
+        "the deleted login no longer owns the account"
+    );
+}
+
+/// An account that belongs to an organization is real: a second login with the
+/// same email is still refused and the account is left exactly as it was.
+#[tokio::test]
+async fn new_login_never_takes_over_an_account_with_a_membership() {
+    let pool = fixtures::pool().await;
+    let tenant_id = fixtures::create_tenant(&pool).await;
+    let (old_id, old_uid, email) = fixtures::create_user(&pool).await;
+    fixtures::attach_membership(&pool, tenant_id, old_id, "student").await;
+    let new_uid = format!("fbuid-new-{}", uuid::Uuid::new_v4());
+
+    let err = ensure_user(&pool, &claims(&new_uid, &email, None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvisionError::EmailAlreadyLinked),
+        "got {err:?}"
+    );
+
+    let uid: String = sqlx::query_scalar("SELECT firebase_uid FROM users WHERE id = $1")
+        .bind(old_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(uid, old_uid, "the account keeps its original login");
+}
+
+/// A platform admin with no memberships is still never taken over.
+#[tokio::test]
+async fn new_login_never_takes_over_a_platform_admin() {
+    let pool = fixtures::pool().await;
+    let (old_id, old_uid, email) = fixtures::create_user(&pool).await;
+    sqlx::query("UPDATE users SET is_platform_admin = true WHERE id = $1")
+        .bind(old_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let new_uid = format!("fbuid-new-{}", uuid::Uuid::new_v4());
+
+    let err = ensure_user(&pool, &claims(&new_uid, &email, None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvisionError::EmailAlreadyLinked),
+        "got {err:?}"
+    );
+    let uid: String = sqlx::query_scalar("SELECT firebase_uid FROM users WHERE id = $1")
+        .bind(old_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(uid, old_uid);
 }

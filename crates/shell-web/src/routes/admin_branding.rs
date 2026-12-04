@@ -5,7 +5,8 @@
 // for the tenant's logo URL plus primary + accent brand colors (native color
 // pickers with a hex text fallback), a live preview swatch, and a sample
 // Button/Badge tinted with the chosen primary color so admins can see the
-// effect before saving. Saving PATCHes only the provided fields and toasts the
+// effect before saving. Saving PATCHes all three fields — a blank one is sent
+// as an empty string, which the backend normalizes to "clear" — and toasts the
 // outcome; the new branding takes effect across the app shell on the next load
 // of `/v1/me/branding`.
 //
@@ -172,20 +173,13 @@ pub fn AdminBranding() -> Element {
                             e.prevent_default();
                             let api = api_for_save.clone();
                             let mut toast = toast;
-                            // Send only fields that have a value; blank fields
-                            // are omitted so the backend leaves them untouched.
-                            let logo = {
-                                let v = logo_url.read().trim().to_string();
-                                if v.is_empty() { None } else { Some(v) }
-                            };
-                            let primary = {
-                                let v = primary_color.read().trim().to_string();
-                                if v.is_empty() { None } else { Some(v) }
-                            };
-                            let accent = {
-                                let v = accent_color.read().trim().to_string();
-                                if v.is_empty() { None } else { Some(v) }
-                            };
+                            // Always send all three fields, blank included: the
+                            // backend normalizes an empty string to a clear, so
+                            // omitting blanks would make "leave blank to use the
+                            // default" silently keep the old value.
+                            let logo = Some(logo_url.read().trim().to_string());
+                            let primary = Some(primary_color.read().trim().to_string());
+                            let accent = Some(accent_color.read().trim().to_string());
                             saving.set(true);
                             spawn(async move {
                                 match api::patch_admin_branding(&api, logo, primary, accent).await {

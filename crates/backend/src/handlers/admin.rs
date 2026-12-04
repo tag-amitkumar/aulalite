@@ -13,14 +13,64 @@ use crate::db;
 use crate::error::ApiError;
 use crate::AppState;
 
+/// Separator between the two components of the composite audit cursor
+/// (`<RFC 3339 occurred_at>|<event uuid>`). Not a character RFC 3339 or a UUID
+/// can contain, so the split is unambiguous.
+const AUDIT_CURSOR_SEP: char = '|';
+
 #[derive(Deserialize, Default)]
 pub struct AuditQuery {
     /// Maximum rows to return. Clamped to [1, 200].
     #[serde(default)]
     pub limit: Option<i64>,
-    /// Cursor: return events strictly older than this timestamp (RFC 3339).
+    /// Keyset cursor: return events strictly older than this position in the
+    /// `(occurred_at, id)` ordering. Accepts the composite
+    /// `"<RFC 3339>|<uuid>"` form this endpoint returns as `next_before`, or a
+    /// bare RFC 3339 timestamp (the legacy encoding).
     #[serde(default)]
-    pub before: Option<chrono::DateTime<chrono::Utc>>,
+    pub before: Option<String>,
+    /// Id half of the cursor, for clients that would rather send the two
+    /// components separately than use the composite `before` string. Ignored
+    /// when `before` already carries an id.
+    #[serde(default)]
+    pub before_id: Option<Uuid>,
+}
+
+/// Parse the `before`/`before_id` pair into a `(occurred_at, id)` keyset
+/// position.
+///
+/// A bare timestamp with no id component resolves to `Uuid::nil()`, which makes
+/// the DB predicate collapse to the pre-fix strict `occurred_at <` boundary —
+/// old clients keep their old paging rather than suddenly re-seeing rows.
+///
+/// A cursor we cannot parse degrades to `None`, i.e. the first page, instead of
+/// 400ing a client that is holding a stale or hand-edited cursor.
+fn parse_audit_cursor(
+    before: Option<&str>,
+    before_id: Option<Uuid>,
+) -> Option<(chrono::DateTime<chrono::Utc>, Uuid)> {
+    let raw = before?.trim();
+    let (ts_part, id) = match raw.split_once(AUDIT_CURSOR_SEP) {
+        Some((ts, id)) => (ts.trim(), Uuid::parse_str(id.trim()).ok()?),
+        None => (raw, before_id.unwrap_or_else(Uuid::nil)),
+    };
+    let occurred_at = chrono::DateTime::parse_from_rfc3339(ts_part)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    Some((occurred_at, id))
+}
+
+/// Encode a row's keyset position as the cursor a client hands back as
+/// `before` on the next page.
+///
+/// The timestamp is emitted with a trailing `Z` rather than a `+00:00` offset:
+/// a bare `+` in a query string decodes back as a space, so the `Z` form
+/// survives a client that returns the cursor without re-encoding it.
+fn audit_cursor(occurred_at: chrono::DateTime<chrono::Utc>, id: Uuid) -> String {
+    let mut out = occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    out.push(AUDIT_CURSOR_SEP);
+    out.push_str(&id.to_string());
+    out
 }
 
 #[derive(Serialize)]
@@ -39,6 +89,9 @@ pub struct AuditEventDto {
 #[derive(Serialize)]
 pub struct AuditListResponse {
     pub events: Vec<AuditEventDto>,
+    /// Cursor for the next (older) page: pass it back as `before`. `None` when
+    /// the page came back short, i.e. there is nothing older to fetch.
+    pub next_before: Option<String>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -392,12 +445,54 @@ pub struct PatchTenantBody {
     pub name: Option<String>,
     pub recording_default: Option<bool>,
     pub recording_retention_days: Option<i32>,
+    /// One of `services::validate::ORGANIZATION_TYPES`.
+    pub organization_type: Option<String>,
+}
+
+#[derive(Clone)]
+struct TenantSettingsTestState {
+    pool: PgPool,
+}
+
+/// Test-only router for the workspace settings endpoints (`GET`/`PATCH
+/// /v1/admin/tenant`) with a plain `PgPool` state for StubAuth tests.
+#[doc(hidden)]
+pub fn tenant_settings_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route(
+            "/v1/admin/tenant",
+            routing::get(get_tenant_t).patch(patch_tenant_t),
+        )
+        .with_state(TenantSettingsTestState { pool })
+}
+
+async fn get_tenant_t(
+    State(state): State<TenantSettingsTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TenantDto>, ApiError> {
+    get_tenant_inner(&state.pool, &ctx).await
+}
+
+async fn patch_tenant_t(
+    State(state): State<TenantSettingsTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(b): Json<PatchTenantBody>,
+) -> Result<Json<TenantDto>, ApiError> {
+    patch_tenant_inner(&state.pool, &ctx, b).await
 }
 
 async fn patch_tenant(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<PatchTenantBody>,
+) -> Result<Json<TenantDto>, ApiError> {
+    patch_tenant_inner(&state.pool, &ctx, b).await
+}
+
+async fn patch_tenant_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    b: PatchTenantBody,
 ) -> Result<Json<TenantDto>, ApiError> {
     if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
@@ -412,8 +507,13 @@ async fn patch_tenant(
             ));
         }
     }
+    if let Some(kind) = b.organization_type.as_deref() {
+        if !crate::services::validate::is_valid_organization_type(kind) {
+            return Err(ApiError::Validation("invalid_organization_type".into()));
+        }
+    }
 
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row: Option<(
@@ -424,25 +524,36 @@ async fn patch_tenant(
         bool,
         i32,
         chrono::DateTime<chrono::Utc>,
+        String,
     )> = sqlx::query_as(
         "UPDATE tenants
             SET name = COALESCE($2, name),
                 recording_default = COALESCE($3, recording_default),
                 recording_retention_days = COALESCE($4, recording_retention_days),
+                organization_type = COALESCE($5, organization_type),
                 updated_at = now()
           WHERE id = $1
         RETURNING id, slug, name, status, recording_default,
-                  recording_retention_days, created_at",
+                  recording_retention_days, created_at, organization_type",
     )
     .bind(tenant_id)
     .bind(b.name.as_deref())
     .bind(b.recording_default)
     .bind(b.recording_retention_days)
+    .bind(b.organization_type.as_deref())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let (id, slug, name, status, recording_default, recording_retention_days, created_at) =
-        row.ok_or(ApiError::NotFound)?;
+    let (
+        id,
+        slug,
+        name,
+        status,
+        recording_default,
+        recording_retention_days,
+        created_at,
+        organization_type,
+    ) = row.ok_or(ApiError::NotFound)?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -465,6 +576,7 @@ async fn patch_tenant(
         recording_default,
         recording_retention_days,
         created_at,
+        organization_type,
     }))
 }
 
@@ -702,6 +814,7 @@ async fn patch_membership_inner(
         }
     }
 
+    #[allow(clippy::type_complexity)]
     let row: Option<(
         Uuid,
         Option<String>,
@@ -709,16 +822,22 @@ async fn patch_membership_inner(
         String,
         String,
         chrono::DateTime<chrono::Utc>,
+        Option<String>,
     )> = sqlx::query_as(
+        // An enrollment number identifies a student; it is cleared when the
+        // member's role changes away from student.
         "WITH updated AS (
             UPDATE tenant_memberships
                 SET role = COALESCE($3, role),
                     status = COALESCE($4, status),
+                    enrollment_number = CASE WHEN COALESCE($3, role) = 'student'
+                                             THEN enrollment_number END,
                     updated_at = now()
               WHERE tenant_id = $1 AND user_id = $2
-            RETURNING tenant_id, user_id, role, status, joined_at
+            RETURNING tenant_id, user_id, role, status, joined_at, enrollment_number
          )
-         SELECT u.user_id, usr.email, usr.display_name, u.role, u.status, u.joined_at
+         SELECT u.user_id, usr.email, usr.display_name, u.role, u.status, u.joined_at,
+                u.enrollment_number
            FROM updated u
            JOIN users usr ON usr.id = u.user_id",
     )
@@ -729,7 +848,8 @@ async fn patch_membership_inner(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let (user_id, email, display_name, role, status, joined_at) = row.ok_or(ApiError::NotFound)?;
+    let (user_id, email, display_name, role, status, joined_at, enrollment_number) =
+        row.ok_or(ApiError::NotFound)?;
     db::audit::emit_audit_event(
         &mut tx,
         tenant_id,
@@ -757,6 +877,7 @@ async fn patch_membership_inner(
         role,
         status,
         joined_at,
+        enrollment_number,
     }))
 }
 
@@ -914,11 +1035,19 @@ pub struct TenantDto {
     pub recording_default: bool,
     pub recording_retention_days: i32,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub organization_type: String,
 }
 
 async fn get_tenant(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TenantDto>, ApiError> {
+    get_tenant_inner(&state.pool, &ctx).await
+}
+
+async fn get_tenant_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
 ) -> Result<Json<TenantDto>, ApiError> {
     if !ctx.can_manage_organization() {
         return Err(ApiError::Forbidden);
@@ -927,7 +1056,7 @@ async fn get_tenant(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
 
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let row: Option<(
@@ -938,8 +1067,10 @@ async fn get_tenant(
         bool,
         i32,
         chrono::DateTime<chrono::Utc>,
+        String,
     )> = sqlx::query_as(
-        "SELECT id, slug, name, status, recording_default, recording_retention_days, created_at
+        "SELECT id, slug, name, status, recording_default, recording_retention_days,
+                created_at, organization_type
            FROM tenants WHERE id = $1",
     )
     .bind(tenant_id)
@@ -950,8 +1081,16 @@ async fn get_tenant(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let (id, slug, name, status, recording_default, recording_retention_days, created_at) =
-        row.ok_or(ApiError::NotFound)?;
+    let (
+        id,
+        slug,
+        name,
+        status,
+        recording_default,
+        recording_retention_days,
+        created_at,
+        organization_type,
+    ) = row.ok_or(ApiError::NotFound)?;
     Ok(Json(TenantDto {
         id,
         slug,
@@ -960,6 +1099,7 @@ async fn get_tenant(
         recording_default,
         recording_retention_days,
         created_at,
+        organization_type,
     }))
 }
 
@@ -971,16 +1111,34 @@ pub struct MembershipDto {
     pub role: String,
     pub status: String,
     pub joined_at: chrono::DateTime<chrono::Utc>,
+    /// Organization-entered enrollment number (students only).
+    pub enrollment_number: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct MembershipListResponse {
     pub memberships: Vec<MembershipDto>,
+    /// Cursor for the next page: the last row's `joined_at`, present only when
+    /// this page was full. `None` means the roster is exhausted.
+    pub next_after: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Pagination for the tenant roster. Mirrors [`AuditQuery`], but pages FORWARD
+/// (the roster is ordered oldest-first), so the cursor is `after`, not `before`.
+#[derive(Deserialize, Default)]
+pub struct MembershipQuery {
+    /// Maximum rows to return. Clamped to [1, 500].
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Cursor: return memberships that joined strictly after this timestamp.
+    #[serde(default)]
+    pub after: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 async fn list_memberships(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
+    Query(q): Query<MembershipQuery>,
 ) -> Result<Json<MembershipListResponse>, ApiError> {
     if !ctx.can_manage_members() {
         return Err(ApiError::Forbidden);
@@ -988,10 +1146,14 @@ async fn list_memberships(
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    // Default generously so a caller that ignores the cursor still sees a
+    // normal tenant's whole roster in one page.
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
 
     let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(
         Uuid,
         Option<String>,
@@ -999,14 +1161,20 @@ async fn list_memberships(
         String,
         String,
         chrono::DateTime<chrono::Utc>,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT tm.user_id, u.email, u.display_name, tm.role, tm.status, tm.joined_at
+        "SELECT tm.user_id, u.email, u.display_name, tm.role, tm.status, tm.joined_at,
+                tm.enrollment_number
            FROM tenant_memberships tm
            JOIN users u ON u.id = tm.user_id
           WHERE tm.tenant_id = $1
-          ORDER BY tm.joined_at ASC",
+            AND ($2::timestamptz IS NULL OR tm.joined_at > $2)
+          ORDER BY tm.joined_at ASC
+          LIMIT $3",
     )
     .bind(tenant_id)
+    .bind(q.after)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1014,20 +1182,31 @@ async fn list_memberships(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    let next_after = if rows.len() as i64 == limit {
+        rows.last().map(|r| r.5)
+    } else {
+        None
+    };
     let memberships = rows
         .into_iter()
         .map(
-            |(user_id, email, display_name, role, status, joined_at)| MembershipDto {
-                user_id,
-                email,
-                display_name,
-                role,
-                status,
-                joined_at,
+            |(user_id, email, display_name, role, status, joined_at, enrollment_number)| {
+                MembershipDto {
+                    user_id,
+                    email,
+                    display_name,
+                    role,
+                    status,
+                    joined_at,
+                    enrollment_number,
+                }
             },
         )
         .collect();
-    Ok(Json(MembershipListResponse { memberships }))
+    Ok(Json(MembershipListResponse {
+        memberships,
+        next_after,
+    }))
 }
 
 async fn list_audit(
@@ -1042,16 +1221,23 @@ async fn list_audit(
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let before = parse_audit_cursor(q.before.as_deref(), q.before_id);
 
     let mut tx = db::begin_with_context(&state.pool, ctx.user_id, Some(tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rows = db::audit::list_for_tenant(&mut *tx, tenant_id, limit, q.before)
+    let rows = db::audit::list_for_tenant(&mut *tx, tenant_id, limit, before)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Only a full page can have anything after it; a short page is the end.
+    let next_before = if rows.len() as i64 == limit {
+        rows.last().map(|r| audit_cursor(r.occurred_at, r.id))
+    } else {
+        None
+    };
     let events = rows
         .into_iter()
         .map(|r| AuditEventDto {
@@ -1066,12 +1252,16 @@ async fn list_audit(
             occurred_at: r.occurred_at,
         })
         .collect();
-    Ok(Json(AuditListResponse { events }))
+    Ok(Json(AuditListResponse {
+        events,
+        next_before,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::valid_membership_status_transition;
+    use super::{audit_cursor, parse_audit_cursor, valid_membership_status_transition};
+    use uuid::Uuid;
 
     #[test]
     fn membership_status_transitions_are_explicit() {
@@ -1089,5 +1279,55 @@ mod tests {
         assert!(!valid_membership_status_transition("active", "invited"));
         assert!(!valid_membership_status_transition("suspended", "invited"));
         assert!(!valid_membership_status_transition("removed", "active"));
+    }
+
+    fn ts(s: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn audit_cursor_round_trips_both_components() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let at = ts("2026-09-12T10:11:12Z");
+        let encoded = audit_cursor(at, id);
+        assert_eq!(parse_audit_cursor(Some(&encoded), None), Some((at, id)));
+    }
+
+    #[test]
+    fn audit_cursor_accepts_split_and_legacy_forms() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let at = ts("2026-09-12T10:11:12Z");
+        // Components sent separately.
+        assert_eq!(
+            parse_audit_cursor(Some("2026-09-12T10:11:12Z"), Some(id)),
+            Some((at, id))
+        );
+        // Legacy timestamp-only cursor: the nil id reproduces the old strict
+        // `occurred_at <` boundary instead of re-showing the boundary rows.
+        assert_eq!(
+            parse_audit_cursor(Some("2026-09-12T10:11:12Z"), None),
+            Some((at, Uuid::nil()))
+        );
+        // A composite cursor wins over a separately supplied id.
+        let other = Uuid::parse_str("99999999-9999-9999-9999-999999999999").unwrap();
+        assert_eq!(
+            parse_audit_cursor(Some(&audit_cursor(at, id)), Some(other)),
+            Some((at, id))
+        );
+    }
+
+    #[test]
+    fn unparseable_audit_cursor_degrades_to_first_page() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        assert_eq!(parse_audit_cursor(None, Some(id)), None);
+        assert_eq!(parse_audit_cursor(Some(""), None), None);
+        assert_eq!(parse_audit_cursor(Some("not-a-timestamp"), None), None);
+        assert_eq!(
+            parse_audit_cursor(Some("2026-09-12T10:11:12Z|not-a-uuid"), None),
+            None
+        );
+        assert_eq!(parse_audit_cursor(Some("|"), None), None);
     }
 }

@@ -3,8 +3,8 @@
 //!
 //! One row per submission (`submission_id` UNIQUE), storing the sorted/deduped
 //! shingle fingerprint produced by `services::plagiarism::fingerprint`. The
-//! handler reads every fingerprint for an assignment and compares them pairwise
-//! in-process — the database only stores and lists them.
+//! handler reads a BOUNDED page of an assignment's fingerprints and compares
+//! them in-process — the database only stores and lists them.
 //!
 //! TENANT-SCOPED under RLS, exactly like `db::announcements`: each read/write
 //! runs in a tx with the `app.tenant_id` GUC set so the strict
@@ -106,12 +106,21 @@ pub async fn upsert_fingerprint_tx(
     Ok(())
 }
 
-/// List every stored fingerprint for an assignment. Tenant-scoped under RLS.
-/// The handler compares these pairwise in-process.
+/// List an assignment's stored fingerprints, oldest first, capped at `limit`
+/// rows. Tenant-scoped under RLS. The handler compares these pairwise
+/// in-process.
+///
+/// The cap is not cosmetic: each row is a `BIGINT[]` roughly one entry per word
+/// of the submission, so an assignment with thousands of long submissions is
+/// tens of megabytes on the wire before the comparison even starts. The handler
+/// asks for one row more than it is willing to compare and rejects the report
+/// when the extra row comes back, so the ceiling is enforced without ever
+/// materialising the whole corpus.
 pub async fn list_fingerprints_for_assignment(
     pool: &PgPool,
     tenant_id: Uuid,
     assignment_id: Uuid,
+    limit: i64,
 ) -> sqlx::Result<Vec<FingerprintRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
@@ -119,9 +128,11 @@ pub async fn list_fingerprints_for_assignment(
         "SELECT submission_id, student_user_id, shingles
            FROM submission_fingerprints
           WHERE assignment_id = $1
-          ORDER BY created_at",
+          ORDER BY created_at, submission_id
+          LIMIT $2",
     )
     .bind(assignment_id)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

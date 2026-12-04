@@ -972,62 +972,34 @@ async fn mediamtx_auth_publish_rejects_wrong_password() {
     assert_eq!(s, 403);
 }
 
+/// A live class has no maximum duration: however far past its scheduled
+/// duration it runs, the sweep must leave it alone.
+///
+/// This replaces `sweep_auto_end_ends_overdue_sessions`, which asserted the
+/// opposite. That test had been failing on its own terms since `auto_end_at`
+/// became the sweep's only criterion — it never stamped one, so the sweep it
+/// expected to fire could not have fired.
 #[tokio::test]
-async fn sweep_ends_a_session_whose_publisher_is_confirmed_gone() {
+async fn sweep_auto_end_never_ends_a_long_overrunning_class() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (teacher, _, _) = create_user(&pool).await;
     attach_membership(&pool, tenant, teacher, "teacher").await;
     let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
 
-    // Publisher last seen well beyond the confirmation window. Note that
-    // `actual_started_at` is recent: the sweep must key off ABSENCE, not age.
-    sqlx::query(
-        "UPDATE live_sessions
-            SET status='live',
-                actual_started_at = now() - interval '5 minutes',
-                publisher_last_seen_at = now() - make_interval(mins => $2),
-                main_path = 'aula/x/y/z'
-          WHERE id=$1",
-    )
-    .bind(session)
-    .bind((backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES + 1) as i32)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let ended = backend::db::live_sessions::end_if_publisher_gone(
-        &pool,
-        session,
-        backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES,
-    )
-    .await
-    .unwrap();
-    assert!(ended, "a publisher gone past the window must end the session");
-
-    let row: (String,) = sqlx::query_as("SELECT status FROM live_sessions WHERE id=$1")
-        .bind(session)
-        .fetch_one(&pool)
+    // Worst case for the old policy: auto-end switched ON for the tenant, and a
+    // class that started 4 hours ago against a 60-minute scheduled duration —
+    // far beyond even the 30-minute grace.
+    sqlx::query("UPDATE tenants SET live_auto_end_enabled = true WHERE id = $1")
+        .bind(tenant)
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(row.0, "ended");
-}
-
-#[tokio::test]
-async fn sweep_never_ends_a_long_running_class_whose_publisher_is_present() {
-    // The regression this whole change exists to prevent: a class far past any
-    // previous deadline (4 hours, booked for 60) whose teacher is still
-    // publishing must be left completely alone.
-    let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, _, _) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
-
     sqlx::query(
         "UPDATE live_sessions
             SET status='live',
                 actual_started_at = now() - interval '4 hours',
+                starts_at = now() - interval '4 hours',
                 main_path = 'aula/x/y/z'
           WHERE id=$1",
     )
@@ -1036,31 +1008,64 @@ async fn sweep_never_ends_a_long_running_class_whose_publisher_is_present() {
     .await
     .unwrap();
 
-    // The media server reports the publisher present on this tick.
-    backend::db::live_sessions::mark_publisher_seen(&pool, session)
+    let ended = backend::db::live_sessions::sweep_auto_end(&pool)
         .await
         .unwrap();
+    assert!(
+        ended.iter().all(|(id, _)| *id != session),
+        "sweep must never end a live class"
+    );
 
-    let ended = backend::db::live_sessions::end_if_publisher_gone(
-        &pool,
-        session,
-        backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES,
-    )
-    .await
-    .unwrap();
-    assert!(!ended, "a publishing class must never be ended, at any age");
-
-    let row: (String,) = sqlx::query_as("SELECT status FROM live_sessions WHERE id=$1")
-        .bind(session)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let row: (String, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT status, auto_end_at FROM live_sessions WHERE id=$1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(row.0, "live");
+    assert!(row.1.is_none(), "a live class must carry no deadline");
+}
+
+/// The guarantee is structural, not configuration: even with the tenant's
+/// legacy `live_auto_end_enabled` flag turned on, going live stamps no
+/// deadline, so nothing downstream can end the class on a timer.
+#[tokio::test]
+async fn go_live_never_stamps_an_auto_end_deadline() {
+    let pool = pool().await;
+    let tenant = create_tenant(&pool).await;
+    let (teacher, _, _) = create_user(&pool).await;
+    attach_membership(&pool, tenant, teacher, "teacher").await;
+    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
+
+    sqlx::query("UPDATE tenants SET live_auto_end_enabled = true WHERE id = $1")
+        .bind(tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let row = backend::db::live_sessions::go_live(
+        &mut tx,
+        session,
+        "aula/x/y/z",
+        Some("aula/x/y/z/screen"),
+        "nonce-hash",
+        chrono::Utc::now() + chrono::Duration::hours(4),
+    )
+    .await
+    .unwrap()
+    .expect("go_live should transition a scheduled session");
+    tx.commit().await.unwrap();
+
+    assert_eq!(row.status, "live");
+    assert!(
+        row.auto_end_at.is_none(),
+        "go_live must not stamp an auto-end deadline"
+    );
 }
 
 #[tokio::test]
-async fn sweep_leaves_a_recently_dropped_publisher_alone() {
-    // A blip inside the confirmation window is not a disconnection.
+async fn sweep_auto_end_leaves_in_window_sessions_alone() {
     let pool = pool().await;
     let tenant = create_tenant(&pool).await;
     let (teacher, _, _) = create_user(&pool).await;
@@ -1070,7 +1075,6 @@ async fn sweep_leaves_a_recently_dropped_publisher_alone() {
         "UPDATE live_sessions
             SET status='live',
                 actual_started_at = now() - interval '5 minutes',
-                publisher_last_seen_at = now() - interval '1 minute',
                 main_path = 'aula/x/y/z'
           WHERE id=$1",
     )
@@ -1079,78 +1083,10 @@ async fn sweep_leaves_a_recently_dropped_publisher_alone() {
     .await
     .unwrap();
 
-    let ended = backend::db::live_sessions::end_if_publisher_gone(
-        &pool,
-        session,
-        backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES,
-    )
-    .await
-    .unwrap();
-    assert!(!ended);
-}
-
-#[tokio::test]
-async fn seeding_absence_starts_the_clock_at_the_session_start() {
-    // A room that went live but never published must still be reclaimable:
-    // the clock is seeded from actual_started_at, not from now(), so it does
-    // not reset on every backend restart.
-    let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, _, _) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
-    sqlx::query(
-        "UPDATE live_sessions
-            SET status='live',
-                actual_started_at = now() - interval '4 hours',
-                publisher_last_seen_at = NULL,
-                main_path = NULL
-          WHERE id=$1",
-    )
-    .bind(session)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    backend::db::live_sessions::seed_publisher_absence(&pool, session)
+    let ended = backend::db::live_sessions::sweep_auto_end(&pool)
         .await
         .unwrap();
-
-    let ended = backend::db::live_sessions::end_if_publisher_gone(
-        &pool,
-        session,
-        backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES,
-    )
-    .await
-    .unwrap();
-    assert!(ended, "a room that never published must be reclaimed");
-}
-
-#[tokio::test]
-async fn the_sweep_lists_live_sessions_with_their_paths() {
-    let pool = pool().await;
-    let tenant = create_tenant(&pool).await;
-    let (teacher, _, _) = create_user(&pool).await;
-    attach_membership(&pool, tenant, teacher, "teacher").await;
-    let (_, session) = course_with_session(&pool, tenant, teacher, chrono::Utc::now()).await;
-    sqlx::query(
-        "UPDATE live_sessions
-            SET status='live', main_path = 'aula/x/y/z'
-          WHERE id=$1",
-    )
-    .bind(session)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let rows = backend::db::live_sessions::list_live_for_sweep(&pool)
-        .await
-        .unwrap();
-    let found = rows
-        .iter()
-        .find(|r| r.id == session)
-        .expect("live session must appear in the sweep listing");
-    assert_eq!(found.main_path.as_deref(), Some("aula/x/y/z"));
+    assert!(ended.iter().all(|(id, _)| *id != session));
 }
 
 #[tokio::test]
@@ -2074,6 +2010,54 @@ async fn teacher_whiteboard_stroke_broadcasts() {
 
     let msg = next_ws_event_type(&mut f.student_ws, "whiteboard_stroke").await;
     assert_eq!(msg["stroke"]["id"], "s1");
+}
+
+/// Read every text message the socket has queued until it stays quiet for `quiet`.
+async fn drain_ws_until_quiet(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    quiet: std::time::Duration,
+) -> Vec<serde_json::Value> {
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        match tokio::time::timeout(quiet, ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => {
+                seen.push(serde_json::from_str(&t).unwrap_or(serde_json::Value::Null));
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn whiteboard_cursor_reaches_others_but_is_not_echoed_to_its_sender() {
+    let mut f = whiteboard_socket_fixture().await;
+    // Clear the teacher's join backlog (snapshots, presence) so the check below
+    // sees everything that arrives after the pointer moves.
+    drain_ws_until_quiet(&mut f.teacher_ws, std::time::Duration::from_millis(500)).await;
+    f.teacher_ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({ "type": "whiteboard_cursor", "x": 0.25, "y": 0.5 }).to_string(),
+        ))
+        .await
+        .unwrap();
+
+    // Everyone else sees where the teacher is pointing...
+    let msg = next_ws_event_type(&mut f.student_ws, "whiteboard_cursor").await;
+    assert_eq!(msg["x"], 0.25);
+    assert_eq!(msg["y"], 0.5);
+    // ...but the sender never gets their own pointer back: their browser already
+    // shows the real pointer, and the echo was drawn as a second, name-labelled
+    // dot trailing the pen.
+    let teacher_saw =
+        drain_ws_until_quiet(&mut f.teacher_ws, std::time::Duration::from_millis(800)).await;
+    assert!(
+        !teacher_saw.iter().any(|m| m["type"] == "whiteboard_cursor"),
+        "the sender received its own pointer back: {teacher_saw:?}"
+    );
 }
 
 #[tokio::test]

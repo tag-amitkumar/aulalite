@@ -5,6 +5,9 @@ use features_courses::api::{self, ApiContext};
 
 use crate::contexts::{UserContext, UserContextSignal};
 use crate::route_enum::Route;
+use crate::routes::portal_role::{
+    complete_role_sign_in, ChooserMode, PortalRole, RoleChooser, RoleSignInError,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum LoginAudience {
@@ -24,21 +27,54 @@ fn destination_for(user: &UserContext, admin_host: bool) -> Route {
     }
 }
 
+/// `/login` — the role chooser. The platform console host keeps its single
+/// operator sign-in.
 #[component]
 pub fn Login() -> Element {
-    rsx! { LoginExperience { audience: LoginAudience::Academy } }
+    if api::is_admin_host() {
+        return rsx! { LoginExperience { audience: LoginAudience::Academy, portal: None } };
+    }
+    rsx! { LoginExperience { audience: LoginAudience::Academy, portal: None, chooser: true } }
+}
+
+/// `/login/:role` — the sign-in form for one role (teacher/student/organization).
+#[component]
+pub fn LoginAs(role: String) -> Element {
+    let nav = use_navigator();
+    match PortalRole::from_slug(&role) {
+        Some(portal) => rsx! {
+            LoginExperience { audience: LoginAudience::Academy, portal: Some(portal) }
+        },
+        None => {
+            nav.replace(Route::Login {});
+            rsx! { p { "Redirecting…" } }
+        }
+    }
 }
 
 #[component]
 pub fn ParentLogin() -> Element {
-    rsx! { LoginExperience { audience: LoginAudience::Parent } }
+    rsx! { LoginExperience { audience: LoginAudience::Parent, portal: None } }
+}
+
+fn sign_in_failure_message(err: &api::ApiError) -> String {
+    if format!("{err}").contains("email_verification_required") {
+        "Verify your email using the link we sent, then sign in again.".to_string()
+    } else {
+        "We could not finish signing you in. Please try again.".to_string()
+    }
 }
 
 #[component]
-fn LoginExperience(audience: LoginAudience) -> Element {
+fn LoginExperience(
+    audience: LoginAudience,
+    portal: Option<PortalRole>,
+    #[props(default)] chooser: bool,
+) -> Element {
     let nav = use_navigator();
     let mut api_signal = use_context::<Signal<ApiContext>>();
     let mut user_signal = use_context::<UserContextSignal>();
+    let mut role_error = use_signal(|| None::<String>);
 
     let on_success = move |token: String| {
         #[cfg(target_arch = "wasm32")]
@@ -50,7 +86,28 @@ fn LoginExperience(audience: LoginAudience) -> Element {
             id_token: token,
         });
         let api_ctx = api_signal.read().clone();
+        role_error.set(None);
         spawn(async move {
+            if let Some(portal) = portal {
+                // The server decides whether this account may use the chosen
+                // role; a mismatch has already signed the account out again.
+                match complete_role_sign_in(&api_ctx, portal).await {
+                    Ok(user) => {
+                        let destination = destination_for(&user, false);
+                        user_signal.set(Some(user));
+                        nav.push(destination);
+                    }
+                    Err(RoleSignInError::Mismatch(message)) => {
+                        api_signal.set(crate::routes::signed_out_api_context());
+                        user_signal.set(None);
+                        role_error.set(Some(message));
+                    }
+                    Err(RoleSignInError::Api(err)) => {
+                        role_error.set(Some(sign_in_failure_message(&err)));
+                    }
+                }
+                return;
+            }
             if let Ok(dto) = api::get_me(&api_ctx).await {
                 let user = UserContext::from_dto(dto);
                 let destination = destination_for(&user, api::is_admin_host());
@@ -119,6 +176,21 @@ fn LoginExperience(audience: LoginAudience) -> Element {
                         subtitle: "Use the email address invited by your child’s academy.".to_string(),
                         signup_label: "Create your invited account".to_string(),
                     }
+                } else if chooser {
+                    RoleChooser { mode: ChooserMode::Login }
+                } else if let Some(portal) = portal {
+                    features_auth::Login {
+                        on_success: on_success,
+                        kicker: format!("{} sign in", portal.label()),
+                        title: format!("Continue as {}", portal.label().to_lowercase()),
+                        subtitle: portal.blurb().to_string(),
+                    }
+                    if let Some(message) = role_error.read().as_ref() {
+                        div { class: "ds-form-error", role: "alert",
+                            p { "{message}" }
+                        }
+                    }
+                    a { class: "auth-link", href: "/login", "← Choose a different role" }
                 } else {
                     features_auth::Login { on_success: on_success }
                     a {

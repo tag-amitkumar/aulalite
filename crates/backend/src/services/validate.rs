@@ -81,6 +81,75 @@ pub fn chat(raw: &str) -> Result<&str, ApiError> {
     Ok(c)
 }
 
+/// Maximum length of an organization-entered student enrollment number.
+pub const MAX_ENROLLMENT_NUMBER_LEN: usize = 40;
+
+/// Validate an organization-entered student enrollment number (for example an
+/// institute roll number) and return it trimmed, exactly as entered otherwise.
+/// Shape: 1–40 characters, starting with a letter or digit, then letters,
+/// digits, `-`, `/`, `_` or `.`. This mirrors the database CHECK
+/// `^[A-Za-z0-9][A-Za-z0-9/_.-]{0,39}$`; uniqueness is case-insensitive per
+/// organization and enforced by unique indexes.
+pub fn normalize_enrollment_number(raw: &str) -> Result<String, &'static str> {
+    let value = raw.trim();
+    let mut chars = value.chars();
+    let valid = match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() => {
+            value.len() <= MAX_ENROLLMENT_NUMBER_LEN
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '_' | '.'))
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(value.to_string())
+    } else {
+        Err("invalid_enrollment_number")
+    }
+}
+
+/// Organization types an institution can be registered as (DB CHECK on
+/// `tenants.organization_type`).
+pub const ORGANIZATION_TYPES: [&str; 4] = [
+    "educational_institution",
+    "coaching_centre",
+    "independent_tutor",
+    "other",
+];
+
+pub fn is_valid_organization_type(value: &str) -> bool {
+    ORGANIZATION_TYPES.contains(&value)
+}
+
+/// The sign-in portals offered on the role chooser. The server validates the
+/// chosen portal against the caller's real tenant memberships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalRole {
+    Teacher,
+    Student,
+    Organization,
+}
+
+impl PortalRole {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "teacher" => Some(Self::Teacher),
+            "student" => Some(Self::Student),
+            "organization" => Some(Self::Organization),
+            _ => None,
+        }
+    }
+
+    /// Teaching assistants use the teacher portal; organization owners and
+    /// administrators use the organization portal.
+    pub fn matches_tenant_role(self, role: &str) -> bool {
+        match self {
+            Self::Teacher => matches!(role, "teacher" | "ta"),
+            Self::Student => role == "student",
+            Self::Organization => matches!(role, "org_owner" | "org_admin"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +208,68 @@ mod tests {
         assert_eq!(chat(&ok).unwrap().chars().count(), MAX_CHAT_LEN);
         let too_long = "é".repeat(MAX_CHAT_LEN + 1);
         assert_eq!(code(chat(&too_long).unwrap_err()), "chat_too_long");
+    }
+
+    #[test]
+    fn enrollment_number_is_trimmed_and_kept_as_entered() {
+        assert_eq!(
+            normalize_enrollment_number(" RES-2026/001 "),
+            Ok("RES-2026/001".to_string())
+        );
+        assert_eq!(normalize_enrollment_number("a"), Ok("a".to_string()));
+        assert_eq!(
+            normalize_enrollment_number(&"A".repeat(40)),
+            Ok("A".repeat(40))
+        );
+    }
+
+    #[test]
+    fn enrollment_number_rejects_bad_shapes() {
+        for bad in ["", "   ", "-abc", "a b", "x#1", "/x", ".x", "_x"] {
+            assert_eq!(
+                normalize_enrollment_number(bad),
+                Err("invalid_enrollment_number"),
+                "{bad:?} must be rejected"
+            );
+        }
+        assert_eq!(
+            normalize_enrollment_number(&"A".repeat(41)),
+            Err("invalid_enrollment_number")
+        );
+    }
+
+    #[test]
+    fn portal_roles_parse_and_match_tenant_roles() {
+        assert_eq!(PortalRole::parse("teacher"), Some(PortalRole::Teacher));
+        assert_eq!(PortalRole::parse("student"), Some(PortalRole::Student));
+        assert_eq!(
+            PortalRole::parse("organization"),
+            Some(PortalRole::Organization)
+        );
+        assert_eq!(PortalRole::parse("admin"), None);
+        assert_eq!(PortalRole::parse("Teacher"), None);
+
+        assert!(PortalRole::Teacher.matches_tenant_role("teacher"));
+        assert!(PortalRole::Teacher.matches_tenant_role("ta"));
+        assert!(!PortalRole::Teacher.matches_tenant_role("student"));
+        assert!(PortalRole::Student.matches_tenant_role("student"));
+        assert!(!PortalRole::Student.matches_tenant_role("parent"));
+        assert!(PortalRole::Organization.matches_tenant_role("org_owner"));
+        assert!(PortalRole::Organization.matches_tenant_role("org_admin"));
+        assert!(!PortalRole::Organization.matches_tenant_role("teacher"));
+    }
+
+    #[test]
+    fn organization_types_are_a_closed_set() {
+        for ok in [
+            "educational_institution",
+            "coaching_centre",
+            "independent_tutor",
+            "other",
+        ] {
+            assert!(is_valid_organization_type(ok), "{ok}");
+        }
+        assert!(!is_valid_organization_type("school"));
+        assert!(!is_valid_organization_type(""));
     }
 }

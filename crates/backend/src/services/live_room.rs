@@ -180,6 +180,23 @@ pub enum BrokerEvent {
         user_id: Uuid,
     },
     SessionEnded,
+    /// The session's authoritative auto-end deadline. Published when the
+    /// deadline is stamped at go-live and again whenever course staff extend
+    /// the class. `auto_end_at` is `None` when the tenant has auto-end
+    /// disabled, which clients render as "no countdown" rather than as an
+    /// imminent end.
+    SessionEndsAt {
+        auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+        extended_minutes: i32,
+    },
+    /// Broadcast exactly once per approach to the deadline by the 60-second
+    /// sweep, so the room is warned before it closes. Extending the class
+    /// clears `live_sessions.end_warning_sent_at`, which re-arms this for the
+    /// next approach.
+    SessionEndingSoon {
+        auto_end_at: chrono::DateTime<chrono::Utc>,
+        seconds_remaining: i64,
+    },
     RateLimited {
         retry_after_ms: u64,
     },
@@ -247,6 +264,20 @@ pub enum BrokerEvent {
         #[serde(default)]
         room_name: String,
     },
+}
+
+/// Whole seconds between `now` and a session's auto-end deadline, floored at
+/// zero.
+///
+/// Fills `BrokerEvent::SessionEndingSoon::seconds_remaining`. Flooring (rather
+/// than letting the value go negative) means a deadline the 60-second sweep
+/// reaches a tick late renders as "0s left", never as a countdown running
+/// backwards. Truncates toward zero, so 59.9s left reports 59.
+pub fn seconds_remaining_until(
+    auto_end_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    (auto_end_at - now).num_seconds().max(0)
 }
 
 /// Bounds on a breakout layout. A session may have at most `BREAKOUT_MAX_ROOMS`
@@ -571,11 +602,42 @@ pub trait LiveRoomBroker: Send + Sync {
 /// Board history cap, matching the frontend `MAX_STROKES`.
 pub const MAX_WHITEBOARD_STROKES: usize = 256;
 
+/// Marker for an implementation-owned handle that a broker attaches to one
+/// subscription. It carries no methods: the work happens in the implementor's
+/// `Drop`, which runs when the socket's `BrokerSubscription` is dropped. The
+/// Redis broker uses it to deregister the socket from the process-wide
+/// fan-out registry that backs its single shared Redis subscriber.
+pub trait SubscriptionTeardown: Send + Sync {}
+
 pub struct BrokerSubscription {
     pub rx: mpsc::Receiver<BrokerEvent>,
+    /// Held only so it is dropped with the receiver; never read, hence both
+    /// the leading underscore and the explicit allow.
+    #[allow(dead_code)]
+    _teardown: Option<Box<dyn SubscriptionTeardown>>,
 }
 
 impl BrokerSubscription {
+    /// A subscription with no extra teardown, for brokers whose subscriber
+    /// state lives entirely in the returned receiver.
+    pub fn new(rx: mpsc::Receiver<BrokerEvent>) -> Self {
+        Self {
+            rx,
+            _teardown: None,
+        }
+    }
+
+    /// A subscription that drops `teardown` when the socket goes away.
+    pub fn with_teardown(
+        rx: mpsc::Receiver<BrokerEvent>,
+        teardown: Box<dyn SubscriptionTeardown>,
+    ) -> Self {
+        Self {
+            rx,
+            _teardown: Some(teardown),
+        }
+    }
+
     pub async fn recv(&mut self) -> Option<BrokerEvent> {
         self.rx.recv().await
     }
@@ -632,7 +694,7 @@ impl LiveRoomBroker for MockLiveRoomBroker {
             .entry(session_id)
             .or_default()
             .push(tx);
-        Ok(BrokerSubscription { rx })
+        Ok(BrokerSubscription::new(rx))
     }
 
     async fn presence_join(
@@ -1917,5 +1979,100 @@ mod tests {
         assert_eq!(s, "{\"type\":\"breakout_closed\"}");
         let d: BrokerEvent = serde_json::from_str(&s).unwrap();
         assert!(matches!(d, BrokerEvent::BreakoutClosed));
+    }
+
+    #[test]
+    fn broker_event_session_ends_at_round_trips_json() {
+        let deadline = chrono::DateTime::parse_from_rfc3339("2026-09-12T10:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let evt = BrokerEvent::SessionEndsAt {
+            auto_end_at: Some(deadline),
+            extended_minutes: 15,
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"session_ends_at\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            } => {
+                assert_eq!(auto_end_at, Some(deadline));
+                assert_eq!(extended_minutes, 15);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_session_ends_at_carries_no_deadline_as_null() {
+        // A tenant with auto-end disabled leaves `auto_end_at` NULL. The event
+        // must still round-trip so clients can explicitly clear a countdown.
+        let evt = BrokerEvent::SessionEndsAt {
+            auto_end_at: None,
+            extended_minutes: 0,
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"auto_end_at\":null"));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            } => {
+                assert!(auto_end_at.is_none());
+                assert_eq!(extended_minutes, 0);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broker_event_session_ending_soon_round_trips_json() {
+        let deadline = chrono::DateTime::parse_from_rfc3339("2026-09-12T10:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let evt = BrokerEvent::SessionEndingSoon {
+            auto_end_at: deadline,
+            seconds_remaining: 300,
+        };
+        let s = serde_json::to_string(&evt).unwrap();
+        assert!(s.contains("\"type\":\"session_ending_soon\""));
+        let d: BrokerEvent = serde_json::from_str(&s).unwrap();
+        match d {
+            BrokerEvent::SessionEndingSoon {
+                auto_end_at,
+                seconds_remaining,
+            } => {
+                assert_eq!(auto_end_at, deadline);
+                assert_eq!(seconds_remaining, 300);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn seconds_remaining_until_is_floored_and_truncated() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-09-12T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        // Exactly five minutes out — the default warning window.
+        assert_eq!(
+            seconds_remaining_until(now + chrono::Duration::minutes(5), now),
+            300
+        );
+        // Sub-second remainders truncate toward zero rather than round up.
+        assert_eq!(
+            seconds_remaining_until(now + chrono::Duration::milliseconds(59_900), now),
+            59
+        );
+        // A deadline the sweep reaches late never counts backwards.
+        assert_eq!(
+            seconds_remaining_until(now - chrono::Duration::minutes(3), now),
+            0
+        );
+        assert_eq!(seconds_remaining_until(now, now), 0);
     }
 }

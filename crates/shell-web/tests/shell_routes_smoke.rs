@@ -79,15 +79,38 @@ fn dom_for_path(path: &str, signed_in: bool) -> VirtualDom {
 }
 
 #[test]
-fn login_route_renders() {
-    let mut dom = dom_for_path("/login", true);
+fn login_route_renders_role_chooser() {
+    let mut dom = dom_for_path("/login", false);
     dom.rebuild_in_place();
     let html = render(&dom);
-    // Login form should at least render the email field.
+    for label in [
+        "Continue as Teacher",
+        "Continue as Student",
+        "Continue as Organization",
+    ] {
+        assert!(html.contains(label), "missing {label}: {html}");
+    }
+}
+
+#[test]
+fn login_as_role_route_renders_the_sign_in_form() {
+    let mut dom = dom_for_path("/login/student", false);
+    dom.rebuild_in_place();
+    let html = render(&dom);
+    // The role-specific page shows the real sign-in form.
     assert!(
-        html.contains("email") || html.contains("Email"),
-        "html missing email field: {html}"
+        html.contains("type=\"email\"") && html.contains("type=\"password\""),
+        "html missing sign-in fields: {html}"
     );
+    assert!(html.contains("Student"), "{html}");
+}
+
+#[test]
+fn signup_as_organization_explains_invitation_only() {
+    let mut dom = dom_for_path("/signup/organization", false);
+    dom.rebuild_in_place();
+    let html = render(&dom);
+    assert!(html.contains("invitation"), "{html}");
 }
 
 #[test]

@@ -9,6 +9,12 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 pub const MIN_EASE: f32 = 1.3;
+/// Ceiling on a scheduled interval. SM-2 growth is unbounded (ease itself
+/// grows +0.15 per "easy"), and ~24 consecutive graduating reviews push the
+/// interval past `i32::MAX` days, which makes `CURRENT_DATE + interval` fall
+/// outside Postgres' date range and wedges the card permanently. A year is
+/// well past any real study horizon.
+pub const MAX_INTERVAL_DAYS: f32 = 365.0;
 /// New (never-reviewed) cards introduced per review session, on top of all
 /// due cards.
 pub const NEW_CARDS_PER_SESSION: i64 = 10;
@@ -40,14 +46,14 @@ pub fn next_review(state: ReviewState, rating: &str) -> ReviewState {
             repetitions: 0,
         },
         "hard" => ReviewState {
-            interval_days: (state.interval_days * 1.2).max(1.0),
+            interval_days: (state.interval_days * 1.2).clamp(1.0, MAX_INTERVAL_DAYS),
             ease: (ease - 0.15).max(MIN_EASE),
             repetitions: state.repetitions + 1,
         },
         "easy" => ReviewState {
             interval_days: match state.repetitions {
                 0 => 4.0,
-                _ => state.interval_days * ease * 1.3,
+                _ => (state.interval_days * ease * 1.3).min(MAX_INTERVAL_DAYS),
             },
             ease: ease + 0.15,
             repetitions: state.repetitions + 1,
@@ -57,7 +63,7 @@ pub fn next_review(state: ReviewState, rating: &str) -> ReviewState {
             interval_days: match state.repetitions {
                 0 => 1.0,
                 1 => 6.0,
-                _ => state.interval_days * ease,
+                _ => (state.interval_days * ease).min(MAX_INTERVAL_DAYS),
             },
             ease,
             repetitions: state.repetitions + 1,
@@ -354,8 +360,10 @@ pub async fn record_review(
         })
         .unwrap_or_default();
     let next = next_review(state, rating);
-    // Due in ceil(interval) days; "again" (0.0) stays due today.
-    let due_in_days = next.interval_days.ceil() as i32;
+    // Due in ceil(interval) days; "again" (0.0) stays due today. Clamped
+    // again at the write site so a pre-existing oversized row (written before
+    // the MAX_INTERVAL_DAYS cap existed) still yields a valid date.
+    let due_in_days = next.interval_days.ceil().clamp(0.0, MAX_INTERVAL_DAYS) as i32;
     sqlx::query(
         "INSERT INTO flashcard_review_state
             (tenant_id, card_id, user_id, ease, interval_days, repetitions, due_date, last_rating, updated_at)
@@ -383,7 +391,7 @@ pub async fn record_review(
 
 #[cfg(test)]
 mod tests {
-    use super::{next_review, ReviewState, MIN_EASE};
+    use super::{next_review, ReviewState, MAX_INTERVAL_DAYS, MIN_EASE};
 
     #[test]
     fn mirrors_kinetics_sm2_semantics() {
@@ -420,5 +428,31 @@ mod tests {
         let easy = next_review(fresh, "easy");
         assert_eq!(easy.interval_days, 4.0);
         assert!((easy.ease - 2.65).abs() < 0.001);
+    }
+
+    #[test]
+    fn interval_is_capped_so_due_dates_stay_in_range() {
+        // Repeated graduating reviews must plateau at the cap instead of
+        // growing without bound into an out-of-range Postgres date.
+        let mut state = ReviewState {
+            interval_days: 6.0,
+            ease: 2.5,
+            repetitions: 2,
+        };
+        for _ in 0..40 {
+            state = next_review(state, "good");
+            assert!(
+                state.interval_days <= MAX_INTERVAL_DAYS,
+                "{}",
+                state.interval_days
+            );
+        }
+        assert_eq!(state.interval_days, MAX_INTERVAL_DAYS);
+
+        // "easy" and "hard" are capped on the same ceiling.
+        let easy = next_review(state, "easy");
+        assert_eq!(easy.interval_days, MAX_INTERVAL_DAYS);
+        let hard = next_review(state, "hard");
+        assert_eq!(hard.interval_days, MAX_INTERVAL_DAYS);
     }
 }

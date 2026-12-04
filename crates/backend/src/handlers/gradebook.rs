@@ -446,12 +446,23 @@ async fn get_gradebook(
 
 /// RFC 4180 field escaping: quote the field (doubling embedded quotes) iff it
 /// contains a character that would otherwise break the row/column framing.
-/// Mirrors `handlers::attendance_export::csv_escape`.
+/// The RFC-4180 half mirrors `handlers::attendance_export::csv_escape`; the
+/// formula-neutralizing half below has NOT been applied there yet.
+///
+/// Also neutralizes spreadsheet formula injection: Excel / Sheets / LibreOffice
+/// evaluate a cell that opens with `=`, `+`, `-`, `@` (or a leading tab/CR) as a
+/// formula, so an assignment title or student name can otherwise run code in the
+/// exporter's spreadsheet. Prefixing an apostrophe forces a literal text cell.
 fn csv_escape(field: &str) -> String {
+    let field = if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{field}")
+    } else {
+        field.to_string()
+    };
     if field.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", field.replace('"', "\"\""))
     } else {
-        field.to_string()
+        field
     }
 }
 
@@ -726,6 +737,24 @@ mod tests {
         assert!(row.contains("\"Ada, \"\"Lovelace\"\"\""));
         // a1 graded (8.0), a2 ungraded (empty), weighted total 80.0.
         assert!(row.contains(",8.0,,80.0"));
+    }
+
+    #[test]
+    fn csv_escape_neutralizes_formula_prefixes() {
+        // Each formula-trigger prefix gets an apostrophe so the spreadsheet
+        // renders it as text instead of evaluating it.
+        for bad in ["=HYPERLINK(\"http://x\")", "+1", "-1", "@SUM(A1)"] {
+            let escaped = csv_escape(bad);
+            assert!(
+                escaped.starts_with('\'') || escaped.starts_with("\"'"),
+                "not neutralized: {escaped}"
+            );
+        }
+        // A formula that also needs RFC-4180 quoting gets both treatments.
+        assert_eq!(csv_escape("=a,b"), "\"'=a,b\"");
+        // Ordinary text is untouched.
+        assert_eq!(csv_escape("Essay 1"), "Essay 1");
+        assert_eq!(csv_escape("Essay, part 1"), "\"Essay, part 1\"");
     }
 
     #[test]

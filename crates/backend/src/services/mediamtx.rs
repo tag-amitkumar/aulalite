@@ -200,25 +200,6 @@ pub enum MediaMtxCall {
     Healthz,
 }
 
-/// Whether a live MediaMTX session sitting on `session_path` belongs to the
-/// class rooted at `root`, and should therefore be evicted when that class
-/// ends.
-///
-/// A class owns more than its main path: the teacher's screen share publishes
-/// to `<root>/screen`, promoted students to `<root>/student/<id>`, and
-/// breakouts to `<root>/breakout/<id>`. `end-class` only ever passes the main
-/// path, so matching on equality alone would leave every one of those
-/// publishers running after the class was over.
-///
-/// The separator is required: `aula/t/c/s2` must NOT be swept up by a class
-/// rooted at `aula/t/c/s`.
-pub fn is_session_subpath(root: &str, session_path: &str) -> bool {
-    session_path == root
-        || session_path
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
 #[async_trait]
 pub trait MediaMtxClient: Send + Sync {
     /// Idempotent: register/refresh path (typically issued on go-live).
@@ -317,98 +298,20 @@ impl MediaMtxClient for HttpMediaMtxClient {
         Ok(())
     }
 
-    /// Evict every WebRTC session still attached to `path` when a class ends.
-    ///
-    /// This used to POST `/v3/paths/kick/{path}`, which MediaMTX 1.18.2 does
-    /// NOT implement -- probing the running server shows gin's no-route handler
-    /// (`404`, `text/plain`, body `404 page not found`), as opposed to a real
-    /// route's typed `404 {"status":"error",...}` in `application/json`. Because
-    /// the old code deliberately treated `NOT_FOUND` as success, every call
-    /// returned `Ok(())` without evicting anything: end-class never dropped a
-    /// lingering publisher, so a stale session could keep the path occupied and
-    /// make the teacher's next go-live collide with it.
-    ///
-    /// The supported API is per-SESSION: enumerate `/v3/webrtcsessions/list`
-    /// and `POST /v3/webrtcsessions/kick/{id}` for each session on the path.
-    /// Still best-effort -- a session that has already gone away answers
-    /// `404 {"error":"session not found"}`, which is success for our purposes.
     async fn publish_ended(&self, path: &str) -> Result<(), MediaMtxError> {
-        #[derive(serde::Deserialize)]
-        struct SessionItem {
-            id: String,
-            #[serde(default)]
-            path: String,
-        }
-        #[derive(serde::Deserialize)]
-        struct SessionList {
-            #[serde(default)]
-            items: Vec<SessionItem>,
-            #[serde(default)]
-            #[serde(rename = "pageCount")]
-            page_count: u32,
-        }
-
-        // Page through the session list rather than trusting one page: a busy
-        // deployment can hold more sessions than MediaMTX returns by default.
-        let mut ids: Vec<String> = Vec::new();
-        let mut page: u32 = 0;
-        loop {
-            let url = format!(
-                "{}/v3/webrtcsessions/list?page={}&itemsPerPage=1000",
-                self.base_url, page
-            );
-            let resp = self
-                .http
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
-            if !resp.status().is_success() {
-                return Err(MediaMtxError::Api(format!(
-                    "webrtcsessions list: {}",
-                    resp.status()
-                )));
-            }
-            let body: SessionList = crate::services::bounded_http::json(resp, 4 * 1024 * 1024)
-                .await
-                .map_err(|e| MediaMtxError::Api(e.to_string()))?;
-            ids.extend(
-                body.items
-                    .into_iter()
-                    .filter(|s| is_session_subpath(path, &s.path))
-                    .map(|s| s.id),
-            );
-            page += 1;
-            if page >= body.page_count {
-                break;
-            }
-        }
-
-        // Kick EVERY session before reporting a problem. Returning on the first
-        // failure left the remaining publishers on the path running, which is
-        // the exact leak this function exists to prevent -- and the one that
-        // matters most is whichever session is still publishing.
-        let mut failures: Vec<String> = Vec::new();
-        for id in ids {
-            let url = format!("{}/v3/webrtcsessions/kick/{}", self.base_url, id);
-            let resp = match self.http.post(&url).send().await {
-                Ok(resp) => resp,
-                Err(e) => {
-                    failures.push(format!("{id}: {e}"));
-                    continue;
-                }
-            };
-            // A session that ended between the list and the kick is already
-            // gone -- exactly the outcome we wanted.
-            if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
-                failures.push(format!("{id}: {}", resp.status()));
-            }
-        }
-        if !failures.is_empty() {
+        // Best-effort: kick the path so any lingering reader drops cleanly.
+        let url = format!("{}/v3/paths/kick/{}", self.base_url, path);
+        let resp = self
+            .http
+            .post(&url)
+            .send()
+            .await
+            .map_err(|e| MediaMtxError::Transport(e.to_string()))?;
+        if !resp.status().is_success() && resp.status() != reqwest::StatusCode::NOT_FOUND {
             return Err(MediaMtxError::Api(format!(
-                "kick on {}: {}",
+                "kick {}: {}",
                 path,
-                failures.join(", ")
+                resp.status()
             )));
         }
         Ok(())
@@ -580,40 +483,6 @@ mod tests {
         let jwks = signer.public_jwks();
         assert!(jwks.contains("\"kty\":\"RSA\""), "got: {jwks}");
         assert!(jwks.contains("\"n\":"), "got: {jwks}");
-    }
-
-    #[test]
-    fn session_subpath_matches_the_whole_class_tree() {
-        let root = "aula/tenant/course/session";
-        // The main path itself.
-        assert!(is_session_subpath(root, root));
-        // Every sub-surface a class publishes to.
-        assert!(is_session_subpath(root, "aula/tenant/course/session/screen"));
-        assert!(is_session_subpath(
-            root,
-            "aula/tenant/course/session/student/abc"
-        ));
-        assert!(is_session_subpath(
-            root,
-            "aula/tenant/course/session/breakout/1"
-        ));
-    }
-
-    #[test]
-    fn session_subpath_requires_a_separator() {
-        let root = "aula/tenant/course/session";
-        // A DIFFERENT session whose id merely starts with ours must survive:
-        // ending one class must never kick another class's publisher.
-        assert!(!is_session_subpath(root, "aula/tenant/course/session2"));
-        assert!(!is_session_subpath(root, "aula/tenant/course/sessionX/screen"));
-    }
-
-    #[test]
-    fn session_subpath_rejects_unrelated_and_parent_paths() {
-        let root = "aula/tenant/course/session";
-        assert!(!is_session_subpath(root, "aula/other/course/session"));
-        assert!(!is_session_subpath(root, "aula/tenant/course"));
-        assert!(!is_session_subpath(root, ""));
     }
 
     #[tokio::test]

@@ -42,6 +42,62 @@ pub fn current_ice_servers() -> Vec<IceServerConfig> {
     Vec::new()
 }
 
+/// The `Authorization` header value MediaMTX expects for a WHIP/WHEP request,
+/// or `None` when no publish/viewer password was issued.
+///
+/// MediaMTX's `authMethod: http` hook runs for the session `DELETE` as well as
+/// the initial `POST`, so every request against a WHIP/WHEP resource has to
+/// carry this — a teardown without it is rejected and the server keeps the
+/// stale session until its own timeout.
+pub fn basic_auth_header(password: &str) -> Option<String> {
+    use base64::Engine;
+    if password.is_empty() {
+        return None;
+    }
+    let token = base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
+    Some(format!("Basic {token}"))
+}
+
+/// Resolve a WHIP/WHEP `Location` header against the URL the offer was POSTed
+/// to, rejecting a cross-origin target.
+///
+/// The header is frequently a relative path (`/whip/session/abc`), and browsers
+/// resolve a relative `Request` URL against the *document* base — the app
+/// origin, not the media origin — so storing it verbatim points the teardown
+/// DELETE at the wrong host. Mirrors `resolveLocation` in the native bridge
+/// (`live_room_native.rs`), including its cross-origin rejection.
+pub fn resolve_resource_url(post_url: &str, location: &str) -> Option<String> {
+    let base = url::Url::parse(post_url).ok()?;
+    let resolved = base.join(location).ok()?;
+    if resolved.origin() != base.origin() {
+        return None;
+    }
+    Some(resolved.to_string())
+}
+
+/// Explain a media-signalling fetch rejection in deployment terms.
+///
+/// Browsers collapse every network-level failure — unresolvable DNS,
+/// refused connection, TLS handshake failure, blocked mixed content, CORS
+/// rejection — into a single `TypeError: Failed to fetch`, which is
+/// meaningless in the live-room error overlay (issue #39: the production
+/// `live.elementors.guru` DNS record was missing and students only saw
+/// that raw string). When the WHIP/WHEP POST dies before any HTTP
+/// response arrives, the public media URL itself is the thing to check,
+/// so name it and the usual culprits. Any other rejection keeps its raw
+/// rendering.
+pub fn describe_media_fetch_failure(signalling_url: &str, raw_error: &str) -> String {
+    if raw_error.contains("Failed to fetch") || raw_error.contains("NetworkError") {
+        format!(
+            "media server not reachable at {signalling_url} (no HTTP response — \
+             check the host's public DNS, HTTPS reachability, CORS allow-list, \
+             and that the URL is not plain http:// on an https:// page)"
+        )
+    } else {
+        format!("fetch: {raw_error}")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Simulcast encoding tiers (pure, target-independent so it is unit-testable)
 // ---------------------------------------------------------------------------
@@ -70,74 +126,6 @@ pub struct SimulcastTier {
 ///   * `q` — 1/4 resolution, 150 kbps  (thumbnail / poor-network viewers)
 ///   * `h` — 1/2 resolution, 500 kbps  (default for most viewers)
 ///   * `f` — full resolution, 1.5 Mbps (full-screen / good-network viewers)
-/// The video codec the SFU can actually remux, in `RTCRtpCodecCapability.mimeType`
-/// form (the comparison is case-insensitive).
-pub const PREFERRED_VIDEO_CODEC: &str = "video/H264";
-
-/// Reorder a list of codec mime types so every H264 entry comes first, keeping
-/// the browser's relative order within each group.
-///
-/// **Why the publisher must state a preference at all:** HLS and fMP4 cannot
-/// carry VP8, and Chrome offers VP8 first. Published as VP8, MediaMTX ingests
-/// the stream fine over WebRTC but silently drops the video everywhere else --
-/// the HLS master playlist comes back AUDIO-ONLY (measured: `CODECS="opus"`
-/// with no video variant) and the recorder logs `skipping track (VP8)`, so the
-/// HLS fallback player and the session recording both lose the picture. With
-/// H264 the same publish yields `CODECS="avc1.42c01f,opus"` and a real
-/// `video1_stream.m3u8`.
-///
-/// Returns indices into `mime_types` rather than reordering values, so the
-/// caller can reorder the matching JS capability objects. Pure, so the ordering
-/// rule is unit-testable without `web_sys`.
-pub fn h264_first_order(mime_types: &[String]) -> Vec<usize> {
-    let is_h264 = |m: &String| m.eq_ignore_ascii_case(PREFERRED_VIDEO_CODEC);
-    let preferred = mime_types.iter().enumerate().filter(|(_, m)| is_h264(m));
-    let rest = mime_types.iter().enumerate().filter(|(_, m)| !is_h264(m));
-    preferred.chain(rest).map(|(i, _)| i).collect()
-}
-
-/// Whether to actually OFFER the simulcast ladder to the SFU.
-///
-/// **Disabled, because MediaMTX cannot consume it.** MediaMTX 1.18.2 accepts a
-/// RID simulcast offer and even mirrors `a=simulcast`/`a=rid` back in the
-/// answer -- but it performs NO layer selection. It ingests each RID as an
-/// INDEPENDENT track on the path (`stream is available and online, 3 tracks
-/// (VP8, VP8, Opus)`), while a WHEP viewer's offer has exactly ONE video
-/// m-line, so the viewer is bound to whichever VP8 track MediaMTX happened to
-/// match first.
-///
-/// Chromium brings the ladder up bandwidth-limited, so the full-resolution
-/// `f` layer routinely sends nothing at all. When that dead layer is the one
-/// the viewer gets bound to, the student sees a permanently black video --
-/// measured end-to-end in the real app: WHEP 201, `srcObject` attached,
-/// `videoWidth` 0, `framesDecoded` 0, while the teacher was publishing fine.
-/// Which layer wins depends on RTP arrival order inside MediaMTX's 2s
-/// track-gather window, so the failure is INTERMITTENT.
-///
-/// Offering one encoding instead makes the path carry exactly one video track,
-/// which is what MediaMTX and the WHEP viewer both expect, and it delivers the
-/// full-resolution image rather than a quarter-res layer.
-///
-/// The ladder is deliberately kept below (`simulcast_tiers`, and the
-/// `sendEncodings` plumbing) so a simulcast-aware SFU re-enables it by
-/// flipping this one constant.
-pub const SIMULCAST_ENABLED: bool = false;
-
-/// The encodings actually offered on the video transceiver.
-///
-/// With simulcast enabled this is the full ladder, lowest layer first (the
-/// order the spec and Chrome expect). With it disabled it is the TOP tier
-/// alone, so the publisher sends one full-resolution stream and keeps the
-/// bitrate cap. Pure, so the choice is unit-testable without `web_sys`.
-pub fn send_encoding_plan() -> Vec<SimulcastTier> {
-    if SIMULCAST_ENABLED {
-        simulcast_tiers().to_vec()
-    } else {
-        // The top tier is the full-resolution one (scale 1.0).
-        vec![simulcast_tiers()[2]]
-    }
-}
-
 pub fn simulcast_tiers() -> [SimulcastTier; 3] {
     [
         SimulcastTier {
@@ -164,8 +152,7 @@ mod imp {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
         MediaStream, RtcConfiguration, RtcIceServer, RtcPeerConnection, RtcRtpEncodingParameters,
-        RtcRtpTransceiver, RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType,
-        RtcSessionDescriptionInit,
+        RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType, RtcSessionDescriptionInit,
     };
 
     /// Public STUN servers used for ICE candidate gathering so media can
@@ -228,17 +215,9 @@ mod imp {
     /// `web_sys`; the tier *values* live in the pure `simulcast_tiers()`.
     fn build_send_encodings() -> js_sys::Array {
         let arr = js_sys::Array::new();
-        let plan = crate::live_room_whip::send_encoding_plan();
-        // A single-encoding offer must NOT carry a rid: a lone `a=rid` still
-        // makes Chrome emit the simulcast/rid attributes, which is exactly the
-        // multi-track shape MediaMTX mishandles. rids are only meaningful when
-        // there is more than one layer to distinguish.
-        let multi = plan.len() > 1;
-        for tier in plan {
+        for tier in crate::live_room_whip::simulcast_tiers() {
             let enc = RtcRtpEncodingParameters::new();
-            if multi {
-                enc.set_rid(tier.rid);
-            }
+            enc.set_rid(tier.rid);
             enc.set_scale_resolution_down_by(tier.scale);
             enc.set_max_bitrate(tier.max_bitrate);
             enc.set_active(true);
@@ -272,66 +251,191 @@ mod imp {
         let streams = js_sys::Array::new();
         streams.push(stream);
         init.set_streams(&streams);
-        // `addTransceiver` does not throw for valid args. Keep the returned
-        // transceiver: it is the only handle that can state a codec preference
-        // before the offer is created.
-        let transceiver = pc.add_transceiver_with_media_stream_track_and_init(track, &init);
-        prefer_remuxable_video_codec(&transceiver);
+        // `addTransceiver` does not throw for valid args; the typed binding
+        // returns the transceiver, which we don't need to keep (the sender is
+        // reachable later via `getSenders()` for replaceTrack).
+        let _ = pc.add_transceiver_with_media_stream_track_and_init(track, &init);
     }
 
-    /// Offer H264 ahead of every other video codec on this transceiver.
-    ///
-    /// Must run BEFORE `create_offer`. A no-op when the engine exposes no H264
-    /// (publishing then continues exactly as before, just without HLS video) or
-    /// when `setCodecPreferences` is unavailable, so this can only improve the
-    /// negotiated result -- it never blocks a publish. Every non-H264 codec is
-    /// retained behind H264, so a peer without H264 still negotiates VP8.
-    fn prefer_remuxable_video_codec(transceiver: &RtcRtpTransceiver) {
-        let Some(caps) = web_sys::RtcRtpSender::get_capabilities("video") else {
-            return;
-        };
-        // `RtcRtpCapabilities` is bound as a DICTIONARY in web-sys: it exposes
-        // builder setters (`codecs(&mut self, val)`), not getters, so the codec
-        // list has to be read reflectively rather than via `caps.codecs()`.
-        let Ok(codecs) = js_sys::Reflect::get(&caps, &JsValue::from_str("codecs")) else {
-            return;
-        };
-        let Ok(codecs) = codecs.dyn_into::<js_sys::Array>() else {
-            return;
-        };
-        let mimes: Vec<String> = (0..codecs.length())
-            .map(|i| {
-                js_sys::Reflect::get(&codecs.get(i), &JsValue::from_str("mimeType"))
-                    .ok()
-                    .and_then(|v| v.as_string())
-                    .unwrap_or_default()
-            })
-            .collect();
-        // Nothing to prefer: leave the browser's own ordering untouched.
-        if !mimes
-            .iter()
-            .any(|m| m.eq_ignore_ascii_case(crate::live_room_whip::PREFERRED_VIDEO_CODEC))
-        {
-            return;
+    /// `RequestInit` for a WHIP/WHEP resource teardown: `DELETE` plus the same
+    /// `Authorization` header the POST carried, when there is one.
+    pub(crate) fn delete_init(authorization: Option<&str>) -> web_sys::RequestInit {
+        let init = web_sys::RequestInit::new();
+        init.set_method("DELETE");
+        if let Some(auth) = authorization {
+            if let Ok(headers) = web_sys::Headers::new() {
+                if headers.set("Authorization", auth).is_ok() {
+                    init.set_headers(&headers);
+                }
+            }
         }
-        let ordered = js_sys::Array::new();
-        for i in crate::live_room_whip::h264_first_order(&mimes) {
-            ordered.push(&codecs.get(i as u32));
-        }
-        let _ = transceiver.set_codec_preferences(ordered.as_ref());
+        init
     }
 
     pub struct WhipPublisher {
         pub pc: RtcPeerConnection,
         pub resource_url: Option<String>,
+        /// `Authorization` header used for the WHIP POST, replayed on the
+        /// teardown DELETE (MediaMTX authenticates that request too).
+        authorization: Option<String>,
         closed: bool,
     }
 
-    /// One tagged console line per WHIP stage. The publisher failing is
-    /// normally diagnosed from a teacher's console after the fact, so each
-    /// stage that can fail independently gets a line.
-    fn log_whip(msg: &str) {
-        web_sys::console::log_1(&format!("[live_room_whip] {msg}").into());
+    /// How long a publisher gets from WHIP 201 to a connected peer. MediaMTX
+    /// abandons an unconnected session after its own 10 s handshake timeout,
+    /// and a TURN allocation plus DTLS normally completes in 1-3 s.
+    const PUBLISH_CONNECT_TIMEOUT_MS: u32 = 15_000;
+    /// Once connected, how long RTP gets to start leaving the browser.
+    const PUBLISH_MEDIA_TIMEOUT_MS: u32 = 4_000;
+
+    /// A string state property of the peer connection (`connectionState`,
+    /// `iceConnectionState`), read directly so no extra web-sys enum features
+    /// are needed.
+    fn pc_state(pc: &RtcPeerConnection, key: &str) -> String {
+        js_sys::Reflect::get(pc.as_ref(), &JsValue::from_str(key))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default()
+    }
+
+    /// Upper bound on ICE candidate gathering before an offer is posted.
+    const ICE_GATHER_TIMEOUT_MS: u32 = 5_000;
+
+    /// WHIP and WHEP here are non-trickle (no PATCH), so the offer itself has
+    /// to carry this browser's candidates. Posted straight after
+    /// setLocalDescription it carried none: MediaMTX then never learns a remote
+    /// peer's TURN relay candidate, cannot send connectivity checks toward it,
+    /// and behind carrier-grade NAT those checks are what opens the media path.
+    /// Waits for gathering to complete, bounded; if a slow server is still
+    /// being tried, the offer goes out with what has been gathered so far.
+    pub async fn await_ice_gathering(pc: &RtcPeerConnection) {
+        let mut waited = 0;
+        while pc_state(pc, "iceGatheringState") != "complete" && waited < ICE_GATHER_TIMEOUT_MS {
+            gloo_timers::future::TimeoutFuture::new(100).await;
+            waited += 100;
+        }
+    }
+
+    /// Console summary of the candidates an offer carries.
+    pub fn log_offer_candidates(label: &str, sdp: &str) {
+        let candidates = sdp.lines().filter(|l| l.starts_with("a=candidate:")).count();
+        let relay = sdp.lines().any(|l| l.starts_with("a=candidate:") && l.contains(" typ relay"));
+        web_sys::console::info_1(
+            &format!(
+                "[{label}] offer carries {candidates} ICE candidate(s){}",
+                if relay { ", including a TURN relay" } else { "" }
+            )
+            .into(),
+        );
+    }
+
+    /// Resolve once the peer connection is `connected` (ICE + DTLS) and, for a
+    /// publisher with video, RTP packets are actually being sent. A path that
+    /// never connects can sit in `new`/`checking` indefinitely (no candidate
+    /// pair ever answers), so the wait is bounded.
+    async fn verify_media_flowing(pc: &RtcPeerConnection) -> Result<(), String> {
+        let mut waited = 0;
+        loop {
+            let connection = pc_state(pc, "connectionState");
+            let ice = pc_state(pc, "iceConnectionState");
+            if connection == "connected" {
+                break;
+            }
+            if connection == "failed" || ice == "failed" {
+                return Err("media connection failed: no usable network path to the media \
+                     server. A TURN relay is required when publishing from another network."
+                    .to_string());
+            }
+            if connection == "closed" {
+                return Err("media connection closed before it connected".to_string());
+            }
+            if waited >= PUBLISH_CONNECT_TIMEOUT_MS {
+                return Err(format!(
+                    "the media connection did not come up within {} s (ICE state {ice}): \
+                     signalling reached the media server but there is no usable network \
+                     path for the video. A TURN relay is required when publishing from \
+                     another network.",
+                    PUBLISH_CONNECT_TIMEOUT_MS / 1000
+                ));
+            }
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            waited += 250;
+        }
+        log_selected_pair(pc).await;
+
+        let mut waited = 0;
+        loop {
+            let report = crate::live_room_stats::publisher_video_report(pc).await;
+            if !report.has_video_track || report.packets_sent > 0.0 {
+                web_sys::console::info_1(
+                    &format!(
+                        "[live_room_whip] publishing: {} RTP packets sent so far",
+                        report.packets_sent
+                    )
+                    .into(),
+                );
+                return Ok(());
+            }
+            if waited >= PUBLISH_MEDIA_TIMEOUT_MS {
+                return Err(format!(
+                    "connected, but no video packets were sent within {} s ({})",
+                    PUBLISH_MEDIA_TIMEOUT_MS / 1000,
+                    report.verdict()
+                ));
+            }
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            waited += 250;
+        }
+    }
+
+    /// Log the candidate pair the connected publisher uses (candidate types and
+    /// protocols only), so a relayed path is distinguishable from a direct one.
+    async fn log_selected_pair(pc: &RtcPeerConnection) {
+        let Ok(report) = JsFuture::from(pc.get_stats()).await else {
+            return;
+        };
+        let report: js_sys::Map = report.unchecked_into();
+        let field = |v: &JsValue, k: &str| {
+            js_sys::Reflect::get(v, &JsValue::from_str(k))
+                .ok()
+                .and_then(|x| x.as_string())
+                .unwrap_or_default()
+        };
+        let mut pair: Option<JsValue> = None;
+        report.for_each(&mut |value, _| {
+            let nominated = js_sys::Reflect::get(&value, &JsValue::from_str("nominated"))
+                .ok()
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if pair.is_none()
+                && field(&value, "type") == "candidate-pair"
+                && field(&value, "state") == "succeeded"
+                && nominated
+            {
+                pair = Some(value);
+            }
+        });
+        let Some(pair) = pair else {
+            return;
+        };
+        let describe = |id_key: &str| {
+            let candidate = report.get(&JsValue::from_str(&field(&pair, id_key)));
+            let relay = field(&candidate, "relayProtocol");
+            format!(
+                "{}/{}{}",
+                field(&candidate, "candidateType"),
+                field(&candidate, "protocol"),
+                if relay.is_empty() { String::new() } else { format!(" (relay over {relay})") }
+            )
+        };
+        web_sys::console::info_1(
+            &format!(
+                "[live_room_whip] media connected: local {} -> remote {}",
+                describe("localCandidateId"),
+                describe("remoteCandidateId")
+            )
+            .into(),
+        );
     }
 
     pub async fn publish(
@@ -339,14 +443,9 @@ mod imp {
         password: &str,
         local_stream: &MediaStream,
     ) -> Result<WhipPublisher, String> {
-        log_whip(&format!("publish -> {whip_url}"));
         let cfg = rtc_config_with_stun();
         let pc = RtcPeerConnection::new_with_configuration(&cfg)
             .map_err(|e| format!("RtcPeerConnection: {e:?}"))?;
-        // Closes `pc` if any `?` below bails out. Until the WhipPublisher owns
-        // it, nothing else would, and an abandoned connection keeps its ICE
-        // agent and gathered ports alive for the life of the page.
-        let pc_guard = crate::live_room_ice::PcCloseGuard::new(pc.clone());
         let tracks = local_stream.get_tracks();
         for i in 0..tracks.length() {
             let track = tracks.get(i);
@@ -364,145 +463,117 @@ mod imp {
             }
         }
 
-        let offer = JsFuture::from(pc.create_offer())
-            .await
-            .map_err(|e| format!("create_offer: {e:?}"))?;
-        // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
-        // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
-        // instanceof check fails ("offer cast"). The value is known to be the
-        // offer, so cast unchecked.
-        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
-        JsFuture::from(pc.set_local_description(&offer))
-            .await
-            .map_err(|e| format!("set_local_description: {e:?}"))?;
-        log_whip("setLocalDescription OK; waiting for ICE gathering");
+        // Negotiate on a cloned handle and close the original when the
+        // future resolves to an error: the browser keeps an open
+        // RTCPeerConnection (with every local track still attached) alive
+        // even after the Rust handle drops, so a failed publish would
+        // otherwise leak one PC — and its camera/mic tracks — per attempt.
+        let pc_for_publisher = pc.clone();
+        let result = async move {
+            let offer = JsFuture::from(pc_for_publisher.create_offer())
+                .await
+                .map_err(|e| format!("create_offer: {e:?}"))?;
+            // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
+            // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
+            // instanceof check fails ("offer cast"). The value is known to be the
+            // offer, so cast unchecked.
+            let offer: RtcSessionDescriptionInit = offer.unchecked_into();
+            JsFuture::from(pc_for_publisher.set_local_description(&offer))
+                .await
+                .map_err(|e| format!("set_local_description: {e:?}"))?;
+            await_ice_gathering(&pc_for_publisher).await;
+            // Typed read of the local description (per design Q1-C / typed SDP
+            // section). `pc.local_description()` returns `Option<RtcSessionDescription>`
+            // and `.sdp()` is a typed accessor — no Reflect.get fallback needed.
+            let local_sdp = pc_for_publisher
+                .local_description()
+                .ok_or_else(|| "no local SDP".to_string())?
+                .sdp();
+            log_offer_candidates("live_room_whip", &local_sdp);
 
-        // WHIP is a ONE-SHOT exchange: the SDP POSTed below is the only
-        // opportunity to tell MediaMTX where to send its connectivity checks,
-        // and `set_local_description` resolves BEFORE gathering has produced
-        // anything. Wait for gathering to complete so the offer carries every
-        // host / server-reflexive / RELAY candidate. Without this the offer
-        // ships with zero candidates (measured), and the session can only
-        // connect when the browser reaches one of MediaMTX's own candidates
-        // directly and MediaMTX learns ours as peer-reflexive -- which is why a
-        // cross-network teacher died with MediaMTX's
-        // "deadline exceeded while waiting connection".
-        //
-        // TURN/STUN configuration still comes from current_ice_servers(); this
-        // wait is what lets those relay candidates actually reach the server.
-        let gathered = crate::live_room_ice::await_ice_gathering(
-            &pc,
-            crate::live_room_ice::ICE_GATHERING_TIMEOUT_MS,
-        )
-        .await;
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
+            let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
+            headers
+                .set("Content-Type", "application/sdp")
+                .map_err(|e| format!("set Content-Type: {e:?}"))?;
+            let authorization = super::basic_auth_header(password);
+            if let Some(auth) = authorization.as_deref() {
+                headers
+                    .set("Authorization", auth)
+                    .map_err(|e| format!("set Authorization: {e:?}"))?;
+            }
+            init.set_headers(&headers);
+            let req = web_sys::Request::new_with_str_and_init(whip_url, &init)
+                .map_err(|e| format!("Request: {e:?}"))?;
+            let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
+            let resp_value = JsFuture::from(win.fetch_with_request(&req))
+                .await
+                .map_err(|e| super::describe_media_fetch_failure(whip_url, &format!("{e:?}")))?;
+            let resp: web_sys::Response = resp_value
+                .dyn_into()
+                .map_err(|_| "response cast".to_string())?;
+            if !resp.ok() {
+                return Err(format!("WHIP returned {}", resp.status()));
+            }
+            // Resolve the (often relative) Location against the POST URL, and
+            // drop a cross-origin target: a bare relative path would otherwise
+            // resolve against the app origin when the DELETE is issued.
+            let location = resp
+                .headers()
+                .get("Location")
+                .ok()
+                .flatten()
+                .and_then(|loc| super::resolve_resource_url(whip_url, &loc));
+            let answer_text_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
+            let answer_text_value = JsFuture::from(answer_text_promise)
+                .await
+                .map_err(|e| format!("body await: {e:?}"))?;
+            let answer_sdp = answer_text_value
+                .as_string()
+                .ok_or_else(|| "non-string SDP".to_string())?;
 
-        // Typed read of the local description (per design Q1-C / typed SDP
-        // section). `pc.local_description()` returns `Option<RtcSessionDescription>`
-        // and `.sdp()` is a typed accessor — no Reflect.get fallback needed.
-        let local_sdp = pc
-            .local_description()
-            .ok_or_else(|| "no local SDP".to_string())?
-            .sdp();
+            let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+            answer_init.set_sdp(&answer_sdp);
+            JsFuture::from(pc_for_publisher.set_remote_description(&answer_init))
+                .await
+                .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-        // A gathering timeout means a STUN/TURN server did not answer in time;
-        // a zero-candidate offer means the session can only work same-LAN.
-        // Logging both turns "the stream is just black" into a diagnosable
-        // event instead of a silent degradation.
-        let candidates = crate::live_room_ice::candidate_count(&local_sdp);
-        log_whip(&format!(
-            "ICE gathering complete={gathered}, {candidates} candidate(s) in the offer"
-        ));
-        if !gathered || candidates == 0 {
-            web_sys::console::warn_1(
+            let mut publisher = WhipPublisher {
+                pc: pc_for_publisher,
+                resource_url: location,
+                authorization,
+                closed: false,
+            };
+            // WHIP 201 only means MediaMTX accepted the offer. Nothing is
+            // published until ICE + DTLS connect, and a publisher with no
+            // usable network path (another network, no TURN relay) never gets
+            // there: MediaMTX drops the session at its handshake timeout and
+            // every student's WHEP gets 404. So this is a successful publish
+            // only once the connection is up and RTP is leaving the browser;
+            // otherwise free the server-side session now and say why.
+            web_sys::console::info_1(
                 &format!(
-                    "[live_room_whip] publishing an incomplete offer: gathering_complete={gathered} candidates={candidates}"
+                    "[live_room_whip] WHIP {} for {whip_url}; waiting for the media connection",
+                    resp.status()
                 )
                 .into(),
             );
+            if let Err(e) = verify_media_flowing(&publisher.pc).await {
+                web_sys::console::warn_1(
+                    &format!("[live_room_whip] publish failed after WHIP signalling: {e}").into(),
+                );
+                let _ = publisher.close().await;
+                return Err(e);
+            }
+            Ok(publisher)
         }
-
-        let init = web_sys::RequestInit::new();
-        init.set_method("POST");
-        init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
-        let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
-        headers
-            .set("Content-Type", "application/sdp")
-            .map_err(|e| format!("set Content-Type: {e:?}"))?;
-        if !password.is_empty() {
-            use base64::Engine;
-            let token = base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
-            headers
-                .set("Authorization", &format!("Basic {token}"))
-                .map_err(|e| format!("set Authorization: {e:?}"))?;
+        .await;
+        if result.is_err() {
+            pc.close();
         }
-        init.set_headers(&headers);
-        let req = web_sys::Request::new_with_str_and_init(whip_url, &init)
-            .map_err(|e| format!("Request: {e:?}"))?;
-        let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
-        let resp_value = JsFuture::from(win.fetch_with_request(&req))
-            .await
-            .map_err(|e| format!("fetch: {e:?}"))?;
-        let resp: web_sys::Response = resp_value
-            .dyn_into()
-            .map_err(|_| "response cast".to_string())?;
-        log_whip(&format!("WHIP POST -> {} {}", resp.status(), resp.status_text()));
-        if !resp.ok() {
-            return Err(format!("WHIP returned {}", resp.status()));
-        }
-        // MediaMTX answers with a RELATIVE Location (measured:
-        // `/aula/<tenant>/<course>/<session>/whip/<uuid>`). Resolving it
-        // against `whip_url` keeps teardown pointed at the MEDIA host -- handed
-        // to `fetch()` raw it would resolve against the PAGE origin, so the
-        // DELETE never reached MediaMTX and publisher sessions leaked until the
-        // next publish evicted them with "closing existing publisher".
-        let location = resp
-            .headers()
-            .get("Location")
-            .ok()
-            .flatten()
-            .and_then(|loc| crate::live_room_ice::resolve_resource_url(whip_url, &loc));
-        log_whip(&format!(
-            "Location -> {}",
-            location.as_deref().unwrap_or("(absent -- teardown will be skipped)")
-        ));
-        let answer_text_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
-        let answer_text_value = JsFuture::from(answer_text_promise)
-            .await
-            .map_err(|e| format!("body await: {e:?}"))?;
-        let answer_sdp = answer_text_value
-            .as_string()
-            .ok_or_else(|| "non-string SDP".to_string())?;
-
-        let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-        answer_init.set_sdp(&answer_sdp);
-        JsFuture::from(pc.set_remote_description(&answer_init))
-            .await
-            .map_err(|e| format!("set_remote_description: {e:?}"))?;
-
-        let mut publisher = WhipPublisher {
-            pc,
-            resource_url: location,
-            closed: false,
-        };
-
-        // A 201 only proves the SDP was accepted. ICE/DTLS can still fail
-        // afterwards, and until now that failure was invisible: publish()
-        // returned Ok, the teacher's UI said "live", and viewers got
-        // `404 no stream is available on path ...`. Verify the connection
-        // really came up, and release the server-side session when it did not
-        // so MediaMTX is not left holding a dead publisher.
-        // The publisher owns the connection from here: its close()/Drop handle
-        // teardown, including on the failure path just below.
-        pc_guard.disarm();
-
-        if let Err(e) = crate::live_room_ice::await_connected(&publisher.pc).await {
-            log_whip(&format!("publisher did NOT connect: {e}"));
-            let _ = publisher.close().await;
-            return Err(format!("WHIP publish did not connect: {e}"));
-        }
-        log_whip("publisher connected");
-
-        Ok(publisher)
+        result
     }
 
     impl WhipPublisher {
@@ -586,10 +657,10 @@ mod imp {
             // 2. Close the peer connection.
             self.pc.close();
 
-            // 3. Best-effort DELETE on the WHIP resource URL.
+            // 3. Best-effort DELETE on the WHIP resource URL, carrying the same
+            // Basic credential as the POST (MediaMTX authenticates it too).
             if let Some(url) = self.resource_url.take() {
-                let init = web_sys::RequestInit::new();
-                init.set_method("DELETE");
+                let init = delete_init(self.authorization.as_deref());
                 if let Some(win) = web_sys::window() {
                     if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                         let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -626,9 +697,9 @@ mod imp {
 
             // Best-effort DELETE in a detached task.
             if let Some(url) = self.resource_url.take() {
+                let authorization = self.authorization.take();
                 wasm_bindgen_futures::spawn_local(async move {
-                    let init = web_sys::RequestInit::new();
-                    init.set_method("DELETE");
+                    let init = delete_init(authorization.as_deref());
                     if let Some(win) = web_sys::window() {
                         if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &init) {
                             let _ = JsFuture::from(win.fetch_with_request(&req)).await;
@@ -716,73 +787,6 @@ mod tests {
     }
 
     #[test]
-    fn h264_is_ordered_ahead_of_every_other_codec() {
-        let mimes: Vec<String> = ["video/VP8", "video/rtx", "video/H264", "video/VP9"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        // H264 first, then the rest in their original relative order.
-        assert_eq!(h264_first_order(&mimes), vec![2, 0, 1, 3]);
-    }
-
-    #[test]
-    fn h264_matching_is_case_insensitive() {
-        let mimes: Vec<String> = ["video/VP8", "video/h264"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(h264_first_order(&mimes), vec![1, 0]);
-    }
-
-    #[test]
-    fn every_codec_survives_the_reorder() {
-        // Nothing may be dropped: a peer without H264 must still find VP8.
-        let mimes: Vec<String> = ["video/VP8", "video/H264", "video/AV1", "video/H264"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let order = h264_first_order(&mimes);
-        assert_eq!(order.len(), mimes.len());
-        let mut sorted = order.clone();
-        sorted.sort_unstable();
-        assert_eq!(sorted, vec![0, 1, 2, 3], "reorder must be a permutation");
-        // Both H264 entries lead.
-        assert_eq!(&order[..2], &[1, 3]);
-    }
-
-    #[test]
-    fn order_is_stable_when_no_h264_is_present() {
-        let mimes: Vec<String> = ["video/VP8", "video/VP9"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(h264_first_order(&mimes), vec![0, 1]);
-    }
-
-    #[test]
-    fn send_encoding_plan_is_a_single_full_resolution_layer_by_default() {
-        // MediaMTX does no layer selection, so offering the ladder produces a
-        // multi-VP8 path that a one-m-line WHEP viewer cannot reliably consume.
-        const { assert!(!SIMULCAST_ENABLED, "default must stay off against MediaMTX") };
-        let plan = send_encoding_plan();
-        assert_eq!(plan.len(), 1, "one encoding => one video track on the path");
-        assert_eq!(plan[0].scale, 1.0, "viewers must get full resolution");
-        assert_eq!(plan[0].max_bitrate, 1_500_000);
-    }
-
-    #[test]
-    fn send_encoding_plan_still_exposes_the_full_ladder() {
-        // The ladder itself must remain intact so a simulcast-capable SFU can
-        // be enabled by flipping SIMULCAST_ENABLED alone.
-        let tiers = simulcast_tiers();
-        assert_eq!(tiers.len(), 3);
-        assert_eq!(
-            send_encoding_plan().len(),
-            if SIMULCAST_ENABLED { 3 } else { 1 }
-        );
-    }
-
-    #[test]
     fn simulcast_rids_are_unique() {
         let tiers = simulcast_tiers();
         for i in 0..tiers.len() {
@@ -791,7 +795,90 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn basic_auth_header_encodes_an_empty_username() {
+        // MediaMTX expects `:<password>` base64-encoded, matching the POST.
+        assert_eq!(
+            basic_auth_header("s3cret").as_deref(),
+            Some("Basic OnMzY3JldA==")
+        );
+    }
+
+    #[test]
+    fn basic_auth_header_is_none_without_a_password() {
+        assert!(basic_auth_header("").is_none());
+    }
+
+    #[test]
+    fn resolve_resource_url_joins_a_relative_location() {
+        let resolved = resolve_resource_url(
+            "https://live.example.test/aula/t/c/s/whip",
+            "/aula/t/c/s/whip/session/abc",
+        );
+        assert_eq!(
+            resolved.as_deref(),
+            Some("https://live.example.test/aula/t/c/s/whip/session/abc")
+        );
+    }
+
+    #[test]
+    fn resolve_resource_url_keeps_a_same_origin_absolute_location() {
+        let resolved = resolve_resource_url(
+            "https://live.example.test/whip",
+            "https://live.example.test/whip/session/abc",
+        );
+        assert_eq!(
+            resolved.as_deref(),
+            Some("https://live.example.test/whip/session/abc")
+        );
+    }
+
+    #[test]
+    fn resolve_resource_url_rejects_a_cross_origin_location() {
+        // The teardown must never be aimed at another host.
+        let resolved = resolve_resource_url(
+            "https://live.example.test/whip",
+            "https://attacker.example/whip/session/abc",
+        );
+        assert!(resolved.is_none());
+    }
+
+    #[test]
+    fn resolve_resource_url_rejects_an_unparseable_post_url() {
+        assert!(resolve_resource_url("not a url", "/session/abc").is_none());
+    }
+
+    #[test]
+    fn fetch_failure_names_the_signalling_url_and_checks() {
+        // The exact rendering browsers produce for NXDOMAIN / refused
+        // connection / TLS failure / CORS rejection (issue #39).
+        let msg = describe_media_fetch_failure(
+            "https://live.example.test/tenant/course/session/whep",
+            r#"JsValue("TypeError: Failed to fetch")"#,
+        );
+        assert!(msg.contains("https://live.example.test/tenant/course/session/whep"));
+        assert!(msg.contains("DNS"));
+        assert!(msg.contains("CORS"));
+        assert!(!msg.contains("TypeError"));
+    }
+
+    #[test]
+    fn fetch_failure_passes_through_unknown_rejections() {
+        let msg = describe_media_fetch_failure(
+            "https://live.example.test/x/whep",
+            r#"JsValue("some other failure")"#,
+        );
+        assert_eq!(msg, r#"fetch: JsValue("some other failure")"#);
+    }
+
+    #[test]
+    fn fetch_failure_catches_networkerror_wording() {
+        let msg = describe_media_fetch_failure(
+            "https://live.example.test/x/whip",
+            r#"JsValue("NetworkError when attempting to fetch resource.")"#,
+        );
+        assert!(msg.contains("media server not reachable"));
+        assert!(msg.contains("https://live.example.test/x/whip"));
+    }
 }
-
-
-

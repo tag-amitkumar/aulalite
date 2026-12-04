@@ -919,7 +919,7 @@ async fn apply_subscription(
     let trial_end = ts_to_dt(sub_obj, "trial_end");
     let stripe_sub_id = sub_obj.get("id").and_then(|v| v.as_str());
 
-    let applied = db::billing::apply_stripe_subscription_event(
+    match db::billing::apply_stripe_subscription_event(
         pool,
         tenant_id,
         &plan_id,
@@ -931,11 +931,21 @@ async fn apply_subscription(
         event_created_at,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if !applied {
-        tracing::info!(%tenant_id, %event_created_at, "stripe webhook: ignored stale subscription event");
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        db::billing::StripeSubscriptionEventResult::Applied => Ok(()),
+        db::billing::StripeSubscriptionEventResult::Stale => {
+            tracing::info!(%tenant_id, %event_created_at, "stripe webhook: ignored stale subscription event");
+            Ok(())
+        }
+        db::billing::StripeSubscriptionEventResult::SubscriptionMismatch => {
+            // A historical subscription on the same Stripe customer is a
+            // valid event, but cannot mutate the current entitlement. This
+            // must be a 200: an error would be redelivered forever.
+            tracing::warn!(%tenant_id, "stripe webhook: ignored event for a different subscription");
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// Update only the status on an existing subscription row, resolving tenant by

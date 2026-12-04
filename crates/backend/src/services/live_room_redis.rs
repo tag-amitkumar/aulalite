@@ -14,19 +14,21 @@
 
 use super::live_room::{
     BreakoutState, BrokerError, BrokerEvent, BrokerSubscription, HandRaiseEntry, LiveRoomBroker,
-    PollState, PollVoteOutcome, PresenceEntry, WhiteboardStroke,
+    PollState, PollVoteOutcome, PresenceEntry, SubscriptionTeardown, WhiteboardStroke,
 };
 use async_trait::async_trait;
 use fred::clients::SubscriberClient;
 use fred::interfaces::EventInterface;
 use fred::prelude::{
     Builder, Client, ClientLike, Expiration, KeysInterface, ListInterface, LuaInterface,
-    PubsubInterface, SetOptions, SortedSetsInterface,
+    PubsubInterface, ReconnectPolicy, SetOptions, SortedSetsInterface, Value,
 };
 use fred::types::config::Config;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
 // ── key helpers ────────────────────────────────────────────────────────────────
@@ -36,7 +38,10 @@ fn simple(id: Uuid) -> String {
 }
 
 fn events_chan(session_id: Uuid) -> String {
-    format!("aulalite:room:{}:events", simple(session_id))
+    format!(
+        "{ROOM_CHANNEL_PREFIX}{}{ROOM_CHANNEL_SUFFIX}",
+        simple(session_id)
+    )
 }
 
 fn legacy_presence_key(session_id: Uuid) -> String {
@@ -145,9 +150,13 @@ redis.call('HDEL', KEYS[2], unpack(members))
 return #members
 "#;
 
+/// ARGV[3] is a TTL in seconds. Without it an abandoned room (teacher closes
+/// the tab, or the session is ended by the auto-end sweep, which never calls
+/// `clear_room_state`) strands the whole stroke history in Redis forever.
 const WHITEBOARD_APPEND_SCRIPT: &str = r#"
 redis.call('RPUSH', KEYS[1], ARGV[1])
 redis.call('LTRIM', KEYS[1], -tonumber(ARGV[2]), -1)
+redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1
 "#;
 
@@ -189,6 +198,196 @@ fn decode_presence(detail: &str, last_seen_ms: i64) -> Result<PresenceEntry, Bro
     Ok(entry)
 }
 
+// ── in-process fan-out registry ────────────────────────────────────────────────
+
+/// The single glob the process-wide subscriber watches. Every channel produced
+/// by `events_chan` matches it, so one Redis connection serves every socket on
+/// this process — the previous design opened a dedicated subscriber connection
+/// (and a pump task) per WebSocket, so a 200-student class cost 200 Redis
+/// connections for one room.
+const ROOM_EVENTS_PATTERN: &str = "aulalite:room:*:events";
+
+/// Shared prefix of a room events channel. `events_chan` builds with it and
+/// `session_from_events_chan` strips it back off.
+const ROOM_CHANNEL_PREFIX: &str = "aulalite:room:";
+const ROOM_CHANNEL_SUFFIX: &str = ":events";
+
+/// Buffer depth of one socket's event queue. Matches the previous per-socket
+/// channel. Delivery is a non-blocking `try_send`: a socket that cannot keep up
+/// loses events rather than stalling the one shared pump for the whole process.
+const SOCKET_CHANNEL_CAPACITY: usize = 64;
+
+/// Backoff bounds for rebuilding the shared subscriber if its client stops for
+/// good (fred's own reconnect policy handles ordinary connection drops).
+const SUBSCRIBER_MIN_BACKOFF: Duration = Duration::from_millis(250);
+const SUBSCRIBER_MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Cap on the courtesy `QUIT` sent to a stopped subscriber before it is
+/// replaced: with a reconnect policy in play a command can wait on the server
+/// coming back, and nothing may delay rebuilding the fan-out that long.
+const SUBSCRIBER_QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often the shared subscription is re-asserted. `PSUBSCRIBE` on a pattern
+/// that is already subscribed is a no-op, so re-issuing it on a timer costs one
+/// command per interval and self-heals any state where the subscription was
+/// lost without a reconnect notification this task could see — the one failure
+/// that would otherwise silence every live room on the process indefinitely.
+const SUBSCRIPTION_AUDIT: Duration = Duration::from_secs(15);
+
+/// Recover the session id from an events channel name, or `None` when the
+/// channel is not one of ours — Redis globs let `*` span `:` too, so
+/// `ROOM_EVENTS_PATTERN` can deliver channels this does not accept.
+fn session_from_events_chan(channel: &str) -> Option<Uuid> {
+    let rest = channel.strip_prefix(ROOM_CHANNEL_PREFIX)?;
+    let id = rest.strip_suffix(ROOM_CHANNEL_SUFFIX)?;
+    Uuid::parse_str(id).ok()
+}
+
+/// One subscribed socket. `id` is process-unique so a drop removes exactly the
+/// socket that left, even when the same room holds several sockets.
+struct RoomSocket {
+    id: u64,
+    tx: mpsc::Sender<BrokerEvent>,
+}
+
+/// Which sockets on this process are currently in which room. Populated by
+/// `subscribe`, drained by `RoomRegistration::drop`, read by the shared pump.
+#[derive(Default)]
+struct RoomFanout {
+    rooms: Mutex<HashMap<Uuid, Vec<RoomSocket>>>,
+    next_socket_id: AtomicU64,
+}
+
+impl RoomFanout {
+    /// Every critical section below is lock-only (no `.await` while held), so
+    /// recovering a poisoned guard is safe — and far better than leaving every
+    /// live room on the process permanently broken after one unrelated panic.
+    fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Vec<RoomSocket>>> {
+        self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Attach a new socket to `session_id`, returning its event receiver plus
+    /// the handle whose drop detaches it again. An associated function because
+    /// the registration needs to hold its own `Arc` to the registry.
+    fn register(
+        this: &Arc<Self>,
+        session_id: Uuid,
+    ) -> (mpsc::Receiver<BrokerEvent>, RoomRegistration) {
+        let (tx, rx) = mpsc::channel(SOCKET_CHANNEL_CAPACITY);
+        let socket_id = this.next_socket_id.fetch_add(1, Ordering::Relaxed);
+        this.lock()
+            .entry(session_id)
+            .or_default()
+            .push(RoomSocket { id: socket_id, tx });
+        (
+            rx,
+            RoomRegistration {
+                fanout: Arc::clone(this),
+                session_id,
+                socket_id,
+            },
+        )
+    }
+
+    /// Detach one socket. The last leaver also drops the room's map entry so
+    /// the registry cannot grow without bound over a server's lifetime.
+    fn unregister(&self, session_id: Uuid, socket_id: u64) {
+        let mut rooms = self.lock();
+        let Some(sockets) = rooms.get_mut(&session_id) else {
+            return;
+        };
+        sockets.retain(|socket| socket.id != socket_id);
+        if sockets.is_empty() {
+            rooms.remove(&session_id);
+        }
+    }
+
+    /// Cheap pre-check so the pump can skip decoding events for rooms that have
+    /// no socket on this process (every replica sees every room's traffic).
+    fn has_room(&self, session_id: Uuid) -> bool {
+        self.lock().contains_key(&session_id)
+    }
+
+    /// Fan one event out to the sockets currently in `session_id` — and only
+    /// those, so a message for room A can never reach a socket in room B.
+    /// Returns how many sockets accepted it.
+    fn deliver(&self, session_id: Uuid, event: &BrokerEvent) -> usize {
+        let mut rooms = self.lock();
+        let Some(sockets) = rooms.get_mut(&session_id) else {
+            return 0;
+        };
+        let mut delivered = 0usize;
+        sockets.retain(|socket| match socket.tx.try_send(event.clone()) {
+            Ok(()) => {
+                delivered += 1;
+                true
+            }
+            // A backed-up socket keeps its slot: dropping one event beats
+            // blocking the shared pump for every other room on the process.
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(%session_id, "live-room socket queue full; dropping event");
+                true
+            }
+            // The WebSocket went away without its registration being dropped
+            // yet (or between the two); prune it now.
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        });
+        if sockets.is_empty() {
+            rooms.remove(&session_id);
+        }
+        delivered
+    }
+
+    #[cfg(test)]
+    fn room_count(&self) -> usize {
+        self.lock().len()
+    }
+
+    #[cfg(test)]
+    fn socket_count(&self, session_id: Uuid) -> usize {
+        self.lock().get(&session_id).map_or(0, Vec::len)
+    }
+}
+
+/// Handle held by one socket's `BrokerSubscription`. Dropping the subscription
+/// drops this, which deregisters the socket from the shared registry.
+struct RoomRegistration {
+    fanout: Arc<RoomFanout>,
+    session_id: Uuid,
+    socket_id: u64,
+}
+
+impl Drop for RoomRegistration {
+    fn drop(&mut self) {
+        self.fanout.unregister(self.session_id, self.socket_id);
+    }
+}
+
+impl SubscriptionTeardown for RoomRegistration {}
+
+/// Decode one raw pubsub payload and hand it to the room's sockets. Split out
+/// of the pump (and kept free of `fred::protocol` types) so the whole
+/// channel-parse → decode → fan-out path is unit-testable without Redis.
+fn dispatch_event(fanout: &RoomFanout, channel: &str, payload: Value) -> usize {
+    let Some(session_id) = session_from_events_chan(channel) else {
+        return 0;
+    };
+    // Skip the JSON decode entirely for rooms nobody on this process is in.
+    if !fanout.has_room(session_id) {
+        return 0;
+    }
+    let Some(raw) = payload.into_string() else {
+        return 0;
+    };
+    match serde_json::from_str::<BrokerEvent>(&raw) {
+        Ok(event) => fanout.deliver(session_id, &event),
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "undecodable live-room event");
+            0
+        }
+    }
+}
+
 // ── broker struct ──────────────────────────────────────────────────────────────
 
 /// Production broker backed by a self-hosted Redis instance.
@@ -197,11 +396,14 @@ fn decode_presence(detail: &str, last_seen_ms: i64) -> Result<PresenceEntry, Bro
 #[derive(Clone)]
 pub struct RedisLiveRoomBroker {
     client: Arc<Client>,
-    url: Arc<String>,
+    fanout: Arc<RoomFanout>,
 }
 
 impl RedisLiveRoomBroker {
     /// Connect to Redis at `url` (e.g. `"redis://127.0.0.1:6379"`).
+    ///
+    /// Also opens the process's single pubsub subscriber and spawns the one
+    /// task that fans received messages out to the sockets in each room.
     pub async fn connect(url: impl Into<String>) -> Result<Self, BrokerError> {
         let url = url.into();
         let config = Config::from_url(&url)
@@ -213,20 +415,47 @@ impl RedisLiveRoomBroker {
             .init()
             .await
             .map_err(|e| BrokerError::Transport(format!("redis connect: {e}")))?;
+
+        let url = Arc::new(url);
+        let fanout = Arc::new(RoomFanout::default());
+        // Established before `connect` returns so a socket that subscribes
+        // immediately afterwards cannot miss an event published to it.
+        let subscriber = Self::start_subscriber(&url).await?;
+        tokio::spawn(run_fanout(url, Arc::clone(&fanout), subscriber));
+
         Ok(Self {
             client: Arc::new(client),
-            url: Arc::new(url),
+            fanout,
         })
     }
 
-    /// Build a fresh `SubscriberClient` from the stored URL (needed per-subscription
-    /// because a `SubscriberClient` blocks its connection for pubsub).
-    fn new_subscriber(&self) -> Result<SubscriberClient, BrokerError> {
-        let config = Config::from_url(&self.url)
+    /// Build, connect, and `psubscribe` the one shared `SubscriberClient` (a
+    /// subscriber blocks its connection for pubsub, so it cannot be the same
+    /// connection as the command client).
+    async fn start_subscriber(url: &str) -> Result<SubscriberClient, BrokerError> {
+        let config = Config::from_url(url)
             .map_err(|e| BrokerError::Transport(format!("redis url parse: {e}")))?;
-        Builder::from_config(config)
+        let mut builder = Builder::from_config(config);
+        // `max_attempts = 0` means retry forever: there is exactly one
+        // subscriber per process now, so giving up on it would silently kill
+        // the realtime feed of every live room at once. Only the subscriber
+        // gets a policy — the command client keeps failing fast so request
+        // handlers surface a Redis outage instead of hanging on it.
+        builder.set_policy(ReconnectPolicy::new_exponential(0, 100, 10_000, 2));
+        let subscriber = builder
             .build_subscriber_client()
-            .map_err(|e| BrokerError::Transport(format!("subscriber build: {e}")))
+            .map_err(|e| BrokerError::Transport(format!("subscriber build: {e}")))?;
+        drop(
+            subscriber
+                .init()
+                .await
+                .map_err(|e| BrokerError::Transport(format!("subscriber init: {e}")))?,
+        );
+        subscriber
+            .psubscribe(ROOM_EVENTS_PATTERN)
+            .await
+            .map_err(|e| BrokerError::Transport(format!("psubscribe: {e}")))?;
+        Ok(subscriber)
     }
 
     /// Read the session's active poll state, or `None` when there is no poll.
@@ -242,6 +471,91 @@ impl RedisLiveRoomBroker {
         let state: PollState = serde_json::from_str(&s)
             .map_err(|e| BrokerError::Payload(format!("poll decode: {e}")))?;
         Ok(Some(state))
+    }
+}
+
+// ── shared subscriber pump ─────────────────────────────────────────────────────
+
+/// Own the process's single subscriber for the life of the broker: pump its
+/// messages into the registry, and rebuild the whole client if it ever stops.
+///
+/// Ordinary connection drops are handled inside `pump_subscriber` (fred
+/// reconnects, we re-`psubscribe`). This outer loop only runs when the client
+/// itself has been shut down — with one subscriber for the process, letting
+/// that be terminal would take every live room down at once.
+async fn run_fanout(url: Arc<String>, fanout: Arc<RoomFanout>, initial: SubscriberClient) {
+    let mut subscriber = initial;
+    let mut backoff = SUBSCRIBER_MIN_BACKOFF;
+    loop {
+        pump_subscriber(&subscriber, &fanout).await;
+        tracing::error!("live-room fan-out subscriber stopped; rebuilding");
+        // Best effort, and bounded: release the old connection before opening
+        // a new one, but never let the teardown itself stall the rebuild.
+        let _ = tokio::time::timeout(SUBSCRIBER_QUIT_TIMEOUT, subscriber.quit()).await;
+        loop {
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(SUBSCRIBER_MAX_BACKOFF);
+            match RedisLiveRoomBroker::start_subscriber(&url).await {
+                Ok(next) => {
+                    subscriber = next;
+                    backoff = SUBSCRIBER_MIN_BACKOFF;
+                    tracing::info!("live-room fan-out subscriber re-established");
+                    break;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "live-room fan-out subscriber rebuild failed");
+                }
+            }
+        }
+    }
+}
+
+/// Pump one subscriber until its message stream closes for good, re-issuing the
+/// `PSUBSCRIBE` after every reconnect (fred restores the connection but not the
+/// subscription).
+async fn pump_subscriber(subscriber: &SubscriberClient, fanout: &RoomFanout) {
+    let mut msg_rx = subscriber.message_rx();
+    let mut reconnect_rx = subscriber.reconnect_rx();
+    // The first tick resolves immediately, which also re-asserts the
+    // subscription on entry — closing the gap between `start_subscriber`
+    // issuing its `PSUBSCRIBE` and this task registering `reconnect_rx`.
+    let mut audit = tokio::time::interval(SUBSCRIPTION_AUDIT);
+    audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            message = msg_rx.recv() => match message {
+                Ok(message) => {
+                    dispatch_event(fanout, &message.channel, message.value);
+                }
+                // Lagging is recoverable: the broadcast buffer dropped `n`
+                // messages because the pump fell behind. Keep pumping — going
+                // terminal here would end every room's feed on this process.
+                Err(broadcast::error::RecvError::Lagged(dropped)) => {
+                    tracing::warn!(dropped, "live-room fan-out subscriber lagged");
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            reconnected = reconnect_rx.recv() => match reconnected {
+                // fred restores the connection but not the subscription, so
+                // every reconnect needs a fresh `PSUBSCRIBE`. A missed
+                // notification is treated like a seen one.
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    tracing::info!("live-room fan-out reconnected; re-subscribing");
+                    resubscribe(subscriber).await;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            _ = audit.tick() => resubscribe(subscriber).await,
+        }
+    }
+}
+
+/// Re-assert the room pattern subscription. `PSUBSCRIBE` on an already-watched
+/// pattern is a no-op, so this is safe to run on a timer as well as after a
+/// reconnect.
+async fn resubscribe(subscriber: &SubscriberClient) {
+    if let Err(error) = subscriber.psubscribe(ROOM_EVENTS_PATTERN).await {
+        tracing::error!(%error, "live-room fan-out re-subscribe failed");
     }
 }
 
@@ -275,43 +589,16 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         Ok(())
     }
 
+    /// Attach this socket to the process-wide fan-out registry. No Redis
+    /// connection and no task is created per socket: the single subscriber
+    /// opened in `connect` already receives every room's events, and the
+    /// returned subscription's teardown handle detaches the socket again.
     async fn subscribe(&self, session_id: Uuid) -> Result<BrokerSubscription, BrokerError> {
-        let sub = self.new_subscriber()?;
-        drop(
-            sub.init()
-                .await
-                .map_err(|e| BrokerError::Transport(format!("subscriber init: {e}")))?,
-        );
-        let chan = events_chan(session_id);
-        let _: () = sub
-            .subscribe(chan.clone())
-            .await
-            .map_err(|e| BrokerError::Transport(format!("subscribe: {e}")))?;
-
-        // `message_rx()` returns `tokio::sync::broadcast::Receiver<fred::protocol::types::Message>`
-        let mut msg_rx = sub.message_rx();
-        let (tx, rx) = mpsc::channel::<BrokerEvent>(64);
-
-        tokio::spawn(async move {
-            // Keep the subscriber alive as long as the pump task runs
-            let _sub = sub;
-            while let Ok(msg) = msg_rx.recv().await {
-                let s: String = match msg.value.into_string() {
-                    Some(s) => s,
-                    None => continue,
-                };
-                match serde_json::from_str::<BrokerEvent>(&s) {
-                    Ok(evt) => {
-                        if tx.send(evt).await.is_err() {
-                            break; // receiver dropped
-                        }
-                    }
-                    Err(_) => continue,
-                }
-            }
-        });
-
-        Ok(BrokerSubscription { rx })
+        let (rx, registration) = RoomFanout::register(&self.fanout, session_id);
+        Ok(BrokerSubscription::with_teardown(
+            rx,
+            Box::new(registration),
+        ))
     }
 
     // ── presence ─────────────────────────────────────────────────────────────
@@ -448,9 +735,14 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
         let key = queue_key(session_id);
         let new_len: i64 = self
             .client
-            .rpush(key, payload)
+            .rpush(key.clone(), payload)
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
+        // Bound the queue's lifetime. `clear_room_state` only runs on an
+        // explicit end-class, so without a TTL a room that is auto-ended (or
+        // simply abandoned) strands its hand queue forever. Best-effort: the
+        // push already succeeded, so an EXPIRE failure must not fail the raise.
+        let _: Result<i64, _> = self.client.expire(key, PRESENCE_TTL_SECS, None).await;
         Ok(new_len as u32)
     }
 
@@ -536,6 +828,7 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
                 vec![
                     payload,
                     crate::services::live_room::MAX_WHITEBOARD_STROKES.to_string(),
+                    PRESENCE_TTL_SECS.to_string(),
                 ],
             )
             .await
@@ -678,10 +971,18 @@ impl LiveRoomBroker for RedisLiveRoomBroker {
 
     async fn set_draw_open(&self, session_id: Uuid, open: bool) -> Result<(), BrokerError> {
         let key = draw_open_key(session_id);
-        // Store "1"/"0" with no expiry; cleared by clear_room_state on end.
+        // Store "1"/"0" under the same 24h guard as presence. `clear_room_state`
+        // normally deletes it on end-class, but an auto-ended or abandoned room
+        // never gets that call, so an unexpiring flag would leak forever.
         let _: fred::prelude::Value = self
             .client
-            .set(key, if open { "1" } else { "0" }, None, None, false)
+            .set(
+                key,
+                if open { "1" } else { "0" },
+                Some(Expiration::EX(PRESENCE_TTL_SECS)),
+                None,
+                false,
+            )
             .await
             .map_err(|e| BrokerError::Transport(e.to_string()))?;
         Ok(())
@@ -894,5 +1195,244 @@ mod tests {
         assert_eq!(decoded.user_id, user_id);
         assert_eq!(decoded.display_name, "Ada");
         assert_eq!(decoded.last_seen_ms, 42);
+    }
+
+    // ── shared-subscriber fan-out registry ───────────────────────────────────
+    //
+    // These cover the in-process half of the single-subscriber design: no
+    // Redis, no runtime. The registry is what replaced one subscriber
+    // connection (and one task) per WebSocket.
+
+    fn encoded(event: &BrokerEvent) -> Value {
+        Value::from(serde_json::to_string(event).expect("event must serialize"))
+    }
+
+    #[test]
+    fn events_channel_round_trips_to_its_session_id() {
+        let session = Uuid::new_v4();
+        let chan = events_chan(session);
+        assert!(chan.starts_with(ROOM_CHANNEL_PREFIX));
+        assert!(chan.ends_with(ROOM_CHANNEL_SUFFIX));
+        assert_eq!(session_from_events_chan(&chan), Some(session));
+    }
+
+    #[test]
+    fn events_pattern_matches_every_room_channel() {
+        // The one glob the shared subscriber registers has to cover exactly
+        // what `publish` writes to, or the whole product goes silent.
+        let (prefix, suffix) = ROOM_EVENTS_PATTERN
+            .split_once('*')
+            .expect("pattern must contain a wildcard");
+        let chan = events_chan(Uuid::new_v4());
+        assert!(chan.starts_with(prefix), "{chan} must start with {prefix}");
+        assert!(chan.ends_with(suffix), "{chan} must end with {suffix}");
+    }
+
+    #[test]
+    fn foreign_channels_are_not_mistaken_for_room_events() {
+        // The glob's `*` spans `:` too, so the pump has to reject anything it
+        // cannot turn back into a session id.
+        assert_eq!(
+            session_from_events_chan("aulalite:room:not-a-uuid:events"),
+            None
+        );
+        assert_eq!(session_from_events_chan("aulalite:room::events"), None);
+        assert_eq!(
+            session_from_events_chan(&presence_key(Uuid::new_v4())),
+            None
+        );
+        let session = Uuid::new_v4();
+        assert_eq!(
+            session_from_events_chan(&format!("other:room:{}:events", simple(session))),
+            None
+        );
+    }
+
+    #[test]
+    fn fanout_delivers_only_to_the_target_room() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room_a = Uuid::new_v4();
+        let room_b = Uuid::new_v4();
+        let (mut rx_a, _reg_a) = RoomFanout::register(&fanout, room_a);
+        let (mut rx_b, _reg_b) = RoomFanout::register(&fanout, room_b);
+
+        assert_eq!(
+            fanout.deliver(room_a, &BrokerEvent::PresenceCount { count: 7 }),
+            1
+        );
+
+        match rx_a.try_recv() {
+            Ok(BrokerEvent::PresenceCount { count }) => assert_eq!(count, 7),
+            unexpected => panic!("room A socket missed its event: {unexpected:?}"),
+        }
+        assert!(
+            rx_b.try_recv().is_err(),
+            "a socket in room B must never see room A's event"
+        );
+    }
+
+    #[test]
+    fn fanout_reaches_every_socket_in_the_room() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let (mut first, _first_reg) = RoomFanout::register(&fanout, room);
+        let (mut second, _second_reg) = RoomFanout::register(&fanout, room);
+        assert_eq!(fanout.socket_count(room), 2);
+
+        assert_eq!(fanout.deliver(room, &BrokerEvent::SessionEnded), 2);
+        assert!(matches!(first.try_recv(), Ok(BrokerEvent::SessionEnded)));
+        assert!(matches!(second.try_recv(), Ok(BrokerEvent::SessionEnded)));
+    }
+
+    #[test]
+    fn last_socket_to_leave_drops_the_room_entry() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let (mut rx_first, first) = RoomFanout::register(&fanout, room);
+        let (mut rx_second, second) = RoomFanout::register(&fanout, room);
+        assert_eq!(fanout.room_count(), 1);
+
+        drop(first);
+        assert_eq!(fanout.socket_count(room), 1, "only the leaver is removed");
+        assert_eq!(fanout.room_count(), 1);
+
+        drop(second);
+        assert_eq!(fanout.socket_count(room), 0);
+        assert_eq!(
+            fanout.room_count(),
+            0,
+            "an emptied room must not linger in the registry"
+        );
+
+        // The receivers outlive their registrations; delivery is now a no-op.
+        assert_eq!(fanout.deliver(room, &BrokerEvent::SessionEnded), 0);
+        assert!(rx_first.try_recv().is_err());
+        assert!(rx_second.try_recv().is_err());
+    }
+
+    #[test]
+    fn dropping_one_room_leaves_the_others_registered() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room_a = Uuid::new_v4();
+        let room_b = Uuid::new_v4();
+        let (_rx_a, reg_a) = RoomFanout::register(&fanout, room_a);
+        let (mut rx_b, _reg_b) = RoomFanout::register(&fanout, room_b);
+        assert_eq!(fanout.room_count(), 2);
+
+        drop(reg_a);
+        assert_eq!(fanout.room_count(), 1);
+        assert_eq!(fanout.socket_count(room_a), 0);
+        assert_eq!(fanout.deliver(room_b, &BrokerEvent::SessionEnded), 1);
+        assert!(matches!(rx_b.try_recv(), Ok(BrokerEvent::SessionEnded)));
+    }
+
+    #[test]
+    fn closed_sockets_are_pruned_on_delivery() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let (rx, registration) = RoomFanout::register(&fanout, room);
+        // The WebSocket task went away before its registration ran.
+        drop(rx);
+
+        assert_eq!(fanout.deliver(room, &BrokerEvent::SessionEnded), 0);
+        assert_eq!(fanout.room_count(), 0);
+
+        // The late drop must neither panic nor resurrect the room entry.
+        drop(registration);
+        assert_eq!(fanout.room_count(), 0);
+    }
+
+    #[test]
+    fn a_backed_up_socket_loses_events_but_keeps_its_slot() {
+        // One stuck socket must not be able to stall the single shared pump,
+        // and must not be evicted either — it may still drain.
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let (mut slow, _slow_reg) = RoomFanout::register(&fanout, room);
+        for _ in 0..SOCKET_CHANNEL_CAPACITY {
+            assert_eq!(fanout.deliver(room, &BrokerEvent::SessionEnded), 1);
+        }
+
+        assert_eq!(fanout.deliver(room, &BrokerEvent::SessionEnded), 0);
+        assert_eq!(fanout.socket_count(room), 1);
+        assert!(matches!(slow.try_recv(), Ok(BrokerEvent::SessionEnded)));
+    }
+
+    #[test]
+    fn dispatch_routes_a_published_payload_to_its_room_only() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let bystander = Uuid::new_v4();
+        let (mut rx, _reg) = RoomFanout::register(&fanout, room);
+        let (mut bystander_rx, _bystander_reg) = RoomFanout::register(&fanout, bystander);
+
+        let payload = encoded(&BrokerEvent::PresenceCount { count: 3 });
+        assert_eq!(dispatch_event(&fanout, &events_chan(room), payload), 1);
+
+        match rx.try_recv() {
+            Ok(BrokerEvent::PresenceCount { count }) => assert_eq!(count, 3),
+            unexpected => panic!("expected the presence count: {unexpected:?}"),
+        }
+        assert!(
+            bystander_rx.try_recv().is_err(),
+            "another room's socket must stay untouched"
+        );
+    }
+
+    #[test]
+    fn dispatch_ignores_unknown_channels_and_undecodable_payloads() {
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let (mut rx, _reg) = RoomFanout::register(&fanout, room);
+
+        // Right room, body that is not a `BrokerEvent`.
+        assert_eq!(
+            dispatch_event(
+                &fanout,
+                &events_chan(room),
+                Value::from("not json".to_string())
+            ),
+            0
+        );
+        // Well-formed body on a channel that is not a room events channel.
+        assert_eq!(
+            dispatch_event(
+                &fanout,
+                "aulalite:room:not-a-uuid:events",
+                encoded(&BrokerEvent::SessionEnded)
+            ),
+            0
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn dispatch_for_a_room_with_no_local_socket_is_a_no_op() {
+        // Every replica sees every room's traffic under the shared pattern;
+        // rooms nobody here is in must cost nothing and leave no entry behind.
+        let fanout = Arc::new(RoomFanout::default());
+        assert_eq!(
+            dispatch_event(
+                &fanout,
+                &events_chan(Uuid::new_v4()),
+                encoded(&BrokerEvent::SessionEnded)
+            ),
+            0
+        );
+        assert_eq!(fanout.room_count(), 0);
+    }
+
+    #[test]
+    fn dropping_the_subscription_deregisters_the_socket() {
+        // The wiring `subscribe` actually returns: the teardown handle rides
+        // along inside the `BrokerSubscription` the socket task owns.
+        let fanout = Arc::new(RoomFanout::default());
+        let room = Uuid::new_v4();
+        let (rx, registration) = RoomFanout::register(&fanout, room);
+        let subscription = BrokerSubscription::with_teardown(rx, Box::new(registration));
+        assert_eq!(fanout.socket_count(room), 1);
+
+        drop(subscription);
+        assert_eq!(fanout.room_count(), 0);
     }
 }

@@ -17,6 +17,7 @@
 //! key comes from `SSO_SESSION_SECRET` (see `session_secret_from_env`).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
@@ -28,6 +29,9 @@ use crate::auth::jwks::JwksCache;
 use crate::auth::verify::FirebaseClaims;
 
 const JWKS_TTL: Duration = Duration::from_secs(3600);
+/// How many distinct `jwks_url`s we keep key sets for. Bounded so a churn of
+/// tenant SSO configs (or an edited `jwks_url`) cannot grow the map forever.
+const MAX_CACHED_JWKS: usize = 64;
 /// SSO session token lifetime. Kept modest; the SPA re-initiates SSO on expiry.
 const SESSION_TTL_SECS: i64 = 12 * 60 * 60;
 /// Fixed issuer/audience stamped on our self-minted SSO session tokens, used to
@@ -193,6 +197,36 @@ pub async fn exchange_code(
     tokens.id_token.ok_or(OidcError::MissingIdToken)
 }
 
+/// Key caches shared across SSO callbacks, keyed by the validated `jwks_url`.
+/// Building a fresh `JwksCache` per callback (as this used to) made `JWKS_TTL`
+/// dead: every callback saw an empty cache and refetched the whole key set.
+static OIDC_JWKS: OnceLock<tokio::sync::Mutex<HashMap<String, JwksCache>>> = OnceLock::new();
+
+/// The cache for `jwks_url`, creating it on first use. The caller's `http` is
+/// DNS-pinned immediately before this call, so it is handed to the cache for
+/// its next refresh rather than being frozen at cache-creation time.
+async fn jwks_cache_for(jwks_url: &str, http: reqwest::Client) -> JwksCache {
+    let caches = OIDC_JWKS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let cache = {
+        let mut guard = caches.lock().await;
+        if guard.len() >= MAX_CACHED_JWKS && !guard.contains_key(jwks_url) {
+            // Crude but bounded: drop everything rather than track an LRU. The
+            // only cost is one extra fetch per surviving IdP.
+            guard.clear();
+        }
+        match guard.get(jwks_url) {
+            Some(existing) => existing.clone(),
+            None => {
+                let created = JwksCache::with_client(jwks_url.to_string(), JWKS_TTL, http.clone());
+                guard.insert(jwks_url.to_string(), created.clone());
+                created
+            }
+        }
+    };
+    cache.set_client(http).await;
+    cache
+}
+
 /// Validate an id_token's RS256 signature against the IdP JWKS, check
 /// issuer/audience/expiry, and confirm the `nonce` matches what we stored.
 /// Returns the decoded claims on success.
@@ -214,7 +248,7 @@ pub async fn validate_id_token(
         crate::services::webhook_delivery::public_https_client(&jwks_url, Duration::from_secs(10))
             .await
             .map_err(|_| OidcError::UnsafeEndpoint("jwks_url"))?;
-    let jwks = JwksCache::with_client(jwks_url.to_string(), JWKS_TTL, http);
+    let jwks = jwks_cache_for(jwks_url.as_str(), http).await;
     let key = jwks.key_for_kid(&kid).await?;
 
     let mut validation = Validation::new(Algorithm::RS256);

@@ -482,6 +482,15 @@ async fn check_and_record(state: &RateLimitState, key: &ClientKey) -> WindowDeci
 /// as the OUTERMOST `.layer(...)` on the router (so it guards every route,
 /// including the unauthenticated ones). Whitelisted paths short-circuit.
 pub async fn rate_limit(State(state): State<RateLimitState>, req: Request, next: Next) -> Response {
+    // CORS preflights carry no credentials and are issued by the browser, not
+    // the caller, so charging them to the caller's budget would let an ordinary
+    // SPA session throttle itself. The router puts CorsLayer outside this
+    // middleware so preflights are normally answered before they ever get here;
+    // this is belt-and-braces for any path where they are not.
+    if req.method() == axum::http::Method::OPTIONS {
+        return next.run(req).await;
+    }
+
     let path = req.uri().path();
     if is_whitelisted(path) {
         return next.run(req).await;

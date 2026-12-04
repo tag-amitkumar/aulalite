@@ -39,21 +39,16 @@ pub fn route_for(role: &CallerRole, status: &SessionStatus) -> Branch {
     }
 }
 
-/// Whether this participant should keep re-asking the backend whether class
-/// has started.
+/// Props for [`LiveRoomShell`].
 ///
-/// Defined AS "the lobby branch" rather than by repeating its condition, so it
-/// can never drift from `route_for`: whoever is looking at the lobby is, by
-/// definition, the person waiting for the class to begin.
-///
-/// Only students wait. A teacher drives the transition themselves by going
-/// live, and re-polling underneath an active broadcast would churn props for
-/// no reason. Polling stops the moment the session leaves `Scheduled` --
-/// `Live`, `Ended` and `Cancelled` are all terminal for a lobby occupant.
-pub fn should_poll_for_start(role: &CallerRole, status: &SessionStatus) -> bool {
-    route_for(role, status) == Branch::Lobby
-}
-
+/// Deliberately frozen at the media/routing props this shell already forwards.
+/// Per-session data that only the leaf rooms care about — the ICE server list
+/// ([`crate::live_room_whep::SessionIceServers`]) and the end-of-class control
+/// ([`crate::live_room_session::SessionEndControl`], which carries
+/// `auto_end_at` / `extended_minutes` for the header countdown) — travels from
+/// the route as a **context value** instead, so the shell does not have to
+/// grow a prop per feature. Both are optional at the leaf: absent means
+/// "unchanged behaviour" (STUN-only, and no countdown at all).
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomShellProps {
     pub session_id: String,
@@ -68,6 +63,10 @@ pub struct LiveRoomShellProps {
     pub main_url: Option<String>,
     pub screen_url: Option<String>,
     #[props(default)]
+    pub hls_main_url: Option<String>,
+    #[props(default)]
+    pub hls_screen_url: Option<String>,
+    #[props(default)]
     pub has_recording: bool,
     #[props(default)]
     pub is_teacher: bool,
@@ -81,6 +80,7 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                 crate::live_room_broadcast::LiveRoomBroadcast {
                     session_id: props.session_id.clone(),
                     status: props.status.clone(),
+                    course_title: props.course_title.clone(),
                 }
             }
         },
@@ -101,6 +101,8 @@ pub fn LiveRoomShell(props: LiveRoomShellProps) -> Element {
                     viewer_jwt: props.viewer_jwt.clone(),
                     main_url: props.main_url.clone(),
                     screen_url: props.screen_url.clone(),
+                    hls_main_url: props.hls_main_url.clone(),
+                    hls_screen_url: props.hls_screen_url.clone(),
                 }
             }
         },
@@ -182,53 +184,6 @@ mod tests {
             Branch::View
         );
     }
-    #[test]
-    fn only_the_waiting_student_polls_for_class_start() {
-        // The student staring at the lobby is exactly who needs to be told.
-        assert!(should_poll_for_start(
-            &CallerRole::Student,
-            &SessionStatus::Scheduled
-        ));
-        // The teacher causes the transition; polling under them is pointless.
-        assert!(!should_poll_for_start(
-            &CallerRole::Teacher,
-            &SessionStatus::Scheduled
-        ));
-    }
-
-    #[test]
-    fn polling_stops_once_the_session_leaves_scheduled() {
-        for status in [
-            SessionStatus::Live,
-            SessionStatus::Ended,
-            SessionStatus::Cancelled,
-        ] {
-            assert!(
-                !should_poll_for_start(&CallerRole::Student, &status),
-                "must stop polling at {status:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn polling_tracks_the_lobby_branch_exactly() {
-        // The invariant that keeps the two in sync: poll iff branch == Lobby.
-        for role in [CallerRole::Teacher, CallerRole::Student] {
-            for status in [
-                SessionStatus::Scheduled,
-                SessionStatus::Live,
-                SessionStatus::Ended,
-                SessionStatus::Cancelled,
-            ] {
-                assert_eq!(
-                    should_poll_for_start(&role, &status),
-                    route_for(&role, &status) == Branch::Lobby,
-                    "role={role:?} status={status:?}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn ended_for_any_role() {
         assert_eq!(

@@ -4,7 +4,17 @@
 /// WHEP reuses the WHIP module's ICE registry so a single `set_ice_servers`
 /// call configures both publish and view peers. Re-export the type + setter for
 /// ergonomic call sites (`live_room_whep::set_ice_servers(...)`).
-pub use crate::live_room_whip::{set_ice_servers, IceServerConfig};
+pub use crate::live_room_whip::{describe_media_fetch_failure, set_ice_servers, IceServerConfig};
+
+/// The ICE servers the backend issued for the live session currently on screen,
+/// handed down by the route shell as a Dioxus context value.
+///
+/// `LiveRoomShell` sits between the route and `LiveRoomView` and forwards only
+/// the media props it already knew about, so the list travels as context rather
+/// than a prop chain. An empty list means "nothing configured": every peer keeps
+/// the STUN-only defaults it used before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionIceServers(pub Vec<IceServerConfig>);
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
@@ -23,13 +33,24 @@ mod imp {
         "stun:stun1.l.google.com:19302",
     ];
 
-    /// Build an `RtcConfiguration` populated with the public STUN servers in
-    /// `STUN_URLS`. Each server's `urls` is a JS array of stun URLs.
-    fn rtc_config_with_stun() -> RtcConfiguration {
+    /// Build an `RtcConfiguration` from the ICE servers this peer should use.
+    ///
+    /// Preference order: the explicit per-call list (threaded down from the
+    /// join response), then the browser-wide registry installed by
+    /// `live_room_whip::set_ice_servers`, then the hard-coded public STUN
+    /// fallback in `STUN_URLS`. An empty list therefore behaves exactly as it
+    /// did before the list was threaded through.
+    fn rtc_config_with_ice(
+        explicit: &[crate::live_room_whip::IceServerConfig],
+    ) -> RtcConfiguration {
         let cfg = RtcConfiguration::new();
         let servers = js_sys::Array::new();
 
-        let installed = crate::live_room_whip::current_ice_servers();
+        let installed = if explicit.is_empty() {
+            crate::live_room_whip::current_ice_servers()
+        } else {
+            explicit.to_vec()
+        };
         if installed.is_empty() {
             let urls = js_sys::Array::new();
             for u in STUN_URLS {
@@ -59,6 +80,74 @@ mod imp {
         cfg
     }
 
+    /// Whether `whep_url` has a publisher right now, checked WITHOUT gathering
+    /// ICE candidates (so no TURN relay is allocated): a candidate-free offer is
+    /// posted and the reader session MediaMTX creates for it is released at
+    /// once. Pollers that wait for a stream to appear (the screen share) use
+    /// this so the full, relay-capable subscription -- which now gathers
+    /// candidates before posting -- only runs when there is something to
+    /// watch. Any answer other than 201 counts as "not available".
+    pub async fn stream_available(whep_url: &str, viewer_jwt: &str) -> bool {
+        let Ok(pc) = RtcPeerConnection::new() else {
+            return false;
+        };
+        for kind in ["video", "audio"] {
+            let init = web_sys::RtcRtpTransceiverInit::new();
+            init.set_direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
+            let _ = pc.add_transceiver_with_str_and_init(kind, &init);
+        }
+        let authorization = crate::live_room_whip::basic_auth_header(viewer_jwt);
+        let available = async {
+            let offer: RtcSessionDescriptionInit =
+                JsFuture::from(pc.create_offer()).await.ok()?.unchecked_into();
+            JsFuture::from(pc.set_local_description(&offer)).await.ok()?;
+            let sdp = pc.local_description()?.sdp();
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_body(&wasm_bindgen::JsValue::from_str(&sdp));
+            let headers = web_sys::Headers::new().ok()?;
+            headers.set("Content-Type", "application/sdp").ok()?;
+            if let Some(auth) = authorization.as_deref() {
+                headers.set("Authorization", auth).ok()?;
+            }
+            init.set_headers(&headers);
+            let win = web_sys::window()?;
+            let req = web_sys::Request::new_with_str_and_init(whep_url, &init).ok()?;
+            let resp: web_sys::Response = JsFuture::from(win.fetch_with_request(&req))
+                .await
+                .ok()?
+                .dyn_into()
+                .ok()?;
+            if resp.status() != 201 {
+                return Some(false);
+            }
+            // Release the probe's reader session right away (authenticated,
+            // or MediaMTX refuses the DELETE and keeps it until timeout).
+            let location = resp.headers().get("Location").ok().flatten();
+            if let Some(url) =
+                location.and_then(|loc| crate::live_room_whip::resolve_resource_url(whep_url, &loc))
+            {
+                let del = web_sys::RequestInit::new();
+                del.set_method("DELETE");
+                if let Some(auth) = authorization.as_deref() {
+                    if let Ok(h) = web_sys::Headers::new() {
+                        if h.set("Authorization", auth).is_ok() {
+                            del.set_headers(&h);
+                        }
+                    }
+                }
+                if let Ok(req) = web_sys::Request::new_with_str_and_init(&url, &del) {
+                    let _ = JsFuture::from(win.fetch_with_request(&req)).await;
+                }
+            }
+            Some(true)
+        }
+        .await
+        .unwrap_or(false);
+        pc.close();
+        available
+    }
+
     pub struct WhepViewer {
         pub pc: RtcPeerConnection,
         pub remote_stream: MediaStream,
@@ -66,42 +155,23 @@ mod imp {
         closed: bool,
     }
 
-    /// Subscribe, waiting for the publisher's path to become readable.
-    ///
-    /// Use this wherever a publisher is EXPECTED (the teacher's main feed, a
-    /// promoted student): MediaMTX only makes a path readable up to
-    /// `webrtcTrackGatherTimeout` after the publisher's ICE connects, so an
-    /// immediate 404 there means "not yet", not "never".
+    /// Subscribe using only the browser-wide ICE registry (or the STUN
+    /// fallback). Kept for call sites that have no session-scoped list on hand;
+    /// prefer [`view_with_ice`] wherever the join response is reachable.
     pub async fn view(whep_url: &str, viewer_jwt: &str) -> Result<WhepViewer, String> {
-        view_inner(
-            whep_url,
-            viewer_jwt,
-            crate::live_room_ice::PATH_READY_TIMEOUT_MS,
-        )
-        .await
+        view_with_ice(whep_url, viewer_jwt, &[]).await
     }
 
-    /// Subscribe with NO readiness wait: a 404 fails immediately.
-    ///
-    /// Use this for SPECULATIVE attaches where "no publisher" is the normal
-    /// case -- the screen-share feed is probed on every join even though the
-    /// teacher is usually not sharing. Waiting 20s there would burn ~40 futile
-    /// requests per student join against the media host and tell us nothing.
-    pub async fn view_once(whep_url: &str, viewer_jwt: &str) -> Result<WhepViewer, String> {
-        view_inner(whep_url, viewer_jwt, 0).await
-    }
-
-    async fn view_inner(
+    /// Subscribe with the ICE servers the backend issued for this session.
+    /// An empty `ice_servers` falls back to the registry / STUN defaults.
+    pub async fn view_with_ice(
         whep_url: &str,
         viewer_jwt: &str,
-        ready_timeout_ms: u32,
+        ice_servers: &[crate::live_room_whip::IceServerConfig],
     ) -> Result<WhepViewer, String> {
-        let cfg = rtc_config_with_stun();
+        let cfg = rtc_config_with_ice(ice_servers);
         let pc = RtcPeerConnection::new_with_configuration(&cfg)
             .map_err(|e| format!("RtcPeerConnection: {e:?}"))?;
-        // See the matching guard in live_room_whip::publish: closes `pc` if any
-        // `?` below bails out before the WhepViewer takes ownership.
-        let pc_guard = crate::live_room_ice::PcCloseGuard::new(pc.clone());
 
         let remote_stream = MediaStream::new().map_err(|e| format!("MediaStream::new: {e:?}"))?;
 
@@ -112,160 +182,117 @@ mod imp {
         t_init_audio.set_direction(web_sys::RtcRtpTransceiverDirection::Recvonly);
         let _ = pc.add_transceiver_with_str_and_init("audio", &t_init_audio);
 
-        // NOT `remote_stream.clone()`: that calls the DOM's MediaStream.clone()
-        // and yields a detached copy, so every received track landed on a
-        // stream nobody rendered. See live_room_ice::same_stream.
-        let remote_stream_clone = crate::live_room_ice::same_stream(&remote_stream);
+        // `Clone::clone`, NOT `remote_stream.clone()`.
+        //
+        // `web_sys::MediaStream` carries a derived `Clone` impl (a handle copy)
+        // AND an inherent `clone()` binding for the JS `MediaStream.clone()`
+        // method, and Rust resolves the inherent method first. So the obvious
+        // spelling builds a brand-new MediaStream instead of a second handle to
+        // this one — the closure below then filled that throwaway object while
+        // `remote_stream`, which is what gets stored in the viewer and wired to
+        // the `<video>` element, never received a single track.
+        //
+        // The failure was silent and looked like a server problem: ICE
+        // connected, DTLS completed, `getStats()` showed video bytes arriving
+        // and frames decoding, MediaMTX logged `is reading from path ... 2
+        // tracks (H264, Opus)` — and every student still watched a black
+        // rectangle, because their element was bound to an empty stream.
+        let remote_stream_for_cb = Clone::clone(&remote_stream);
         let on_track_cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::RtcTrackEvent)>::new(
             move |evt: web_sys::RtcTrackEvent| {
-                let _ = remote_stream_clone.add_track(&evt.track());
+                // `MediaStream::add_track` returns unit; binding it read as if
+                // a failure were being swallowed.
+                remote_stream_for_cb.add_track(&evt.track());
             },
         );
         pc.set_ontrack(Some(on_track_cb.as_ref().unchecked_ref()));
         on_track_cb.forget();
 
-        let offer = JsFuture::from(pc.create_offer())
-            .await
-            .map_err(|e| format!("create_offer: {e:?}"))?;
-        // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
-        // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
-        // instanceof check fails ("offer cast"). The value is known to be the
-        // offer, so cast unchecked.
-        let offer: RtcSessionDescriptionInit = offer.unchecked_into();
-        JsFuture::from(pc.set_local_description(&offer))
-            .await
-            .map_err(|e| format!("set_local_description: {e:?}"))?;
-        // Same one-shot constraint as WHIP: this POST is the only chance to
-        // hand MediaMTX our candidates, and `set_local_description` resolves
-        // before any have been gathered. Reading the SDP immediately (as this
-        // did) produced an offer with ZERO candidates, so a viewer could only
-        // ever connect when it reached one of MediaMTX's own candidates
-        // directly -- a viewer needing a TURN relay had no viable pair at all,
-        // which is the "201 on WHEP, black video" failure.
-        let gathered = crate::live_room_ice::await_ice_gathering(
-            &pc,
-            crate::live_room_ice::ICE_GATHERING_TIMEOUT_MS,
-        )
-        .await;
+        // From here on, ANY failure must close the peer connection: the
+        // browser keeps an open RTCPeerConnection (and its ICE/DTLS machinery)
+        // alive even after the Rust handle drops, so a failed negotiate would
+        // otherwise leak one PC per retry — and `attach_student` retries up to
+        // 4× per promoted student. Negotiate on a cloned handle and close the
+        // original when the future resolves to an error.
+        let pc_for_viewer = pc.clone();
+        let result = async move {
+            let offer = JsFuture::from(pc_for_viewer.create_offer())
+                .await
+                .map_err(|e| format!("create_offer: {e:?}"))?;
+            // create_offer() resolves to an RTCSessionDescriptionInit *dictionary*
+            // (a plain {type, sdp} object), not a class instance, so dyn_into()'s
+            // instanceof check fails ("offer cast"). The value is known to be the
+            // offer, so cast unchecked.
+            let offer: RtcSessionDescriptionInit = offer.unchecked_into();
+            JsFuture::from(pc_for_viewer.set_local_description(&offer))
+                .await
+                .map_err(|e| format!("set_local_description: {e:?}"))?;
+            // Non-trickle WHEP: the offer must carry this viewer's (TURN relay)
+            // candidates, or MediaMTX cannot reach a viewer on another network.
+            crate::live_room_whip::await_ice_gathering(&pc_for_viewer).await;
+            // Typed read of the local description (no Reflect.get fallback).
+            let local_sdp = pc_for_viewer
+                .local_description()
+                .ok_or_else(|| "no local SDP".to_string())?
+                .sdp();
+            crate::live_room_whip::log_offer_candidates("live_room_whep", &local_sdp);
 
-        // Typed read of the local description (no Reflect.get fallback).
-        let local_sdp = pc
-            .local_description()
-            .ok_or_else(|| "no local SDP".to_string())?
-            .sdp();
-
-        let candidates = crate::live_room_ice::candidate_count(&local_sdp);
-        if !gathered || candidates == 0 {
-            web_sys::console::warn_1(
-                &format!(
-                    "[live_room_whep] subscribing with an incomplete offer: gathering_complete={gathered} candidates={candidates}"
-                )
-                .into(),
-            );
-        }
-
-        let init = web_sys::RequestInit::new();
-        init.set_method("POST");
-        init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
-        let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
-        headers
-            .set("Content-Type", "application/sdp")
-            .map_err(|e| format!("set ct: {e:?}"))?;
-        // Send the viewer JWT as HTTP Basic auth (empty user, password = JWT),
-        // matching the WHIP publisher. MediaMTX forwards the Basic password
-        // into the auth-callback `password` field, which the backend read path
-        // accepts as a raw JWT. A `Bearer` header is NOT forwarded the same
-        // way by MediaMTX, which left WHEP reads unauthenticated (403/401).
-        use base64::Engine;
-        let basic = base64::engine::general_purpose::STANDARD.encode(format!(":{viewer_jwt}"));
-        headers
-            .set("Authorization", &format!("Basic {basic}"))
-            .map_err(|e| format!("set authz: {e:?}"))?;
-        init.set_headers(&headers);
-        let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
-
-        // A 404 from MediaMTX means "no stream is available on path ..." --
-        // i.e. the publisher has not been gathered YET, not that it will never
-        // arrive. The teacher's path only becomes readable up to
-        // `webrtcTrackGatherTimeout` AFTER their ICE connects, so a viewer who
-        // joins as the class goes live reliably loses that race. Asking once
-        // and giving up is exactly the reported "WHEP returned 404" against a
-        // teacher who is in fact publishing correctly.
-        //
-        // Every other status is terminal: 401/403 are auth failures that
-        // retrying cannot fix (and which previously surfaced promptly), so
-        // only 404 is retried. `Request` consumes its body, so each attempt
-        // needs a fresh one; the SDP offer itself stays valid.
-        // A zero budget collapses to exactly one attempt.
-        let max_attempts = (ready_timeout_ms / crate::live_room_ice::PATH_READY_RETRY_MS).max(1);
-        let mut attempt: u32 = 0;
-        let resp: web_sys::Response = loop {
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_body(&wasm_bindgen::JsValue::from_str(&local_sdp));
+            let headers = web_sys::Headers::new().map_err(|e| format!("headers: {e:?}"))?;
+            headers
+                .set("Content-Type", "application/sdp")
+                .map_err(|e| format!("set ct: {e:?}"))?;
+            // Send the viewer JWT as HTTP Basic auth (empty user, password = JWT),
+            // matching the WHIP publisher. MediaMTX forwards the Basic password
+            // into the auth-callback `password` field, which the backend read path
+            // accepts as a raw JWT. A `Bearer` header is NOT forwarded the same
+            // way by MediaMTX, which left WHEP reads unauthenticated (403/401).
+            use base64::Engine;
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!(":{viewer_jwt}"));
+            headers
+                .set("Authorization", &format!("Basic {basic}"))
+                .map_err(|e| format!("set authz: {e:?}"))?;
+            init.set_headers(&headers);
             let req = web_sys::Request::new_with_str_and_init(whep_url, &init)
                 .map_err(|e| format!("Request: {e:?}"))?;
+            let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
             let resp_value = JsFuture::from(win.fetch_with_request(&req))
                 .await
-                .map_err(|e| format!("fetch: {e:?}"))?;
-            let candidate: web_sys::Response = resp_value
+                .map_err(|e| super::describe_media_fetch_failure(whep_url, &format!("{e:?}")))?;
+            let resp: web_sys::Response = resp_value
                 .dyn_into()
                 .map_err(|_| "response cast".to_string())?;
-            if candidate.ok() {
-                break candidate;
+            if !resp.ok() {
+                return Err(format!("WHEP returned {}", resp.status()));
             }
-            if candidate.status() != 404 || attempt + 1 >= max_attempts {
-                return Err(format!("WHEP returned {}", candidate.status()));
-            }
-            if attempt == 0 {
-                web_sys::console::log_1(
-                    &"[live_room_whep] path not ready yet (404); waiting for the publisher".into(),
-                );
-            }
-            attempt += 1;
-            gloo_timers::future::TimeoutFuture::new(crate::live_room_ice::PATH_READY_RETRY_MS)
-                .await;
-        };
-        // Relative Location, as on the WHIP side: resolve against the request
-        // URL so the teardown DELETE reaches the media host rather than the
-        // page origin, and MediaMTX frees the egress session.
-        let location = resp
-            .headers()
-            .get("Location")
-            .ok()
-            .flatten()
-            .and_then(|loc| crate::live_room_ice::resolve_resource_url(whep_url, &loc));
-        let answer_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
-        let answer_value = JsFuture::from(answer_promise)
-            .await
-            .map_err(|e| format!("body await: {e:?}"))?;
-        let answer_sdp = answer_value
-            .as_string()
-            .ok_or_else(|| "non-string SDP".to_string())?;
-        let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
-        answer_init.set_sdp(&answer_sdp);
-        JsFuture::from(pc.set_remote_description(&answer_init))
-            .await
-            .map_err(|e| format!("set_remote_description: {e:?}"))?;
+            let location = resp.headers().get("Location").ok().flatten();
+            let answer_promise = resp.text().map_err(|e| format!("body text: {e:?}"))?;
+            let answer_value = JsFuture::from(answer_promise)
+                .await
+                .map_err(|e| format!("body await: {e:?}"))?;
+            let answer_sdp = answer_value
+                .as_string()
+                .ok_or_else(|| "non-string SDP".to_string())?;
+            let answer_init = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+            answer_init.set_sdp(&answer_sdp);
+            JsFuture::from(pc_for_viewer.set_remote_description(&answer_init))
+                .await
+                .map_err(|e| format!("set_remote_description: {e:?}"))?;
 
-        let mut viewer = WhepViewer {
-            pc,
-            remote_stream,
-            resource_url: location,
-            closed: false,
-        };
-
-        // Turn a silent black video into a reportable error. The call site
-        // (live_room_view.rs) already surfaces Err as "Couldn't connect to the
-        // video stream", so failing here is strictly better than handing back
-        // a viewer whose media will never arrive. Release the server-side
-        // egress session on failure.
-        // The viewer owns the connection from here.
-        pc_guard.disarm();
-
-        if let Err(e) = crate::live_room_ice::await_connected(&viewer.pc).await {
-            let _ = viewer.close().await;
-            return Err(format!("WHEP subscribe did not connect: {e}"));
+            Ok(WhepViewer {
+                pc: pc_for_viewer,
+                remote_stream,
+                resource_url: location,
+                closed: false,
+            })
         }
-
-        Ok(viewer)
+        .await;
+        if result.is_err() {
+            pc.close();
+        }
+        result
     }
 
     impl WhepViewer {
@@ -345,14 +372,21 @@ mod imp {
         closed: bool,
     }
 
-    /// Native has no readiness loop of its own -- the WebView bridge owns
-    /// retry -- so `view_once` is the same call. Kept so cross-target call
-    /// sites do not need `cfg` branches.
-    pub async fn view_once(url: &str, jwt: &str) -> Result<WhepViewer, String> {
-        view(url, jwt).await
+    /// Subscribe with no session-scoped ICE list (STUN-only defaults inside the
+    /// WebView). Prefer [`view_with_ice`] wherever the join response is
+    /// reachable, so a configured TURN relay is actually used.
+    pub async fn view(url: &str, jwt: &str) -> Result<WhepViewer, String> {
+        view_with_ice(url, jwt, &[]).await
     }
 
-    pub async fn view(url: &str, jwt: &str) -> Result<WhepViewer, String> {
+    /// Subscribe with the ICE servers the backend issued for this session. The
+    /// list is mapped into the bounded WebView-bridge shape; an empty list
+    /// leaves the WebView on its STUN-only defaults.
+    pub async fn view_with_ice(
+        url: &str,
+        jwt: &str,
+        ice_servers: &[crate::live_room_whip::IceServerConfig],
+    ) -> Result<WhepViewer, String> {
         let key = format!("viewer-{}", uuid::Uuid::new_v4());
         let element_id = "live-room-main-video".to_string();
         crate::live_room_native::view(crate::live_room_native::ViewRequest {
@@ -360,7 +394,7 @@ mod imp {
             url: url.to_string(),
             password: jwt.to_string(),
             element_id: element_id.clone(),
-            ice_servers: Vec::new(),
+            ice_servers: crate::live_room_native::map_ice_servers(ice_servers),
         })
         .await?;
         Ok(WhepViewer {

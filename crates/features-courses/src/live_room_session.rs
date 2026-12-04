@@ -17,8 +17,10 @@
 //! the room socket and invokes the same explicit route teardown contract.
 
 use crate::api::ApiContext;
+use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 #[cfg(target_arch = "wasm32")]
 use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")]
 use uuid::Uuid;
 
 /// Minimal config the session needs to operate. Carries the session id,
@@ -74,6 +76,186 @@ pub fn whep_url_for_path(api_origin: &str, path: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// End-of-class control (auto_end_at / extend)
+// ---------------------------------------------------------------------------
+// The server owns the deadline: `live_sessions.auto_end_at` is stamped at
+// go-live from the tenant policy, pushed forward by an extend, and swept by
+// the backend. The client only renders it and asks for more time, so every
+// helper here is pure arithmetic over what the server said.
+
+/// Per-session end-of-class control handed down by the route from the join
+/// response. Travels as a **context value** rather than a prop: `LiveRoomShell`
+/// sits between the route and the room views and forwards only the media props
+/// it already knew about, exactly like
+/// [`crate::live_room_whep::SessionIceServers`].
+///
+/// `auto_end_at == None` means the session never auto-ends (the tenant has
+/// auto-end disabled, or this is an older server that does not send the
+/// field). The room then renders no countdown at all — not a placeholder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionEndControl {
+    /// RFC3339 instant at which the server will auto-end the class.
+    pub auto_end_at: Option<String>,
+    /// Minutes staff have already added to this session; 0 when never
+    /// extended.
+    pub extended_minutes: i32,
+}
+
+/// How many minutes one press of "Extend" adds.
+pub const EXTEND_STEP_MINUTES: i32 = 15;
+
+/// Total minutes a single session may be extended by, mirroring the
+/// `live_sessions.extended_minutes` CHECK (0..480). The UI stops offering the
+/// control at the ceiling so staff see a disabled button rather than a 422.
+pub const MAX_EXTENSION_MINUTES: i32 = 480;
+
+/// Whether another `by`-minute extension still fits under
+/// [`MAX_EXTENSION_MINUTES`]. `by <= 0` is never a valid extension.
+pub fn can_extend(extended_minutes: i32, by: i32) -> bool {
+    by > 0 && extended_minutes.saturating_add(by) <= MAX_EXTENSION_MINUTES
+}
+
+/// Parse an RFC3339 `auto_end_at` into UTC. An absent, blank or malformed
+/// value yields `None`, which callers must treat as "this class never
+/// auto-ends" — the backwards-compatible reading for a session row whose
+/// `auto_end_at` is NULL.
+///
+/// Offsets are honoured, so `2026-09-12T18:30:00+05:30` and
+/// `2026-09-12T13:00:00Z` are the same instant and produce the same
+/// countdown. (This is the "wrong by an hour and nobody notices" hazard: a
+/// naive parse that dropped the offset would be off by 5h30m here.)
+pub fn parse_deadline(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+/// Whole seconds from `now` until `deadline`, clamped at zero so a deadline
+/// that has already passed reads as "00:00" instead of counting upward.
+/// Truncating toward zero is deliberate: with 4m37.6s left the countdown shows
+/// `04:37`, the way every other timer does.
+pub fn seconds_until(
+    deadline: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    (deadline - now).num_seconds().max(0)
+}
+
+/// Render a remaining-seconds count as `MM:SS`, or `H:MM:SS` once an hour or
+/// more is left. Negative input clamps to `00:00`.
+pub fn format_countdown(seconds_remaining: i64) -> String {
+    let total = seconds_remaining.max(0);
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guard-free async helpers
+// ---------------------------------------------------------------------------
+// Dioxus signal guards must never be held across an `.await`: any other task
+// that reads or writes the same signal while a guard is outstanding panics,
+// and on wasm a panic aborts the whole UI (white screen). The helpers in this
+// section let flows await network work (WHEP negotiation, getUserMedia,
+// replaceTrack, session teardown) with NO session-signal guard outstanding;
+// the signal is only touched inside short synchronous sections.
+
+/// Run an async WHEP subscribe for a promoted student, retrying the
+/// transient-inactive window right after MediaMTX authorizes the publish.
+/// Returns the viewer; the caller installs it with a synchronous
+/// [`LiveRoomSession::set_student_viewer`] so no signal guard is ever held
+/// across the network awaits.
+#[cfg(target_arch = "wasm32")]
+pub async fn subscribe_student(
+    whep_url: &str,
+    viewer_jwt: &str,
+) -> Result<crate::live_room_whep::WhepViewer, String> {
+    let mut last_err = String::from("WHEP attach never attempted");
+    for attempt in 0..4u32 {
+        match crate::live_room_whep::view(whep_url, viewer_jwt).await {
+            Ok(viewer) => return Ok(viewer),
+            Err(e) => {
+                last_err = e;
+                gloo_timers::future::TimeoutFuture::new(300 * (attempt + 1)).await;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Open a fresh **video-only** camera stream (see
+/// [`LiveRoomSession::open_camera`]) as a free function so callers never hold
+/// a session-signal guard across `getUserMedia`.
+#[cfg(target_arch = "wasm32")]
+pub async fn open_camera_stream(device_id: &str) -> Result<web_sys::MediaStream, String> {
+    let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let media = win
+        .navigator()
+        .media_devices()
+        .map_err(|e| format!("media_devices: {e:?}"))?;
+
+    // Constrain to the requested camera; request video-only so the prior
+    // mic / audio pipeline is never disturbed.
+    let video_constraints = web_sys::MediaTrackConstraints::new();
+    if !device_id.is_empty() {
+        video_constraints.set_device_id(&wasm_bindgen::JsValue::from_str(device_id));
+    }
+    let constraints = web_sys::MediaStreamConstraints::new();
+    constraints.set_video(video_constraints.as_ref());
+    constraints.set_audio(&wasm_bindgen::JsValue::FALSE);
+
+    // Bounded like every other capture path. This is the DESKTOP camera-switch
+    // (device-id dropdown), the most common way to change camera mid-class, and
+    // it swaps to a device that may well be the one already wedged or held by
+    // another application — precisely the case that used to hang forever.
+    // A shorter budget than first capture: permission is already granted here,
+    // so a slow answer means the device is not coming.
+    crate::live_room_devices::get_user_media_with_timeout(
+        &media,
+        &constraints,
+        crate::live_room_devices::CAMERA_SWITCH_TIMEOUT_MS,
+    )
+    .await
+}
+
+/// Swap an outbound video track onto the publisher's video `RtcRtpSender`
+/// (see `WhipPublisher::replace_video_track`) as a free function so callers
+/// never hold a session-signal guard across the `replaceTrack` await. Grab
+/// the sender synchronously first with
+/// [`LiveRoomSession::publisher_video_sender`].
+#[cfg(target_arch = "wasm32")]
+pub async fn replace_video_track_on_sender(
+    sender: &web_sys::RtcRtpSender,
+    track: &web_sys::MediaStreamTrack,
+) -> Result<(), String> {
+    wasm_bindgen_futures::JsFuture::from(sender.replace_track(Some(track)))
+        .await
+        .map_err(|e| format!("replace_track: {e:?}"))?;
+    Ok(())
+}
+
+/// Take the session out of its signal, run `close()` to completion, and put
+/// the (now quiescent) session back. Holding no signal guard across the
+/// teardown awaits means concurrent socket-event tasks and the network-quality
+/// poll can freely touch the signal instead of panicking. Used by the
+/// route-exit drop (where the close does network DELETEs that take seconds)
+/// and by End Class before the server POST.
+pub async fn take_and_close(mut signal: Signal<LiveRoomSession>) {
+    let (config, api) = {
+        let session = signal.read();
+        (session.config.clone(), session.api.clone())
+    };
+    let mut owned = std::mem::replace(&mut *signal.write(), LiveRoomSession::new(config, api));
+    owned.close().await;
+    *signal.write() = owned;
+}
+
+// ---------------------------------------------------------------------------
 // LiveRoomSession
 // ---------------------------------------------------------------------------
 
@@ -126,18 +308,6 @@ impl LiveRoomSession {
 
     pub fn api(&self) -> &ApiContext {
         &self.api
-    }
-
-    /// Replace the viewer JWT this session hands to WHEP attaches.
-    ///
-    /// The token minted at join has a fixed TTL while a live class has NO
-    /// maximum duration, so in a long class it expires with the class still
-    /// running. Re-POSTing `/join` mints a fresh one (a running class answers
-    /// join with no upper bound); storing it here means every subsequent
-    /// re-attach starts from the current credential instead of the stale one
-    /// captured when the room mounted.
-    pub fn set_viewer_jwt(&mut self, viewer_jwt: String) {
-        self.config.viewer_jwt = Some(viewer_jwt);
     }
 
     pub fn is_closed(&self) -> bool {
@@ -201,127 +371,81 @@ impl LiveRoomSession {
         let _ = crate::live_room_native::stop_publisher("main", Some("broadcast-self-video")).await;
     }
 
-    /// In-call camera switch: replace the publisher's outbound video track
-    /// with `track` without renegotiating. Delegates to
-    /// `WhipPublisher::replace_video_track`. Errors when no publisher is set
-    /// (not yet live) or when the swap fails.
+    /// Synchronously take the main publisher out of the session. The caller
+    /// awaits `WhipPublisher::close` on the **owned** value so no signal
+    /// guard is ever held across the teardown awaits (see the guard-free
+    /// helpers note at the top of this file).
     #[cfg(target_arch = "wasm32")]
-    pub async fn replace_main_video_track(
-        &self,
-        track: &web_sys::MediaStreamTrack,
-    ) -> Result<(), String> {
-        let publisher = self
-            .publisher
-            .as_ref()
-            .ok_or_else(|| "no active publisher".to_string())?;
-        publisher.replace_video_track(track).await
+    pub fn take_publisher(&mut self) -> Option<crate::live_room_whip::WhipPublisher> {
+        self.publisher.take()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn replace_main_video_track(&self, _track: &()) -> Result<(), String> {
-        Ok(())
+    /// Synchronously take the screen publisher out of the session (same
+    /// contract as [`Self::take_publisher`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_screen_publisher(&mut self) -> Option<crate::live_room_whip::WhipPublisher> {
+        self.screen_publisher.take()
     }
 
-    /// Open a fresh **video-only** camera stream on the chosen `device_id` via
-    /// `getUserMedia` — and nothing else. No track replacement, no publisher
-    /// touch. This is the clean primitive the broadcast uses to drive an
-    /// FX-aware camera switch: the broadcast decides whether to feed the new
-    /// stream into the blur bridge (`video_fx::set_source`) or to replace the
-    /// publisher's raw video track (`replace_main_video_track`), then handles
-    /// stopping the old camera track and updating its own signals.
-    ///
-    /// Video-only because mic switching is a separate concern; the publisher /
-    /// blur bridge keeps whatever audio it already carries. Does NOT require an
-    /// active publisher, so it can be called even before/independently of WHIP.
+    /// Synchronously install a negotiated main (teacher feed) WHEP viewer,
+    /// returning the previous viewer if one existed. The caller closes the
+    /// returned viewer on an owned value (`prev.close().await` in a detached
+    /// task) so no signal guard is held across its network DELETE.
     #[cfg(target_arch = "wasm32")]
-    pub async fn open_camera(&self, device_id: &str) -> Result<web_sys::MediaStream, String> {
+    pub fn set_main_viewer(
+        &mut self,
+        viewer: crate::live_room_whep::WhepViewer,
+    ) -> Option<crate::live_room_whep::WhepViewer> {
+        self.viewer.replace(viewer)
+    }
+
+    /// Synchronously install a negotiated screen-share WHEP viewer (same
+    /// contract as [`Self::set_main_viewer`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_screen_viewer(
+        &mut self,
+        viewer: crate::live_room_whep::WhepViewer,
+    ) -> Option<crate::live_room_whep::WhepViewer> {
+        self.screen_viewer.replace(viewer)
+    }
+
+    /// Synchronously install a negotiated promoted-student WHEP viewer,
+    /// returning the previous viewer for that student if one existed.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_student_viewer(
+        &mut self,
+        user_id: Uuid,
+        viewer: crate::live_room_whep::WhepViewer,
+    ) -> Option<crate::live_room_whep::WhepViewer> {
+        self.students.insert(user_id, viewer)
+    }
+
+    /// Synchronously take a promoted student's WHEP viewer out of the
+    /// session (e.g. on `Demoted`). The caller closes the returned viewer on
+    /// an owned value.
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_student_viewer(
+        &mut self,
+        user_id: Uuid,
+    ) -> Option<crate::live_room_whep::WhepViewer> {
+        self.students.remove(&user_id)
+    }
+
+    /// Clone of the publisher's outbound **video** `RtcRtpSender`, if one is
+    /// live. Synchronous by design: the camera-switch flows grab the sender
+    /// inside a short guard section, then run the `replaceTrack` await on the
+    /// cloned handle via [`replace_video_track_on_sender`] — never holding a
+    /// signal guard across it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn publisher_video_sender(&self) -> Option<web_sys::RtcRtpSender> {
         use wasm_bindgen::JsCast;
-        use wasm_bindgen_futures::JsFuture;
-
-        let win = web_sys::window().ok_or_else(|| "no window".to_string())?;
-        let media = win
-            .navigator()
-            .media_devices()
-            .map_err(|e| format!("media_devices: {e:?}"))?;
-
-        // Constrain to the requested camera; request video-only so the prior
-        // mic / audio pipeline is never disturbed.
-        let video_constraints = web_sys::MediaTrackConstraints::new();
-        if !device_id.is_empty() {
-            video_constraints.set_device_id(&wasm_bindgen::JsValue::from_str(device_id));
-        }
-        let constraints = web_sys::MediaStreamConstraints::new();
-        constraints.set_video(video_constraints.as_ref());
-        constraints.set_audio(&wasm_bindgen::JsValue::FALSE);
-
-        let stream_promise = media
-            .get_user_media_with_constraints(&constraints)
-            .map_err(|e| format!("getUserMedia: {e:?}"))?;
-        let stream_value = JsFuture::from(stream_promise)
-            .await
-            .map_err(|e| format!("getUserMedia await: {e:?}"))?;
-        let stream: web_sys::MediaStream = stream_value
-            .dyn_into()
-            .map_err(|_| "stream cast".to_string())?;
-        Ok(stream)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn open_camera(&self, _device_id: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// In-call camera switch by device id for the **non-FX path**: open a fresh
-    /// camera stream on the chosen `device_id` (via [`open_camera`]) and hand
-    /// its video track to the publisher via `replace_video_track`. The audio
-    /// track is left untouched (mic switching is a separate concern). Returns
-    /// the new `MediaStream` so the caller can wire it onto the local self-view
-    /// `<video>` and stop the now-orphaned old camera track.
-    ///
-    /// NOTE: This BYPASSES the background-blur canvas — when FX is active the
-    /// published track is the bridge's canvas captureStream, so replacing the
-    /// publisher's video track here would publish the raw camera and break the
-    /// blur. The broadcast must call `video_fx::is_active()` first and, when
-    /// true, route through `open_camera` + `video_fx::set_source` instead of
-    /// this method. See the broadcast camera-switch handler.
-    ///
-    /// [`open_camera`]: Self::open_camera
-    #[cfg(target_arch = "wasm32")]
-    pub async fn switch_camera(&self, device_id: &str) -> Result<web_sys::MediaStream, String> {
-        use wasm_bindgen::JsCast;
-
-        let publisher = self
-            .publisher
-            .as_ref()
-            .ok_or_else(|| "no active publisher".to_string())?;
-
-        let stream = self.open_camera(device_id).await?;
-
-        let tracks = stream.get_video_tracks();
-        let new_track: web_sys::MediaStreamTrack = tracks
-            .get(0)
-            .dyn_into()
-            .map_err(|_| "no video track on new camera stream".to_string())?;
-
-        publisher.replace_video_track(&new_track).await?;
-        Ok(stream)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn switch_camera(&self, device_id: &str) -> Result<(), String> {
-        crate::live_room_native::switch_camera(device_id, None, "broadcast-self-video").await
-    }
-
-    /// Poll the publisher-side connection quality. `None` when not live.
-    #[cfg(target_arch = "wasm32")]
-    pub async fn publisher_quality(&self) -> Option<crate::live_room_stats::NetQuality> {
         let publisher = self.publisher.as_ref()?;
-        Some(publisher.network_quality().await)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn publisher_quality(&self) -> Option<crate::live_room_stats::NetQuality> {
-        Some(crate::live_room_native::publisher_quality("main").await)
+        let senders = publisher.pc.get_senders();
+        (0..senders.length()).find_map(|i| {
+            let sender = senders.get(i).dyn_into::<web_sys::RtcRtpSender>().ok()?;
+            let track = sender.track()?;
+            (track.kind() == "video").then_some(sender)
+        })
     }
 
     /// Clone of the publisher's `RtcPeerConnection` (a cheap JS-handle clone),
@@ -333,189 +457,74 @@ impl LiveRoomSession {
         self.publisher.as_ref().map(|p| p.pc.clone())
     }
 
-    /// Student-side: store the WHEP viewer for the teacher's feed, returning
-    /// the one it replaced so the CALLER can close it.
+    /// Clone of the main WHEP viewer's `RtcPeerConnection`, for watching its
+    /// connection state.
     ///
-    /// Deliberately synchronous, and deliberately not an `attach_main` that
-    /// opens the viewer itself. A `Signal<LiveRoomSession>` write guard is
-    /// alive for the whole of `sig.write().method(..).await`, and the WHEP
-    /// handshake now legitimately takes tens of seconds (ICE gathering +
-    /// path-readiness retries + connection verification). Holding the guard
-    /// across that made any concurrent read/write of the same signal -- a
-    /// promoted student arriving on the socket, or route exit calling
-    /// `close()` -- a generational-box double borrow, which on wasm32
-    /// (`panic = "abort"`) traps the module instead of unwinding.
-    ///
-    /// The open-then-store split lives in `live_room_view::attach_main_unguarded`.
-    /// Returning the previous viewer keeps its async `close()` outside the
-    /// guard too.
-    ///
-    /// (MediaMTX's WHEP read-auth only accepts the join-minted viewer JWT, not
-    /// the backend API session token; passing the latter gave 403 -> 401 and a
-    /// blank student feed.)
+    /// WHEP signalling succeeding (a 201 with an SDP answer) says nothing about
+    /// whether ICE ever connects. When no candidate pair is reachable — which is
+    /// what happens to a student outside the media server's network — signalling
+    /// still returns 201, the connection quietly goes to `failed`, and without
+    /// this handle nothing notices: the player waits forever.
     #[cfg(target_arch = "wasm32")]
-    #[must_use = "close the returned viewer outside the signal write guard"]
-    pub fn set_main_viewer(
-        &mut self,
-        viewer: crate::live_room_whep::WhepViewer,
-    ) -> Option<crate::live_room_whep::WhepViewer> {
-        self.viewer.replace(viewer)
+    pub fn main_viewer_pc(&self) -> Option<web_sys::RtcPeerConnection> {
+        self.viewer.as_ref().map(|v| v.pc.clone())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn attach_main(&mut self, _url: &str, _viewer_jwt: &str) -> Result<(), String> {
-        crate::live_room_native::view(crate::live_room_native::ViewRequest {
-            key: "main".into(),
-            url: _url.into(),
-            password: _viewer_jwt.into(),
-            element_id: "live-room-main-video".into(),
-            ice_servers: Vec::new(),
-        })
-        .await
+    /// Clone of the screen-share WHEP viewer's `RtcPeerConnection`. MediaMTX
+    /// closes every reader when the teacher stops sharing, so watching this is
+    /// how the room notices a share ended and starts looking for the next one.
+    #[cfg(target_arch = "wasm32")]
+    pub fn screen_viewer_pc(&self) -> Option<web_sys::RtcPeerConnection> {
+        self.screen_viewer.as_ref().map(|v| v.pc.clone())
     }
 
-    /// The remote `MediaStream` of the main (teacher) WHEP viewer, if one
-    /// has been attached. The caller (typically `LiveRoomView::render_webrtc`)
-    /// wires it onto the `<video>` element after the session-owned
-    /// `attach_main` completes.
+    /// Return the SAME JS `MediaStream` object, not a copy of it.
     ///
-    /// Uses `live_room_ice::same_stream`, NOT `.clone()`: on
-    /// `web_sys::MediaStream` the inherent DOM `clone()` shadows the `Clone`
-    /// impl and returns a detached copy with cloned tracks, so the element
-    /// would be handed a stream that never receives the incoming tracks.
+    /// `web_sys::MediaStream` has both a derived `Clone` impl (a handle copy)
+    /// and an inherent `clone()` binding for the JS `MediaStream.clone()`
+    /// method — and Rust resolves the inherent method first. So the natural
+    /// `stream.clone()` does NOT bump a refcount: it builds a brand-new
+    /// MediaStream containing *copies* of whatever tracks exist at that
+    /// instant.
+    ///
+    /// That is fatal here. `ontrack` fires asynchronously, after
+    /// `setRemoteDescription` has already resolved, so at the moment the
+    /// caller reads this the viewer's stream is still empty. A JS clone
+    /// snapshots those zero tracks, the `<video>` element is wired to a stream
+    /// that will never receive anything, and the tracks land on the original
+    /// object instead — the peer connection connects, decodes frames, and the
+    /// student still stares at a black player.
+    ///
+    /// `Clone::clone` names the trait impl explicitly and hands back the same
+    /// underlying object, so tracks appear on the attached stream as they
+    /// arrive.
+    #[cfg(target_arch = "wasm32")]
+    fn same_stream_handle(stream: &web_sys::MediaStream) -> web_sys::MediaStream {
+        Clone::clone(stream)
+    }
+
+    /// The remote `MediaStream` of the main (teacher) WHEP viewer, if one has
+    /// been attached. The caller (typically `LiveRoomView::render_webrtc`)
+    /// wires it onto the `<video>` element after the session-owned WHEP attach
+    /// completes; see [`Self::same_stream_handle`] for why this must not be a
+    /// plain `.clone()`.
     #[cfg(target_arch = "wasm32")]
     pub fn main_remote_stream(&self) -> Option<web_sys::MediaStream> {
         self.viewer
             .as_ref()
-            .map(|v| crate::live_room_ice::same_stream(&v.remote_stream))
-    }
-
-    /// Speculative: every join probes the screen path even though the teacher
-    /// is usually not sharing, and the caller treats the error as routine
-    /// (`screen WHEP inactive or unavailable`). So this uses `view_once` --
-    /// a 404 means "not sharing" and must fail fast, not wait for a publisher
-    /// that was never coming.
-    /// Store the screen-share viewer. Same guard discipline as
-    /// `set_main_viewer`; the open half is
-    /// `live_room_view::attach_screen_unguarded`, which uses `view_once`.
-    #[cfg(target_arch = "wasm32")]
-    #[must_use = "close the returned viewer outside the signal write guard"]
-    pub fn set_screen_viewer(
-        &mut self,
-        viewer: crate::live_room_whep::WhepViewer,
-    ) -> Option<crate::live_room_whep::WhepViewer> {
-        self.screen_viewer.replace(viewer)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn attach_screen(&mut self, _url: &str, _viewer_jwt: &str) -> Result<(), String> {
-        crate::live_room_native::view(crate::live_room_native::ViewRequest {
-            key: "screen".into(),
-            url: _url.into(),
-            password: _viewer_jwt.into(),
-            element_id: "live-room-screen-video".into(),
-            ice_servers: Vec::new(),
-        })
-        .await
+            .map(|v| Self::same_stream_handle(&v.remote_stream))
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn screen_remote_stream(&self) -> Option<web_sys::MediaStream> {
         self.screen_viewer
             .as_ref()
-            .map(|v| crate::live_room_ice::same_stream(&v.remote_stream))
+            .map(|v| Self::same_stream_handle(&v.remote_stream))
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn set_screen_publisher(&mut self, publisher: crate::live_room_whip::WhipPublisher) {
         self.screen_publisher = Some(publisher);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub async fn stop_screen_share(&mut self) {
-        if let Some(mut publisher) = self.screen_publisher.take() {
-            let _ = publisher.close().await;
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn stop_screen_share(&mut self) {
-        let _ =
-            crate::live_room_native::stop_publisher("screen", Some("broadcast-screen-video")).await;
-    }
-
-    /// Open a WHEP subscription onto a promoted student so this participant
-    /// hears (and sees) them. `whep_url` is the full URL the server reports in
-    /// `StudentPublishing` (built from the public WebRTC base).
-    ///
-    /// The `StudentPublishing` event fires the instant MediaMTX authorizes the
-    /// student's WHIP publish — a hair before the path is actually readable —
-    /// so the WHEP attach can lose that race. That readiness retry now lives
-    /// inside `live_room_whep::view` (bounded by
-    /// `live_room_ice::PATH_READY_TIMEOUT_MS`), which fixes the same race for
-    /// the main teacher feed, the screen feed and breakouts as well. The outer
-    /// backoff loop that used to live here is gone deliberately: stacking it on
-    /// top of the inner budget multiplied the worst-case wait, and it also
-    /// retried terminal auth failures that cannot succeed.
-    #[cfg(target_arch = "wasm32")]
-    #[must_use = "close the returned viewer outside the signal write guard"]
-    pub fn set_student_viewer(
-        &mut self,
-        user_id: Uuid,
-        viewer: crate::live_room_whep::WhepViewer,
-    ) -> Option<crate::live_room_whep::WhepViewer> {
-        self.students.insert(user_id, viewer)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn attach_student(
-        &mut self,
-        user_id: Uuid,
-        whep_url: &str,
-        viewer_jwt: &str,
-    ) -> Result<(), String> {
-        let key = format!("student-{user_id}");
-        crate::live_room_native::view(crate::live_room_native::ViewRequest {
-            element_id: format!("live-room-student-audio-{user_id}"),
-            key,
-            url: whep_url.into(),
-            password: viewer_jwt.into(),
-            ice_servers: Vec::new(),
-        })
-        .await
-    }
-
-    /// Drop a student WHEP viewer (e.g. when the student is demoted).
-    #[cfg(target_arch = "wasm32")]
-    /// Remove a student's viewer and hand it back for the caller to close
-    /// outside the write guard.
-    #[must_use = "close the returned viewer outside the signal write guard"]
-    pub fn take_student(&mut self, user_id: Uuid) -> Option<crate::live_room_whep::WhepViewer> {
-        self.students.remove(&user_id)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn detach_student(&mut self, user_id: Uuid) {
-        let key = format!("student-{user_id}");
-        let element = format!("live-room-student-audio-{user_id}");
-        let _ = crate::live_room_native::stop_viewer(&key, Some(&element)).await;
-    }
-
-    /// Teacher-side end-class. Closes local resources **first** (so the
-    /// publisher / viewer release before the backend tears the session
-    /// down) then POSTs `/end-class`.
-    pub async fn end_class(&mut self) -> Result<(), String> {
-        self.close().await;
-        use crate::api::{fetch_json, ApiError};
-        let _: serde_json::Value = fetch_json(
-            &self.api,
-            "POST",
-            &format!("/v1/sessions/{}/end-class", self.config.session_id),
-            Some(&serde_json::json!({})),
-        )
-        .await
-        .map_err(|e: ApiError| e.to_string())?;
-        Ok(())
     }
 
     /// Release every owned resource. Idempotent: a second call is a no-op.
@@ -681,5 +690,133 @@ mod tests {
     #[test]
     fn session_config_carries_viewer_jwt() {
         assert_eq!(dummy_config().viewer_jwt.as_deref(), Some("viewer.jwt"));
+    }
+
+    // -- End-of-class control -----------------------------------------------
+
+    fn utc(raw: &str) -> chrono::DateTime<chrono::Utc> {
+        parse_deadline(raw).expect("fixture must parse")
+    }
+
+    #[test]
+    fn no_deadline_is_the_default_end_control() {
+        let control = SessionEndControl::default();
+        assert_eq!(control.auto_end_at, None);
+        assert_eq!(control.extended_minutes, 0);
+    }
+
+    #[test]
+    fn parse_deadline_accepts_utc_and_rejects_junk() {
+        assert!(parse_deadline("2026-09-12T13:00:00Z").is_some());
+        assert!(parse_deadline("  2026-09-12T13:00:00Z  ").is_some());
+        assert!(parse_deadline("").is_none());
+        assert!(parse_deadline("not a timestamp").is_none());
+        // A date with no time-of-day is not RFC3339.
+        assert!(parse_deadline("2026-09-12").is_none());
+    }
+
+    /// The offset must be applied, not dropped. `+05:30` is the classic
+    /// off-by-hours trap because it is not a whole number of hours.
+    #[test]
+    fn parse_deadline_normalizes_offsets_to_the_same_instant() {
+        assert_eq!(
+            utc("2026-09-12T18:30:00+05:30"),
+            utc("2026-09-12T13:00:00Z")
+        );
+        assert_eq!(
+            utc("2026-09-12T08:00:00-05:00"),
+            utc("2026-09-12T13:00:00Z")
+        );
+    }
+
+    #[test]
+    fn seconds_until_counts_down_and_clamps_at_zero() {
+        let now = utc("2026-09-12T13:00:00Z");
+        assert_eq!(seconds_until(utc("2026-09-12T13:04:37Z"), now), 277);
+        assert_eq!(seconds_until(now, now), 0);
+        // Already past: clamp instead of counting upward.
+        assert_eq!(seconds_until(utc("2026-09-12T12:59:00Z"), now), 0);
+    }
+
+    /// Sub-second remainders truncate toward zero, so the displayed value never
+    /// jumps ahead of the real deadline.
+    #[test]
+    fn seconds_until_truncates_partial_seconds() {
+        let now = utc("2026-09-12T13:00:00.600Z");
+        assert_eq!(seconds_until(utc("2026-09-12T13:04:38Z"), now), 277);
+    }
+
+    /// A deadline expressed in a non-UTC offset must produce the same
+    /// countdown as its UTC equivalent — an hour of drift here would silently
+    /// end (or fail to end) a class at the wrong time.
+    #[test]
+    fn seconds_until_is_offset_independent() {
+        let now = utc("2026-09-12T13:00:00Z");
+        assert_eq!(
+            seconds_until(utc("2026-09-12T18:35:00+05:30"), now),
+            seconds_until(utc("2026-09-12T13:05:00Z"), now),
+        );
+        assert_eq!(seconds_until(utc("2026-09-12T18:35:00+05:30"), now), 300);
+    }
+
+    #[test]
+    fn format_countdown_pads_minutes_and_seconds() {
+        assert_eq!(format_countdown(0), "00:00");
+        assert_eq!(format_countdown(9), "00:09");
+        assert_eq!(format_countdown(59), "00:59");
+        assert_eq!(format_countdown(60), "01:00");
+        assert_eq!(format_countdown(277), "04:37");
+        assert_eq!(format_countdown(3_599), "59:59");
+    }
+
+    #[test]
+    fn format_countdown_grows_an_hours_field() {
+        assert_eq!(format_countdown(3_600), "1:00:00");
+        assert_eq!(format_countdown(3_661), "1:01:01");
+        assert_eq!(format_countdown(36_000), "10:00:00");
+    }
+
+    #[test]
+    fn format_countdown_clamps_negative_input() {
+        assert_eq!(format_countdown(-1), "00:00");
+        assert_eq!(format_countdown(i64::MIN), "00:00");
+    }
+
+    #[test]
+    fn can_extend_stops_at_the_session_ceiling() {
+        assert!(can_extend(0, EXTEND_STEP_MINUTES));
+        assert!(can_extend(
+            MAX_EXTENSION_MINUTES - EXTEND_STEP_MINUTES,
+            EXTEND_STEP_MINUTES
+        ));
+        assert!(!can_extend(
+            MAX_EXTENSION_MINUTES - EXTEND_STEP_MINUTES + 1,
+            EXTEND_STEP_MINUTES
+        ));
+        assert!(!can_extend(MAX_EXTENSION_MINUTES, EXTEND_STEP_MINUTES));
+    }
+
+    #[test]
+    fn can_extend_rejects_non_positive_and_never_overflows() {
+        assert!(!can_extend(0, 0));
+        assert!(!can_extend(0, -15));
+        assert!(!can_extend(i32::MAX, EXTEND_STEP_MINUTES));
+    }
+
+    /// The step must divide the ceiling exactly, or the last press before the
+    /// limit would be refused with minutes still available.
+    #[test]
+    fn extension_step_divides_the_ceiling() {
+        const { assert!(EXTEND_STEP_MINUTES > 0) };
+        assert_eq!(MAX_EXTENSION_MINUTES % EXTEND_STEP_MINUTES, 0);
+    }
+
+    /// The API client declares the same ceiling (it documents the 422 the
+    /// backend answers with). Two independent `480`s is exactly how the
+    /// disabled-button point and the server's refusal point drift apart, so
+    /// pin them together here.
+    #[test]
+    fn the_extend_ceiling_matches_the_api_client() {
+        assert_eq!(MAX_EXTENSION_MINUTES, crate::api::MAX_EXTENSION_MINUTES);
     }
 }

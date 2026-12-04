@@ -66,7 +66,7 @@ fn checklist_step(done: bool, label: &str, hint: &str, href: Option<&str>) -> El
 pub struct CourseSetupChecklistProps {
     pub course_id: String,
     pub slug: String,
-    /// Current course status ("draft" | "published" | "archived").
+    /// Current course status ("draft" | "published" | "unpublished" | "archived").
     pub course_status: String,
 }
 

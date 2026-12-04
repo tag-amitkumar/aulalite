@@ -123,12 +123,16 @@ pub async fn insert_thread(
     Ok(row)
 }
 
-/// List a course's threads, pinned-first then newest. Tenant-scoped under RLS;
-/// the caller has already been authorized to read the course.
+/// List a course's threads, pinned-first then newest, capped at `limit` rows.
+/// Tenant-scoped under RLS; the caller has already been authorized to read the
+/// course. The handler clamps `limit` to a documented range — a busy course
+/// accumulates threads without bound, and the row carries a `body_md` up to
+/// `MAX_BODY_LEN`, so an unbounded list is a large response and a large scan.
 pub async fn list_threads_for_course(
     pool: &PgPool,
     tenant_id: Uuid,
     course_id: Uuid,
+    limit: i64,
 ) -> sqlx::Result<Vec<DiscussionRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
@@ -137,9 +141,11 @@ pub async fn list_threads_for_course(
            FROM discussions d
            LEFT JOIN users u ON u.id = d.author_user_id
           WHERE d.course_id = $1
-          ORDER BY d.pinned DESC, d.created_at DESC, d.id DESC"
+          ORDER BY d.pinned DESC, d.created_at DESC, d.id DESC
+          LIMIT $2"
     )))
     .bind(course_id)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -265,12 +271,17 @@ pub async fn insert_post(
     Ok(row)
 }
 
-/// List every post in a thread, oldest-first. The handler builds the nested
-/// tree from `parent_post_id`. Tenant-scoped under RLS.
+/// List a thread's posts, oldest-first, capped at `limit` rows. The handler
+/// builds the nested tree from `parent_post_id`. Tenant-scoped under RLS.
+///
+/// Cutting an oldest-first list keeps the tree intact: a reply is always
+/// inserted after the post it answers, so a prefix of this ordering can never
+/// contain a child whose parent was truncated away.
 pub async fn list_posts_for_thread(
     pool: &PgPool,
     tenant_id: Uuid,
     discussion_id: Uuid,
+    limit: i64,
 ) -> sqlx::Result<Vec<DiscussionPostRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
@@ -279,9 +290,11 @@ pub async fn list_posts_for_thread(
            FROM discussion_posts p
            LEFT JOIN users u ON u.id = p.author_user_id
           WHERE p.discussion_id = $1
-          ORDER BY p.created_at ASC, p.id ASC"
+          ORDER BY p.created_at ASC, p.id ASC
+          LIMIT $2"
     )))
     .bind(discussion_id)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

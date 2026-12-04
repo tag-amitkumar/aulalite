@@ -21,18 +21,9 @@ android/build/
 .playwright-mcp/
 playwright-report/
 test-results/
-.Rhistory
 
 # Local logical backup artifacts (contain customer data and credentials-adjacent metadata)
 /backups/
 
 # Transient build/test logs
 *.log
-
-# Cloudflare tunnel credentials and generated secrets
-ops/cloudflare/tunnel.env
-ops/cloudflare/config.yml
-ops/cloudflare/secrets.generated.env
-ops/cloudflare/jwt-rs256.key
-ops/cloudflare/*.json
-cert.pem

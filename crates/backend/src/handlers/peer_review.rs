@@ -4,10 +4,12 @@
 //! anonymized) reviews; staff see an aggregate.
 //!
 //! Routes (all under the authed router):
+//!   * GET  /v1/assignments/{id}/peer-review            — read config (staff)
 //!   * PUT  /v1/assignments/{id}/peer-review            — config (staff)
 //!   * POST /v1/assignments/{id}/peer-review/allocate   — round-robin (staff)
 //!   * GET  /v1/assignments/{id}/peer-review/mine       — reviewer queue (student)
 //!   * POST /v1/peer-review/allocations/{id}            — submit a review (reviewer)
+//!   * GET  /v1/peer-review/allocations/{id}/submission — the reviewed work (reviewer)
 //!   * GET  /v1/assignments/{id}/peer-review/received   — author's received reviews
 //!   * GET  /v1/assignments/{id}/peer-review/summary    — staff aggregate
 //!
@@ -101,9 +103,24 @@ pub struct AllocationDto {
     pub comment_md: Option<String>,
 }
 
+/// The reviewed work as the assigned reviewer sees it: the submitted body and
+/// its attachments only. Deliberately carries NO author identity, grade,
+/// feedback or teacher notes — peer review is single-blind on the reviewer
+/// side, and the reviewer is not staff.
+#[derive(Serialize)]
+pub struct ReviewedSubmissionDto {
+    pub submission_id: Uuid,
+    pub text_answer: Option<String>,
+    pub attachment_asset_ids: Vec<Uuid>,
+    pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/assignments/{id}/peer-review", routing::put(put_config))
+        .route(
+            "/v1/assignments/{id}/peer-review",
+            routing::get(get_config).put(put_config),
+        )
         .route(
             "/v1/assignments/{id}/peer-review/allocate",
             routing::post(allocate),
@@ -115,6 +132,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/peer-review/allocations/{id}",
             routing::post(submit_review),
+        )
+        .route(
+            "/v1/peer-review/allocations/{id}/submission",
+            routing::get(review_submission),
         )
         .route(
             "/v1/assignments/{id}/peer-review/received",
@@ -263,6 +284,29 @@ fn build_allocations(
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
+
+/// Read the stored config for an assignment, or `null` when peer review has
+/// never been configured (mirrors `handlers::rubrics::get_inner`).
+///
+/// Staff-only, exactly like the PUT: the payload exposes the `anonymous` flag
+/// and the rubric wiring, which are staff concerns. Without this the staff
+/// config form had no way to hydrate — it mounted with hard-coded defaults and
+/// the next save (a full replace) silently overwrote the stored
+/// `reviews_per_student` / `anonymous` / `rubric_id` / `due_at`.
+async fn get_config(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Option<ConfigDto>>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let course_id = assignment_course_id(&s, tenant, ctx.user_id, id).await?;
+    require_course_staff(&s, &ctx, course_id).await?;
+
+    let row = db::peer_review::fetch_config(&s.pool, tenant, id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(row.map(ConfigDto::from)))
+}
 
 async fn put_config(
     State(s): State<AppState>,
@@ -434,6 +478,60 @@ async fn submit_review(
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(reviewer_view(row)))
+}
+
+/// The work a reviewer has been allocated to review. Without this the reviewer
+/// has no way to read the submission at all: `get_one` on the submissions
+/// router 404s for anyone who is neither the author nor course staff, and the
+/// allocation rows carry no body.
+async fn review_submission(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(allocation_id): Path<Uuid>,
+) -> Result<Json<ReviewedSubmissionDto>, ApiError> {
+    let tenant = ctx.tenant_id.ok_or(ApiError::Forbidden)?;
+    let alloc = db::peer_review::fetch_allocation(&s.pool, tenant, allocation_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    // Same two guards as submit_review: only the assigned reviewer, and never
+    // a stale author == reviewer allocation.
+    if alloc.reviewer_user_id != ctx.user_id {
+        return Err(ApiError::Forbidden);
+    }
+    if alloc.author_user_id == ctx.user_id {
+        return Err(ApiError::Forbidden);
+    }
+
+    // The reading window closes with the reviewing window.
+    let config = db::peer_review::fetch_config(&s.pool, tenant, alloc.assignment_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::BadRequest("peer_review_not_configured".into()))?;
+    if let Some(due) = config.due_at {
+        if chrono::Utc::now() > due {
+            return Err(ApiError::Validation("peer_review_closed".into()));
+        }
+    }
+
+    let mut tx = db::begin_with_context(&s.pool, ctx.user_id, Some(tenant))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row = db::submissions::fetch_by_id(&mut tx, alloc.submission_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(ReviewedSubmissionDto {
+        submission_id: row.id,
+        text_answer: row.text_answer,
+        attachment_asset_ids: row.attachment_asset_ids,
+        submitted_at: row.submitted_at,
+    }))
 }
 
 async fn received(
@@ -608,5 +706,30 @@ mod tests {
         let a = Uuid::from_u128(1);
         let subs = vec![sub(a, Uuid::from_u128(10))];
         assert!(build_allocations(&subs, 2).is_empty());
+    }
+
+    /// The staff form hydrates from `get_config`, so every field the PUT
+    /// replaces has to survive the row -> DTO mapping; dropping one here is
+    /// exactly the silent-reset bug the GET exists to prevent.
+    #[test]
+    fn config_dto_preserves_every_stored_setting() {
+        let now = chrono::Utc::now();
+        let row = db::peer_review::PeerReviewConfigRow {
+            assignment_id: Uuid::from_u128(1),
+            course_id: Uuid::from_u128(2),
+            reviews_per_student: 3,
+            rubric_id: Some(Uuid::from_u128(3)),
+            anonymous: false,
+            due_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        let dto = ConfigDto::from(row);
+        assert_eq!(dto.assignment_id, Uuid::from_u128(1));
+        assert_eq!(dto.course_id, Uuid::from_u128(2));
+        assert_eq!(dto.reviews_per_student, 3);
+        assert_eq!(dto.rubric_id, Some(Uuid::from_u128(3)));
+        assert!(!dto.anonymous);
+        assert_eq!(dto.due_at, Some(now));
     }
 }

@@ -112,19 +112,6 @@ pub struct ActiveSessionInfo {
     pub title: String,
     pub starts_at: chrono::DateTime<chrono::Utc>,
     pub transport_mode: String,
-    /// Whether the teacher's stream is ACTUALLY flowing on the media server
-    /// right now, as reported by MediaMTX for this session's main path.
-    ///
-    /// The presence of the session itself says nothing about this: `status`
-    /// becomes `live` the instant the teacher presses Start, which is before
-    /// any WHIP attempt is made and stays set when that attempt fails. The
-    /// student-facing "Live now" badge is gated on this field, so a failed or
-    /// still-connecting publish never advertises a class as live.
-    ///
-    /// False whenever readiness cannot be positively confirmed -- path
-    /// inactive, no path recorded yet, or the media server unreachable -- so
-    /// the badge fails closed.
-    pub stream_ready: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -452,6 +439,28 @@ async fn create_series_inner(
     }))
 }
 
+/// Remove the ad-hoc series `start_now` already committed when the subsequent
+/// go-live transaction cannot succeed. Without this every failed transition
+/// (quota block, lost race, invalid state) strands a ghost `scheduled` class in
+/// the course schedule. Best-effort by design: the caller is already returning
+/// the real error and must not have it masked by a cleanup failure.
+async fn cleanup_adhoc_series(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    tenant_id: Uuid,
+    series_id: Uuid,
+) {
+    let result: sqlx::Result<()> = async {
+        let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id)).await?;
+        db::live_sessions::delete_series(&mut tx, series_id).await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::warn!(error = %e, %series_id, "start_now ad-hoc series cleanup failed");
+    }
+}
+
 async fn start_now_inner(
     state: &impl AppStateOrTest,
     ctx: &RequestContext,
@@ -617,16 +626,7 @@ async fn start_now_inner(
         // class consumed the final allowance, remove this ad-hoc scheduled
         // series so a blocked Start now does not leave a ghost class behind.
         drop(tx);
-        let mut cleanup = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        db::live_sessions::delete_series(&mut cleanup, series_dto.id)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        cleanup
-            .commit()
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        cleanup_adhoc_series(pool, ctx, tenant_id, series_dto.id).await;
         return Err(error);
     }
     let live_row = match db::live_sessions::go_live(
@@ -641,18 +641,24 @@ async fn start_now_inner(
     {
         Ok(Some(row)) => row,
         Ok(None) => {
+            drop(tx);
+            cleanup_adhoc_series(pool, ctx, tenant_id, series_dto.id).await;
             return Err(ApiError::SessionStateInvalid(
                 "session not in scheduled/live state immediately after creation".into(),
             ));
         }
         Err(e) => {
+            // Every exit below is a failure to go live, and the ad-hoc series
+            // was committed in step 4 — drop the transaction and clear the
+            // ghost class once, up front, for all of them.
+            drop(tx);
+            cleanup_adhoc_series(pool, ctx, tenant_id, series_dto.id).await;
             if let sqlx::Error::Database(dbe) = &e {
                 if dbe.is_unique_violation() {
                     match dbe.constraint() {
                         Some("live_sessions_one_live_per_course") => {
                             // Race lost to a concurrent start-now. Re-read the
                             // now-visible active session and return 409.
-                            drop(tx);
                             if let Some(active) =
                                 db::live_sessions::find_live_for_course_with_context(
                                     pool,
@@ -671,7 +677,6 @@ async fn start_now_inner(
                             // a same-tenant race we missed at the preflight
                             // or a cross-tenant session invisible under
                             // RLS. Either way, surface a 409.
-                            drop(tx);
                             if let Some(active) =
                                 db::live_sessions::find_live_for_user_with_context(
                                     pool,
@@ -781,40 +786,20 @@ async fn active_session_inner(
         return Err(ApiError::NotFound);
     }
 
-    let row = db::live_sessions::find_live_for_course_with_context(
+    let active = db::live_sessions::find_live_for_course_with_context(
         pool,
         ctx.user_id,
         ctx.tenant_id,
         course_id,
     )
     .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-
-    let active = match row {
-        None => None,
-        Some(row) => {
-            // Ask the media server whether anything is actually being
-            // published, instead of trusting the row. Bounded by the same
-            // short probe timeout the health endpoint uses, so a slow or dead
-            // MediaMTX cannot hold this poll open.
-            let stream_ready = match row.main_path.as_deref() {
-                Some(path) => matches!(
-                    path_status_with_timeout(state.mediamtx(), path).await,
-                    Some(Ok(crate::services::mediamtx::PathStatus::Active))
-                ),
-                // Live row with no path recorded yet: the teacher has not got
-                // as far as go-live, so nothing can be flowing.
-                None => false,
-            };
-            Some(ActiveSessionInfo {
-                session_id: row.id,
-                title: row.title,
-                starts_at: row.actual_started_at.unwrap_or(row.starts_at),
-                transport_mode: row.transport_mode,
-                stream_ready,
-            })
-        }
-    };
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map(|row| ActiveSessionInfo {
+        session_id: row.id,
+        title: row.title,
+        starts_at: row.actual_started_at.unwrap_or(row.starts_at),
+        transport_mode: row.transport_mode,
+    });
 
     Ok(Json(ActiveSessionResponse { active }))
 }
@@ -1023,7 +1008,6 @@ use std::time::Duration as StdDuration;
 
 const PUBLISH_NONCE_TTL: StdDuration = StdDuration::from_secs(4 * 3600);
 const GO_LIVE_WINDOW_BEFORE: chrono::Duration = chrono::Duration::minutes(30);
-const GO_LIVE_WINDOW_AFTER: chrono::Duration = chrono::Duration::hours(4);
 
 #[derive(serde::Serialize)]
 pub struct GoLiveResponse {
@@ -1035,6 +1019,13 @@ pub struct GoLiveResponse {
     /// ICE servers (STUN default + optional TURN) for the publisher's
     /// RTCPeerConnection. Additive: older clients ignore it.
     pub ice_servers: Vec<crate::services::ice::IceServer>,
+    /// Authoritative auto-end deadline (RFC3339) stamped by this go-live, so
+    /// the teacher's client can start its countdown without a second round
+    /// trip. `null` when the tenant has auto-end disabled — render no
+    /// countdown. Additive: older clients ignore it.
+    pub auto_end_at: Option<String>,
+    /// Minutes already granted by `POST /v1/sessions/{id}/extend`. Additive.
+    pub extended_minutes: i32,
 }
 
 fn mint_publish_nonce() -> String {
@@ -1128,24 +1119,19 @@ async fn go_live_inner(
         )));
     }
 
-    // The go-live window governs STARTING a class, not continuing one.
-    //
-    // A session that is already `live` reaches here when the teacher
-    // re-publishes: switching camera, recovering from a dropped connection, or
-    // reloading the room all re-run go-live to mint a fresh publish
-    // credential. Applying the window to those turned GO_LIVE_WINDOW_AFTER
-    // into a hard 4h cap on class length -- past it, a teacher who lost their
-    // connection could not get back on air. There is no maximum class
-    // duration, so an already-started class is exempt.
     let now = chrono::Utc::now();
-    if session.status != "live" {
-        let earliest = session.starts_at - GO_LIVE_WINDOW_BEFORE;
-        let latest = session.starts_at + GO_LIVE_WINDOW_AFTER;
-        if now < earliest || now > latest {
-            return Err(ApiError::SessionWindowClosed(format!(
-                "go-live allowed between {earliest} and {latest}; now is {now}"
-            )));
-        }
+    // Only a lower bound. The early guard stops a teacher opening next week's
+    // occurrence by mistake, which is the failure this check exists to prevent.
+    // There is deliberately no upper bound: a class that starts late is still
+    // that class, and deriving a "too late to start" deadline from the
+    // *scheduled* start imposed an artificial cap — a teacher who opened the
+    // room more than GO_LIVE_WINDOW_AFTER past `starts_at` could never begin
+    // their own class, with no recovery short of editing the schedule.
+    let earliest = session.starts_at - GO_LIVE_WINDOW_BEFORE;
+    if now < earliest {
+        return Err(ApiError::SessionWindowClosed(format!(
+            "go-live opens at {earliest}; now is {now}"
+        )));
     }
 
     let main_path =
@@ -1178,7 +1164,7 @@ async fn go_live_inner(
         )
         .await?;
     }
-    let _row = match db::live_sessions::go_live(
+    let row = match db::live_sessions::go_live(
         &mut tx,
         session_id,
         &main_path,
@@ -1240,13 +1226,26 @@ async fn go_live_inner(
         tracing::warn!(?e, %main_path, "publish_started best-effort failed");
     }
 
+    let ice_servers = crate::services::ice::session_ice_servers().await;
+    tracing::info!(
+        %session_id,
+        user_id = %ctx.user_id,
+        %main_path,
+        was_live = session.status == "live",
+        ice_servers = ice_servers.len(),
+        turn_relay = ice_servers.iter().any(|s| s.credential.is_some()),
+        "go-live: issued a WHIP publisher credential"
+    );
+
     Ok(Json(GoLiveResponse {
         session_id,
         main_publish_url: format!("{public_webrtc_url}/{main_path}/whip"),
         screen_publish_url: format!("{public_webrtc_url}/{screen_path}/whip"),
         publish_password: nonce_plain,
         transport_mode: session.transport_mode,
-        ice_servers: crate::services::ice::ice_servers(),
+        ice_servers,
+        auto_end_at: row.auto_end_at.map(|t| t.to_rfc3339()),
+        extended_minutes: row.extended_minutes,
     }))
 }
 
@@ -1431,6 +1430,201 @@ async fn end_class_t(
     .await
 }
 
+// ============================================================================
+// Extend a live class
+// ============================================================================
+
+#[derive(serde::Deserialize)]
+pub struct ExtendSessionBody {
+    pub minutes: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct ExtendSessionResponse {
+    /// RFC3339, or `null` when this session never auto-ends (the tenant has
+    /// `live_auto_end_enabled = false`). Clients render no countdown for null.
+    pub auto_end_at: Option<String>,
+    pub extended_minutes: i32,
+}
+
+/// Machine-readable codes on the 422 body of a rejected extend.
+const EXTEND_MINUTES_INVALID: &str = "extend_minutes_invalid";
+const EXTEND_CAP_EXCEEDED: &str = "extend_cap_exceeded";
+
+/// 422 body for a rejected extend. `code` is the machine-readable half; the
+/// numeric fields let the UI say exactly how much head-room is left instead of
+/// making the teacher guess and retry.
+#[derive(serde::Serialize)]
+struct ExtendRejection {
+    error: String,
+    code: &'static str,
+    extended_minutes: i32,
+    remaining_minutes: i32,
+    max_extension_minutes: i32,
+}
+
+fn extend_rejection(
+    code: &'static str,
+    error: impl Into<String>,
+    extended_minutes: i32,
+) -> Response {
+    let body = ExtendRejection {
+        error: error.into(),
+        code,
+        extended_minutes,
+        remaining_minutes: db::live_sessions::remaining_extension_minutes(extended_minutes),
+        max_extension_minutes: db::live_sessions::MAX_EXTENSION_MINUTES,
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(body)).into_response()
+}
+
+fn extend_cap_message() -> String {
+    format!(
+        "a session may be extended by at most {} minutes in total",
+        db::live_sessions::MAX_EXTENSION_MINUTES
+    )
+}
+
+async fn extend_session_inner(
+    pool: &PgPool,
+    broker: &dyn crate::services::live_room::LiveRoomBroker,
+    ctx: &RequestContext,
+    session_id: Uuid,
+    body: ExtendSessionBody,
+) -> Result<Response, ApiError> {
+    let session =
+        db::live_sessions::load_for_join_with_context(pool, ctx.user_id, ctx.tenant_id, session_id)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+    let tenant_id = ctx
+        .tenant_id
+        .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+    if session.tenant_id != tenant_id {
+        return Err(ApiError::NotFound);
+    }
+    // Deliberately the same gate as end-class: whoever may close a class may
+    // also keep it open.
+    require_admin_for_session_course(pool, ctx, session.course_id).await?;
+
+    let minutes = body.minutes;
+    if minutes <= 0 {
+        return Ok(extend_rejection(
+            EXTEND_MINUTES_INVALID,
+            "minutes must be a positive whole number",
+            session.extended_minutes,
+        ));
+    }
+    if minutes > db::live_sessions::remaining_extension_minutes(session.extended_minutes) {
+        return Ok(extend_rejection(
+            EXTEND_CAP_EXCEEDED,
+            extend_cap_message(),
+            session.extended_minutes,
+        ));
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    db::set_request_guc(&mut tx, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let outcome = db::live_sessions::extend_session(&mut tx, session_id, minutes)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or(ApiError::NotFound)?;
+
+    let (auto_end_at, extended_minutes) = match outcome {
+        db::live_sessions::ExtendOutcome::Extended {
+            auto_end_at,
+            extended_minutes,
+        } => (auto_end_at, extended_minutes),
+        // Lost the race with a concurrent extend between the pre-check above
+        // and the row lock inside `extend_session`. The database is
+        // authoritative, so report the cap rather than the stale read.
+        db::live_sessions::ExtendOutcome::CapExceeded { extended_minutes } => {
+            return Ok(extend_rejection(
+                EXTEND_CAP_EXCEEDED,
+                extend_cap_message(),
+                extended_minutes,
+            ));
+        }
+        db::live_sessions::ExtendOutcome::NotLive { status } => {
+            return Err(ApiError::SessionStateInvalid(format!(
+                "session is {status}; only a live session can be extended"
+            )));
+        }
+        db::live_sessions::ExtendOutcome::InvalidMinutes => {
+            return Ok(extend_rejection(
+                EXTEND_MINUTES_INVALID,
+                "minutes must be a positive whole number",
+                session.extended_minutes,
+            ));
+        }
+    };
+
+    db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        ctx.user_id,
+        "live_session.extend",
+        "live_session",
+        session_id,
+        Some(serde_json::json!({
+            "minutes": minutes,
+            "extended_minutes": extended_minutes,
+            "auto_end_at": auto_end_at.map(|t| t.to_rfc3339()),
+        })),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Only after the write commits: every socket in the room re-renders its
+    // countdown off the new deadline. Best-effort — the extension is already
+    // durable, and a client that misses this re-reads `auto_end_at` on its
+    // next join.
+    if let Err(e) = broker
+        .publish(
+            session_id,
+            crate::services::live_room::BrokerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            },
+        )
+        .await
+    {
+        tracing::warn!(?e, %session_id, "SessionEndsAt broadcast failed");
+    }
+
+    Ok(axum::Json(ExtendSessionResponse {
+        auto_end_at: auto_end_at.map(|t| t.to_rfc3339()),
+        extended_minutes,
+    })
+    .into_response())
+}
+
+async fn extend_session(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<ExtendSessionBody>,
+) -> Result<Response, ApiError> {
+    extend_session_inner(&s.pool, s.live_room.as_ref(), &ctx, session_id, body).await
+}
+
+async fn extend_session_t(
+    State(s): State<LiveRoomTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<ExtendSessionBody>,
+) -> Result<Response, ApiError> {
+    extend_session_inner(&s.pool, s.broker.as_ref(), &ctx, session_id, body).await
+}
+
 /// Viewer (read) JWT lifetime. Must comfortably cover a full class: MediaMTX
 /// re-validates the token on every HLS segment request and on each WHEP
 /// (re)connect, so a short TTL silently kills playback mid-lecture — students
@@ -1441,100 +1635,68 @@ const VIEWER_JWT_TTL: StdDuration = StdDuration::from_secs(4 * 60 * 60);
 const JOIN_WINDOW_BEFORE: i64 = 5; // minutes
 const JOIN_WINDOW_AFTER_END: i64 = 15; // minutes
 
-/// Whether `/join` may be served for a session in `status` at `now`.
+/// Whether `now` falls inside a session's join window.
 ///
-/// The window gates entry to a **live room**: it stops people walking into a
-/// lobby days early, and stops them re-entering a room whose media plane is
-/// gone. Everything it protects is live-only — the viewer JWT with MediaMTX
-/// read permissions is minted solely on the `"live"` branch of `join_inner`.
+/// The upper bound follows the same authority as
+/// [`crate::db::live_sessions::sweep_auto_end`]: `auto_end_at` is the deadline
+/// and `None` means "never auto-ends". Deriving the bound from the *scheduled*
+/// `duration_minutes` instead — as this check used to — imposed an artificial
+/// maximum duration: a session that was still live, or that had been pushed
+/// forward by `POST /v1/sessions/{id}/extend`, stopped admitting joiners at
+/// `starts_at + duration_minutes + JOIN_WINDOW_AFTER_END` even though it had
+/// not ended and the auto-end sweeper had no intention of ending it.
 ///
-/// A session that has **ended** is not an entry, it is a replay, and replay is
-/// already authorised by `caller_can_read_course` a few lines above. Applying
-/// the live window to it made every recording unwatchable 15 minutes after
-/// class: `/join` answered `400 session window closed`, and because the client
-/// asks `/join` for the branch to render (it carries `has_recording`), the
-/// replay page never mounted at all. The recording itself was fine and the
-/// Ended branch already knows how to show it.
-///
-/// Deliberately unbounded afterwards: how long a recording stays watchable is a
-/// retention decision, enforced by the retention janitor deleting the object,
-/// not something to re-litigate with a clock here. Once the row is gone
-/// `has_recording` is false and the Ended branch says so.
-///
-/// `"cancelled"` is intentionally NOT exempt: that class never happened and has
-/// nothing to replay, so the ordinary window still applies.
-fn join_window_open(
-    status: &str,
+/// So a live session stays joinable for as long as it is live, and the
+/// scheduled bounds only gate sessions that have not started yet. A host (course
+/// admin) may enter from the start of the go-live window — otherwise the teacher
+/// cannot be in the room to press "go live" — while students keep the tighter
+/// lead-in. Both still apply only to sessions that are not yet live.
+fn join_window_allows(
     now: chrono::DateTime<chrono::Utc>,
+    status: &str,
     starts_at: chrono::DateTime<chrono::Utc>,
-    duration_minutes: i64,
+    duration_minutes: i32,
     actual_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    auto_end_at: Option<chrono::DateTime<chrono::Utc>>,
+    is_host: bool,
 ) -> bool {
-    if status == "ended" {
-        return true;
+    let grace = chrono::Duration::minutes(JOIN_WINDOW_AFTER_END);
+
+    // A session that actually ended is joinable only during the grace period,
+    // regardless of what its status column says.
+    if let Some(ended) = actual_ended_at {
+        return now <= ended + grace;
     }
-    // A cancelled class never happened: nothing to join, nothing to replay.
-    //
-    // This MUST be checked explicitly now. It used to fall out of the window
-    // arithmetic for free -- a cancelled row aged past `booked duration +
-    // grace` and the window closed on it. Removing that upper bound (correctly,
-    // so a running class is never cut off) also removed the only thing refusing
-    // a cancelled row, leaving it joinable forever. Status is the gate here, so
-    // the gate has to name this status.
-    if status == "cancelled" {
-        return false;
-    }
-    let open_from = starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
-    // `duration_minutes` is a scheduling hint and is deliberately NOT a bound
-    // on entry.
-    //
-    // It used to be: `open_until` was the booked duration (60 minutes for a
-    // start-now class), so a student who dropped out at minute 70 of a class
-    // that was still running could not get back in, and a late joiner was
-    // refused outright -- while the teacher was still publishing. Raising it to
-    // a longer floor only moved the same wall further out.
-    //
-    // A running class has no expiry: it is over when the teacher ends it (which
-    // stamps `actual_ended_at`, taken below) or when the sweep observes that
-    // the publisher is genuinely gone and flips the status. Both are real
-    // events, so the clock has no say here.
-    let _ = duration_minutes;
-    match actual_ended_at {
-        // Class is over: the ordinary short rejoin grace applies.
-        Some(ended) => {
-            now >= open_from && now <= ended + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END)
+
+    match status {
+        // Live and not ended: the scheduled duration is not a cap. `auto_end_at`
+        // is the only deadline, and `None` means it runs until someone ends it.
+        "live" => match auto_end_at {
+            Some(deadline) => now <= deadline + grace,
+            None => true,
+        },
+        "cancelled" => false,
+        // Not started yet: keep the lead-in protection intact.
+        _ => {
+            if is_host {
+                // A host may enter their own not-yet-started class at any point
+                // from the go-live lead-in onward, with no upper bound — the
+                // same rule the go-live handler applies. Closing this window at
+                // `starts_at + duration_minutes` locked the teacher out of a
+                // class that had simply not been started on time, which is
+                // exactly when they most need to get in.
+                now >= starts_at - GO_LIVE_WINDOW_BEFORE
+            } else {
+                // Students keep the tighter window: a class that has not gone
+                // live is not joinable indefinitely.
+                let opens = starts_at - chrono::Duration::minutes(JOIN_WINDOW_BEFORE);
+                let closes = starts_at + chrono::Duration::minutes(duration_minutes as i64) + grace;
+                now >= opens && now <= closes
+            }
         }
-        // Still running: open from the lobby onwards, with no upper bound.
-        None => now >= open_from,
     }
 }
 const LIVE_HEALTH_PROBE_TIMEOUT: StdDuration = StdDuration::from_secs(2);
-
-/// How often the server sends an unsolicited WebSocket Ping on a live-room
-/// socket.
-///
-/// This exists because the room socket can be legitimately silent in the
-/// SERVER->CLIENT direction for a long time. A client heartbeat only writes a
-/// Redis key (`presence_heartbeat`) and broadcasts nothing, so a class where
-/// nobody chats, raises a hand, votes or joins produces no downstream frames at
-/// all -- while the teacher is presenting perfectly happily.
-///
-/// nginx gives this route `proxy_read_timeout 3600s`, and that timer resets
-/// only on traffic FROM the upstream, so client heartbeats do not hold it open:
-/// an hour of server silence closed the socket. The client now reconnects
-/// indefinitely, so this never ended a class -- it just dropped chat and
-/// presence for the length of a reconnect, on a cadence no one could explain.
-///
-/// A Ping is the right instrument: it is a single control frame, browsers
-/// answer it automatically with a Pong (no client code required), and it is
-/// exactly the keepalive every proxy in the path is looking for. Thirty seconds
-/// sits far below `proxy_read_timeout`, matches the `tcpKeepAlive: 30s` on the
-/// Cloudflare ingress, and costs one frame per client per half minute.
-///
-/// This is a TRANSPORT keepalive and carries no session semantics: it cannot
-/// end a class, and a class whose socket is gone entirely is still live for as
-/// long as the teacher keeps publishing.
-const WS_SERVER_PING_INTERVAL: StdDuration = StdDuration::from_secs(30);
 
 #[derive(serde::Serialize)]
 pub struct JoinResponse {
@@ -1544,6 +1706,14 @@ pub struct JoinResponse {
     pub viewer_jwt: Option<String>,
     pub main_url: Option<String>,
     pub screen_url: Option<String>,
+    /// HLS URLs to fall back to when the WebRTC peer connection fails to
+    /// establish. Present only for `webrtc` sessions with
+    /// `hls_fallback_enabled`; `None` otherwise. Additive — older clients
+    /// ignore these and simply keep their current behaviour.
+    #[serde(default)]
+    pub hls_main_url: Option<String>,
+    #[serde(default)]
+    pub hls_screen_url: Option<String>,
     pub instructor_user_id: Option<Uuid>,
     pub course_title: String,
     pub scheduled_starts_at: chrono::DateTime<chrono::Utc>,
@@ -1553,6 +1723,15 @@ pub struct JoinResponse {
     /// RTCPeerConnections. Additive: older clients ignore it.
     #[serde(default)]
     pub ice_servers: Vec<crate::services::ice::IceServer>,
+    /// Authoritative auto-end deadline (RFC3339) so a client can render the
+    /// countdown straight off the join response. `null` means this session
+    /// never auto-ends — render no countdown rather than "ends now". Additive:
+    /// older clients ignore it.
+    #[serde(default)]
+    pub auto_end_at: Option<String>,
+    /// Minutes already granted by `POST /v1/sessions/{id}/extend`. Additive.
+    #[serde(default)]
+    pub extended_minutes: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -1861,12 +2040,27 @@ async fn join_inner(
         return Err(ApiError::Forbidden);
     }
 
-    if !join_window_open(
-        &session.status,
-        chrono::Utc::now(),
+    // The host gets a wider lead-in than students (see `join_window_allows`), so
+    // the join window needs to know whether this caller can run the class.
+    let is_host = db::courses::caller_can_admin_course(
+        pool,
+        session.course_id,
+        ctx.user_id,
+        ctx.tenant_id,
+        is_org_admin(ctx),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let now = chrono::Utc::now();
+    if !join_window_allows(
+        now,
+        session.status.as_str(),
         session.starts_at,
-        session.duration_minutes as i64,
+        session.duration_minutes,
         session.actual_ended_at,
+        session.auto_end_at,
+        is_host,
     ) {
         return Err(ApiError::SessionWindowClosed("outside join window".into()));
     }
@@ -1879,7 +2073,7 @@ async fn join_inner(
         other => other,
     };
 
-    let (viewer_jwt, main_url, screen_url) = if state_str == "live" {
+    let (viewer_jwt, main_url, screen_url, hls_main_url, hls_screen_url) = if state_str == "live" {
         let main_path = session
             .main_path
             .clone()
@@ -1937,16 +2131,47 @@ async fn join_inner(
         // arm `_ => format!("{public_webrtc_url}/{sp}/whep")` was dead code:
         // `main_url` above already errors on any non-webrtc/non-hls mode, so
         // by the time we reach here `transport_mode` is one of those two.
-        let screen_url = screen_path.map(|sp| match session.transport_mode.as_str() {
-            "hls" => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
-            // "webrtc" and any future-additive WebRTC-like modes default to
-            // WHEP. We treat this arm as the WebRTC branch because the upstream
-            // `main_url` match has already filtered to `"webrtc" | "hls"`.
-            _ => format!("{public_webrtc_url}/{sp}/whep"),
-        });
-        (Some(jwt), Some(main_url), screen_url)
+        let screen_url = screen_path
+            .as_ref()
+            .map(|sp| match session.transport_mode.as_str() {
+                "hls" => format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}"),
+                // "webrtc" and any future-additive WebRTC-like modes default to
+                // WHEP. We treat this arm as the WebRTC branch because the upstream
+                // `main_url` match has already filtered to `"webrtc" | "hls"`.
+                _ => format!("{public_webrtc_url}/{sp}/whep"),
+            });
+        // HLS fallback URLs for a WebRTC session.
+        //
+        // WebRTC media is UDP straight to MediaMTX's ICE port. Where that port
+        // is not reachable — a student on another ISP, a node behind carrier
+        // NAT, any network that blocks UDP — ICE never completes and the
+        // student gets no video at all, while HLS over HTTPS reaches them
+        // perfectly well through the same edge that already serves the app.
+        //
+        // These are additive and advisory: the client keeps WebRTC as the
+        // primary low-latency path and only uses them after the peer connection
+        // has actually failed. An HLS session needs none of this because its
+        // `main_url` is already an HLS URL.
+        let (hls_main_url, hls_screen_url) =
+            if session.transport_mode == "webrtc" && session.hls_fallback_enabled {
+                (
+                    Some(format!("{public_hls_url}/{main_path}/index.m3u8?jwt={jwt}")),
+                    screen_path
+                        .as_ref()
+                        .map(|sp| format!("{public_hls_url}/{sp}/index.m3u8?jwt={jwt}")),
+                )
+            } else {
+                (None, None)
+            };
+        (
+            Some(jwt),
+            Some(main_url),
+            screen_url,
+            hls_main_url,
+            hls_screen_url,
+        )
     } else {
-        (None, None, None)
+        (None, None, None, None, None)
     };
 
     let has_recording: bool = {
@@ -1978,11 +2203,15 @@ async fn join_inner(
         viewer_jwt,
         main_url,
         screen_url,
+        hls_main_url,
+        hls_screen_url,
         instructor_user_id: session.primary_teacher_id,
         course_title: session.course_title,
         scheduled_starts_at: session.starts_at,
         has_recording,
-        ice_servers: crate::services::ice::ice_servers(),
+        ice_servers: crate::services::ice::session_ice_servers().await,
+        auto_end_at: session.auto_end_at.map(|t| t.to_rfc3339()),
+        extended_minutes: session.extended_minutes,
     }))
 }
 
@@ -2261,6 +2490,7 @@ pub fn live_room_routes() -> Router<AppState> {
         )
         .route("/v1/sessions/{id}/go-live", routing::post(go_live))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class))
+        .route("/v1/sessions/{id}/extend", routing::post(extend_session))
         .route("/v1/sessions/{id}/join", routing::post(join))
         .route("/v1/sessions/{id}/health", routing::get(health))
         .route(
@@ -2293,9 +2523,6 @@ pub struct CourseRecordingListItem {
     pub duration_seconds: i32,
     pub processing_status: String,
     pub has_playback: bool,
-    /// `Some(false)` when the stored MP4 has no video stream, so the list can
-    /// mark it audio-only before anyone opens it. `None` = not probed.
-    pub has_video: Option<bool>,
 }
 
 async fn list_course_recordings_inner(
@@ -2337,7 +2564,6 @@ async fn list_course_recordings_inner(
             duration_seconds: r.duration_seconds,
             processing_status: r.processing_status,
             has_playback: r.file_asset_id.is_some(),
-            has_video: r.has_video,
         })
         .collect();
     Ok(Json(items))
@@ -2374,6 +2600,7 @@ pub fn live_room_router_for_tests(
         )
         .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/{id}/extend", routing::post(extend_session_t))
         .route("/v1/sessions/{id}/join", routing::post(join_t))
         .route("/v1/sessions/{id}/health", routing::get(health_t))
         .route(
@@ -2429,6 +2656,7 @@ pub fn live_room_router_for_tests_with_broker(
         )
         .route("/v1/sessions/{id}/go-live", routing::post(go_live_t))
         .route("/v1/sessions/{id}/end-class", routing::post(end_class_t))
+        .route("/v1/sessions/{id}/extend", routing::post(extend_session_t))
         .route("/v1/sessions/{id}/join", routing::post(join_t))
         .route("/v1/sessions/{id}/health", routing::get(health_t))
         .route(
@@ -3110,7 +3338,6 @@ async fn run_socket(
     let _ = broker
         .publish(session_id, BrokerEvent::PresenceCount { count })
         .await;
-
     // Hydrate this socket with the current whiteboard so late joiners and
     // reconnects see existing strokes. Point-to-point (not broadcast): only
     // this socket needs it. Sent even when empty so a reconnecting client
@@ -3171,6 +3398,15 @@ async fn run_socket(
     // ~2/sec refill keeps the UI responsive without letting a buggy client
     // hammer the broker.
     let mut breakout_bucket = TokenBucket::new(10, Duration::from_millis(500));
+    // Participant roster for the teacher panel (and the manual breakout-assign
+    // dropdown). Polled on a timer for teacher sockets instead of being
+    // broadcast from every join/leave: the roster is O(room size) and only
+    // teachers render it, so broadcasting it would push the whole list to every
+    // student socket too — O(n²) fan-out while a class files in. The first tick
+    // fires immediately, so a teacher joining a populated room gets the roster
+    // right away; after that it tracks joins/leaves within one interval.
+    let mut roster_tick = tokio::time::interval(Duration::from_secs(5));
+    roster_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Hydrate the current breakout layout point-to-point so a (re)joining client
     // picks up open breakouts (and a student re-subscribes to their assigned
@@ -3213,25 +3449,8 @@ async fn run_socket(
         }
     }
 
-    // Transport keepalive. See `WS_SERVER_PING_INTERVAL`: without downstream
-    // frames, nginx's `proxy_read_timeout` closes an otherwise healthy socket
-    // in a quiet class. Browsers Pong automatically, and an incoming Pong falls
-    // through the `_ => {}` arm below.
-    let mut ping_interval = tokio::time::interval(WS_SERVER_PING_INTERVAL);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
     loop {
         tokio::select! {
-            _ = ping_interval.tick() => {
-                // A failed send means the peer is gone; stop rather than spin.
-                if sender
-                    .send(axum::extract::ws::Message::Ping(Vec::<u8>::new().into()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
             msg = receiver.next() => {
                 match msg {
                     Some(Ok(axum::extract::ws::Message::Text(t))) => {
@@ -3266,6 +3485,12 @@ async fn run_socket(
                     // their WHEP viewer. Everyone else ignores it (the shared
                     // layout already reached them via BreakoutOpened/Updated).
                     Some(BrokerEvent::BreakoutAssignment { user_id: target, .. }) if target != user_id => continue,
+                    // Never echo a participant's own live pointer back to them:
+                    // their browser already shows the real pointer, and the
+                    // client cannot reliably recognise its own id (it knows the
+                    // auth token's subject, not this backend user id), so the
+                    // echo was drawn as a second, name-labelled dot trailing the pen.
+                    Some(BrokerEvent::WhiteboardCursor { user_id: author, .. }) if author == user_id => continue,
                     Some(BrokerEvent::Kicked { user_id: target }) if target == user_id => {
                         let _ = sender.send(ws_text(
                             serde_json::to_string(&BrokerEvent::Kicked { user_id: target })
@@ -3280,6 +3505,21 @@ async fn run_socket(
                         )).await;
                     }
                     None => break,
+                }
+            }
+            // Teacher-only: refresh the participant roster. Disabled entirely
+            // on student sockets, which neither render nor receive it.
+            _ = roster_tick.tick(), if is_teacher => {
+                match broker.presence_list(session_id).await {
+                    Ok(participants) => {
+                        let _ = sender.send(ws_text(
+                            serde_json::to_string(&BrokerEvent::PresenceList { participants })
+                                .expect("BrokerEvent::PresenceList must serialize")
+                        )).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, %session_id, "presence roster refresh failed");
+                    }
                 }
             }
         }
@@ -3554,7 +3794,11 @@ async fn handle_client_envelope(
                 .await;
                 return;
             }
-            let row = match db::live_room::soft_delete(&mut tx, message_id, user_id).await {
+            // Pin the delete to this socket's session: `is_teacher` only proves
+            // the caller administers *this* course, so a message id from
+            // another session in the same tenant must not be deletable here.
+            let res = db::live_room::soft_delete(&mut tx, session_id, message_id, user_id).await;
+            let row = match res {
                 Ok(Some(r)) => r,
                 Ok(None) => {
                     tracing::warn!(
@@ -4686,8 +4930,6 @@ async fn socket_t(
 // Phase 1b-delta: Recording handlers
 // ============================================================================
 
-const RECORDING_PLAYBACK_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
 #[derive(serde::Serialize)]
 pub struct RecordingDto {
     pub session_id: Uuid,
@@ -4695,18 +4937,18 @@ pub struct RecordingDto {
     pub processing_error: Option<String>,
     pub duration_seconds: Option<i32>,
     pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Short-lived AulaLite stream URL for THIS viewer (see
+    /// `handlers::recording_stream`). Never a storage or Drive URL, and there
+    /// is deliberately no download URL: recordings are watched, not saved.
     pub playback_url: Option<String>,
     pub course_title: String,
     pub instructor_user_id: Option<Uuid>,
-    /// `Some(false)` when the recording is audio-only. See the
-    /// `recordings.has_video` migration; `None` means it was never probed, and
-    /// the player then behaves exactly as it did before this field existed.
-    pub has_video: Option<bool>,
 }
 
 async fn recording_inner(
     pool: &PgPool,
-    storage: &dyn crate::storage::S3Client,
+    signer: &JwtSigner,
+    api_origin: &str,
     ctx: &RequestContext,
     session_id: Uuid,
 ) -> Result<Json<RecordingDto>, ApiError> {
@@ -4742,23 +4984,19 @@ async fn recording_inner(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
 
-    let playback_url = if row.processing_status == "available" {
-        if let Some(file_asset_id) = row.file_asset_id {
-            let asset = db::file_assets::fetch(&mut *tx, file_asset_id)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-                .ok_or_else(|| ApiError::Internal("recording file_asset missing".into()))?;
-            let url = storage
-                .presigned_get_url(&asset.object_key, RECORDING_PLAYBACK_TTL)
-                .await
-                .map_err(|e| ApiError::Internal(format!("presign failed: {e}")))?;
-            Some(url)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    // The caller may watch this class (checked above): hand out a stream URL
+    // bound to them and this recording. The stored file itself, in Google Drive
+    // or the object store, stays private and is only ever relayed.
+    let playback_url =
+        (row.processing_status == "available" && row.file_asset_id.is_some()).then(|| {
+            crate::handlers::recording_stream::stream_url(
+                signer,
+                api_origin,
+                ctx.user_id,
+                tenant_id,
+                row.id,
+            )
+        });
 
     let duration = if row.processing_status == "available" {
         Some(row.duration_seconds)
@@ -4777,13 +5015,15 @@ async fn recording_inner(
     Ok(Json(RecordingDto {
         session_id,
         processing_status: row.processing_status,
-        processing_error: row.processing_error,
+        // Sanitized: the raw column carries ffmpeg stderr, host paths and
+        // bucket keys, and this endpoint is readable by every enrolled
+        // student. Same contract as `recording_health_from_parts`.
+        processing_error: summarize_processing_error(row.processing_error.as_deref()),
         duration_seconds: duration,
         started_at: started,
         playback_url,
         course_title: session.course_title,
         instructor_user_id: session.primary_teacher_id,
-        has_video: row.has_video,
     }))
 }
 
@@ -4792,7 +5032,14 @@ async fn recording(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    recording_inner(&s.pool, s.storage.as_ref(), &ctx, session_id).await
+    recording_inner(
+        &s.pool,
+        s.jwt_signer.as_ref(),
+        &s.api_origin,
+        &ctx,
+        session_id,
+    )
+    .await
 }
 
 async fn recording_t(
@@ -4800,7 +5047,8 @@ async fn recording_t(
     Extension(ctx): Extension<RequestContext>,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<RecordingDto>, ApiError> {
-    recording_inner(&s.pool, s.s3_client.as_ref(), &ctx, session_id).await
+    // The test router has no public API origin: a relative stream URL.
+    recording_inner(&s.pool, s.signer.as_ref(), "", &ctx, session_id).await
 }
 
 // ============================================================================
@@ -4896,6 +5144,9 @@ async fn attendance_t(
 pub struct RecordingChatQuery {
     pub from_seconds: Option<f64>,
     pub to_seconds: Option<f64>,
+    /// Page size. Defaults to 200 and is clamped to 1..=500 — see
+    /// `recording_chat_inner` for why an unbounded window is not offered.
+    pub limit: Option<i64>,
 }
 
 #[derive(serde::Serialize)]
@@ -4911,6 +5162,10 @@ pub struct RecordingChatMessageDto {
 #[derive(serde::Serialize)]
 pub struct RecordingChatWindowResponse {
     pub messages: Vec<RecordingChatMessageDto>,
+    /// True when older messages inside the requested window were dropped by the
+    /// page cap. Narrow `to_seconds` (or raise `limit`, capped at 500) to walk
+    /// further back.
+    pub truncated: bool,
 }
 
 async fn recording_chat_inner(
@@ -4980,29 +5235,45 @@ async fn recording_chat_inner(
     .await
     .unwrap_or(false);
 
-    let rows = {
+    // Page-size guard. `to_seconds` defaults to +∞, so without a cap this
+    // endpoint hands any enrolled student every message of the whole class in
+    // one response (and materializes it three more times below). Mirrors the
+    // clamp in `messages_inner`.
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+
+    let (rows, truncated) = {
         let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        let r = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
+        // Newest-first + LIMIT takes the *tail* of the window; the rows are
+        // reversed back into chronological order below. The replay panel
+        // follows the playhead, so when the cap bites the messages nearest
+        // `to_seconds` are the ones worth keeping. One extra row is fetched to
+        // detect that older messages in the window were dropped.
+        let mut r = sqlx::query_as::<_, db::live_room::ChatMessageRow>(
             "SELECT id, tenant_id, session_id, sender_user_id, body, created_at,
                     deleted_at, deleted_by_user_id
                FROM live_room_messages
               WHERE session_id = $1
                 AND created_at >= $2
                 AND created_at <= $3
-              ORDER BY created_at ASC",
+              ORDER BY created_at DESC
+              LIMIT $4",
         )
         .bind(session_id)
         .bind(from_ts)
         .bind(to_ts)
+        .bind(limit + 1)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
         tx.commit()
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        r
+        let truncated = r.len() as i64 > limit;
+        r.truncate(limit as usize);
+        r.reverse();
+        (r, truncated)
     };
 
     use std::collections::HashMap;
@@ -5048,7 +5319,10 @@ async fn recording_chat_inner(
         })
         .collect();
 
-    Ok(Json(RecordingChatWindowResponse { messages }))
+    Ok(Json(RecordingChatWindowResponse {
+        messages,
+        truncated,
+    }))
 }
 
 async fn recording_chat(
@@ -5132,15 +5406,14 @@ async fn recording_retry_inner(
     Ok(Json(RecordingDto {
         session_id,
         processing_status: updated.processing_status,
-        processing_error: updated.processing_error,
+        // Admin-gated, but sanitized for the same reason as `recording_inner`:
+        // the raw column is provider/host detail, never a user-facing message.
+        processing_error: summarize_processing_error(updated.processing_error.as_deref()),
         duration_seconds: None,
         started_at: None,
         playback_url: None,
         course_title: session.course_title,
         instructor_user_id: session.primary_teacher_id,
-        // Reprocessing: the old answer no longer describes the file being
-        // rebuilt, and the new one is not known until the remux finishes.
-        has_video: None,
     }))
 }
 
@@ -5225,276 +5498,6 @@ mod health_tests {
         assert_eq!(screen.detail, "Could not check screen share path");
     }
 
-    /// Mirrors the `end_if_publisher_gone` predicate in SQL:
-    ///   publisher_last_seen_at + PUBLISHER_GONE_GRACE_MINUTES < now()
-    ///
-    /// Note what is absent: `actual_started_at`, `duration_minutes` and any
-    /// notion of elapsed class time. The sweep cannot see how long a class has
-    /// been running, which is what makes an unlimited duration structural
-    /// rather than a large number.
-    fn sweep_would_end(minutes_publisher_absent: i64) -> bool {
-        minutes_publisher_absent > crate::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES
-    }
-
-    #[test]
-    fn a_healthy_class_is_never_ended_no_matter_how_long_it_runs() {
-        // The original failure: `start-now` books 60 minutes, so the wall-clock
-        // sweep ended a running class at 60 + 30 = 90 while the teacher was
-        // still teaching. Raising that deadline to 180 only moved the wall to
-        // 210. Both are gone: while the publisher is present the absence clock
-        // is reset on every tick, so the sweep has nothing to act on.
-        for running in [60, 90, 210, 8 * 60, 24 * 60, 7 * 24 * 60] {
-            // A publisher seen on this tick has been absent for 0 minutes.
-            assert!(
-                !sweep_would_end(0),
-                "a publishing class must survive {running} minutes"
-            );
-            assert!(
-                join_window_open(
-                    "live",
-                    chrono::Utc::now(),
-                    chrono::Utc::now() - chrono::Duration::minutes(running),
-                    60,
-                    None,
-                ),
-                "a student must still be able to join at {running} minutes"
-            );
-        }
-    }
-
-    #[test]
-    fn a_running_class_has_no_upper_join_bound() {
-        // Regression: measured at 209 minutes the room was still `live` and
-        // publishing, but /join returned 400 because the join window carried
-        // its own deadline. A running class now has no upper bound at all, so
-        // the two can no longer disagree.
-        let starts = chrono::Utc::now();
-        for running in [30, 210, 12 * 60, 30 * 24 * 60] {
-            assert!(
-                join_window_open(
-                    "live",
-                    starts + chrono::Duration::minutes(running),
-                    starts,
-                    60,
-                    None,
-                ),
-                "a live class must stay joinable at {running} minutes"
-            );
-        }
-    }
-
-    #[test]
-    fn the_booked_duration_never_bounds_a_running_class() {
-        // `duration_minutes` is a scheduling hint. It must not shorten entry,
-        // whatever it is set to -- including the 60 that `start-now` books.
-        let starts = chrono::Utc::now();
-        for booked in [1, 15, 60, 300] {
-            assert!(
-                join_window_open(
-                    "live",
-                    starts + chrono::Duration::minutes(booked * 10 + 600),
-                    starts,
-                    booked,
-                    None,
-                ),
-                "a class booked for {booked} minutes must not be cut off"
-            );
-        }
-    }
-
-    #[test]
-    fn an_abandoned_room_is_still_reclaimed_once_the_publisher_is_gone() {
-        // Removing the duration cap must not mean rooms leak forever. The
-        // bound is now real disconnection, not elapsed time.
-        let grace = crate::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES;
-        assert!(
-            !sweep_would_end(grace),
-            "must survive to the end of the confirmation window"
-        );
-        assert!(
-            sweep_would_end(grace + 1),
-            "an abandoned room must be reclaimed once the publisher is confirmed gone"
-        );
-    }
-
-    #[test]
-    fn a_brief_publisher_blip_does_not_end_the_class() {
-        // A dropped Wi-Fi packet, a laptop sleeping briefly, or a re-publish
-        // when the teacher switches camera must all survive. Anything shorter
-        // than the confirmation window is not a disconnection.
-        for blip in [0, 1, 5, crate::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES - 1] {
-            assert!(
-                !sweep_would_end(blip),
-                "a {blip}-minute interruption must not end the class"
-            );
-        }
-    }
-
-    #[test]
-    fn end_class_still_terminates_immediately() {
-        // Explicit End Class sets actual_ended_at; the join window then keys off
-        // that instant, not the floor, so the room closes right away (plus the
-        // ordinary 15-minute rejoin grace) rather than lingering for 180.
-        let started = chrono::Utc::now() - chrono::Duration::minutes(20);
-        let ended_now = chrono::Utc::now();
-        assert!(
-            !join_window_open(
-                "live",
-                ended_now + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END + 1),
-                started,
-                60,
-                Some(ended_now)
-            ),
-            "after End Class the window must close on actual_ended_at"
-        );
-    }
-
-    #[test]
-    fn media_credentials_are_reissued_rather_than_sized_to_a_max_session() {
-        // This test used to assert `VIEWER_JWT_TTL >= the maximum live
-        // session`. There is no maximum live session any more, so that
-        // comparison has no right-hand side -- and the invariant it encoded is
-        // not merely unavailable, it is unachievable: NO fixed token lifetime
-        // can cover an unbounded class.
-        //
-        // What must hold instead is that these are credentials for an
-        // OPERATION, not a lease on the class:
-        //
-        //   * the publish nonce is re-minted by `/go-live`, which an
-        //     already-`live` session may call at any age (see `go_live_inner`),
-        //     so a teacher who reconnects at hour nine gets a fresh one;
-        //   * the viewer JWT is re-minted by `/join`, which a running class
-        //     answers with no upper bound (see `join_window_open`).
-        //
-        // Both are therefore bounded by the time between reconnects, not by
-        // class length, and are kept comfortably longer than any single
-        // connection so a healthy stream is never churned to refresh them.
-        assert!(
-            VIEWER_JWT_TTL.as_secs() >= 60 * 60,
-            "viewer JWT must comfortably outlast a single connection"
-        );
-        assert!(
-            PUBLISH_NONCE_TTL.as_secs() >= 60 * 60,
-            "publish nonce must comfortably outlast a single connection"
-        );
-    }
-
-    #[test]
-    fn ended_sessions_stay_joinable_so_recordings_stay_viewable() {
-        // The bug: a class that ended long ago answered 400 on /join, and since
-        // /join is what tells the client which branch to render, the replay
-        // page never mounted even though the recording was intact.
-        let starts = chrono::Utc::now() - chrono::Duration::days(30);
-        let ended = starts + chrono::Duration::minutes(60);
-        assert!(join_window_open(
-            "ended",
-            chrono::Utc::now(),
-            starts,
-            60,
-            Some(ended)
-        ));
-        // Still true a year later -- retention decides when a recording stops
-        // being watchable, not the join clock.
-        assert!(join_window_open(
-            "ended",
-            ended + chrono::Duration::days(365),
-            starts,
-            60,
-            Some(ended)
-        ));
-    }
-
-    #[test]
-    fn live_room_entry_is_still_time_boxed() {
-        // The exemption must not turn into a blanket bypass: everything that is
-        // not a replay keeps the original window.
-        let starts = chrono::Utc::now();
-        let ended = starts + chrono::Duration::minutes(60);
-
-        // Too early for the lobby.
-        assert!(!join_window_open(
-            "scheduled",
-            starts - chrono::Duration::minutes(JOIN_WINDOW_BEFORE + 1),
-            starts,
-            60,
-            None
-        ));
-        // Just inside the pre-roll.
-        assert!(join_window_open(
-            "scheduled",
-            starts - chrono::Duration::minutes(JOIN_WINDOW_BEFORE - 1),
-            starts,
-            60,
-            None
-        ));
-        // Live, mid-class.
-        assert!(join_window_open(
-            "live",
-            starts + chrono::Duration::minutes(30),
-            starts,
-            60,
-            None
-        ));
-        // A `live` row is joinable for as long as it says `live`, however old
-        // it is. This is the deliberate consequence of removing the duration
-        // cap: entry is gated by SESSION STATE, never by a clock, so there is
-        // no age at which a still-running class starts refusing students.
-        //
-        // What bounds a stale row is therefore the sweep, not this function.
-        // A room whose publisher vanished flips to `ended` within
-        // PUBLISHER_GONE_GRACE_MINUTES plus one sweep tick, and the `ended`
-        // branch above then applies. That is why the sweep tick must stay
-        // short relative to the absence window -- it is the only thing
-        // closing this door now.
-        for age in [
-            crate::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES + 1,
-            210,
-            24 * 60,
-        ] {
-            assert!(
-                join_window_open("live", starts + chrono::Duration::minutes(age), starts, 60, None),
-                "a row still marked live must stay joinable at {age} minutes"
-            );
-        }
-        // A cancelled class never happened and has nothing to replay.
-        assert!(!join_window_open(
-            "cancelled",
-            ended + chrono::Duration::days(1),
-            starts,
-            60,
-            None
-        ));
-    }
-
-    #[test]
-    fn join_window_uses_actual_end_when_a_class_runs_over() {
-        // A class that ran past its scheduled duration must stay joinable for
-        // the grace period after it ACTUALLY ended, not after it was booked to.
-        let booked = 300;
-        let starts = chrono::Utc::now() - chrono::Duration::minutes(booked + 60);
-        let actual_end = starts + chrono::Duration::minutes(booked - 10);
-        let just_after = actual_end + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END - 1);
-        assert!(join_window_open(
-            "live",
-            just_after,
-            starts,
-            booked,
-            Some(actual_end)
-        ));
-        // ...and the grace does expire, keyed off the REAL end instant.
-        let well_past = actual_end + chrono::Duration::minutes(JOIN_WINDOW_AFTER_END + 1);
-        assert!(!join_window_open(
-            "live",
-            well_past,
-            starts,
-            booked,
-            Some(actual_end)
-        ));
-        // Ending the class is what closes entry. Running long does not: the
-        // same instant, with no actual end recorded, is still open.
-        assert!(join_window_open("live", well_past, starts, booked, None));
-    }
-
     #[test]
     fn main_stream_health_uses_session_lifecycle() {
         let inactive_live = main_stream_health("live", Some(Ok(PathStatus::Inactive)));
@@ -5517,6 +5520,50 @@ mod health_tests {
 
         let active = screen_stream_health(Some(Ok(PathStatus::Active)));
         assert_eq!(active.status, LiveHealthStatus::Ok);
+    }
+
+    #[test]
+    fn recording_dto_never_carries_raw_processor_error() {
+        // Mirrors what `recording_inner` (student-readable) and
+        // `recording_retry_inner` put in the DTO for a failed recording.
+        let raw = "ffmpeg: /srv/recordings/t1/s1.mp4 -> s3://aula-prod/rec/s1.mp4 exited 1";
+        let dto = RecordingDto {
+            session_id: Uuid::nil(),
+            processing_status: "failed".into(),
+            processing_error: summarize_processing_error(Some(raw)),
+            duration_seconds: None,
+            started_at: None,
+            playback_url: None,
+            course_title: "Course".into(),
+            instructor_user_id: None,
+        };
+        let error = dto
+            .processing_error
+            .expect("a failed recording still reports a generic detail");
+        assert!(!error.contains("ffmpeg"));
+        assert!(!error.contains("s3://"));
+        assert!(!error.contains("/srv/recordings"));
+        assert!(error.contains("Recording processor reported"));
+    }
+
+    #[test]
+    fn recording_dto_offers_no_download_link() {
+        let dto = RecordingDto {
+            session_id: Uuid::nil(),
+            processing_status: "available".into(),
+            processing_error: None,
+            duration_seconds: Some(60),
+            started_at: None,
+            playback_url: Some("https://aula.example.test/v1/recordings/x/stream?token=t".into()),
+            course_title: "Course".into(),
+            instructor_user_id: None,
+        };
+        let json = serde_json::to_value(&dto).unwrap();
+        assert!(json.get("download_url").is_none());
+        assert!(json["playback_url"]
+            .as_str()
+            .unwrap()
+            .contains("/v1/recordings/"));
     }
 
     #[test]
@@ -5569,5 +5616,268 @@ mod health_tests {
         assert!(!error.contains("s3://"));
         assert!(!error.contains("SECRET_INTERNAL_PATH"));
         assert!(error.contains("Recording processor reported a failure"));
+    }
+}
+
+#[cfg(test)]
+mod extend_tests {
+    use axum::http::StatusCode;
+    use http_body_util::BodyExt;
+
+    use super::{extend_rejection, EXTEND_CAP_EXCEEDED, EXTEND_MINUTES_INVALID};
+
+    #[tokio::test]
+    async fn cap_rejection_is_422_with_a_machine_readable_code() {
+        // A session already extended by 470 of its 480 allowed minutes has
+        // exactly 10 left; the body has to say so, or the UI can only offer the
+        // teacher a retry-and-guess loop.
+        let response = extend_rejection(EXTEND_CAP_EXCEEDED, "cap reached", 470);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "extend_cap_exceeded");
+        assert_eq!(body["extended_minutes"], 470);
+        assert_eq!(body["remaining_minutes"], 10);
+        assert_eq!(body["max_extension_minutes"], 480);
+    }
+
+    #[tokio::test]
+    async fn invalid_minutes_rejection_reports_full_head_room() {
+        let response = extend_rejection(EXTEND_MINUTES_INVALID, "not positive", 0);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "extend_minutes_invalid");
+        assert_eq!(body["extended_minutes"], 0);
+        assert_eq!(body["remaining_minutes"], 480);
+    }
+
+    #[tokio::test]
+    async fn a_session_over_the_cap_reports_no_head_room_not_a_negative_one() {
+        let response = extend_rejection(EXTEND_CAP_EXCEEDED, "cap reached", 480);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["remaining_minutes"], 0);
+    }
+}
+
+#[cfg(test)]
+mod join_window_tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    const SCHEDULED: &str = "scheduled";
+    const LIVE: &str = "live";
+
+    #[test]
+    fn live_session_has_no_artificial_maximum_duration() {
+        // A 45-minute class still live 10 hours in, with auto-end disabled for
+        // the tenant (`auto_end_at IS NULL`). The old rule capped the window at
+        // starts_at + 45min + 15min and locked everyone out.
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(10);
+        assert!(join_window_allows(
+            now, LIVE, starts_at, 45, None, None, false
+        ));
+        assert!(join_window_allows(
+            now, LIVE, starts_at, 45, None, None, true
+        ));
+    }
+
+    #[test]
+    fn host_can_enter_a_class_that_was_never_started_on_time() {
+        // The reported failure: a class scheduled for 03:19 that nobody started,
+        // reopened by its teacher at 15:42. The old upper bound
+        // (starts_at + duration + grace) refused the host, so the teacher could
+        // not get into the room to press "go live" at all.
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(12);
+        assert!(
+            join_window_allows(now, SCHEDULED, starts_at, 45, None, None, true),
+            "a host must be able to start their own class late"
+        );
+        // Days later is still their class.
+        assert!(join_window_allows(
+            now,
+            SCHEDULED,
+            now - Duration::days(3),
+            45,
+            None,
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn host_still_cannot_enter_before_the_go_live_lead_in() {
+        // The early guard is the part that carries real protection: it stops a
+        // teacher opening a future occurrence by mistake.
+        let now = Utc::now();
+        assert!(!join_window_allows(
+            now,
+            SCHEDULED,
+            now + Duration::hours(3),
+            45,
+            None,
+            None,
+            true
+        ));
+        assert!(join_window_allows(
+            now,
+            SCHEDULED,
+            now + Duration::minutes(20),
+            45,
+            None,
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn student_window_on_a_not_yet_started_class_is_unchanged() {
+        // Students do not inherit the host's open-ended entry: a class that
+        // never went live stops admitting them after its scheduled span.
+        let now = Utc::now();
+        assert!(!join_window_allows(
+            now,
+            SCHEDULED,
+            now - Duration::hours(12),
+            45,
+            None,
+            None,
+            false
+        ));
+        assert!(join_window_allows(
+            now,
+            SCHEDULED,
+            now - Duration::minutes(10),
+            45,
+            None,
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn live_session_respects_auto_end_deadline() {
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(2);
+        // Deadline still ahead -> joinable.
+        assert!(join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            None,
+            Some(now + Duration::minutes(5)),
+            false
+        ));
+        // Deadline passed by more than the grace period -> closed.
+        assert!(!join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            None,
+            Some(now - Duration::minutes(JOIN_WINDOW_AFTER_END + 1)),
+            false
+        ));
+    }
+
+    #[test]
+    fn extended_session_is_joinable_past_its_original_duration() {
+        // `extend_session` pushes auto_end_at forward but leaves
+        // duration_minutes alone, so a window derived from duration_minutes
+        // rejected joiners the teacher had just bought time for.
+        let now = Utc::now();
+        let starts_at = now - Duration::minutes(90);
+        assert!(join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            None,
+            Some(now + Duration::minutes(30)),
+            false
+        ));
+    }
+
+    #[test]
+    fn scheduled_session_far_in_the_future_is_still_rejected() {
+        // The reported 400: a class scheduled for tomorrow must not be
+        // joinable today. This protection is deliberately retained.
+        let now = Utc::now();
+        let starts_at = now + Duration::days(1);
+        assert!(!join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, false
+        ));
+        assert!(!join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, true
+        ));
+    }
+
+    #[test]
+    fn host_may_enter_earlier_than_students_to_start_the_class() {
+        // Between T-30 and T-5 the teacher could go live but could not join the
+        // room to do it.
+        let now = Utc::now();
+        let starts_at = now + Duration::minutes(20);
+        assert!(join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, true
+        ));
+        assert!(!join_window_allows(
+            now, SCHEDULED, starts_at, 45, None, None, false
+        ));
+    }
+
+    #[test]
+    fn student_may_join_a_session_that_is_already_live_early() {
+        // Teacher started 20 minutes before the scheduled time; a student
+        // arriving then must get in, because the class is actually live.
+        let now = Utc::now();
+        let starts_at = now + Duration::minutes(20);
+        assert!(join_window_allows(
+            now, LIVE, starts_at, 45, None, None, false
+        ));
+    }
+
+    #[test]
+    fn ended_session_is_joinable_only_during_the_grace_period() {
+        let now = Utc::now();
+        let starts_at = now - Duration::hours(3);
+        assert!(join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            Some(now - Duration::minutes(JOIN_WINDOW_AFTER_END - 1)),
+            None,
+            false
+        ));
+        assert!(!join_window_allows(
+            now,
+            LIVE,
+            starts_at,
+            45,
+            Some(now - Duration::minutes(JOIN_WINDOW_AFTER_END + 1)),
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn cancelled_session_is_never_joinable() {
+        let now = Utc::now();
+        assert!(!join_window_allows(
+            now,
+            "cancelled",
+            now,
+            45,
+            None,
+            None,
+            true
+        ));
     }
 }

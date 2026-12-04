@@ -156,6 +156,7 @@ fn membership_table(mems: &[MembershipDto]) -> Element {
                     th { scope: "col", class: "ui-data-table-th", "Member" }
                     th { scope: "col", class: "ui-data-table-th", "Role" }
                     th { scope: "col", class: "ui-data-table-th", "Status" }
+                    th { scope: "col", class: "ui-data-table-th", "Enrollment no." }
                     th { scope: "col", class: "ui-data-table-th", "Joined" }
                 }
             }
@@ -168,6 +169,7 @@ fn membership_table(mems: &[MembershipDto]) -> Element {
                             .filter(|s| !s.is_empty())
                             .or_else(|| m.email.clone())
                             .unwrap_or_else(|| "(no name)".into());
+                        let number = m.enrollment_number.clone().unwrap_or_else(|| "—".into());
                         rsx! {
                             tr { class: "ui-data-table-row", key: "{m.user_id}",
                                 td { class: "ui-data-table-cell", "{member}" }
@@ -177,6 +179,7 @@ fn membership_table(mems: &[MembershipDto]) -> Element {
                                 td { class: "ui-data-table-cell",
                                     Badge { label: status_label(&m.status), tone: status_tone(&m.status) }
                                 }
+                                td { class: "ui-data-table-cell", "{number}" }
                                 td { class: "ui-data-table-cell", "{format_ts(&m.joined_at)}" }
                             }
                         }
@@ -328,6 +331,7 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
     let columns = vec![
         DataTableColumn::new("email", "Email"),
         DataTableColumn::new("role", "Role"),
+        DataTableColumn::new("enrollment_number", "Enrollment no."),
         DataTableColumn::new("status", "Status"),
     ];
     let rows: Vec<DataTableRow> = invites
@@ -338,6 +342,7 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
                 vec![
                     inv.email.clone(),
                     role_label(&inv.role),
+                    inv.enrollment_number.clone().unwrap_or_else(|| "—".into()),
                     status_label(&inv.status),
                 ],
             )
@@ -355,6 +360,27 @@ fn member_invitations_table(invites: &[InvitationDto]) -> Element {
 /// Map an `ApiError` from a member-invite create into a friendly message. The
 /// 409 `seat_limit_reached` conflict gets a human upgrade prompt; everything
 /// else falls through to the default `Display`.
+/// Toast for a created member invitation. When the email could not be sent the
+/// invitation still works (the invitee joins on first sign-in with that
+/// address), so the admin is told to let them know instead of seeing an error.
+fn member_invited_toast(email: &str, invite: &InvitationDto) -> (ToastLevel, &'static str, String) {
+    if invite.email_sent == Some(false) {
+        (
+            ToastLevel::Warning,
+            "Invite saved — email not sent",
+            format!(
+                "We couldn't email {email} right now. Ask them to sign up with this email address; they'll join automatically."
+            ),
+        )
+    } else {
+        (
+            ToastLevel::Success,
+            "Member invited",
+            format!("Invitation sent to {email}."),
+        )
+    }
+}
+
 fn invite_error_message(err: &api::ApiError) -> String {
     if let api::ApiError::Status(409, body) = err {
         if body.contains(api::SEAT_LIMIT_REACHED) {
@@ -362,6 +388,62 @@ fn invite_error_message(err: &api::ApiError) -> String {
         }
     }
     format!("{err}")
+}
+
+/// "1 minute" / "0 minutes" / "30 minutes". Kept separate so the policy copy
+/// below never renders "1 minutes".
+fn minutes_label(minutes: i32) -> String {
+    if minutes == 1 {
+        "1 minute".to_string()
+    } else {
+        format!("{minutes} minutes")
+    }
+}
+
+/// Validate the live-class end policy before it leaves the browser. Returns the
+/// message to show the admin, or `None` when both values are inside the bounds
+/// the `tenants` CHECK constraints enforce. Pure so the bounds are unit-tested
+/// without a browser or a database.
+fn live_policy_error(grace_minutes: i32, warning_minutes: i32) -> Option<String> {
+    if !(0..=api::MAX_LIVE_AUTO_END_GRACE_MINUTES).contains(&grace_minutes) {
+        return Some(format!(
+            "Grace period must be between 0 and {} minutes.",
+            api::MAX_LIVE_AUTO_END_GRACE_MINUTES
+        ));
+    }
+    if !(0..=api::MAX_LIVE_END_WARNING_MINUTES).contains(&warning_minutes) {
+        return Some(format!(
+            "End warning must be between 0 and {} minutes.",
+            api::MAX_LIVE_END_WARNING_MINUTES
+        ));
+    }
+    None
+}
+
+/// Plain-English restatement of the three live-class controls, so an admin can
+/// read back what the numbers actually do to a class in progress. Pure so it's
+/// SSR-testable.
+fn live_policy_summary(enabled: bool, grace_minutes: i32, warning_minutes: i32) -> String {
+    if !enabled {
+        return "Classes never end automatically — a teacher has to end each class.".to_string();
+    }
+    let closing = if grace_minutes == 0 {
+        "A class is closed automatically as soon as it reaches its scheduled duration.".to_string()
+    } else {
+        format!(
+            "A class may run {} past its scheduled duration, then it is closed automatically.",
+            minutes_label(grace_minutes)
+        )
+    };
+    let warning = if warning_minutes == 0 {
+        "Participants get no warning before it closes.".to_string()
+    } else {
+        format!(
+            "Participants are warned {} before it closes.",
+            minutes_label(warning_minutes)
+        )
+    };
+    format!("{closing} {warning}")
 }
 
 fn recovery_reset_panel(member_name: &str, codes: &[String], acknowledged: bool) -> Element {
@@ -468,7 +550,10 @@ pub fn AdminTenant() -> Element {
     // Member-invite form state.
     let mut member_invite_email = use_signal(String::new);
     let mut member_invite_role = use_signal(|| "teacher".to_string());
+    let mut member_invite_number = use_signal(String::new);
     let mut member_inviting = use_signal(|| false);
+    // Per-student enrollment number edits on the members list (user id → draft).
+    let mut number_drafts = use_signal(std::collections::HashMap::<String, String>::new);
 
     // Ownership transfer is intentionally a separate ceremony from ordinary
     // role editing: select an existing active administrator, review the
@@ -485,6 +570,13 @@ pub fn AdminTenant() -> Element {
     let mut editing_name = use_signal(String::new);
     let mut editing_rec_default = use_signal(|| true);
     let mut editing_retention = use_signal(|| 90i32);
+    // Live-class end policy. Seeded from the tenant alongside the other
+    // settings; the fallbacks mirror the migration's column defaults so a
+    // pre-migration backend shows the policy the database would apply.
+    let mut editing_live_auto_end = use_signal(|| true);
+    let mut editing_live_grace = use_signal(|| api::DEFAULT_LIVE_AUTO_END_GRACE_MINUTES);
+    let mut editing_live_warning = use_signal(|| api::DEFAULT_LIVE_END_WARNING_MINUTES);
+    let mut editing_org_type = use_signal(String::new);
     let mut name_loaded = use_signal(|| false);
     let mut saving_tenant = use_signal(|| false);
 
@@ -497,6 +589,10 @@ pub fn AdminTenant() -> Element {
             editing_name.set(t.name.clone());
             editing_rec_default.set(t.recording_default);
             editing_retention.set(t.recording_retention_days);
+            editing_live_auto_end.set(t.live_auto_end_enabled);
+            editing_live_grace.set(t.live_auto_end_grace_minutes);
+            editing_live_warning.set(t.live_end_warning_minutes);
+            editing_org_type.set(t.organization_type.clone());
             name_loaded.set(true);
         }
     }
@@ -545,6 +641,15 @@ pub fn AdminTenant() -> Element {
                                 let uid_reset = user_id.clone();
                                 let reset_name = name.clone();
                                 let editable = can_edit_membership(m, viewer_is_owner);
+                                let is_student = m.role == "student";
+                                let api_number = api_for_member.clone();
+                                let uid_number_input = user_id.clone();
+                                let uid_number_save = user_id.clone();
+                                let number_draft = number_drafts
+                                    .read()
+                                    .get(&user_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| m.enrollment_number.clone().unwrap_or_default());
                                 let access_note = if m.role == "org_owner" {
                                     Some("Owner · use the transfer control below")
                                 } else if m.role == "org_admin" && !viewer_is_owner {
@@ -625,6 +730,55 @@ pub fn AdminTenant() -> Element {
                                                                     ToastLevel::Danger,
                                                                     "Status change failed",
                                                                     format!("{err}"),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                            }
+                                        }
+                                        if is_student {
+                                            label { class: "membership-editor-field",
+                                                span { class: "membership-editor-field-label", "Enrollment no." }
+                                                Input {
+                                                    value: number_draft.clone(),
+                                                    input_type: "text".to_string(),
+                                                    placeholder: "Not assigned".to_string(),
+                                                    disabled: !editable,
+                                                    on_input: move |v: String| {
+                                                        number_drafts.write().insert(uid_number_input.clone(), v);
+                                                    },
+                                                }
+                                            }
+                                            Button {
+                                                label: "Save number".to_string(),
+                                                variant: ButtonVariant::Secondary,
+                                                disabled: !editable,
+                                                on_click: move |_| {
+                                                    let api = api_number.clone();
+                                                    let uid = uid_number_save.clone();
+                                                    let value = number_draft.trim().to_string();
+                                                    let mut toast = toast;
+                                                    spawn(async move {
+                                                        let number = (!value.is_empty()).then_some(value.as_str());
+                                                        match api::set_enrollment_number(&api, &uid, number).await {
+                                                            Ok(saved) => {
+                                                                toast.push(
+                                                                    ToastLevel::Success,
+                                                                    "Enrollment number saved",
+                                                                    saved
+                                                                        .enrollment_number
+                                                                        .map(|n| format!("Enrollment number: {n}"))
+                                                                        .unwrap_or_else(|| "Enrollment number cleared.".into()),
+                                                                );
+                                                                number_drafts.write().remove(&uid);
+                                                                memberships.restart();
+                                                            }
+                                                            Err(err) => {
+                                                                toast.push(
+                                                                    ToastLevel::Danger,
+                                                                    "Could not save the number",
+                                                                    api::enrollment_error_message(&err),
                                                                 );
                                                             }
                                                         }
@@ -1209,27 +1363,33 @@ pub fn AdminTenant() -> Element {
                     if email.is_empty() {
                         return;
                     }
+                    // Only a student invitation carries an enrollment number.
+                    let number = (role == "student")
+                        .then(|| member_invite_number.read().trim().to_string())
+                        .filter(|n| !n.is_empty());
                     let api = api_for_member_invite.clone();
                     let mut toast = toast;
                     member_inviting.set(true);
                     spawn(async move {
-                        match api::create_member_invitation(&api, &email, &role).await {
-                            Ok(_) => {
-                                toast.push(
-                                    ToastLevel::Success,
-                                    "Member invited",
-                                    format!("Invitation sent to {email}."),
-                                );
+                        match api::create_member_invitation(&api, &email, &role, number.as_deref())
+                            .await
+                        {
+                            Ok(invite) => {
+                                let (level, title, message) = member_invited_toast(&email, &invite);
+                                toast.push(level, title, message);
                                 member_invite_email.set(String::new());
+                                member_invite_number.set(String::new());
                                 member_invites.restart();
                                 billing.restart();
                             }
                             Err(err) => {
-                                toast.push(
-                                    ToastLevel::Danger,
-                                    "Invite failed",
-                                    invite_error_message(&err),
-                                );
+                                let message = if api::api_error_body_contains(&err, "enrollment_number")
+                                {
+                                    api::enrollment_error_message(&err)
+                                } else {
+                                    invite_error_message(&err)
+                                };
+                                toast.push(ToastLevel::Danger, "Invite failed", message);
                             }
                         }
                         member_inviting.set(false);
@@ -1256,6 +1416,18 @@ pub fn AdminTenant() -> Element {
                     disabled: *member_inviting.read() || seat_blocked,
                     on_change: move |v: String| member_invite_role.set(v),
                 }
+                if *member_invite_role.read() == "student" {
+                    label { r#for: "member-invite-number", "Enrollment number" }
+                    Input {
+                        id: "member-invite-number".to_string(),
+                        name: "member_enrollment_number".to_string(),
+                        value: member_invite_number.read().clone(),
+                        input_type: "text".to_string(),
+                        placeholder: "e.g. RES-2026-001".to_string(),
+                        disabled: *member_inviting.read() || seat_blocked,
+                        on_input: move |v: String| member_invite_number.set(v),
+                    }
+                }
                 Button {
                     label: if *member_inviting.read() { "Sending…".to_string() } else { "Send invite".to_string() },
                     button_type: "submit".to_string(),
@@ -1280,6 +1452,21 @@ pub fn AdminTenant() -> Element {
             let t_slug = t.slug.clone();
             let t_status = t.status.clone();
             let t_created = format_ts(&t.created_at);
+            // Live-class end policy, read once per render so the copy, the
+            // disabled states and the submit guard all agree.
+            let live_auto_end_on = *editing_live_auto_end.read();
+            let live_grace = *editing_live_grace.read();
+            let live_warning = *editing_live_warning.read();
+            let live_grace_max = api::MAX_LIVE_AUTO_END_GRACE_MINUTES;
+            let live_warning_max = api::MAX_LIVE_END_WARNING_MINUTES;
+            let live_summary = live_policy_summary(live_auto_end_on, live_grace, live_warning);
+            let live_issue = live_policy_error(live_grace, live_warning);
+            let live_blocked = live_issue.is_some();
+            // The two number inputs go read-only when auto-end is off (they
+            // have no effect then) — but never while the policy is invalid, or
+            // an out-of-range value would disable Save AND the only controls
+            // that could fix it, locking the admin out of the whole form.
+            let live_inputs_locked = !live_auto_end_on && !live_blocked;
             rsx! {
                 div { class: "admin-tenant-page",
                     h1 { "Members & workspace settings" }
@@ -1287,12 +1474,26 @@ pub fn AdminTenant() -> Element {
                         class: "tenant-settings-form",
                         onsubmit: move |e: FormEvent| {
                             e.prevent_default();
-                            let api = api_for_save.clone();
                             let mut toast = toast;
+                            // Refuse out-of-range policy values here rather
+                            // than letting the tenants CHECK turn them into a
+                            // 500 the admin cannot act on.
+                            let grace = *editing_live_grace.read();
+                            let warning = *editing_live_warning.read();
+                            if let Some(message) = live_policy_error(grace, warning) {
+                                toast.push(ToastLevel::Danger, "Save failed", message);
+                                return;
+                            }
+                            let api = api_for_save.clone();
                             let body = api::PatchTenantBody {
                                 name: Some(editing_name.read().clone()),
                                 recording_default: Some(*editing_rec_default.read()),
                                 recording_retention_days: Some(*editing_retention.read()),
+                                live_auto_end_enabled: Some(*editing_live_auto_end.read()),
+                                live_auto_end_grace_minutes: Some(grace),
+                                live_end_warning_minutes: Some(warning),
+                                organization_type: Some(editing_org_type.read().clone())
+                                    .filter(|kind| !kind.is_empty()),
                             };
                             saving_tenant.set(true);
                             spawn(async move {
@@ -1322,6 +1523,19 @@ pub fn AdminTenant() -> Element {
                             disabled: *saving_tenant.read(),
                             oninput: move |e| editing_name.set(e.value()),
                         }
+                        label { r#for: "tenant-organization-type", "Organization type" }
+                        Select {
+                            id: "tenant-organization-type".to_string(),
+                            value: editing_org_type.read().clone(),
+                            options: vec![
+                                SelectOption { value: "educational_institution".to_string(), label: "Educational institution".to_string() },
+                                SelectOption { value: "coaching_centre".to_string(), label: "Coaching centre".to_string() },
+                                SelectOption { value: "independent_tutor".to_string(), label: "Independent tutor".to_string() },
+                                SelectOption { value: "other".to_string(), label: "Other".to_string() },
+                            ],
+                            disabled: *saving_tenant.read(),
+                            on_change: move |v: String| editing_org_type.set(v),
+                        }
                         label {
                             input {
                                 r#type: "checkbox",
@@ -1346,9 +1560,71 @@ pub fn AdminTenant() -> Element {
                                 }
                             },
                         }
+                        fieldset { class: "tenant-live-end-policy",
+                            legend { "Live classes" }
+                            p { class: "muted",
+                                "What happens when a live class runs past the time it was scheduled for."
+                            }
+                            label {
+                                input {
+                                    r#type: "checkbox",
+                                    checked: live_auto_end_on,
+                                    disabled: *saving_tenant.read(),
+                                    onchange: move |e| {
+                                        editing_live_auto_end.set(e.value() == "true");
+                                    },
+                                }
+                                " Auto-end overdue classes"
+                            }
+                            p { class: "muted",
+                                "Off means a class stays open until a teacher ends it, however long it overruns."
+                            }
+                            label { r#for: "live-auto-end-grace",
+                                "Grace period past the scheduled duration (minutes, 0-{live_grace_max})"
+                            }
+                            input {
+                                id: "live-auto-end-grace",
+                                r#type: "number",
+                                min: "0",
+                                max: "{live_grace_max}",
+                                value: "{live_grace}",
+                                disabled: *saving_tenant.read() || live_inputs_locked,
+                                oninput: move |e| {
+                                    if let Ok(n) = e.value().parse::<i32>() {
+                                        editing_live_grace.set(n);
+                                    }
+                                },
+                            }
+                            p { class: "muted",
+                                "How long a class may run past its scheduled duration before it is closed automatically. 0 closes it the moment it reaches its scheduled duration."
+                            }
+                            label { r#for: "live-end-warning",
+                                "Warn participants before end (minutes, 0-{live_warning_max})"
+                            }
+                            input {
+                                id: "live-end-warning",
+                                r#type: "number",
+                                min: "0",
+                                max: "{live_warning_max}",
+                                value: "{live_warning}",
+                                disabled: *saving_tenant.read() || live_inputs_locked,
+                                oninput: move |e| {
+                                    if let Ok(n) = e.value().parse::<i32>() {
+                                        editing_live_warning.set(n);
+                                    }
+                                },
+                            }
+                            p { class: "muted",
+                                "Everyone in the class sees one warning this many minutes before it closes. 0 disables the warning."
+                            }
+                            p { class: "tenant-live-end-policy__summary", "{live_summary}" }
+                            if let Some(issue) = live_issue.clone() {
+                                p { class: "error", "{issue}" }
+                            }
+                        }
                         button {
                             r#type: "submit",
-                            disabled: *saving_tenant.read(),
+                            disabled: *saving_tenant.read() || live_blocked,
                             if *saving_tenant.read() { "Saving…" } else { "Save" }
                         }
                     }
@@ -1416,7 +1692,49 @@ mod ssr_tests {
             role: "teacher".into(),
             status: "active".into(),
             joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: None,
         }]
+    }
+
+    #[test]
+    fn membership_table_shows_enrollment_number_column() {
+        let mems = vec![MembershipDto {
+            user_id: "u-2".into(),
+            email: Some("s@x".into()),
+            display_name: Some("Sam".into()),
+            role: "student".into(),
+            status: "active".into(),
+            joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: Some("RES-001".into()),
+        }];
+        fn app_inner(mems: Vec<MembershipDto>) -> Element {
+            membership_table(&mems)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, mems);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("Enrollment no."), "got: {html}");
+        assert!(html.contains("RES-001"), "got: {html}");
+    }
+
+    #[test]
+    fn member_invitations_table_shows_enrollment_number() {
+        let invites = vec![InvitationDto {
+            id: "mi-2".into(),
+            email: "stu@example.com".into(),
+            role: "student".into(),
+            status: "pending".into(),
+            created_at: "2026-05-29T00:00:00Z".into(),
+            enrollment_number: Some("RES-002".into()),
+            email_sent: None,
+        }];
+        fn app_inner(invites: Vec<InvitationDto>) -> Element {
+            member_invitations_table(&invites)
+        }
+        let mut vdom = VirtualDom::new_with_props(app_inner, invites);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        assert!(html.contains("RES-002"), "got: {html}");
     }
 
     #[test]
@@ -1486,6 +1804,7 @@ mod ssr_tests {
             role: role.into(),
             status: status.into(),
             joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: None,
         };
         let members = vec![
             member("owner", "org_owner", "active"),
@@ -1507,6 +1826,7 @@ mod ssr_tests {
             role: role.into(),
             status: "active".into(),
             joined_at: "2026-01-01T09:00:00Z".into(),
+            enrollment_number: None,
         };
         assert!(!can_edit_membership(&member("org_owner"), true));
         assert!(!can_edit_membership(&member("org_owner"), false));
@@ -1537,6 +1857,7 @@ mod ssr_tests {
                 role: "teacher".into(),
                 status: "active".into(),
                 joined_at: "2026-01-01".into(),
+                enrollment_number: None,
             },
             MembershipDto {
                 user_id: "s-1".into(),
@@ -1545,6 +1866,7 @@ mod ssr_tests {
                 role: "student".into(),
                 status: "active".into(),
                 joined_at: "2026-01-01".into(),
+                enrollment_number: None,
             },
         ];
         let opts = student_options(&mems);
@@ -1690,6 +2012,8 @@ mod ssr_tests {
             role: "teacher".into(),
             status: "pending".into(),
             created_at: "2026-05-29T00:00:00Z".into(),
+            enrollment_number: None,
+            email_sent: None,
         }];
         fn app_inner(invites: Vec<InvitationDto>) -> Element {
             member_invitations_table(&invites)
@@ -1720,6 +2044,106 @@ mod ssr_tests {
         assert!(html.contains("Ada"), "{html}");
         assert!(html.contains("abcde-23456"), "{html}");
         assert!(html.contains("Codes have been saved"), "{html}");
+    }
+
+    #[test]
+    fn live_policy_error_matches_the_tenant_check_bounds() {
+        // Inclusive bounds: 0 and the maximum are both legal, and 0 warning
+        // minutes ("never warn") must not be rejected as invalid.
+        assert!(live_policy_error(0, 0).is_none());
+        assert!(live_policy_error(30, 5).is_none());
+        assert!(live_policy_error(
+            api::MAX_LIVE_AUTO_END_GRACE_MINUTES,
+            api::MAX_LIVE_END_WARNING_MINUTES
+        )
+        .is_none());
+
+        assert!(live_policy_error(-1, 5).is_some());
+        assert!(live_policy_error(api::MAX_LIVE_AUTO_END_GRACE_MINUTES + 1, 5).is_some());
+        assert!(live_policy_error(30, -1).is_some());
+        assert!(live_policy_error(30, api::MAX_LIVE_END_WARNING_MINUTES + 1).is_some());
+
+        // The grace error names the grace bound, not the warning bound.
+        let message = live_policy_error(9_999, 5).unwrap();
+        assert!(message.contains("Grace period"), "got: {message}");
+        assert!(message.contains("480"), "got: {message}");
+        let message = live_policy_error(30, 61).unwrap();
+        assert!(message.contains("End warning"), "got: {message}");
+        assert!(message.contains("60"), "got: {message}");
+    }
+
+    #[test]
+    fn live_policy_summary_spells_out_grace_and_warning() {
+        let on = live_policy_summary(true, 30, 5);
+        assert!(
+            on.contains("30 minutes past its scheduled duration"),
+            "got: {on}"
+        );
+        assert!(on.contains("warned 5 minutes before"), "got: {on}");
+
+        // 0 warning minutes must read as "no warning", never as "warned 0".
+        let no_warning = live_policy_summary(true, 30, 0);
+        assert!(no_warning.contains("no warning"), "got: {no_warning}");
+        assert!(!no_warning.contains("warned 0"), "got: {no_warning}");
+
+        // 0 grace closes the class at its scheduled duration.
+        let no_grace = live_policy_summary(true, 0, 5);
+        assert!(
+            no_grace.contains("as soon as it reaches its scheduled duration"),
+            "got: {no_grace}"
+        );
+
+        // Auto-end off overrides both numbers.
+        let off = live_policy_summary(false, 30, 5);
+        assert!(off.contains("never end automatically"), "got: {off}");
+        assert!(!off.contains("30"), "got: {off}");
+
+        // Singular minute is not rendered as "1 minutes".
+        let singular = live_policy_summary(true, 1, 1);
+        assert!(singular.contains("run 1 minute past"), "got: {singular}");
+        assert!(
+            singular.contains("warned 1 minute before"),
+            "got: {singular}"
+        );
+        assert!(!singular.contains("1 minutes"), "got: {singular}");
+    }
+
+    #[test]
+    fn minutes_label_pluralizes_only_one() {
+        assert_eq!(minutes_label(0), "0 minutes");
+        assert_eq!(minutes_label(1), "1 minute");
+        assert_eq!(minutes_label(2), "2 minutes");
+        assert_eq!(minutes_label(480), "480 minutes");
+    }
+
+    #[test]
+    fn member_invited_toast_warns_when_email_not_sent() {
+        let mut invite = InvitationDto {
+            id: "mi-3".into(),
+            email: "new@example.com".into(),
+            role: "teacher".into(),
+            status: "pending".into(),
+            created_at: "2026-05-29T00:00:00Z".into(),
+            enrollment_number: None,
+            email_sent: Some(false),
+        };
+        let (level, title, message) = member_invited_toast("new@example.com", &invite);
+        assert!(matches!(level, ToastLevel::Warning));
+        assert_eq!(title, "Invite saved — email not sent");
+        assert!(message.contains("new@example.com"), "{message}");
+
+        invite.email_sent = Some(true);
+        let (level, title, message) = member_invited_toast("new@example.com", &invite);
+        assert!(matches!(level, ToastLevel::Success));
+        assert_eq!(title, "Member invited");
+        assert_eq!(message, "Invitation sent to new@example.com.");
+
+        // An older backend that omits the field still reads as sent.
+        invite.email_sent = None;
+        assert!(matches!(
+            member_invited_toast("x@example.com", &invite).0,
+            ToastLevel::Success
+        ));
     }
 
     #[test]

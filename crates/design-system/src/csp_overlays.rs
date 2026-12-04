@@ -172,11 +172,26 @@ pub fn CommandMenu(
     let restore_on_drop = focus_return.clone();
     use_drop(move || restore_on_drop.restore());
 
-    let _selected_for_scroll = selected_id.clone();
+    // Props are plain values, not signals: an effect that reads them directly
+    // subscribes to nothing and therefore runs exactly once, at mount, when the
+    // palette is still closed and nothing is selected. Mirror both into signals
+    // (with `peek` so the mirror itself does not re-subscribe the render) and
+    // read those inside the effect, so the scroll re-runs on every open and on
+    // every selection change.
+    let mut open_sig = use_signal(|| open);
+    if *open_sig.peek() != open {
+        open_sig.set(open);
+    }
+    let mut selected_sig = use_signal(|| selected_id.clone());
+    if *selected_sig.peek() != selected_id {
+        selected_sig.set(selected_id.clone());
+    }
     use_effect(move || {
+        let _is_open = *open_sig.read();
+        let _selected = selected_sig.read().clone();
         #[cfg(target_arch = "wasm32")]
-        if open && !_selected_for_scroll.is_empty() {
-            scroll_selected_into_view(&_selected_for_scroll);
+        if _is_open && !_selected.is_empty() {
+            scroll_selected_into_view(&_selected);
         }
     });
 
@@ -475,16 +490,33 @@ pub fn Tour(
 
     let count = steps.len();
     let active = active.min(count.saturating_sub(1));
-    let _target_for_measure = steps
+    let step_target = steps
         .get(active)
         .map(|step| step.target_id.clone())
         .unwrap_or_default();
     let overlay_id = format!("{id}-overlay");
     let _overlay_for_measure = overlay_id.clone();
+    // Same reasoning as `CommandMenu`: props are plain values, so an effect that
+    // reads them subscribes to nothing and fires once, at mount, while the tour
+    // is still closed and on a step with no target. Mirror the open flag and the
+    // active step's target into signals and read those instead, so the spotlight
+    // is re-measured every time the step advances. The call is unconditional
+    // while open because `measure_spotlight` clears `data-anchored` when the
+    // target is missing — exactly what the target-less "welcome" step needs.
+    let mut open_sig = use_signal(|| open);
+    if *open_sig.peek() != open {
+        open_sig.set(open);
+    }
+    let mut target_sig = use_signal(|| step_target.clone());
+    if *target_sig.peek() != step_target {
+        target_sig.set(step_target);
+    }
     use_effect(move || {
+        let _is_open = *open_sig.read();
+        let _target = target_sig.read().clone();
         #[cfg(target_arch = "wasm32")]
-        if open && !_target_for_measure.is_empty() {
-            measure_spotlight(&_overlay_for_measure, &_target_for_measure, 8.0);
+        if _is_open {
+            measure_spotlight(&_overlay_for_measure, &_target, 8.0);
         }
     });
 

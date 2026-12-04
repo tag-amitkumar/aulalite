@@ -79,6 +79,24 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
 }
 
+/// New student enrollments require a published course (see
+/// `db::courses::accepts_student_enrollment`). Runs in the tenant-scoped tx.
+async fn require_course_accepts_students(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    course_id: Uuid,
+) -> Result<(), ApiError> {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM courses WHERE id = $1")
+        .bind(course_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    match status {
+        Some(status) if db::courses::accepts_student_enrollment(&status) => Ok(()),
+        Some(_) => Err(ApiError::Conflict("course_not_published".into())),
+        None => Err(ApiError::CourseNotFound),
+    }
+}
+
 // Production handlers
 async fn create_code(
     State(s): State<AppState>,
@@ -163,6 +181,19 @@ async fn create_code_inner(
     let tenant_id = ctx
         .tenant_id
         .ok_or_else(|| ApiError::BadRequest("no tenant".into()))?;
+
+    // `redeem_inner` rejects `uses >= max_uses` and `expires_at <= now()`, so a
+    // non-positive cap or a past expiry would create a code that is dead on
+    // arrival (and indistinguishable from a wrong code to the student). `None`
+    // keeps meaning unlimited / never expires.
+    if matches!(b.max_uses, Some(m) if m <= 0) {
+        return Err(ApiError::BadRequest("max_uses must be positive".into()));
+    }
+    if matches!(b.expires_at, Some(e) if e <= chrono::Utc::now()) {
+        return Err(ApiError::BadRequest(
+            "expires_at must be in the future".into(),
+        ));
+    }
 
     let mut last_err: Option<sqlx::Error> = None;
     for _ in 0..5 {
@@ -354,6 +385,7 @@ async fn redeem_inner(
             return Err(ApiError::EnrollmentCodeInvalid);
         }
     }
+    require_course_accepts_students(&mut tx, looked_up.course_id).await?;
 
     let activation = db::enrollments::ensure_tenant_membership_student(
         &mut tx,
@@ -406,6 +438,25 @@ async fn redeem_inner(
     tx.commit()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Outbound webhook, best-effort and AFTER the commit: `emit_event` opens
+    // its own tenant-GUC transaction, and a subscriber problem must never fail
+    // the student's enrollment.
+    if let Err(e) = crate::services::webhook_delivery::emit_event(
+        pool,
+        looked_up.tenant_id,
+        "enrollment.created",
+        serde_json::json!({
+            "course_id": looked_up.course_id,
+            "user_id": ctx.user_id,
+            "source": "enrollment_code",
+        }),
+    )
+    .await
+    {
+        tracing::warn!(error = %e, course_id = %looked_up.course_id, "enrollment webhook enqueue failed");
+    }
+
     Ok(Json(RedeemedDto {
         course_id: looked_up.course_id,
         course_title,
@@ -574,9 +625,24 @@ pub fn invitation_router_for_tests(
     sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
     app_origin: String,
 ) -> Router {
+    invitation_router_for_tests_with_mailer(
+        pool,
+        crate::services::invite_delivery::InviteMailer::firebase_only(sender),
+        app_origin,
+    )
+}
+
+/// Like [`invitation_router_for_tests`] with an explicit mailer, so tests can
+/// exercise both sides of `INVITE_TOKEN_ACCEPT`.
+#[doc(hidden)]
+pub fn invitation_router_for_tests_with_mailer(
+    pool: PgPool,
+    mailer: crate::services::invite_delivery::InviteMailer,
+    app_origin: String,
+) -> Router {
     let state = TestInviteState {
         pool,
-        sender,
+        mailer,
         app_origin,
     };
     Router::new()
@@ -598,7 +664,7 @@ pub fn invitation_router_for_tests(
 #[derive(Clone)]
 struct TestInviteState {
     pool: PgPool,
-    sender: std::sync::Arc<dyn crate::services::invitations::EmailLinkSender>,
+    mailer: crate::services::invite_delivery::InviteMailer,
     app_origin: String,
 }
 
@@ -610,7 +676,10 @@ async fn create_invitation_h(
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
     create_invitation_inner(
         &s.pool,
-        s.email_link_sender.as_ref(),
+        &crate::services::invite_delivery::InviteMailer::from_env(
+            s.email_link_sender.clone(),
+            s.email_notifier.clone(),
+        ),
         &s.app_origin,
         &ctx,
         cid,
@@ -647,7 +716,7 @@ async fn create_invitation_t(
     Path(cid): Path<Uuid>,
     Json(b): Json<CreateInvitation>,
 ) -> Result<Json<InvitationCreatedDto>, ApiError> {
-    create_invitation_inner(&s.pool, s.sender.as_ref(), &s.app_origin, &ctx, cid, b).await
+    create_invitation_inner(&s.pool, &s.mailer, &s.app_origin, &ctx, cid, b).await
 }
 async fn list_invitations_t(
     State(s): State<TestInviteState>,
@@ -674,7 +743,7 @@ async fn accept_invitation_t(
 
 async fn create_invitation_inner(
     pool: &PgPool,
-    sender: &dyn crate::services::invitations::EmailLinkSender,
+    mailer: &crate::services::invite_delivery::InviteMailer,
     app_origin: &str,
     ctx: &RequestContext,
     course_id: Uuid,
@@ -754,8 +823,23 @@ async fn create_invitation_inner(
         app_origin.trim_end_matches('/'),
         token
     );
-    sender
-        .send_invite(&b.email, &continue_url)
+    mailer
+        .deliver(
+            pool,
+            app_origin,
+            &b.email,
+            &continue_url,
+            Some(&token),
+            crate::services::invite_delivery::course_invite_kind(&b.role),
+            &crate::services::invite_delivery::InviteFacts {
+                tenant_id,
+                inviter_user_id: ctx.user_id,
+                course_id: Some(course_id),
+                student_user_id: None,
+                role: Some(b.role.clone()),
+                expires_at: Some(expires_at),
+            },
+        )
         .await
         .map_err(|e| ApiError::Internal(format!("email send failed: {e}")))?;
 
@@ -868,6 +952,11 @@ async fn accept_invitation_inner(
     let mut tx = db::begin_with_context(pool, ctx.user_id, Some(inv.tenant_id))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Staff (teacher/TA) invitations may be accepted on a draft course; a
+    // student joins only a published one.
+    if inv.role == "student" {
+        require_course_accepts_students(&mut tx, inv.course_id).await?;
+    }
 
     let activation =
         db::enrollments::ensure_tenant_membership_student(&mut tx, inv.tenant_id, ctx.user_id)

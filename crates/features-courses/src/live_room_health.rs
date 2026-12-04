@@ -9,16 +9,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum HealthStatus {
     Ok,
-    /// A transient, expected in-progress state -- NOT a fault.
-    ///
-    /// Going live legitimately takes seconds: the browser gathers ICE, POSTs the
-    /// WHIP offer, waits for the connection, and only then does MediaMTX create
-    /// the path. Throughout that window the server's `main_stream` check has no
-    /// path to look at and correctly answers `Error`. Rendering that verbatim
-    /// meant the strip flashed a red "Error" on every single go-live, which
-    /// teaches people to ignore the one widget that is supposed to tell them
-    /// when something is actually wrong.
-    NotReady,
     Warning,
     Error,
     Unknown,
@@ -29,7 +19,6 @@ impl HealthStatus {
     pub fn label(self) -> &'static str {
         match self {
             HealthStatus::Ok => "OK",
-            HealthStatus::NotReady => "Not ready",
             HealthStatus::Warning => "Warning",
             HealthStatus::Error => "Error",
             HealthStatus::Unknown => "Unknown",
@@ -40,7 +29,6 @@ impl HealthStatus {
     pub fn class(self) -> &'static str {
         match self {
             HealthStatus::Ok => "ok",
-            HealthStatus::NotReady => "not-ready",
             HealthStatus::Warning => "warning",
             HealthStatus::Error => "error",
             HealthStatus::Unknown => "unknown",
@@ -52,10 +40,9 @@ impl HealthStatus {
         match self {
             HealthStatus::NotApplicable => 0,
             HealthStatus::Ok => 1,
-            HealthStatus::NotReady => 2,
-            HealthStatus::Unknown => 3,
-            HealthStatus::Warning => 4,
-            HealthStatus::Error => 5,
+            HealthStatus::Unknown => 2,
+            HealthStatus::Warning => 3,
+            HealthStatus::Error => 4,
         }
     }
 }
@@ -121,7 +108,9 @@ impl From<ConnStatus> for SocketHealthStatus {
     fn from(status: ConnStatus) -> Self {
         match status {
             ConnStatus::Connected => SocketHealthStatus::Connected,
-            ConnStatus::Reconnecting => SocketHealthStatus::Reconnecting,
+            // The first connection attempt and a backoff reconnection are
+            // both transient not-yet-live states for the health panel.
+            ConnStatus::Connecting | ConnStatus::Reconnecting => SocketHealthStatus::Reconnecting,
             ConnStatus::Disconnected => SocketHealthStatus::Disconnected,
         }
     }
@@ -145,87 +134,12 @@ impl SocketHealthStatus {
     }
 }
 
-/// Result of asking the browser whether it can actually allocate a TURN relay.
-///
-/// This is the difference between "the class works" and "the class works for
-/// people on this network". WebRTC media never crosses the Cloudflare Tunnel --
-/// the tunnel carries only the HTTP signalling -- so a participant who is not
-/// on MediaMTX's own network can only be reached through a relay. When the
-/// relay is dead the publish still succeeds locally and then times out for
-/// everyone else, which previously surfaced only as a WHIP connect timeout
-/// minutes later, with nothing naming the cause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelayStatus {
-    /// The probe has not finished (or has not started).
-    Checking,
-    /// A relay candidate was gathered: remote participants can be reached.
-    Available,
-    /// TURN servers are configured but none would allocate.
-    Unavailable,
-    /// No TURN server is configured at all.
-    NotConfigured,
-}
-
-/// Map a relay probe onto a health row.
-///
-/// Deliberately never `Error`. A dead relay does not break the class for anyone
-/// on this network, and promoting it to Error would drag the whole strip red
-/// during a lesson that is working -- exactly the false alarm the `NotReady`
-/// work removed. `Warning` says "this is degraded and you should know", which
-/// is the truth.
-pub fn relay_health_item(status: RelayStatus) -> HealthItem {
-    match status {
-        RelayStatus::Checking => HealthItem::new(
-            "Relay",
-            HealthStatus::NotReady,
-            "Checking whether remote students can be reached",
-        ),
-        RelayStatus::Available => HealthItem::new(
-            "Relay",
-            HealthStatus::Ok,
-            "A TURN relay is reachable, so students on other networks can connect",
-        ),
-        RelayStatus::Unavailable => HealthItem::new(
-            "Relay",
-            HealthStatus::Warning,
-            "No TURN relay could be allocated. Students on this network are fine; \
-             anyone joining from elsewhere will not receive video.",
-        ),
-        RelayStatus::NotConfigured => HealthItem::new(
-            "Relay",
-            HealthStatus::Warning,
-            "No TURN relay is configured. Students on this network are fine; \
-             anyone joining from elsewhere will not receive video.",
-        ),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrowserRoomHealth {
     pub devices_captured: bool,
-    /// The teacher is going live but publishing is not confirmed yet.
-    ///
-    /// Distinguishes "the stream has not come up YET" from "the stream is
-    /// broken". Without it both look identical to the health strip, because
-    /// both mean "no MediaMTX path".
-    pub publish_starting: bool,
-    /// Every server snapshot we hold was taken BEFORE the current publisher
-    /// existed, so none of them has actually looked at it.
-    ///
-    /// The server maps "no MediaMTX path" to `Error` whenever the session is
-    /// live. That is right for a class that should already be streaming and
-    /// wrong for the seconds before the teacher's first publish lands. A
-    /// snapshot from that window describes a world with no stream in it BY
-    /// CONSTRUCTION, and it stays in the signal until the next 15s poll -- so
-    /// the strip flashed a red "Error" the moment `publish_starting` handed
-    /// over, purely from an observation that predated the thing it looked like
-    /// it was reporting on.
-    pub server_stream_stale: bool,
     pub publish_active: bool,
     pub screen_publish_active: bool,
     pub socket_status: SocketHealthStatus,
-    /// Whether a TURN relay could actually be allocated (see [`RelayStatus`]).
-    pub relay: RelayStatus,
     pub quality: NetQuality,
     pub video_error: Option<String>,
 }
@@ -255,7 +169,6 @@ pub struct LiveRoomHealthModel {
     pub stream: HealthItem,
     pub screen: HealthItem,
     pub room: HealthItem,
-    pub relay: HealthItem,
     pub recording: HealthItem,
     pub quality: NetQuality,
     pub checked_at: Option<String>,
@@ -298,7 +211,6 @@ pub fn merge_live_room_health(
         browser.socket_status.health_status(),
         browser.socket_status.detail(),
     );
-    let relay = relay_health_item(browser.relay);
     let recording = merge_recording_item(server);
 
     let overall_status = worst_status([
@@ -307,7 +219,6 @@ pub fn merge_live_room_health(
         stream.status,
         screen.status,
         room.status,
-        relay.status,
         recording.status,
     ]);
 
@@ -318,7 +229,6 @@ pub fn merge_live_room_health(
         stream,
         screen,
         room,
-        relay,
         recording,
         quality: browser.quality,
         checked_at: server.map(|health| health.checked_at.clone()),
@@ -337,38 +247,10 @@ fn merge_stream_item(
     server: Option<&LiveSessionHealthDto>,
     browser: &BrowserRoomHealth,
 ) -> HealthItem {
-    // Still coming up: report NOT READY and do not consult the server at all.
-    // Its main_stream check is looking for a path that is not supposed to exist
-    // yet, so its Error is expected noise rather than information. A genuine
-    // failure still surfaces immediately -- `video_error` is set from
-    // `PublishState::Error`, which this deliberately does not mask -- and once
-    // publishing is confirmed the normal merge below takes over.
-    if browser.publish_starting && browser.video_error.is_none() {
-        return HealthItem::new(
-            "Stream",
-            HealthStatus::NotReady,
-            "Starting the stream - waiting for the media server to accept it",
-        );
-    }
-
-    // Drop a pre-publisher observation instead of letting it vote.
-    // `NotApplicable` is rank 0, so the verdict falls back to what this browser
-    // can see for itself -- and by this point that is a connected publisher.
-    //
-    // Deliberately NOT a second `NotReady` branch: if the health probe never
-    // recovers, the snapshot stays stale for the rest of the class, and pinning
-    // the strip to "Not ready" that whole time would be its own false report.
-    // A broken probe is surfaced on the Media server row, where it belongs.
-    let server_check = server
-        .map(|health| &health.main_stream)
-        .filter(|_| !browser.server_stream_stale);
-    let server_status = if browser.server_stream_stale {
-        HealthStatus::NotApplicable
-    } else {
-        server_check
-            .map(|check| check.status)
-            .unwrap_or(HealthStatus::Unknown)
-    };
+    let server_check = server.map(|health| &health.main_stream);
+    let server_status = server_check
+        .map(|check| check.status)
+        .unwrap_or(HealthStatus::Unknown);
     let local_status = if browser.video_error.is_some() {
         HealthStatus::Error
     } else if browser.publish_active {
@@ -481,7 +363,6 @@ pub fn LiveRoomHealthStrip(props: LiveRoomHealthStripProps) -> Element {
                 HealthStripItem { item: model.stream.clone() }
                 HealthStripItem { item: model.screen.clone() }
                 HealthStripItem { item: model.room.clone() }
-                HealthStripItem { item: model.relay.clone() }
                 HealthStripItem { item: model.recording.clone() }
             }
             div { class: "live-room-health-strip__quality",
@@ -518,6 +399,11 @@ fn HealthStripItem(props: HealthStripItemProps) -> Element {
 #[derive(Props, Clone, PartialEq)]
 pub struct LiveRoomDiagnosticsSheetProps {
     pub model: LiveRoomHealthModel,
+    /// Live publisher video telemetry, when this room is publishing. Answers
+    /// "is my camera actually going out?" with numbers instead of inference —
+    /// a negotiated H264 codec in the SDP proves nothing about frames.
+    #[props(default)]
+    pub publisher: Option<crate::live_room_stats::PublisherVideoReport>,
     pub on_refresh: EventHandler<()>,
     pub on_recheck_devices: EventHandler<()>,
     pub on_retry_publish: EventHandler<()>,
@@ -550,6 +436,34 @@ pub fn LiveRoomDiagnosticsSheet(props: LiveRoomDiagnosticsSheetProps) -> Element
                     class: "live-room-diagnostics-sheet__refresh",
                     onclick: move |_| refresh.call(()),
                     "Refresh room health"
+                }
+            }
+            if let Some(pub_report) = props.publisher.clone() {
+                div { class: "live-room-diagnostics-sheet__publisher",
+                    h4 { "Outgoing video" }
+                    p { class: "live-room-diagnostics-sheet__verdict", "{pub_report.verdict()}" }
+                    dl {
+                        dt { "Track" }
+                        dd {
+                            if pub_report.has_video_track {
+                                "{pub_report.track_state} · enabled={pub_report.track_enabled} · muted={pub_report.track_muted}"
+                            } else {
+                                "none"
+                            }
+                        }
+                        dt { "Device" }
+                        dd { "{pub_report.track_label}" }
+                        dt { "Direction" }
+                        dd { "{pub_report.direction}" }
+                        dt { "Camera frames" }
+                        dd { "{pub_report.source_frames}" }
+                        dt { "Frames encoded" }
+                        dd { "{pub_report.frames_encoded} (key {pub_report.key_frames_encoded})" }
+                        dt { "Sent" }
+                        dd { "{pub_report.bytes_sent} bytes · {pub_report.packets_sent} packets" }
+                        dt { "Rate" }
+                        dd { "{pub_report.frames_per_second} fps · limited by {pub_report.limitation}" }
+                    }
                 }
             }
             div { class: "live-room-diagnostics-sheet__rows",
@@ -591,10 +505,6 @@ pub fn LiveRoomDiagnosticsSheet(props: LiveRoomDiagnosticsSheetProps) -> Element
                 }
                 HealthCheckRow {
                     item: model.room.clone(),
-                    checked_at: Some(checked_at.clone()),
-                }
-                HealthCheckRow {
-                    item: model.relay.clone(),
                     checked_at: Some(checked_at.clone()),
                 }
                 HealthCheckRow {
@@ -759,240 +669,12 @@ mod tests {
     fn browser_health() -> BrowserRoomHealth {
         BrowserRoomHealth {
             devices_captured: true,
-            publish_starting: false,
-            server_stream_stale: false,
             publish_active: true,
             screen_publish_active: false,
             socket_status: SocketHealthStatus::Connected,
-            relay: RelayStatus::Available,
             quality: NetQuality::Good,
             video_error: None,
         }
-    }
-
-    #[test]
-    fn going_live_reports_not_ready_not_error() {
-        // The exact shape of the bug: the room is still coming up, so the server
-        // has no path and reports Error. That must read as "Not ready".
-        let mut server = server_health();
-        server.main_stream = check(
-            HealthStatus::Error,
-            "Main stream",
-            "Main stream is inactive while class is live",
-        );
-        let mut browser = browser_health();
-        browser.publish_starting = true;
-        browser.publish_active = false;
-
-        let model = merge_live_room_health(Some(&server), browser);
-        assert_eq!(model.stream.status, HealthStatus::NotReady);
-        assert_eq!(model.stream.status.label(), "Not ready");
-        assert!(
-            model.stream.detail.to_lowercase().contains("starting"),
-            "detail should explain it is starting, got: {}",
-            model.stream.detail
-        );
-        // And it must not drag the whole strip to Error.
-        assert_ne!(model.overall_status, HealthStatus::Error);
-    }
-
-    #[test]
-    fn a_real_failure_while_starting_is_still_an_error() {
-        // publish_starting must never mask an actual publish failure.
-        let mut browser = browser_health();
-        browser.publish_starting = true;
-        browser.publish_active = false;
-        browser.video_error = Some("WHIP publish did not connect: ICE failed".into());
-
-        let model = merge_live_room_health(Some(&server_health()), browser);
-        assert_eq!(model.stream.status, HealthStatus::Error);
-        assert!(model.stream.detail.contains("ICE failed"));
-    }
-
-    #[test]
-    fn not_ready_ranks_above_ok_but_below_any_fault() {
-        // Overall status must still be driven by genuine faults.
-        assert!(HealthStatus::NotReady.rank() > HealthStatus::Ok.rank());
-        assert!(HealthStatus::NotReady.rank() < HealthStatus::Warning.rank());
-        assert!(HealthStatus::NotReady.rank() < HealthStatus::Error.rank());
-        assert!(HealthStatus::NotReady.rank() < HealthStatus::Unknown.rank());
-        assert_eq!(
-            worst_status([HealthStatus::NotReady, HealthStatus::Error]),
-            HealthStatus::Error
-        );
-        assert_eq!(
-            worst_status([HealthStatus::Ok, HealthStatus::NotReady]),
-            HealthStatus::NotReady
-        );
-    }
-
-    #[test]
-    fn not_ready_offers_no_retry_action() {
-        // Retry is offered for Warning/Error. Mid-startup there is nothing to
-        // retry, so the affordance must stay hidden.
-        assert!(!matches!(
-            HealthStatus::NotReady,
-            HealthStatus::Warning | HealthStatus::Error
-        ));
-    }
-
-    #[test]
-    fn a_dead_relay_warns_without_reddening_a_working_class() {
-        // The failure this row exists for: publishing succeeds on this network
-        // and then times out for everyone else, with nothing naming the cause.
-        // It must be visible -- but it must NOT read as Error, because the
-        // lesson genuinely works for the people already connected.
-        for dead in [RelayStatus::Unavailable, RelayStatus::NotConfigured] {
-            let mut browser = browser_health();
-            browser.relay = dead;
-            let model = merge_live_room_health(Some(&server_health()), browser);
-
-            assert_eq!(model.relay.status, HealthStatus::Warning, "{dead:?}");
-            assert_ne!(model.overall_status, HealthStatus::Error, "{dead:?}");
-            assert_eq!(model.overall_status, HealthStatus::Warning, "{dead:?}");
-            // The wording has to say who is affected, not just that something
-            // is wrong -- "relay unavailable" means nothing to a teacher.
-            let d = model.relay.detail.to_lowercase();
-            assert!(d.contains("elsewhere"), "must name who breaks: {d}");
-            assert!(d.contains("this network are fine"), "and who does not: {d}");
-        }
-    }
-
-    #[test]
-    fn a_working_relay_is_ok_and_the_probe_is_not_ready_until_it_answers() {
-        let mut browser = browser_health();
-        browser.relay = RelayStatus::Available;
-        assert_eq!(
-            merge_live_room_health(Some(&server_health()), browser).relay.status,
-            HealthStatus::Ok
-        );
-
-        // While the probe is in flight the row must not accuse anything: it
-        // ranks above Ok so it is visible, below Warning so it raises no alarm.
-        let mut browser = browser_health();
-        browser.relay = RelayStatus::Checking;
-        let model = merge_live_room_health(Some(&server_health()), browser);
-        assert_eq!(model.relay.status, HealthStatus::NotReady);
-        assert_eq!(model.overall_status, HealthStatus::NotReady);
-    }
-
-    #[test]
-    fn relay_row_is_rendered_in_the_strip() {
-        fn app() -> Element {
-            let mut browser = browser_health();
-            browser.relay = RelayStatus::Unavailable;
-            let model = merge_live_room_health(Some(&server_health()), browser);
-            rsx! { LiveRoomHealthStrip { model } }
-        }
-        let mut vdom = VirtualDom::new(app);
-        vdom.rebuild_in_place();
-        let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("Relay"), "relay row missing: {html}");
-        assert!(
-            html.contains("health-status--warning"),
-            "dead relay must render as a warning: {html}"
-        );
-    }
-
-    #[test]
-    fn stale_pre_publisher_snapshot_does_not_report_error() {
-        // The exact residual bug the end-to-end run caught: the publisher lands
-        // at ~12s, `publish_starting` goes false, and the merge hands over to a
-        // snapshot fetched at t=0 -- before any path could exist -- which says
-        // Error. That must not reach the strip.
-        let mut server = server_health();
-        server.main_stream = check(
-            HealthStatus::Error,
-            "Main stream",
-            "Session is live but the teacher stream is not active on the media server",
-        );
-        let mut browser = browser_health();
-        browser.server_stream_stale = true;
-
-        let model = merge_live_room_health(Some(&server), browser);
-        assert_eq!(model.stream.status, HealthStatus::Ok);
-        assert_ne!(model.overall_status, HealthStatus::Error);
-        assert!(
-            model.stream.detail.contains("publishing from this browser"),
-            "detail should fall back to the local view, got: {}",
-            model.stream.detail
-        );
-    }
-
-    #[test]
-    fn a_post_publisher_snapshot_is_still_trusted() {
-        // Once the server has actually looked at the running publisher, an
-        // Inactive path is a real fault and must surface. This is what stops
-        // the staleness rule from becoming a blanket mute.
-        let mut server = server_health();
-        server.main_stream = check(
-            HealthStatus::Error,
-            "Main stream",
-            "Session is live but the teacher stream is not active on the media server",
-        );
-        let mut browser = browser_health();
-        browser.server_stream_stale = false;
-
-        let model = merge_live_room_health(Some(&server), browser);
-        assert_eq!(model.stream.status, HealthStatus::Error);
-        assert_eq!(model.overall_status, HealthStatus::Error);
-    }
-
-    #[test]
-    fn stale_snapshot_never_masks_a_local_publish_failure() {
-        // Staleness only silences the SERVER's opinion. A failure this browser
-        // observed directly is still an error.
-        let mut browser = browser_health();
-        browser.server_stream_stale = true;
-        browser.publish_active = false;
-        browser.video_error = Some("WHIP publish did not connect: ICE failed".into());
-
-        let model = merge_live_room_health(Some(&server_health()), browser);
-        assert_eq!(model.stream.status, HealthStatus::Error);
-        assert!(model.stream.detail.contains("ICE failed"));
-    }
-
-    #[test]
-    fn the_full_go_live_sequence_never_shows_a_false_error() {
-        // Walks the three states the live room actually passes through, against
-        // a server that reports Error until its first post-publisher poll.
-        let mut server = server_health();
-        server.main_stream = check(
-            HealthStatus::Error,
-            "Main stream",
-            "Session is live but the teacher stream is not active on the media server",
-        );
-
-        // 1. Going live: local publisher not up yet.
-        let mut starting = browser_health();
-        starting.publish_starting = true;
-        starting.publish_active = false;
-        starting.server_stream_stale = true;
-
-        // 2. Publisher landed; every snapshot still predates it.
-        let mut connected = browser_health();
-        connected.server_stream_stale = true;
-
-        // 3. First post-publisher poll agrees the path is up.
-        let settled = browser_health();
-
-        let sequence = [
-            merge_live_room_health(Some(&server), starting).stream.status,
-            merge_live_room_health(Some(&server), connected).stream.status,
-            merge_live_room_health(Some(&server_health()), settled)
-                .stream
-                .status,
-        ];
-
-        assert_eq!(
-            sequence,
-            [HealthStatus::NotReady, HealthStatus::Ok, HealthStatus::Ok],
-            "go-live must read Not ready -> OK with no Error in between"
-        );
-        assert!(
-            !sequence.contains(&HealthStatus::Error),
-            "no step of a healthy go-live may report Error"
-        );
     }
 
     #[test]

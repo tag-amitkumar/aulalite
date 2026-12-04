@@ -10,12 +10,28 @@
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-/// Mint a human-readable credential id (e.g. `AULA-1A2B-3C4D`) from a fresh
-/// UUID. 16^8 space is plenty; the column's UNIQUE constraint backstops the
-/// (cosmically unlikely) collision, which surfaces as a retryable error.
+/// Mint a human-readable credential id (e.g. `AULA-1A2B-3C4D-5E6F-7089`) from a
+/// fresh UUID.
+///
+/// This is the ONLY secret protecting `GET /v1/verify/{credential_id}`, which is
+/// public and unauthenticated and returns the recipient's name, the course title
+/// and the issue date. An earlier revision used 8 hex characters — a 32-bit
+/// space that a single host can walk in its entirety, turning the verification
+/// endpoint into a bulk PII harvester. 16 hex characters is 64 bits, which is
+/// not enumerable.
+///
+/// Existing shorter ids remain valid; only newly minted ones are wider. The
+/// column's UNIQUE constraint still backstops the (now cosmically unlikely)
+/// collision, which surfaces as a retryable error.
 pub fn mint_credential_id() -> String {
     let hex = Uuid::new_v4().simple().to_string().to_uppercase();
-    format!("AULA-{}-{}", &hex[0..4], &hex[4..8])
+    format!(
+        "AULA-{}-{}-{}-{}",
+        &hex[0..4],
+        &hex[4..8],
+        &hex[8..12],
+        &hex[12..16]
+    )
 }
 
 /// True when the student has finished the course: every lesson completed
@@ -217,9 +233,17 @@ mod tests {
     #[test]
     fn credential_ids_have_the_documented_shape() {
         let id = mint_credential_id();
-        assert_eq!(id.len(), "AULA-XXXX-XXXX".len());
+        // 16 hex chars = 64 bits. Narrowing this makes the public, unauthenticated
+        // /v1/verify/{id} endpoint enumerable — see mint_credential_id.
+        assert_eq!(id.len(), "AULA-XXXX-XXXX-XXXX-XXXX".len());
         assert!(id.starts_with("AULA-"));
-        assert_eq!(id.matches('-').count(), 2);
+        assert_eq!(id.matches('-').count(), 4);
+        let body = id.strip_prefix("AULA-").expect("prefix checked above");
+        assert_eq!(
+            body.chars().filter(|c| c.is_ascii_hexdigit()).count(),
+            16,
+            "credential ids must carry 64 bits of entropy"
+        );
         assert!(id
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-'));

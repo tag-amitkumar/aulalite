@@ -1,12 +1,327 @@
 use axum::extract::{Extension, Query, State};
-use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{routing, Json, Router};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::context::RequestContext;
 use crate::db;
 use crate::error::ApiError;
+use crate::services::validate::PortalRole;
 use crate::AppState;
+
+/// The caller's active organization as shown on every role's dashboard. The
+/// enrollment number is the caller's own (students), never anyone else's.
+#[derive(Debug, Serialize)]
+pub struct MyOrganizationDto {
+    pub tenant_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub status: String,
+    pub organization_type: String,
+    pub role: String,
+    pub enrollment_number: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SelectRoleBody {
+    pub role: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SelectedRoleDto {
+    pub tenant_id: Uuid,
+    pub tenant_name: String,
+    pub role: String,
+}
+
+pub async fn my_organization(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MyOrganizationDto>, ApiError> {
+    my_organization_inner(&state.pool, &ctx).await
+}
+
+/// `POST /v1/me/select-role` — validate the sign-in portal the user chose
+/// (teacher / student / organization) against their real, active memberships.
+pub async fn select_role(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<SelectRoleBody>,
+) -> Result<Response, ApiError> {
+    select_role_inner(&state.pool, &ctx, body).await
+}
+
+#[derive(Clone)]
+struct OrganizationTestState {
+    pool: PgPool,
+}
+
+// ---- POST /v1/me/claim-identity (token-accept, durable identity) ----------
+
+/// State for the claim-identity relink: the pool plus the Firebase ID-token
+/// verifier for the token in the request body.
+#[derive(Clone)]
+pub struct ClaimIdentityState {
+    pub pool: PgPool,
+    pub verifier: std::sync::Arc<dyn crate::auth::verify::IdTokenVerifier>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ClaimIdentityRequest {
+    pub firebase_id_token: String,
+}
+
+/// Authenticated route (mount inside `require_auth`), state baked in so it
+/// merges into any router.
+pub fn claim_identity_routes<S>(state: ClaimIdentityState) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/v1/me/claim-identity", routing::post(claim_identity))
+        .with_state(state)
+}
+
+#[doc(hidden)]
+pub fn claim_identity_router_for_tests(
+    pool: PgPool,
+    verifier: std::sync::Arc<dyn crate::auth::verify::IdTokenVerifier>,
+) -> Router {
+    claim_identity_routes(ClaimIdentityState { pool, verifier })
+}
+
+fn claim_error(status: StatusCode, code: &'static str) -> Response {
+    (status, Json(serde_json::json!({ "error": code }))).into_response()
+}
+
+/// Relink an invite identity (synthetic `invite-…` uid, created by an invite
+/// session) to the invitee's real Firebase account, so later sign-ins with
+/// that account land on the same user row and keep every enrollment.
+///
+/// Guards: the caller must be an invite identity; the Firebase token must
+/// verify, carry `email_verified == true`, and name the caller's email; and
+/// no other user row may already hold the real uid (never merged silently).
+pub async fn claim_identity(
+    State(state): State<ClaimIdentityState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(req): Json<ClaimIdentityRequest>,
+) -> Result<Response, ApiError> {
+    if !ctx.firebase_uid.starts_with("invite-") {
+        return Ok(claim_error(
+            StatusCode::BAD_REQUEST,
+            "not_an_invite_identity",
+        ));
+    }
+    let Ok(claims) = state.verifier.verify_id_token(&req.firebase_id_token).await else {
+        return Ok(claim_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_firebase_token",
+        ));
+    };
+    if claims.email_verified != Some(true) {
+        return Ok(claim_error(
+            StatusCode::UNAUTHORIZED,
+            "email_verification_required",
+        ));
+    }
+    let same_email = claims
+        .email
+        .as_deref()
+        .is_some_and(|e| e.trim().eq_ignore_ascii_case(ctx.email.trim()));
+    if !same_email {
+        return Ok(claim_error(StatusCode::BAD_REQUEST, "email_mismatch"));
+    }
+    if claims.sub.starts_with("invite-") || claims.sub.is_empty() {
+        return Ok(claim_error(StatusCode::BAD_REQUEST, "invalid_firebase_uid"));
+    }
+
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE firebase_uid = $1 AND id <> $2)",
+    )
+    .bind(&claims.sub)
+    .bind(ctx.user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if taken {
+        return Ok(claim_error(StatusCode::CONFLICT, "identity_conflict"));
+    }
+    let relinked =
+        sqlx::query("UPDATE users SET firebase_uid = $1 WHERE id = $2 AND firebase_uid = $3")
+            .bind(&claims.sub)
+            .bind(ctx.user_id)
+            .bind(&ctx.firebase_uid)
+            .execute(&mut *tx)
+            .await;
+    match relinked {
+        Ok(done) if done.rows_affected() == 1 => {}
+        // Lost a race (row already relinked) or the unique index on
+        // firebase_uid fired: same outcome as a pre-existing holder.
+        Ok(_) => return Ok(claim_error(StatusCode::CONFLICT, "identity_conflict")),
+        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
+            return Ok(claim_error(StatusCode::CONFLICT, "identity_conflict"));
+        }
+        Err(e) => return Err(ApiError::Internal(e.to_string())),
+    }
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tracing::info!(user_id = %ctx.user_id, "invite identity relinked to its Firebase account");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Test-only router for the organization profile and role-selection
+/// endpoints, driven under StubAuth by the integration tests.
+#[doc(hidden)]
+pub fn organization_router_for_tests(pool: PgPool) -> Router {
+    Router::new()
+        .route("/v1/me/organization", routing::get(my_organization_t))
+        .route("/v1/me/select-role", routing::post(select_role_t))
+        .route("/v1/me/courses", routing::get(my_courses_t))
+        .route(
+            "/v1/me/preferences",
+            routing::get(my_preferences_t).patch(patch_my_preferences_t),
+        )
+        .with_state(OrganizationTestState { pool })
+}
+
+async fn my_preferences_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    my_preferences_inner(&state.pool, ctx.user_id).await
+}
+
+async fn patch_my_preferences_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(patch): Json<PreferencesPatch>,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    patch_my_preferences_inner(&state.pool, ctx.user_id, patch).await
+}
+
+async fn my_courses_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Vec<MyCourse>>, ApiError> {
+    my_courses_inner(&state.pool, &ctx).await
+}
+
+async fn my_organization_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<MyOrganizationDto>, ApiError> {
+    my_organization_inner(&state.pool, &ctx).await
+}
+
+async fn select_role_t(
+    State(state): State<OrganizationTestState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(body): Json<SelectRoleBody>,
+) -> Result<Response, ApiError> {
+    select_role_inner(&state.pool, &ctx, body).await
+}
+
+async fn my_organization_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<MyOrganizationDto>, ApiError> {
+    let tenant_id = ctx.tenant_id.ok_or(ApiError::NotFound)?;
+    let mut tx = db::begin_with_context(pool, ctx.user_id, Some(tenant_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row: Option<(Uuid, String, String, String, String, String, Option<String>)> =
+        sqlx::query_as(
+            "SELECT t.id, t.name, t.slug, t.status, t.organization_type,
+                    tm.role, tm.enrollment_number
+               FROM tenants t
+               JOIN tenant_memberships tm
+                 ON tm.tenant_id = t.id
+                AND tm.user_id = $2
+                AND tm.status = 'active'
+              WHERE t.id = $1",
+        )
+        .bind(tenant_id)
+        .bind(ctx.user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let (tenant_id, name, slug, status, organization_type, role, enrollment_number) =
+        row.ok_or(ApiError::NotFound)?;
+    Ok(Json(MyOrganizationDto {
+        tenant_id,
+        name,
+        slug,
+        status,
+        organization_type,
+        role,
+        enrollment_number,
+    }))
+}
+
+async fn select_role_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+    body: SelectRoleBody,
+) -> Result<Response, ApiError> {
+    let portal = PortalRole::parse(body.role.trim())
+        .ok_or_else(|| ApiError::BadRequest("invalid_portal_role".into()))?;
+
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Active memberships the caller may actually enter (billing gate applied).
+    let workspaces: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT tenant_id, name, role FROM list_my_workspaces()")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mut matching = workspaces
+        .iter()
+        .filter(|(_, _, role)| portal.matches_tenant_role(role));
+    let chosen = matching
+        .clone()
+        .find(|(tenant_id, _, _)| Some(*tenant_id) == ctx.tenant_id)
+        .or_else(|| matching.next());
+
+    match chosen {
+        Some((tenant_id, tenant_name, role)) => Ok(Json(SelectedRoleDto {
+            tenant_id: *tenant_id,
+            tenant_name: tenant_name.clone(),
+            role: role.clone(),
+        })
+        .into_response()),
+        None => {
+            let mut actual_roles: Vec<String> =
+                workspaces.into_iter().map(|(_, _, role)| role).collect();
+            actual_roles.sort();
+            actual_roles.dedup();
+            Ok((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "role_mismatch",
+                    "actual_roles": actual_roles,
+                })),
+            )
+                .into_response())
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct MeResponse {
@@ -88,17 +403,31 @@ pub struct MyCourse {
     pub status: String,
     pub role: String,
     pub next_session_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub subject_name: Option<String>,
+    /// Display names of the course's active assigned teachers.
+    pub teacher_names: Vec<String>,
+    /// Regular class time "HH:MM" (24h); None when the course has none.
+    pub class_start_time: Option<String>,
+    pub class_end_time: Option<String>,
 }
 
 pub async fn my_courses(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<Vec<MyCourse>>, ApiError> {
+    my_courses_inner(&state.pool, &ctx).await
+}
+
+pub(crate) async fn my_courses_inner(
+    pool: &PgPool,
+    ctx: &RequestContext,
+) -> Result<Json<Vec<MyCourse>>, ApiError> {
     // Wrap reads in a tx with RLS GUCs so this works under the
     // non-superuser `aulalite_app` role (see migration 20260517000020).
-    let mut tx = db::begin_with_context(&state.pool, ctx.user_id, ctx.tenant_id)
+    let mut tx = db::begin_with_context(pool, ctx.user_id, ctx.tenant_id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(
         Uuid,
         String,
@@ -106,6 +435,10 @@ pub async fn my_courses(
         String,
         String,
         Option<chrono::DateTime<chrono::Utc>>,
+        Option<String>,
+        Vec<String>,
+        Option<chrono::NaiveTime>,
+        Option<chrono::NaiveTime>,
     )> = sqlx::query_as(
         r#"
             SELECT
@@ -114,11 +447,23 @@ pub async fn my_courses(
                 (SELECT MIN(starts_at) FROM live_sessions
                   WHERE course_id = c.id
                     AND starts_at >= now()
-                    AND status IN ('scheduled','live')) AS next_session_at
+                    AND status IN ('scheduled','live')) AS next_session_at,
+                s.name AS subject_name,
+                ARRAY(
+                    SELECT COALESCE(NULLIF(btrim(u.display_name), ''), u.email::text)
+                      FROM course_memberships t
+                      JOIN users u ON u.id = t.user_id
+                     WHERE t.course_id = c.id
+                       AND t.role = 'teacher'
+                       AND t.status = 'active'
+                     ORDER BY 1
+                ) AS teacher_names,
+                c.class_start_time, c.class_end_time
               FROM course_memberships cm
               JOIN courses c ON c.id = cm.course_id
+              LEFT JOIN subjects s ON s.id = c.subject_id AND s.tenant_id = c.tenant_id
              WHERE cm.user_id = $1 AND cm.status = 'active'
-             ORDER BY c.title
+             ORDER BY c.class_start_time NULLS LAST, c.title
             "#,
     )
     .bind(ctx.user_id)
@@ -131,13 +476,29 @@ pub async fn my_courses(
     Ok(Json(
         rows.into_iter()
             .map(
-                |(course_id, slug, title, status, role, next_session_at)| MyCourse {
+                |(
                     course_id,
                     slug,
                     title,
                     status,
                     role,
                     next_session_at,
+                    subject_name,
+                    teacher_names,
+                    class_start_time,
+                    class_end_time,
+                )| MyCourse {
+                    course_id,
+                    slug,
+                    title,
+                    status,
+                    role,
+                    next_session_at,
+                    subject_name,
+                    teacher_names,
+                    class_start_time: class_start_time
+                        .map(crate::handlers::courses::format_class_time),
+                    class_end_time: class_end_time.map(crate::handlers::courses::format_class_time),
                 },
             )
             .collect(),
@@ -421,6 +782,9 @@ pub struct PreferencesResponse {
     pub theme: String,
     pub density: String,
     pub tour_dismissed: bool,
+    /// The name the user asked to be called by on the dashboards; `None` until
+    /// they have been asked (the dashboard then asks once).
+    pub first_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -428,6 +792,38 @@ pub struct PreferencesPatch {
     pub theme: Option<String>,
     pub density: Option<String>,
     pub tour_dismissed: Option<bool>,
+    /// Saved as its first word ("Shivam Singh" -> "Shivam").
+    #[serde(default)]
+    pub first_name: Option<String>,
+}
+
+/// Longest first name accepted, in characters.
+const MAX_FIRST_NAME_CHARS: usize = 40;
+
+/// The first name shown on the dashboards: the first word of what the user
+/// typed ("Shivam Singh" -> "Shivam"). Rejects blank input, anything that
+/// looks like an email address, control characters and overlong names.
+fn normalize_first_name(raw: &str) -> Result<String, ApiError> {
+    let first = raw.split_whitespace().next().unwrap_or("");
+    if first.is_empty() {
+        return Err(ApiError::BadRequest("first name is required".into()));
+    }
+    if first.contains('@') {
+        return Err(ApiError::BadRequest(
+            "enter your name, not your email address".into(),
+        ));
+    }
+    if first.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest(
+            "first name contains invalid characters".into(),
+        ));
+    }
+    if first.chars().count() > MAX_FIRST_NAME_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "first name must be at most {MAX_FIRST_NAME_CHARS} characters"
+        )));
+    }
+    Ok(first.to_string())
 }
 
 const THEMES: [&str; 3] = ["system", "light", "dark"];
@@ -450,17 +846,27 @@ pub async fn my_preferences(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<Json<PreferencesResponse>, ApiError> {
-    let (theme, density, tour_dismissed): (String, String, bool) = sqlx::query_as(
-        "SELECT theme_preference, density_preference, tour_dismissed FROM users WHERE id = $1",
-    )
-    .bind(ctx.user_id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    my_preferences_inner(&state.pool, ctx.user_id).await
+}
+
+async fn my_preferences_inner(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Json<PreferencesResponse>, ApiError> {
+    let (theme, density, tour_dismissed, first_name): (String, String, bool, Option<String>) =
+        sqlx::query_as(
+            "SELECT theme_preference, density_preference, tour_dismissed, first_name \
+             FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(PreferencesResponse {
         theme,
         density,
         tour_dismissed,
+        first_name,
     }))
 }
 
@@ -469,32 +875,51 @@ pub async fn patch_my_preferences(
     Extension(ctx): Extension<RequestContext>,
     Json(patch): Json<PreferencesPatch>,
 ) -> Result<Json<PreferencesResponse>, ApiError> {
+    patch_my_preferences_inner(&state.pool, ctx.user_id, patch).await
+}
+
+async fn patch_my_preferences_inner(
+    pool: &PgPool,
+    user_id: Uuid,
+    patch: PreferencesPatch,
+) -> Result<Json<PreferencesResponse>, ApiError> {
     validate_preference(&patch.theme, &THEMES, "theme")?;
     validate_preference(&patch.density, &DENSITIES, "density")?;
-    let (theme, density, tour_dismissed): (String, String, bool) = sqlx::query_as(
-        "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
-         density_preference = COALESCE($3, density_preference), \
-         tour_dismissed = COALESCE($4, tour_dismissed) \
-         WHERE id = $1 RETURNING theme_preference, density_preference, tour_dismissed",
-    )
-    .bind(ctx.user_id)
-    .bind(patch.theme)
-    .bind(patch.density)
-    .bind(patch.tour_dismissed)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let first_name = patch
+        .first_name
+        .as_deref()
+        .map(normalize_first_name)
+        .transpose()?;
+    let (theme, density, tour_dismissed, first_name): (String, String, bool, Option<String>) =
+        sqlx::query_as(
+            "UPDATE users SET theme_preference = COALESCE($2, theme_preference), \
+             density_preference = COALESCE($3, density_preference), \
+             tour_dismissed = COALESCE($4, tour_dismissed), \
+             first_name = COALESCE($5, first_name) \
+             WHERE id = $1 \
+             RETURNING theme_preference, density_preference, tour_dismissed, first_name",
+        )
+        .bind(user_id)
+        .bind(patch.theme)
+        .bind(patch.density)
+        .bind(patch.tour_dismissed)
+        .bind(first_name)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(PreferencesResponse {
         theme,
         density,
         tour_dismissed,
+        first_name,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        letter_for_percent, normalize_schedule_days, validate_preference, DENSITIES, THEMES,
+        letter_for_percent, normalize_first_name, normalize_schedule_days, validate_preference,
+        DENSITIES, THEMES,
     };
 
     #[test]
@@ -526,6 +951,30 @@ mod tests {
     fn preference_validation_rejects_unknown_values() {
         assert!(validate_preference(&Some("midnight".into()), &THEMES, "theme").is_err());
         assert!(validate_preference(&Some("dense".into()), &DENSITIES, "density").is_err());
+    }
+
+    #[test]
+    fn first_name_keeps_only_the_first_word() {
+        assert_eq!(normalize_first_name("Shivam Singh").unwrap(), "Shivam");
+        assert_eq!(
+            normalize_first_name("  shivam \t singh  ").unwrap(),
+            "shivam"
+        );
+        assert_eq!(normalize_first_name("Zoë").unwrap(), "Zoë");
+        assert_eq!(
+            normalize_first_name("Anne-Marie O'Neil").unwrap(),
+            "Anne-Marie"
+        );
+    }
+
+    #[test]
+    fn first_name_rejects_blank_email_control_and_overlong_input() {
+        assert!(normalize_first_name("").is_err());
+        assert!(normalize_first_name("   ").is_err());
+        assert!(normalize_first_name("shivam@example.com").is_err());
+        assert!(normalize_first_name("bell\u{7}").is_err());
+        assert!(normalize_first_name(&"x".repeat(41)).is_err());
+        assert!(normalize_first_name(&"x".repeat(40)).is_ok());
     }
 
     #[test]

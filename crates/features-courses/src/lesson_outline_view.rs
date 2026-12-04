@@ -52,7 +52,6 @@ pub struct LessonOutlineViewProps {
 #[component]
 pub fn LessonOutlineView(props: LessonOutlineViewProps) -> Element {
     let lesson = props.lesson.clone();
-    let cx = api::use_api();
 
     if let Some(reason) = props.locked_reason.clone() {
         return rsx! {
@@ -77,13 +76,13 @@ pub fn LessonOutlineView(props: LessonOutlineViewProps) -> Element {
                     {render_markdown(lesson.body_md.as_deref().unwrap_or(""))}
                 },
                 "video" => rsx! {
-                    {render_video(&lesson, &cx)}
+                    {render_video(&lesson)}
                 },
                 "live_session" => rsx! {
                     {render_live_session(&lesson, props.course_slug.as_deref())}
                 },
                 "file_bundle" => rsx! {
-                    {render_file_bundle(&lesson, &cx)}
+                    LessonFileBundleBody { key: "{lesson.id}", lesson_id: lesson.id.clone() }
                 },
                 _ => rsx! { p { "Unknown lesson type." } },
             }
@@ -125,43 +124,55 @@ fn render_markdown(body: &str) -> Element {
     }
 }
 
-fn render_video(lesson: &LessonView, _cx: &ApiContext) -> Element {
-    if let Some(asset_id) = &lesson.video_asset_id {
-        let asset_id = asset_id.clone();
-        let cx_inner = api::use_api();
-        let url_resource = use_resource(move || {
-            let cx = cx_inner.clone();
-            let asset_id = asset_id.clone();
-            async move {
-                let path = format!("/v1/file-assets/{asset_id}/url");
-                fetch_json::<UrlResponse>(&cx, "GET", &path, None::<&()>)
-                    .await
-                    .map(|r| r.url)
-            }
-        });
-        match &*url_resource.read_unchecked() {
-            Some(Ok(url)) => rsx! {
-                video { controls: true, src: "{url}", class: "lesson-video" }
-            },
-            Some(Err(_)) => rsx! { p { class: "form-error", "Video unavailable." } },
-            None => rsx! { p { "Loading video…" } },
-        }
-    } else {
-        rsx! { p { class: "muted", "No video uploaded yet." } }
+/// Video branch. Hook-free: it only picks the child component, which owns the
+/// presigned-URL resource in its own scope.
+fn render_video(lesson: &LessonView) -> Element {
+    match lesson.video_asset_id.as_ref() {
+        Some(asset_id) => rsx! {
+            LessonVideoBody { key: "{lesson.id}", asset_id: asset_id.clone() }
+        },
+        None => rsx! { p { class: "muted", "No video uploaded yet." } },
     }
 }
 
-fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
-    let lesson_id = lesson.id.clone();
-    let cx_inner = api::use_api();
-    let files = use_resource(move || {
-        let cx = cx_inner.clone();
-        let lesson_id = lesson_id.clone();
+/// Own scope so its hooks are unconditional (the parent renders a different
+/// branch per lesson type, and Dioxus reuses the parent scope across lesson
+/// navigation). The resource is reactive on `asset_id` so swapping lessons
+/// refetches instead of showing the previous lesson's video.
+#[component]
+fn LessonVideoBody(asset_id: String) -> Element {
+    let cx = api::use_api();
+    let url_resource = use_resource(use_reactive!(|asset_id| {
+        let cx = cx.clone();
+        async move {
+            let path = format!("/v1/file-assets/{asset_id}/url");
+            fetch_json::<UrlResponse>(&cx, "GET", &path, None::<&()>)
+                .await
+                .map(|r| r.url)
+        }
+    }));
+
+    match &*url_resource.read_unchecked() {
+        Some(Ok(url)) => rsx! {
+            video { controls: true, src: "{url}", class: "lesson-video" }
+        },
+        Some(Err(_)) => rsx! { p { class: "form-error", "Video unavailable." } },
+        None => rsx! { p { "Loading video…" } },
+    }
+}
+
+/// Own scope (see `LessonVideoBody`), reactive on `lesson_id`.
+#[component]
+fn LessonFileBundleBody(lesson_id: String) -> Element {
+    let cx = api::use_api();
+    let resource_cx = cx.clone();
+    let files = use_resource(use_reactive!(|lesson_id| {
+        let cx = resource_cx.clone();
         async move {
             let path = format!("/v1/lessons/{lesson_id}/files");
             fetch_json::<Vec<LessonFile>>(&cx, "GET", &path, None::<&()>).await
         }
-    });
+    }));
 
     match &*files.read_unchecked() {
         Some(Ok(list)) if list.is_empty() => rsx! {
@@ -172,53 +183,13 @@ fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
             rsx! {
                 ul { class: "lesson-file-list",
                     for f in list_clone {
-                        {
-                            let asset_id = f.asset_id.clone();
-                            let filename = f.filename.clone();
-                            let content_type = f.content_type.clone();
-                            let size = f.size_bytes;
-                            let cx_open = api::use_api();
-                            rsx! {
-                                li { key: "{asset_id}",
-                                    FileCard {
-                                        filename: filename,
-                                        size_bytes: size,
-                                        content_type: content_type,
-                                        on_open: move |_| {
-                                            #[cfg(target_arch = "wasm32")]
-                                            {
-                                                let cx = cx_open.clone();
-                                                let asset_id = asset_id.clone();
-                                                wasm_bindgen_futures::spawn_local(async move {
-                                                    let path = format!("/v1/file-assets/{asset_id}/url");
-                                                    if let Ok(r) = fetch_json::<UrlResponse>(
-                                                        &cx, "GET", &path, None::<&()>
-                                                    ).await {
-                                                        let win = web_sys::window().unwrap();
-                                                        let _ = win.location().set_href(&r.url);
-                                                    }
-                                                });
-                                            }
-                                            #[cfg(not(target_arch = "wasm32"))]
-                                            {
-                                                let cx = cx_open.clone();
-                                                let asset_id = asset_id.clone();
-                                                spawn(async move {
-                                                    let path = format!("/v1/file-assets/{asset_id}/url");
-                                                    if let Ok(response) = fetch_json::<UrlResponse>(
-                                                        &cx, "GET", &path, None::<&()>
-                                                    ).await {
-                                                        let _ = platform_bridge::external::open_external_url(
-                                                            &response.url,
-                                                            platform_bridge::external::ExternalPurpose::LearningContent,
-                                                        );
-                                                    }
-                                                });
-                                            }
-                                        },
-                                        on_delete: None,
-                                    }
-                                }
+                        li { key: "{f.asset_id}",
+                            LessonFileRow {
+                                api: cx.clone(),
+                                asset_id: f.asset_id.clone(),
+                                filename: f.filename.clone(),
+                                content_type: f.content_type.clone(),
+                                size_bytes: f.size_bytes,
                             }
                         }
                     }
@@ -227,6 +198,64 @@ fn render_file_bundle(lesson: &LessonView, _cx: &ApiContext) -> Element {
         }
         Some(Err(_)) => rsx! { p { class: "form-error", "Couldn't load files." } },
         None => rsx! { p { "Loading files…" } },
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+struct LessonFileRowProps {
+    /// Passed in rather than resolved with `use_api()` per row: a hook inside a
+    /// `for` body runs a variable number of times per render.
+    api: ApiContext,
+    asset_id: String,
+    filename: String,
+    content_type: String,
+    size_bytes: i64,
+}
+
+#[component]
+fn LessonFileRow(props: LessonFileRowProps) -> Element {
+    let cx_open = props.api.clone();
+    let open_asset_id = props.asset_id.clone();
+    rsx! {
+        FileCard {
+            filename: props.filename.clone(),
+            size_bytes: props.size_bytes,
+            content_type: props.content_type.clone(),
+            on_open: move |_| {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let cx = cx_open.clone();
+                    let asset_id = open_asset_id.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let path = format!("/v1/file-assets/{asset_id}/url");
+                        if let Ok(r) = fetch_json::<UrlResponse>(
+                            &cx, "GET", &path, None::<&()>
+                        ).await {
+                            if let Some(win) = web_sys::window() {
+                                let _ = win.location().set_href(&r.url);
+                            }
+                        }
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let cx = cx_open.clone();
+                    let asset_id = open_asset_id.clone();
+                    spawn(async move {
+                        let path = format!("/v1/file-assets/{asset_id}/url");
+                        if let Ok(response) = fetch_json::<UrlResponse>(
+                            &cx, "GET", &path, None::<&()>
+                        ).await {
+                            let _ = platform_bridge::external::open_external_url(
+                                &response.url,
+                                platform_bridge::external::ExternalPurpose::LearningContent,
+                            );
+                        }
+                    });
+                }
+            },
+            on_delete: None,
+        }
     }
 }
 
@@ -249,11 +278,12 @@ pub struct LessonAssignmentsCardProps {
 pub fn LessonAssignmentsCard(props: LessonAssignmentsCardProps) -> Element {
     let api = props.api.clone();
     let lid = props.lesson_id.clone();
-    let assignments = use_resource(move || {
+    // Reactive on the lesson id: the mount site reuses this scope across
+    // prev/next navigation, so a plain capture would keep the first lesson's list.
+    let assignments = use_resource(use_reactive!(|lid| {
         let api = api.clone();
-        let lid = lid.clone();
         async move { api_mod::list_lesson_assignments(&api, &lid).await }
-    });
+    }));
     let course_slug = props.course_slug.clone();
 
     rsx! {

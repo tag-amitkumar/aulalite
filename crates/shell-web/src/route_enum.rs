@@ -8,16 +8,19 @@ use dioxus_router::Routable;
 #[cfg(debug_assertions)]
 use crate::routes::DevComponents;
 use crate::routes::{
-    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminFiles, AdminHome,
-    AdminIntegrations, AdminNotificationDeliveries, AdminTenant, AssignmentDetail, AssignmentEdit,
-    AssignmentGrade, AssignmentList, AssignmentNew, CatalogPage, CertificateVerifyPage,
-    CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage, CourseDetail,
-    CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
+    AcceptInvite, AdminAnalytics, AdminAudit, AdminBilling, AdminBranding, AdminEnrollments,
+    AdminFiles, AdminHome, AdminIntegrations, AdminNotificationDeliveries, AdminTenant,
+    AssignmentDetail, AssignmentEdit, AssignmentGrade, AssignmentList, AssignmentNew, CatalogPage,
+    CertificateVerifyPage, CourseAnalytics, CourseAnnouncementsPage, CourseCertificatesPage,
+    CourseDetail, CourseDiscussionsPage, CourseEdit, CourseFlashcardsPage, CourseGradebookPage,
     CourseLeaderboardPage, CourseList, CourseNew, CoursePeople, CourseRecordings, CourseSchedule,
-    CourseScormPage, CourseSyllabusPage, Dashboard, Forgot, LessonEdit, LessonPage, LiveSession,
-    Login, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotFound, NotificationSettings,
-    Onboarding, ParentHome, ParentLogin, Platform, Privacy, QuizEditPage, QuizListPage,
-    QuizTakePage, Redeem, Search, Signup, SsoFinish, Terms, TranscriptPage,
+    CourseScormPage, CourseSyllabusPage, Dashboard, ErpAdmissions, ErpCampuses, ErpCirculars,
+    ErpCompliance, ErpExams, ErpFees, ErpGrievances, ErpHome, ErpHostel, ErpInventory, ErpLibrary,
+    ErpSmartAi, ErpSmartEngage, ErpSmartHub, ErpSmartLearn, ErpSmartOps, ErpSmartPredict, ErpStaff,
+    ErpStudents, ErpTimetable, ErpTransport, ErpYears, Forgot, LessonEdit, LessonPage, LiveSession,
+    Login, LoginAs, LtiLanding, MyCalendar, MyCertificatesPage, MySchedule, NotFound,
+    NotificationSettings, Onboarding, ParentHome, ParentLogin, Platform, Privacy, QuizEditPage,
+    QuizListPage, QuizTakePage, Redeem, Search, Signup, SignupAs, SsoFinish, Terms, TranscriptPage,
 };
 
 #[rustfmt::skip]
@@ -26,6 +29,8 @@ pub enum Route {
     #[layout(crate::native_navigation::NativeNavigationLayout)]
     #[route("/login")]
     Login {},
+    #[route("/login/:role")]
+    LoginAs { role: String },
     #[route("/parent/login")]
     ParentLogin {},
     #[route("/sso/finish")]
@@ -34,6 +39,8 @@ pub enum Route {
     LtiLanding {},
     #[route("/signup")]
     Signup {},
+    #[route("/signup/:role")]
+    SignupAs { role: String },
     #[route("/forgot")]
     Forgot {},
     #[route("/privacy")]
@@ -136,8 +143,54 @@ pub enum Route {
     AdminNotificationDeliveries {},
     #[route("/admin/tenant")]
     AdminTenant {},
+    #[route("/admin/enrollments")]
+    AdminEnrollments {},
     #[route("/admin/files")]
     AdminFiles {},
+    #[route("/admin/erp")]
+    ErpHome {},
+    #[route("/admin/erp/campuses")]
+    ErpCampuses {},
+    #[route("/admin/erp/years")]
+    ErpYears {},
+    #[route("/admin/erp/admissions")]
+    ErpAdmissions {},
+    #[route("/admin/erp/students")]
+    ErpStudents {},
+    #[route("/admin/erp/fees")]
+    ErpFees {},
+    #[route("/admin/erp/staff")]
+    ErpStaff {},
+    #[route("/admin/erp/timetable")]
+    ErpTimetable {},
+    #[route("/admin/erp/exams")]
+    ErpExams {},
+    #[route("/admin/erp/library")]
+    ErpLibrary {},
+    #[route("/admin/erp/transport")]
+    ErpTransport {},
+    #[route("/admin/erp/hostel")]
+    ErpHostel {},
+    #[route("/admin/erp/inventory")]
+    ErpInventory {},
+    #[route("/admin/erp/circulars")]
+    ErpCirculars {},
+    #[route("/admin/erp/grievances")]
+    ErpGrievances {},
+    #[route("/admin/erp/compliance")]
+    ErpCompliance {},
+    #[route("/admin/erp/smart")]
+    ErpSmartHub {},
+    #[route("/admin/erp/smart/ai")]
+    ErpSmartAi {},
+    #[route("/admin/erp/smart/learn")]
+    ErpSmartLearn {},
+    #[route("/admin/erp/smart/engage")]
+    ErpSmartEngage {},
+    #[route("/admin/erp/smart/predict")]
+    ErpSmartPredict {},
+    #[route("/admin/erp/smart/ops")]
+    ErpSmartOps {},
     #[route("/platform")]
     Platform {},
     #[cfg(debug_assertions)]

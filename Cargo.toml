@@ -36,6 +36,11 @@ axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.5", features = ["trace", "cors", "set-header"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# jsonwebtoken 11 requires exactly one crypto-provider feature; without one
+# every sign/verify call panics at runtime ("Could not automatically determine
+# the process-level CryptoProvider") — viewer JWTs, SSO session tokens, and
+# the MediaMTX signer all ride on this. `rust_crypto` is the pure-Rust
+# provider so the Windows/macOS/Android/iOS build matrix needs no cmake/NASM.
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 dioxus = "=0.7.9"
 dioxus-router = "=0.7.9"

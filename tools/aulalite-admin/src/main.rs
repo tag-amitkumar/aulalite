@@ -12,7 +12,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a trial workspace and assign an existing user as organization owner.
+    /// Create a workspace (organization) and assign an existing user as its
+    /// organization owner. `--status trialing` (default) starts the standard
+    /// 14-day trial; `--status active` creates an active subscription with no
+    /// trial end.
     CreateTenant {
         #[arg(long)]
         slug: String,
@@ -22,6 +25,13 @@ enum Cmd {
         // exposing the role-correct --owner-email spelling for new usage.
         #[arg(long, alias = "owner-email")]
         admin_email: String,
+        /// Organization status: `active` or `trialing`.
+        #[arg(long, default_value = "trialing")]
+        status: String,
+        /// Organization type: educational_institution, coaching_centre,
+        /// independent_tutor or other.
+        #[arg(long, default_value = "educational_institution")]
+        organization_type: String,
     },
     /// Promote a user to platform super admin.
     PromotePlatformAdmin {
@@ -30,9 +40,39 @@ enum Cmd {
     },
 }
 
+/// Mirrors the `tenants.organization_type` CHECK constraint.
+const ORGANIZATION_TYPES: [&str; 4] = [
+    "educational_institution",
+    "coaching_centre",
+    "independent_tutor",
+    "other",
+];
+
+/// Reject bad flag values before touching the database.
+fn validate(cmd: &Cmd) -> Result<()> {
+    if let Cmd::CreateTenant {
+        status,
+        organization_type,
+        ..
+    } = cmd
+    {
+        if !matches!(status.as_str(), "active" | "trialing") {
+            return Err(anyhow!("--status must be 'active' or 'trialing'"));
+        }
+        if !ORGANIZATION_TYPES.contains(&organization_type.as_str()) {
+            return Err(anyhow!(
+                "--organization-type must be one of: {}",
+                ORGANIZATION_TYPES.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    validate(&cli.cmd)?;
     // This bootstrap utility performs schema-owner-only provisioning. Never
     // point it at the request-traffic role: production deliberately grants
     // `aulalite_app` no direct organization-owner mutation authority.
@@ -48,6 +88,8 @@ async fn main() -> Result<()> {
             slug,
             name,
             admin_email,
+            status,
+            organization_type,
         } => {
             let mut tx = pool.begin().await?;
 
@@ -66,13 +108,20 @@ async fn main() -> Result<()> {
                 anyhow!("no user with email {admin_email}; have them sign up first, then re-run")
             })?;
 
+            // An `active` organization is a real, running organization: its
+            // subscription is active with no trial end, so it never locks when
+            // a trial window would have closed. `trialing` keeps the 14-day trial.
             let tenant_id: uuid::Uuid = sqlx::query_scalar(
-                "INSERT INTO tenants (slug, name, status, trial_ends_at)
-                 VALUES ($1, $2, 'trialing', now() + interval '14 days')
+                "INSERT INTO tenants (slug, name, status, trial_ends_at, organization_type)
+                 VALUES ($1, $2, $3,
+                         CASE WHEN $3 = 'active' THEN NULL ELSE now() + interval '14 days' END,
+                         $4)
                  RETURNING id",
             )
             .bind(&slug)
             .bind(&name)
+            .bind(&status)
+            .bind(&organization_type)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -89,16 +138,24 @@ async fn main() -> Result<()> {
                 "INSERT INTO subscriptions (
                      tenant_id, plan_id, status, trial_ends_at, overage_behavior
                  ) VALUES (
-                     $1, 'starter', 'trialing', now() + interval '14 days', 'block'
+                     $1, 'starter', $2,
+                     CASE WHEN $2 = 'active' THEN NULL ELSE now() + interval '14 days' END,
+                     'block'
                  )",
             )
             .bind(tenant_id)
+            .bind(&status)
             .execute(&mut *tx)
             .await?;
 
             tx.commit().await?;
+            let subscription = if status == "active" {
+                "active, no trial end"
+            } else {
+                "14-day trial"
+            };
             println!(
-                "Created trial tenant {slug} ({tenant_id}) with organization owner {admin_email}"
+                "Created {status} {organization_type} tenant {slug} ({tenant_id}) with organization owner {admin_email} (subscription: {subscription})"
             );
         }
         Cmd::PromotePlatformAdmin { email } => {

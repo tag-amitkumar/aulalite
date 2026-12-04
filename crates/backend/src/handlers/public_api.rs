@@ -8,7 +8,10 @@
 //! scopes every read to that key's tenant.
 //!
 //! Surface (all GET, all scoped to the key's tenant):
-//!   * GET /api/v1/courses                      — list courses in the tenant
+//!   * GET /api/v1/courses                      — list courses in the tenant,
+//!     newest first, paginated with `?limit=` (default 100, max 500) and
+//!     `?before=<RFC 3339 created_at>`. The body stays a bare JSON array — the
+//!     cursor for the next page is the last element's `created_at`.
 //!   * GET /api/v1/courses/{id}                  — one course
 //!   * GET /api/v1/courses/{id}/roster           — active members
 //!   * GET /api/v1/courses/{id}/grades           — released numeric grades matrix
@@ -25,7 +28,7 @@
 //! revoke) under `/v1/admin/api-keys`, exposed via `admin_routes()` which is
 //! merged INSIDE the require_auth layer. They live here (not in a separate
 //! module) so the public surface and its credentials stay in one place.
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{routing, Json, Router};
 use serde::{Deserialize, Serialize};
@@ -42,6 +45,40 @@ const MAX_NAME_LEN: usize = 120;
 /// Scopes a key may be granted. `*`/`read` are blanket read grants; the rest gate
 /// individual `/api/v1/*` endpoints (see `has_scope`).
 const ALLOWED_SCOPES: &[&str] = &["*", "read", "courses:read", "roster:read", "grades:read"];
+/// Course-list page size when the caller does not ask for one. Generous so an
+/// integrator that ignores the cursor still sees a normal tenant's catalogue.
+const DEFAULT_COURSE_PAGE: i64 = 100;
+const MAX_COURSE_PAGE: i64 = 500;
+
+/// The course-read endpoints on a pool-only state, for integration tests (the
+/// handlers only need the pool; `AppState` carries far more).
+pub fn router_for_tests(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/api/v1/courses", routing::get(list_courses_t))
+        .route("/api/v1/courses/{id}", routing::get(get_course_t))
+        .with_state(PublicApiTestState { pool })
+}
+
+#[derive(Clone)]
+struct PublicApiTestState {
+    pool: sqlx::PgPool,
+}
+
+async fn list_courses_t(
+    State(s): State<PublicApiTestState>,
+    Query(q): Query<ListCoursesQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    list_courses_inner(&s.pool, q, &headers).await
+}
+
+async fn get_course_t(
+    State(s): State<PublicApiTestState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CourseDto>, ApiError> {
+    get_course_inner(&s.pool, &headers, id).await
+}
 
 /// PUBLIC API-key router. Mounted in `lib.rs` WITHOUT the require_auth layer.
 pub fn routes() -> Router<AppState> {
@@ -66,7 +103,7 @@ pub fn admin_routes() -> Router<AppState> {
 
 /// Resolve + authenticate the `ak_...` bearer token from the request headers.
 /// 401 on a missing/invalid/revoked key. Does NOT check scopes (see `require_scope`).
-async fn authed_key(state: &AppState, headers: &HeaderMap) -> Result<AuthedKey, ApiError> {
+async fn authed_key(pool: &sqlx::PgPool, headers: &HeaderMap) -> Result<AuthedKey, ApiError> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -75,7 +112,7 @@ async fn authed_key(state: &AppState, headers: &HeaderMap) -> Result<AuthedKey, 
         .filter(|v| !v.is_empty())
         .ok_or_else(|| ApiError::Unauthorized("missing api key".into()))?;
 
-    db::api_keys::authenticate(&state.pool, token)
+    db::api_keys::authenticate(pool, token)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::Unauthorized("invalid or revoked api key".into()))
@@ -128,6 +165,18 @@ impl From<db::courses::CourseRow> for CourseDto {
     }
 }
 
+/// Pagination for `GET /api/v1/courses`. Both parameters are optional, so an
+/// existing integrator's bare `GET /api/v1/courses` keeps working.
+#[derive(Deserialize, Default)]
+struct ListCoursesQuery {
+    /// Page size. Clamped to [1, `MAX_COURSE_PAGE`].
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Cursor: return courses created strictly before this timestamp.
+    #[serde(default)]
+    before: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[derive(Serialize)]
 struct RosterMemberDto {
     user_id: Uuid,
@@ -163,19 +212,36 @@ struct GradesDto {
 
 async fn list_courses(
     State(s): State<AppState>,
+    Query(q): Query<ListCoursesQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<CourseDto>>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    list_courses_inner(&s.pool, q, &headers).await
+}
+
+async fn list_courses_inner(
+    pool: &sqlx::PgPool,
+    q: ListCoursesQuery,
+    headers: &HeaderMap,
+) -> Result<Json<Vec<CourseDto>>, ApiError> {
+    let key = authed_key(pool, headers).await?;
     require_scope(&key, "courses:read")?;
 
     // Reuse the existing list path with the org-admin branch so the key sees the
     // whole tenant's catalogue (the key is a tenant-wide credential). The fn
     // resolves the tenant from a user_id; there is no API-key user, so we read
     // the tenant's courses directly through the tenant-scoped helper below.
-    let rows = list_courses_for_tenant(&s.pool, key.tenant_id)
+    let limit = clamp_course_limit(q.limit);
+    let rows = list_courses_for_tenant(pool, key.tenant_id, q.before, limit)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(rows.into_iter().map(CourseDto::from).collect()))
+}
+
+/// Page size for the course list, defaulted and bounded.
+fn clamp_course_limit(limit: Option<i64>) -> i64 {
+    limit
+        .unwrap_or(DEFAULT_COURSE_PAGE)
+        .clamp(1, MAX_COURSE_PAGE)
 }
 
 async fn get_course(
@@ -183,10 +249,18 @@ async fn get_course(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<CourseDto>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    get_course_inner(&s.pool, &headers, id).await
+}
+
+async fn get_course_inner(
+    pool: &sqlx::PgPool,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<Json<CourseDto>, ApiError> {
+    let key = authed_key(pool, headers).await?;
     require_scope(&key, "courses:read")?;
 
-    let row = fetch_course_in_tenant(&s.pool, key.tenant_id, id)
+    let row = fetch_course_in_tenant(pool, key.tenant_id, id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or(ApiError::NotFound)?;
@@ -198,7 +272,7 @@ async fn get_roster(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<RosterMemberDto>>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    let key = authed_key(&s.pool, &headers).await?;
     require_scope(&key, "roster:read")?;
 
     // Confirm the course is in the key's tenant before exposing its roster.
@@ -228,7 +302,7 @@ async fn get_grades(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<GradesDto>, ApiError> {
-    let key = authed_key(&s, &headers).await?;
+    let key = authed_key(&s.pool, &headers).await?;
     require_scope(&key, "grades:read")?;
 
     let _course = fetch_course_in_tenant(&s.pool, key.tenant_id, id)
@@ -285,19 +359,34 @@ async fn set_tenant(
     Ok(())
 }
 
+/// One page of the tenant's catalogue, newest first. `before` is the cursor
+/// (exclusive) and `limit` is already clamped by the caller.
+///
+/// The two large markdown columns are NOT projected here: the public `CourseDto`
+/// does not expose them, and they dominate the payload weight of a catalogue
+/// page. `fetch_course_in_tenant` still reads them for the single-course route.
 async fn list_courses_for_tenant(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
+    before: Option<chrono::DateTime<chrono::Utc>>,
+    limit: i64,
 ) -> sqlx::Result<Vec<db::courses::CourseRow>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
     let rows = sqlx::query_as::<_, db::courses::CourseRow>(
         "SELECT id, tenant_id, slug, title, description, status, visibility, \
-                cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, \
-                created_at, updated_at \
-           FROM courses WHERE tenant_id = $1 ORDER BY created_at DESC",
+                cover_asset_id, owner_user_id, NULL::text AS syllabus_md, \
+                NULL::text AS grading_policy_md, self_enrollment_enabled, \
+                created_at, updated_at, subject_id, class_start_time, class_end_time \
+           FROM courses \
+          WHERE tenant_id = $1 \
+            AND ($2::timestamptz IS NULL OR created_at < $2) \
+          ORDER BY created_at DESC, id DESC \
+          LIMIT $3",
     )
     .bind(tenant_id)
+    .bind(before)
+    .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -314,7 +403,8 @@ async fn fetch_course_in_tenant(
     let row = sqlx::query_as::<_, db::courses::CourseRow>(
         "SELECT id, tenant_id, slug, title, description, status, visibility, \
                 cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, \
-                created_at, updated_at \
+                self_enrollment_enabled, created_at, updated_at, subject_id, \
+                class_start_time, class_end_time \
            FROM courses WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
@@ -437,8 +527,8 @@ async fn mint_key(
     }
 
     // Public prefix + high-entropy secret; persist ONLY the hash of the secret.
-    let prefix = format!("ak_{}", random_b64(6));
-    let secret = random_b64(32);
+    let prefix = format!("ak_{}", random_hex(6));
+    let secret = random_hex(32);
     let key_hash = db::api_keys::hash_secret(&secret);
 
     let row = db::api_keys::insert(
@@ -477,14 +567,23 @@ async fn revoke_key(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `n` bytes of CSPRNG entropy as URL-safe base64 (no padding). Mirrors
-/// `db::enrollments::generate_invitation_token`.
-fn random_b64(n: usize) -> String {
-    use base64::Engine;
+/// `n` bytes of CSPRNG entropy as lowercase hex.
+///
+/// Hex deliberately, NOT URL-safe base64: the minted token is
+/// `{prefix}_{secret}` and `db::api_keys::authenticate` splits it on the LAST
+/// `_`. A base64url secret can contain `_`, which moved the split point so the
+/// reconstructed prefix never matched the indexed lookup and the key could
+/// never authenticate. A hex alphabet contains no separator, so the split is
+/// always exact. (Keys minted before this change may be dead — re-mint them.)
+fn random_hex(n: usize) -> String {
     use rand::RngCore;
     let mut bytes = vec![0u8; n];
     rand::rng().fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    let mut out = String::with_capacity(n * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -512,5 +611,37 @@ mod tests {
         assert!(has_scope(&k, "courses:read"));
         assert!(!has_scope(&k, "grades:read"));
         assert!(!has_scope(&key_with(&[]), "courses:read"));
+    }
+
+    #[test]
+    fn random_hex_is_lowercase_hex_of_the_expected_length() {
+        let s = random_hex(32);
+        assert_eq!(s.len(), 64);
+        assert!(s
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn minted_token_always_splits_back_into_prefix_and_secret() {
+        // `db::api_keys::authenticate` reconstructs the prefix by splitting the
+        // presented token on its LAST `_`. Every token we mint must survive
+        // that round trip, or the key can never authenticate.
+        for _ in 0..1000 {
+            let prefix = format!("ak_{}", random_hex(6));
+            let secret = random_hex(32);
+            let token = format!("{prefix}_{secret}");
+            let split = token.rsplit_once('_');
+            assert_eq!(split, Some((prefix.as_str(), secret.as_str())));
+        }
+    }
+
+    #[test]
+    fn course_page_limit_is_defaulted_and_bounded() {
+        assert_eq!(clamp_course_limit(None), DEFAULT_COURSE_PAGE);
+        assert_eq!(clamp_course_limit(Some(0)), 1);
+        assert_eq!(clamp_course_limit(Some(-5)), 1);
+        assert_eq!(clamp_course_limit(Some(10_000)), MAX_COURSE_PAGE);
+        assert_eq!(clamp_course_limit(Some(25)), 25);
     }
 }

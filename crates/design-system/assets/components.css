@@ -1088,6 +1088,98 @@ select:disabled {
   padding: var(--space-6) var(--space-5) var(--space-8);
 }
 
+/* A live class takes the whole page, not the reading-width column. Where the
+   room does sit inside the padded content container, uncap it; where it is
+   already full-bleed this is simply inert. */
+.app-content:has(.live-room-view),
+.app-content:has(.live-room-broadcast) {
+  width: 100%;
+  max-width: none;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+
+/* The live class has the app menu and top bar like every other page. Its top
+   bar scrolls away instead of sticking, so when the Whiteboard tab scrolls the
+   stage to the top the board still gets the whole window height. */
+.app-main:has(.live-room-view) > .app-topbar,
+.app-main:has(.live-room-broadcast) > .app-topbar {
+  position: static;
+}
+
+/* Fill the page height as well as its width, so the class does not sit in the
+   top half of a tall window. Scoped to the room's own classes, which exist only
+   on this route — the live room renders full-bleed, outside the padded reading
+   column, so keying off `.app-content` here would match nothing. */
+.live-room-view,
+.live-room-broadcast {
+  min-height: calc(100vh - var(--space-6));
+  align-items: stretch;
+}
+
+/* Give the stage the page's remaining height and let the surfaces take it.
+   Letting the grid row stretch was not enough: full-width status rows sit above
+   the stage/rail row, so that row stays auto-sized and the spare height went
+   unused. */
+.live-room-view .live-room-video-area,
+.live-room-broadcast .live-room-video-area {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 160px);
+}
+.live-room-view .live-stage-body,
+.live-room-broadcast .live-stage-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Both panes fill the same grid cell, so the feed and the board are the same
+   size. The wrappers need the height too — `height: 100%` on the <video>
+   resolves against its parent, and with an auto-height chain the feed stayed at
+   its source size while the board beside it grew.
+   (An `aspect-ratio` on these wrappers was tried and reverted: it fought the
+   flex/height chain above, so the camera pane broke out of the grid and covered
+   the side rail.) */
+.live-room-view .live-stage-body--split > .live-stage-surfaces,
+.live-room-view .live-stage-body--split .live-stage-surface--camera,
+.live-room-view .live-stage-body--split .live-stage-surface--whiteboard,
+.live-room-view .live-stage-body--split video {
+  max-height: none;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Show the whole frame. `cover` was tried to avoid letterboxing, but with a 4:3
+   source in a tall pane it cropped the sides off the teacher — losing picture is
+   worse than a black band. The panes are matched by sizing the board to the feed
+   below, not by trimming the feed. */
+.live-room-view .live-stage-body--split video { object-fit: contain; }
+
+/* Make the board the same size as the feed.
+   `.whiteboard-canvas` is normally `aspect-ratio: 5 / 3`, so it took its height
+   from its width and ignored the space available: beside a full-height camera
+   pane it rendered about half as tall, which is what made the two halves look
+   mismatched. Inside the split stage the canvas fills its pane instead. */
+.live-room-view .live-stage-body--split .live-room-whiteboard {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.live-room-view .live-stage-body--split .whiteboard-canvas {
+  aspect-ratio: auto;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Chat uses the rail's full height rather than stopping a third of the way
+   down, matching how the stage now fills its column. */
+.live-room-view .live-room-sidebars,
+.live-room-broadcast .live-room-sidebars {
+  align-self: stretch;
+  min-height: 0;
+}
+
 .page-stack {
   display: grid;
   gap: var(--space-5);
@@ -1306,9 +1398,12 @@ select:disabled {
   gap: var(--space-5);
 }
 
+/* Stage 75% / side rail 25% — the standard live-class split. 3fr:1fr is the
+   ratio; the minmax floor keeps chat usable rather than letting the rail be
+   squeezed to nothing on a narrow desktop window. */
 .live-room-view,
 .live-room-broadcast {
-  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 0.75fr);
+  grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr);
   align-items: start;
 }
 
@@ -1317,6 +1412,27 @@ select:disabled {
 .live-room-broadcast--dock-collapsed {
   grid-template-columns: minmax(0, 1fr) max-content;
 }
+
+/* The live room keeps its side rail down to a genuinely narrow window — a class
+   with the stage on top and chat pushed below the fold is not a live class. It
+   stacks only below 720px, where a 260px rail would leave the stage unusable.
+   (The shared 900px breakpoint used to flatten it, so a 900px-wide window — a
+   perfectly normal size to watch a class in — lost the rail entirely.) */
+@media (max-width: 720px) {
+  .live-room-view,
+  .live-room-broadcast,
+  .live-room-view--dock-collapsed,
+  .live-room-broadcast--dock-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Reaction bar inside the rail: wrap instead of scrolling off the edge. */
+.live-dock--tabbed .live-reaction-bar {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.live-dock--collapsed .live-reaction-bar { display: none; }
 
 .live-room-view > .live-pill,
 .live-room-view > .live-room-status-row,
@@ -1610,6 +1726,56 @@ select:disabled {
 .live-stage-surface { display: none; min-width: 0; }
 .live-stage-surface--active { display: block; }
 
+/* --- Split stage: teacher feed + whiteboard in one frame ------------------ */
+/* `.live-stage-surfaces` (holding the camera/screen surfaces) and the
+   whiteboard surface are siblings inside `.live-stage-body`, so making the body
+   a two-column grid puts them side by side with no extra wrappers. minmax(0,1fr)
+   rather than 1fr so a wide video cannot push the board off-screen. Stacks on
+   narrow viewports, where two half-width panes would be unreadable. */
+/* Equal columns AND equal row height: `align-items: start` let each pane size to
+   its own content, so the feed and the board ended up different heights side by
+   side. `stretch` makes both panes the same box; the feed letterboxes inside it
+   rather than dictating the row. */
+.live-stage-body--split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: stretch;
+}
+.live-stage-body--split > * { min-width: 0; }
+.live-stage-body--split .live-stage-surface--whiteboard { display: block; }
+
+/* Cap each pane against the viewport, not the source resolution. A 640x480 feed
+   laid out at full column width is ~640px tall, which pushed the whiteboard off
+   the bottom of a small window — both panes were "rendered" but only one was on
+   screen. `contain` keeps the feed undistorted while it shrinks. */
+.live-stage-body--split video {
+  width: 100%;
+  height: auto;
+  max-height: 60vh;
+  object-fit: contain;
+}
+.live-stage-body--split .live-stage-surface--whiteboard { max-height: 60vh; overflow: auto; }
+
+/* Only stack once two columns would genuinely be too narrow to read. At the
+   previous 900px this matched a 900px-wide window exactly and stacked it, which
+   is the one case that most needs them side by side. */
+@media (max-width: 700px) {
+  .live-stage-body--split { grid-template-columns: minmax(0, 1fr); }
+  .live-stage-body--split video,
+  .live-stage-body--split .live-stage-surface--whiteboard { max-height: 40vh; }
+}
+
+/* Student Camera + Board: the board is the main surface (70%) and the teacher's
+   video sits beside it (30%), level with the top of the board rather than
+   floating mid-way down the taller pane. Phones keep the stacked layout above. */
+@media (min-width: 701px) {
+  .live-room-view .live-stage-body--split {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 7fr);
+  }
+  .live-room-view .live-stage-body--split video { object-position: center top; }
+}
+
 /* --- Floating self/teacher PiP (sibling of the surfaces) ------------------ */
 /* Inline (occupies the camera region) on the Camera tab; absolute corner
    overlay on other tabs. */
@@ -1657,6 +1823,136 @@ select:disabled {
 /* The bulky OS-PiP "Pop out video" pill is meaningless on a corner thumbnail —
    show it only on the inline Camera tab. */
 .live-pip--active .live-pip-button { display: none; }
+/* --- Docked camera: the person video sits BESIDE the content ------------- */
+/* On the Whiteboard, Camera + Board and (student) Screen tabs the camera
+   leaves the corner overlay, where it covered part of the drawing area or the
+   shared screen, and becomes its own panel next to the content: to the right
+   on desktop, on top on small screens. It is the same <video> node in every
+   layout, so streams stay attached (Invariant B). */
+.live-stage-body--board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 22%, 280px);
+  grid-template-areas: "board cam";
+  gap: var(--space-3);
+  align-items: start;
+}
+.live-stage-body--board > * { min-width: 0; }
+.live-stage-body--board > .live-stage-surface--whiteboard { grid-area: board; }
+.live-stage-body--board > .live-stage-surfaces,
+.live-stage-body--board > .live-pip { grid-area: cam; }
+
+/* Student Screen tab: the same two columns, inside the surfaces wrapper that
+   holds both the shared screen and the camera. */
+.live-stage-surfaces--docked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 22%, 280px);
+  grid-template-areas: "main cam";
+  gap: var(--space-3);
+  align-items: start;
+}
+.live-stage-surfaces--docked > * { min-width: 0; }
+.live-stage-surfaces--docked > .live-stage-surface--screen { grid-area: main; }
+.live-stage-surfaces--docked > .live-pip { grid-area: cam; }
+.live-stage-surfaces--docked > .live-video-error { grid-column: 1 / -1; }
+
+/* Camera hidden: give its column back to the content. */
+.live-stage-body--cam-hidden,
+.live-stage-surfaces--cam-hidden { grid-template-columns: minmax(0, 1fr) auto; }
+
+/* Teacher whiteboard (Whiteboard tab of the broadcast page): the board is the main
+   surface. Its docked camera column is narrower than on the student Camera + Board view,
+   and the board is sized to fit the window (the stage scrolls to the top when the tab
+   opens) while keeping the exact 5:3 box, so pointer positions still map one-to-one onto
+   the board. Desktop only: small screens keep the stacked layout below. */
+@media (min-width: 701px) {
+  .live-room-broadcast-controls .live-stage-body--board {
+    grid-template-columns: minmax(0, 1fr) clamp(140px, 16%, 220px);
+  }
+  .live-room-broadcast-controls .live-stage-body--cam-hidden {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .live-room-broadcast-controls .live-stage-surface--whiteboard .whiteboard-canvas {
+    width: min(100%, calc((100vh - 200px) * 5 / 3));
+    width: min(100%, calc((100dvh - 200px) * 5 / 3));
+    margin-inline: auto;
+  }
+}
+
+.live-pip--docked {
+  position: relative;
+  width: 100%;
+  margin: 0;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--color-on-ink-subtle);
+  background: var(--color-ink-stage-deep);
+  box-shadow: none;
+}
+.live-pip--docked video {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+}
+.live-pip--docked .broadcast-self-video { object-fit: cover; }
+.live-pip--docked .live-pip-button { display: none; }
+
+/* Hidden: collapse to the Show pill. Still rendered (visibility, not
+   display), so the stream and its audio stay attached. */
+.live-pip--docked.live-pip--hidden {
+  width: auto;
+  justify-self: end;
+  border: 0;
+  background: transparent;
+}
+.live-pip--docked.live-pip--hidden video { width: 0; height: 0; aspect-ratio: auto; }
+.live-pip--docked.live-pip--hidden .live-pip-toggle { position: static; }
+
+/* Camera + Board: the docked camera fills its column of the split grid. The
+   empty camera placeholder (it holds no stream element) must not take that
+   column: at height 100% it pushed the video out of its cell, below the board
+   on desktop and over it on phones. */
+.live-room-view .live-stage-body--split .live-pip--docked { height: 100%; }
+.live-room-view .live-stage-body--split .live-stage-surface--camera { display: none; }
+/* Student Camera tab: keep the whole teacher video on one screen. At full
+   stage width a 4:3 feed was taller than the window (about 957x718px starting
+   ~156px down on a 1366x820 screen), so its bottom sat below the fold and the
+   student had to scroll to see all of the teacher. Cap the height to the room
+   left under the stage header; the frame letterboxes on the dark stage and
+   keeps its proportions. Docked camera panels keep their own sizing. */
+.live-room-view .live-pip:not(.live-pip--docked) .live-video-main,
+.live-room-view .live-stage-surface--camera .live-video-main {
+  min-height: 0;
+  max-height: calc(100vh - 200px);
+  max-height: calc(100dvh - 200px);
+  object-fit: contain;
+}
+/* Inside the app shell the 72px top bar sits above the class on wide screens,
+   so the video starts about 85px lower: keep the same room under it. */
+@media (min-width: 1180px) {
+  .app-content .live-room-view .live-pip:not(.live-pip--docked) .live-video-main,
+  .app-content .live-room-view .live-stage-surface--camera .live-video-main {
+    max-height: calc(100vh - 285px);
+    max-height: calc(100dvh - 285px);
+  }
+}
+
+/* Small screens: stack with the camera on top rather than squeeze the content. */
+@media (max-width: 700px) {
+  .live-stage-body--board {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "cam" "board";
+  }
+  .live-stage-surfaces--docked {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "cam" "main";
+  }
+  .live-stage-body--board .live-pip--docked video,
+  .live-stage-surfaces--docked .live-pip--docked video { max-height: 30vh; }
+}
 
 /* --- Tabbed, collapsible dock -------------------------------------------- */
 .live-dock--tabbed {
@@ -1757,6 +2053,7 @@ select:disabled {
    the dead grid-column rule and match the dark surface chrome. */
 .live-stage-surface--whiteboard .live-room-whiteboard {
   grid-column: auto;
+  padding: var(--space-3);
   background: var(--color-ink-stage);
   border-color: var(--color-on-ink-subtle);
   box-shadow: none;
@@ -1982,15 +2279,7 @@ select:disabled {
 @media (max-width: 900px) {
   .auth-composite,
   .app-shell-layout,
-  .dashboard-grid,
-  .live-room-view,
-  .live-room-broadcast {
-    grid-template-columns: 1fr;
-  }
-
-  /* Collapsed modifiers also flatten to one column on phones. */
-  .live-room-view--dock-collapsed,
-  .live-room-broadcast--dock-collapsed {
+  .dashboard-grid {
     grid-template-columns: 1fr;
   }
 
@@ -3672,6 +3961,8 @@ body .ui-data-table-th { color: var(--color-green-800); }
  * retargets the mouse event to the <polyline> and corrupts coordinates. */
 .whiteboard-canvas { --whiteboard-surface: #fffdf8; }
 .whiteboard-canvas polyline { pointer-events: none; }
+/* Freehand ink is a smoothed <path> (same reason: never retarget the pointer). */
+.whiteboard-canvas .whiteboard-stroke { pointer-events: none; }
 .whiteboard-stroke--eraser { stroke: var(--whiteboard-surface); }
 
 .live-room-stage--ended {
@@ -5718,17 +6009,6 @@ body .ui-data-table-th { color: var(--color-green-800); }
 .whiteboard-cursor circle {
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
 }
-.whiteboard-cursor-label {
-  font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 22px;
-  font-weight: 600;
-  dominant-baseline: hanging;
-  paint-order: stroke;
-  stroke: var(--whiteboard-surface, #fffdf8);
-  stroke-width: 4px;
-  stroke-linejoin: round;
-  user-select: none;
-}
 
 /* ========================================================================
    Wave 5 — Privacy panel + i18n/RTL + a11y/PWA/mobile (appended together)
@@ -6723,6 +7003,10 @@ summary:focus-visible {
 /* ========================================================================
    Live room operations console
    ======================================================================== */
+/* Span the page grid. Left in one column it took the wide cell and pushed the
+   teacher's stage (camera, screen, whiteboard) into the narrow side rail. */
+.live-room-broadcast > .live-room-health-console { grid-column: 1 / -1; }
+
 .live-room-health-console {
   display: grid;
   gap: var(--space-3, 0.75rem);
@@ -6810,7 +7094,6 @@ summary:focus-visible {
 .health-status--ok { --health-color: var(--color-success, #267a55); }
 .health-status--warning { --health-color: var(--color-warning, #b7791f); }
 .health-status--error { --health-color: var(--color-danger, #b83b36); }
-.health-status--not-ready { --health-color: var(--color-info, #2f6f9f); }
 .health-status--unknown { --health-color: var(--color-neutral-400, #908b81); }
 .health-status--not-applicable { --health-color: var(--color-neutral-300, #c3beb3); }
 .live-room-health-strip__label { color: var(--color-text); font-weight: 700; }
@@ -9008,63 +9291,1120 @@ summary:focus-visible {
   .marketing-page [data-motion-image] { opacity: 1 !important; transform: none !important; }
 }
 
-/* --- Audio-only recordings -------------------------------------------------
-   Some recordings genuinely have no picture: classes captured before the
-   switch to H.264 were published as VP8, which the MP4 muxer cannot carry
-   through the `-c copy` remux, so the video track was dropped and only the
-   Opus audio survived. Rendered as a normal player those show a full-size
-   black rectangle that plays sound, which reads as "the video is broken".
-
-   The element stays a <video> on purpose -- it plays the audio correctly and
-   the chapter/chat sync reads currentTime off it -- so the fix is purely
-   presentational: collapse the empty picture area down to the control strip
-   and explain, once, why there is nothing to look at. */
-.replay-video--audio-only {
-  min-height: 0;
-  height: 54px;             /* the native control strip, nothing more */
-  background: transparent;
-}
-
-.replay-audio-only-banner {
-  display: flex;
-  gap: var(--space-3);
-  align-items: flex-start;
-  padding: var(--space-4);
+/* Outgoing-video telemetry inside the live-room diagnostics sheet. Shows the
+   teacher whether their camera is actually reaching the server, separating
+   capture from encode from send. */
+.live-room-diagnostics-sheet__publisher {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-shadcn-sm);
   margin-bottom: var(--space-3);
-  background: var(--color-ink-stage-deep);
-  border: 1px solid var(--color-on-ink-subtle);
-  border-radius: var(--radius-md);
 }
-
-.replay-audio-only-banner__icon { font-size: 1.5rem; line-height: 1; }
-
-.replay-audio-only-banner__title {
-  margin: 0 0 var(--space-1);
-  font-weight: 600;
-  color: #fff;
-}
-
-.replay-audio-only-banner__detail {
+.live-room-diagnostics-sheet__publisher h4 { margin: 0; font-size: 0.875rem; }
+.live-room-diagnostics-sheet__verdict { margin: 0; font-weight: 600; }
+.live-room-diagnostics-sheet__publisher dl {
+  display: grid;
+  grid-template-columns: minmax(7rem, auto) 1fr;
+  gap: var(--space-1) var(--space-3);
   margin: 0;
-  font-size: var(--font-size-sm, 0.875rem);
-  color: var(--color-on-ink-muted, rgba(255, 255, 255, 0.72));
+  font-size: 0.8125rem;
+}
+.live-room-diagnostics-sheet__publisher dt { color: var(--color-text-muted); }
+.live-room-diagnostics-sheet__publisher dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* ========================================================================
+   Responsive shell and layout fixes
+   Measured with a headless audit (teacher and student, 360 / 390 / 768 /
+   1366 / 1920 px). On phones the nav labels overlapped (links crushed to
+   ~28px) and ~330px of header came before any content, ~160px of it pinned
+   while scrolling. At 1366px every signed-in page scrolled sideways: the top
+   bar needed ~1220px in a 1106px column and course tab rows reached 1440px.
+   This block is deliberately LAST: it settles the layered shell rules above
+   rather than adding another competing copy of them.
+   ======================================================================== */
+
+/* The cream sidebar inherited `color: #fff` from the original dark sidebar,
+   so text without a colour of its own (the "Aula" half of the logo) was
+   white on cream. --color-text flips with [data-ui-theme="dark"]. */
+.app-side { color: var(--color-text); }
+
+/* Size the reading column from its own grid column, not 100vw: 100vw counts
+   a classic scrollbar (~17px on Windows), which pushed pages sideways. */
+.app-content { width: min(1180px, 100%); }
+
+/* Single-column page grids. An implicit `auto` column grows to its widest
+   child's min-content (the course tab row), dragging the banner, header and
+   body past the page; minmax(0, 1fr) holds the column to the page. */
+.course-list-page,
+.course-detail,
+.course-detail-body,
+.course-create-page,
+.course-schedule-tab,
+.accept-page,
+.redeem-page {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-/* Same fact, stated in the recordings list, so the expectation is set before
-   anyone clicks through to the player. */
-.recording-badge {
-  display: inline-flex;
+/* Tab rows scroll sideways instead of widening the page. The rule line moves
+   to an inset shadow and the focus ring goes inset, so the scroller clips
+   neither the active tab's underline nor keyboard focus. */
+.ds-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.ds-tab { flex: 0 0 auto; white-space: nowrap; }
+.ds-tabs .ds-tab:focus-visible { box-shadow: inset 0 0 0 2px var(--color-focus); }
+.ds-tabs--underline {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--color-rule);
+}
+.ds-tabs--underline .ds-tab::after { bottom: 0; }
+
+/* Top bar on laptops and desktops: the search box gives up space first; the
+   workspace badge and account controls are never squashed (the badge was
+   crushed to 20px and spilled over the search box); secondary labels drop
+   out as the row tightens, and below 1180px search takes a second row. */
+@media (min-width: 901px) {
+  .app-topbar-title { flex: 0 1 auto; min-width: 0; }
+  .app-topbar-title .topbar-kicker {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .workspace-context,
+  .workspace-switcher,
+  .user-menu,
+  .user-menu > * { flex: 0 0 auto; }
+  .topbar-search { flex: 1 1 16rem; min-width: 9rem; max-width: 24rem; }
+  .topbar-search-input { flex: 1 1 auto; min-width: 0; }
+  .user-menu .linkish { white-space: nowrap; }
+}
+@media (min-width: 901px) and (max-width: 1599px) {
+  .workspace-context__copy { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1439px) {
+  .user-meta { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1279px) {
+  .topbar-cmdk-hint { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1179px) {
+  .app-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: var(--space-2);
+    padding-block: var(--space-3);
+  }
+  .app-topbar-title { flex: 1 1 auto; }
+  .topbar-search { order: 3; flex: 1 1 100%; max-width: none; }
+  .locale-switcher-glyph { display: none; }
+  .locale-switcher .ds-select { min-width: 5.5rem; }
+}
+
+/* Phones and small tablets. One compact row stays pinned: the logo mark and
+   a swipeable nav strip whose links keep their full labels (they used to
+   shrink to ~28px and overlap). Account controls and search follow on two
+   short rows and scroll away with the page; the page header names the page,
+   so the duplicate topbar kicker is dropped. */
+@media (max-width: 900px) {
+  .app-side {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) 0 var(--space-1) var(--space-3);
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .app-brand {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .app-brand .aula-logo__wordmark { display: none; }
+  .app-brand .aula-logo__mark { width: 32px; height: 32px; }
+  .app-nav {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: var(--space-1);
+    padding: 0 var(--space-6) 0 0;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+            mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .app-nav::-webkit-scrollbar { display: none; }
+  .app-nav .nav-link {
+    flex: 0 0 auto;
+    min-height: 44px;
+    white-space: nowrap;
+    scroll-snap-align: start;
+  }
+
+  .app-topbar {
+    position: relative;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+  }
+  .app-topbar-title { display: none; }
+  .user-menu {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+  .theme-toggle-option { padding-inline: 0.6rem; }
+  .topbar-search { order: 3; flex: 1 1 100%; }
+
+  /* A live class fills the screen; nothing is pinned over the video. */
+  .app-shell-layout:has(.live-room-view) .app-side,
+  .app-shell-layout:has(.live-room-broadcast) .app-side { position: static; }
+}
+
+/* Notification bell and its dropdown had no styles at all: the trigger
+   rendered as the browser's default grey button and the list as raw
+   markup in the top bar. */
+.notif-bell { position: relative; }
+.notif-bell-trigger {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--color-rule);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background-color var(--duration-fast, 120ms) ease, border-color var(--duration-fast, 120ms) ease;
+}
+.notif-bell-trigger:hover { background: var(--surface-muted, var(--color-surface-subtle)); }
+.notif-bell-trigger:focus-visible { outline: none; box-shadow: var(--ring); }
+.notif-bell-badge {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  line-height: 1;
+  pointer-events: none;
+}
+.notif-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: min(23rem, calc(100vw - 2rem));
+  max-height: min(30rem, 70vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  box-shadow: 0 18px 48px rgb(15 23 42 / 0.16);
+}
+.notif-dropdown-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
   align-items: center;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm, 4px);
-  font-size: var(--font-size-xs, 0.75rem);
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-rule);
+}
+.notif-dropdown-title { font-weight: 700; }
+.notif-dropdown-loading,
+.notif-dropdown-error { margin: 0; padding: var(--space-4) var(--space-3); color: var(--color-text-muted); }
+.notif-list { list-style: none; margin: 0; padding: var(--space-1) 0; }
+.notif-item + .notif-item { border-top: 1px solid var(--color-rule); }
+.notif-item-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: var(--space-3);
+  color: inherit;
+  text-decoration: none;
+}
+.notif-item-link:hover { background: var(--surface-muted, var(--color-surface-subtle)); }
+/* The dot is only rendered for unread items, beside the title. */
+.notif-item-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 0.4rem;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+.notif-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.notif-item-title { font-weight: 650; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.notif-item-body { margin: 0; color: var(--color-text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.notif-item-time { color: var(--color-text-muted); font-size: 0.75rem; }
+@media (max-width: 900px) {
+  /* Full width under the top bar instead of hanging off the bell. */
+  .notif-bell { position: static; }
+  .notif-dropdown {
+    top: 100%;
+    right: var(--space-3);
+    left: var(--space-3);
+    width: auto;
+  }
+}
+
+/* Calendar agenda: it rendered as a raw nested bulleted list (browser bullets
+   and 40px indents eating a third of a phone's width). */
+.calendar-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.calendar-agenda,
+.calendar-day-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.calendar-agenda { gap: var(--space-6); }
+.calendar-day-heading {
+  margin: 0 0 var(--space-1);
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+}
+.calendar-item .row-1,
+.calendar-item .row-2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.calendar-item .row-1 .title { font-weight: 700; overflow-wrap: anywhere; }
+.calendar-item .row-2 {
+  margin-top: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Touch screens: controls that rendered 21–30px tall get a finger-sized hit
+   area. Inline links inside sentences are left alone (WCAG 2.5.8 exempts
+   them). Desktop sizing is unchanged. */
+@media (pointer: coarse) {
+  .auth-link,
+  .calendar-course,
+  .calendar-subscribe,
+  .marketing-nav__links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .theme-toggle-option { min-height: 36px; }
+  .ds-button--sm { min-height: 40px; }
+  .ds-tabs { scrollbar-width: none; }
+  .ds-tabs::-webkit-scrollbar { display: none; }
+}
+
+/* Smooth scrolling on phones and during live classes.
+   - The page background is painted with background-attachment: fixed, which
+     makes Chrome scroll on the main thread and repaint the whole viewport on
+     every frame; on a phone that main thread is also running the app.
+   - The film-grain overlay sits above everything with mix-blend-mode, so the
+     GPU re-blends the entire page, video included, every frame for a texture
+     at 4.5% opacity.
+   Desktop keeps both; phones, touch screens and the live room drop them. */
+@media (max-width: 900px), (pointer: coarse) {
+  body,
+  [data-ui-theme] body { background-attachment: scroll; }
+  body::after { display: none; }
+}
+body:has(.live-room-view)::after,
+body:has(.live-room-broadcast)::after { display: none; }
+
+/* Course builder: modules and lessons are numbered lists that kept the
+   browser's 40px indent at each level, leaving lessons ~64px in on a phone.
+   Keep the numbers (they are the order), tighten the gutter. */
+@media (max-width: 900px) {
+  .builder-modules,
+  .builder-lessons { padding-left: 1.4rem; }
+}
+
+/* Dark theme: the active nav item and the avatar initials set
+   color: --color-green-800 on a --color-accent-soft background, and in the
+   dark theme both tokens are the same dark green, so the current page's name
+   and the user's initials were invisible. */
+[data-ui-theme="dark"] .nav-link[aria-current="page"],
+[data-ui-theme="dark"] .nav-link.is-active,
+[data-ui-theme="dark"] .user-avatar { color: var(--color-text); }
+
+/* Live room. A failed stream prints its media URL, one unbreakable string
+   that stretched the room past a phone's screen (to 660px on a 390px phone)
+   and ran out of its box on desktop. Separately, at <=768px a later
+   `grid-template-columns: 1fr` undid the earlier minmax(0, 1fr), so any long
+   content could widen the room; and the view switcher's buttons squeezed and
+   wrapped instead of letting the strip scroll. */
+.stream-state-notice__detail { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .live-room-view,
+  .live-room-broadcast,
+  .live-room-replay { grid-template-columns: minmax(0, 1fr); }
+}
+.live-stage-tab { flex: none; white-space: nowrap; }
+@media (pointer: coarse) {
+  .live-stage-tabs { scrollbar-width: none; }
+  .live-stage-tabs::-webkit-scrollbar { display: none; }
+}
+
+/* Role chooser (sign in / sign up): one card per role. */
+.role-chooser-options { display: grid; gap: var(--space-3); margin: var(--space-4) 0; }
+.role-chooser-option { display: grid; gap: var(--space-1); padding: var(--space-4); border: 1px solid var(--color-rule); border-radius: var(--radius-md); color: inherit; text-decoration: none; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.role-chooser-option:hover, .role-chooser-option:focus-visible { border-color: var(--color-green-700, currentColor); box-shadow: var(--shadow-warm-hover, none); }
+.role-chooser-option strong { font-size: 1.05rem; }
+.role-chooser-option span { color: var(--color-text-muted); font-size: 0.9rem; }
+
+/* Full-area dashboards: lift the 1180px reading cap only where a dashboard is shown. */
+.app-content:has(.dashboard),
+.app-content:has(.dashboard-state),
+.app-content:has(.parent-dashboard-page),
+.app-content:has(.platform-entry) { width: 100%; max-width: none; margin: 0; }
+
+/* Organization panel (organization admins) and student profile card. */
+.org-panel { display: grid; gap: var(--space-4); }
+.org-panel-header { align-items: flex-start; }
+.org-panel-identity h2 { margin: 0; }
+.org-panel-eyebrow { margin: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--text-xs); letter-spacing: 0.08em; text-transform: uppercase; }
+.org-panel-metrics { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.org-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.student-profile-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-4); margin: 0; }
+.student-profile-facts > div { display: grid; gap: var(--space-1); min-width: 0; }
+.student-profile-facts dt { color: var(--color-text-muted); font-size: var(--text-xs); letter-spacing: 0.06em; text-transform: uppercase; }
+.student-profile-facts dd { margin: 0; overflow-wrap: anywhere; }
+.student-profile-number { font-size: 1.1rem; letter-spacing: 0.02em; }
+
+/* ============================================================
+ * Dashboard compaction (2026-11): a slimmer welcome hero and
+ * courses as small tiles instead of a tall row list.
+ * ============================================================ */
+.dashboard-hero {
+  padding: var(--space-4) var(--space-5);
+  gap: var(--space-4);
+  border-radius: var(--radius-xl, 16px);
+}
+.dashboard-hero .ds-page-header {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.dashboard-hero .ds-page-header::after { display: none; }
+.dashboard-hero .ds-page-header-text { gap: var(--space-1); }
+.dashboard-hero .ds-page-header-kicker { font-size: 0.6875rem; }
+.dashboard-hero h1.ds-page-header-title,
+.dashboard-hero .ds-page-header--hero .ds-page-header-title {
+  font-size: clamp(1.375rem, 2.2vw, 1.75rem);
+  line-height: 1.15;
+}
+.dashboard-hero .ds-page-header-subtitle { font-size: var(--text-sm); }
+.dashboard-hero-actions { margin-top: var(--space-3); gap: var(--space-2); }
+.dashboard-hero-actions .ds-button {
+  padding: .4rem .85rem;
+  font-size: var(--text-sm);
+  min-height: 0;
+}
+.dashboard-hero-art { width: clamp(96px, 11vw, 140px); }
+
+.course-tiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-3);
+}
+.course-tile {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  background: var(--surface-muted);
+  transition:
+    border-color var(--duration-fast) var(--ease-snappy),
+    transform var(--duration-fast) var(--ease-snappy),
+    box-shadow var(--duration-fast) var(--ease-snappy);
+}
+.course-tile:hover,
+.course-tile:focus-within {
+  border-color: var(--color-gold-500);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-warm-hover);
+}
+/* Stretched link: the whole tile opens the course; controls sit above it. */
+.course-tile-link { color: inherit; text-decoration: none; }
+.course-tile-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.course-tile-initial {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, rgba(201, 164, 92, .28), rgba(23, 61, 50, .35));
+  color: var(--color-gold-700);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: var(--text-base);
+}
+[data-ui-theme="dark"] .course-tile-initial { color: var(--color-gold-400, #cda35a); }
+.course-tile-title {
   font-weight: 600;
-  line-height: 1.6;
+  font-size: var(--text-sm);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.course-tile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  margin-top: auto;
+}
+.course-tile-status { color: var(--color-text-muted); font-size: var(--text-xs); }
+.course-tile-status--published { color: var(--color-green-700); }
+[data-ui-theme="dark"] .course-tile-status--published { color: var(--color-green-300, #8fd1b0); }
+.course-tile .role-badge { font-size: 0.6875rem; }
+.course-tile .next-session { font-size: var(--text-xs); }
+@media (prefers-reduced-motion: reduce) {
+  .course-tile { transition: none; }
+  .course-tile:hover, .course-tile:focus-within { transform: none; }
+}
+
+/* ---- Course class time (tiles + settings) ---- */
+.course-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.course-tile-time {
+  padding: .15rem .5rem;
+  border-radius: 999px;
+  background: rgba(201, 164, 92, .16);
+  color: var(--color-gold-700);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-
-.recording-badge--audio-only {
-  color: var(--color-info-ink, #1c4f73);
-  background: var(--color-info-wash, #e7f1f8);
-  border: 1px solid var(--color-info, #2f6f9f);
+[data-ui-theme="dark"] .course-tile-time { color: var(--color-gold-400, #cda35a); }
+.course-tile-time--unset {
+  background: transparent;
+  color: var(--color-text-muted);
+  font-weight: 500;
 }
+.course-tile--morning { border-left: 3px solid var(--color-gold-500); }
+.course-tile--afternoon { border-left: 3px solid var(--color-green-500, #3f7a63); }
+.course-tile--evening { border-left: 3px solid var(--color-neutral-400, #8a8f8b); }
+.course-tile-time-button {
+  position: relative;
+  z-index: 1;
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-green-700);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+[data-ui-theme="dark"] .course-tile-time-button { color: var(--color-green-300, #82a89a); }
+.course-tile-time-button:hover { text-decoration: underline; }
+.course-tile .class-time-editor { position: relative; z-index: 1; }
+
+.class-time-editor { display: grid; gap: var(--space-2); }
+.class-time-editor-fields { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.class-time-editor-field { display: grid; gap: .2rem; font-size: var(--text-sm); }
+.class-time-editor-field > span { color: var(--color-text-muted); font-weight: 600; }
+.class-time-editor-field .ds-input { width: 9rem; }
+.class-time-editor-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.class-time-editor-error { margin: 0; color: var(--color-danger-600, #b42318); font-size: var(--text-sm); }
+.class-time-editor--compact .class-time-editor-fields { gap: var(--space-2); }
+.class-time-editor--compact .class-time-editor-field { font-size: var(--text-xs); }
+.class-time-editor--compact .class-time-editor-field .ds-input { width: 100%; padding: .3rem .4rem; font-size: var(--text-xs); }
+.class-time-editor--compact .class-time-editor-fields > * { flex: 1 1 5.5rem; }
+.class-time-editor--compact .ds-button { padding: .3rem .6rem; font-size: var(--text-xs); min-height: 0; }
+.course-class-time { display: grid; gap: var(--space-2); margin-block: var(--space-4); }
+.course-class-time-title { margin: 0; font-size: var(--text-lg); }
+.course-class-time-help { margin: 0; }
+
+/* ---- Coming up: range picker + session list ---- */
+.upcoming-range {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--color-rule);
+  border-radius: 999px;
+  background: var(--surface-muted);
+}
+.upcoming-range-option {
+  padding: .25rem .75rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+.upcoming-range-option:hover:not(:disabled) { color: var(--color-ink); }
+.upcoming-range-option.is-active { background: var(--color-green-700); color: #fff; }
+.upcoming-range-option:disabled { cursor: default; }
+.upcoming-range-dates {
+  margin: 0 0 var(--space-3);
+  color: var(--color-gold-700);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+[data-ui-theme="dark"] .upcoming-range-dates { color: var(--color-gold-400, #cda35a); }
+.upcoming-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-2); }
+.upcoming-item {
+  display: grid;
+  gap: .15rem;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-gold-500);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+.upcoming-item-when {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.upcoming-item-live {
+  padding: 0 .4rem;
+  border-radius: 999px;
+  background: var(--color-danger-600, #b42318);
+  color: #fff;
+  font-size: .625rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.upcoming-item-title { font-weight: 600; font-size: var(--text-sm); }
+.upcoming-item-course { color: var(--color-text-muted); font-size: var(--text-xs); }
+.upcoming-more { display: inline-block; margin-top: var(--space-2); }
+/* Tiles keep their own height so an open time editor doesn't stretch its row. */
+.course-tiles { align-items: start; }
+.course-tile-initial { flex: none; }
+
+/* ========================================================================
+   Release 8: phone fixes (measured 2026-11-18 with a headless audit of
+   every signed-out, organization, teacher and student page at 360/390px).
+   Deliberately LAST and additive: nothing above is edited.
+   ======================================================================== */
+
+/* Wide data tables (members, invitations, gradebook, analytics data) made
+   mobile browsers zoom the WHOLE page out (360px phone laid out at ~500px,
+   so every page under them read small and the tour card sat off-screen).
+   On phones and small tablets each table scrolls sideways inside itself. */
+@media (max-width: 900px) {
+  .ui-data-table,
+  .admin-tenant-page table,
+  .members-table,
+  .gradebook table,
+  .chart-data-expander table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chart-data-expander { max-width: 100%; overflow-x: auto; }
+  /* Charts carry a screen-reader copy of their data as a visually hidden
+     table; a table ignores width:1px, so the hidden copy (~760px) widened
+     the page. As a block it keeps its 1px clipped box. */
+  .ui-chart > table.visually-hidden { display: block; }
+  /* A <select> is as wide as its longest option (a long course name made the
+     enrollments filter 471px in a header row that could not wrap). */
+  select, .ds-select { max-width: 100%; min-width: 0; }
+  .page-stack { grid-template-columns: minmax(0, 1fr); }
+  .card-header { flex-wrap: wrap; }
+  .card-header > * { min-width: 0; max-width: 100%; }
+  .ds-file-picker input[type="file"] { max-width: 100%; }
+
+  /* iOS zooms the page in when a focused field's text is under 16px and
+     never zooms back out: keep every form field at 16px on touch screens. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea,
+  .ds-select,
+  .ds-input,
+  .topbar-search-input {
+    font-size: 16px;
+  }
+}
+
+/* Tap targets on touch screens: small buttons, segmented controls, tabs and
+   card links were 17-28px tall. 44px is the WCAG 2.5.8 / platform minimum. */
+@media (max-width: 900px), (pointer: coarse) {
+  .theme-toggle-option,
+  .upcoming-range-option,
+  .course-tile-time-button,
+  .live-stage-tab,
+  .live-dock-tab,
+  .broadcast-fx-btn,
+  .ds-button--sm,
+  .module-delete,
+  .search-form-submit,
+  .ds-tab {
+    min-height: 44px;
+  }
+  .dashboard-card-link,
+  .auth-link,
+  .assignment-list__title,
+  .calendar-course {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .course-tile-link { display: block; padding-block: 0.6rem; }
+}
+
+/* Small print that went below 11px. */
+.ui-chart-tick { font-size: 10px; }
+.upcoming-item-live { font-size: 11px; }
+
+/* Organization settings form had no layout rules at all: labels and fields
+   ran together inline ("Display name [....] Organization type"). */
+.tenant-settings-form {
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+  max-width: 40rem;
+}
+.tenant-settings-form > label {
+  margin-top: var(--space-2, 0.5rem);
+  font-weight: 600;
+}
+.tenant-settings-form > label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  font-weight: 500;
+}
+.tenant-settings-form > input:not([type="checkbox"]),
+.tenant-settings-form > .ds-select,
+.tenant-settings-form > select { width: 100%; max-width: 100%; }
+.tenant-settings-form > button { justify-self: start; margin-top: var(--space-3, 0.75rem); }
+.tenant-live-end-policy { display: grid; gap: var(--space-2, 0.5rem); min-width: 0; }
+.tenant-live-end-policy input:not([type="checkbox"]) { width: 100%; max-width: 12rem; }
+
+/* Sign-in pages (/login/teacher, /student, /organization, /signup, /forgot):
+   under 900px the card and the "Choose a different role" link sat side by
+   side, squeezing the form into a 220px column. Stack them, link first. */
+@media (max-width: 900px) {
+  .auth-panel-stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3, 0.75rem);
+  }
+  .auth-panel-stack > .auth-link { order: -1; align-self: flex-start; }
+  .auth-panel-stack > .auth-screen { max-width: 32rem; margin-inline: auto; width: 100%; }
+}
+/* Phones: the hero took ~450px before the form. Keep the brand and headline,
+   drop the illustration, the paragraph and the meta line. */
+@media (max-width: 560px) {
+  .auth-hero-art,
+  .auth-hero-copy > p:not(.auth-hero-kicker),
+  .auth-hero-meta { display: none; }
+  .auth-hero-visual { padding: var(--space-6, 1.5rem) var(--space-5, 1.25rem) var(--space-5, 1.25rem); }
+  .auth-hero-copy h2 { font-size: clamp(1.9rem, 8vw, 2.4rem); }
+  .auth-panel-stack { margin-top: 0; }
+}
+
+/* Phone header: the account row and the search row were two rows (~110px)
+   under the nav strip on every page. One row: search box, bell, avatar,
+   Sign out. The theme switch follows the phone's own light/dark setting
+   ("System") and stays available on wider screens. */
+@media (max-width: 560px) {
+  .app-topbar { flex-wrap: nowrap; align-items: center; }
+  .topbar-search { order: 1; flex: 1 1 auto; min-width: 0; }
+  .topbar-search-submit { display: none; }
+  .user-menu { order: 2; width: auto; flex: 0 0 auto; gap: var(--space-2, 0.5rem); }
+  .user-menu .theme-toggle,
+  .user-menu .locale-switcher { display: none; }
+
+  /* Teacher's live page: the status pills wrapped into three rows above the
+     camera. One swipeable row instead. */
+  .live-room-health-strip__items {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .live-room-health-strip__items::-webkit-scrollbar { display: none; }
+  .live-room-health-strip__item { flex: 0 0 auto; }
+
+}
+
+/* The first-run tour card: left:50% plus a fixed 328px width ended past the
+   right edge on any screen under ~656px, so phones zoomed the whole page out
+   (to ~711px on the enrollments page) on every new user's first visit. */
+@media (max-width: 700px) {
+  .ui-tour-panel--center {
+    left: 12px !important;
+    right: 12px !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: translateY(-50%) !important;
+  }
+}
+/* === End release 8 phone fixes === */
+
+/* ========================================================================
+   Release 9: landing page on phones and tablets ONLY (every rule sits in a
+   max-width media query; desktop above 68rem is unchanged) (measured 2026-11-19 at
+   320-430px). Every piece of text and every card stays inside its section.
+   ======================================================================== */
+
+/* Hero: the copy and the photo card sat side by side under 68rem, so on a
+   phone the copy was squeezed to ~190px and the card (with "Room health" and
+   the live-room caption) was pushed past the right edge and cut off. Stack
+   them: copy first, card below at full width. */
+@media (max-width: 68rem) {
+  .marketing-hero { flex-direction: column; align-items: stretch; }
+  .marketing-hero__copy { width: 100%; max-width: 100%; }
+  .marketing-hero__visual { max-width: 100%; }
+  /* The tilted "Room health" note hung past the card's left edge. */
+  .marketing-hero__note { left: 0.75rem; max-width: calc(100% - 1.5rem); }
+}
+@media (max-width: 42.5rem) {
+  .marketing-hero__visual { margin-top: 2.5rem; height: 22rem; }
+  .marketing-hero__note { min-width: 0; }
+  .marketing-hero__caption { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .marketing-hero__caption div { min-width: 0; }
+  .marketing-hero__caption strong,
+  .marketing-hero__caption div span { overflow-wrap: anywhere; }
+}
+
+/* Phones and tablets only: desktop keeps its current look. */
+@media (max-width: 68rem) {
+  /* "The room is the operating system." was dark ink on the dark green card
+     (".marketing-page a { color: inherit }" outranked the card's own colour). */
+  .marketing-page .marketing-feature--primary { color: #f8fcf9; }
+
+  /* "Start with Starter" was a dark-ink outline button on the dark Starter card. */
+  .marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark {
+    border-color: rgba(255, 255, 255, 0.4);
+    color: #f8fcf9 !important;
+  }
+  .marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark:hover {
+    border-color: #f8fcf9;
+    color: var(--marketing-ink) !important;
+    background: #f8fcf9;
+  }
+
+  /* Testimonial portraits: the img height attribute beat aspect-ratio, so each
+     circle became a 250px-tall oval that ran into the quote below it. */
+  .marketing-testimonials__portraits img { height: auto; }
+}
+
+/* Long words never push past a card on narrow screens. */
+@media (max-width: 42.5rem) {
+  .marketing-page h1, .marketing-page h2, .marketing-page h3,
+  .marketing-page p, .marketing-page li, .marketing-page blockquote { overflow-wrap: break-word; }
+  .marketing-price { white-space: normal; }
+}
+/* === End release 9 landing fixes === */
+
+/* Phones: "Sign in" was hidden from the landing header. It now sits at the
+   right end of the Platform / Live class / Pricing row (the actions box
+   lets its two links join the header grid directly). */
+@media (max-width: 42.5rem) {
+  .marketing-nav { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .marketing-nav__actions { display: contents; }
+  .marketing-page .marketing-brand { grid-column: 1; grid-row: 1; }
+  .marketing-nav__actions .marketing-button--small { grid-column: 2 / 4; grid-row: 1; justify-self: end; }
+  .marketing-nav__links { grid-column: 1 / 3; grid-row: 2; min-width: 0; border-top: 0; }
+  .marketing-page .marketing-nav__actions .marketing-link {
+    display: inline-flex;
+    grid-column: 3;
+    grid-row: 2;
+    align-items: center;
+    justify-self: end;
+    align-self: center;
+    min-height: 2.25rem;
+    margin-top: 0.1rem;
+    padding: 0 0.95rem;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 999px;
+    color: #f8fcf9;
+    font-size: 0.8rem;
+    font-weight: 570;
+    white-space: nowrap;
+  }
+  .marketing-page .marketing-nav__actions .marketing-link::after { display: none; }
+  .marketing-page .marketing-nav__actions .marketing-link:hover { border-color: #f8fcf9; }
+}
+/* === End release 9b landing sign-in === */
+
+/* Release 9c: the same two colour fixes on desktop (phones got them in 9).
+   "The room is the operating system." was dark ink on the dark green card
+   (".marketing-page a { color: inherit }" outranked the card's own colour),
+   and "Start with Starter" was a dark-ink outline button on the dark card. */
+.marketing-page .marketing-feature--primary { color: #f8fcf9; }
+.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark {
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #f8fcf9 !important;
+}
+.marketing-page .marketing-price-card:not(.marketing-price-card--featured) .marketing-button--ghost-dark:hover {
+  border-color: #f8fcf9;
+  color: var(--marketing-ink) !important;
+  background: #f8fcf9;
+}
+/* === End release 9c desktop colours === */
+
+/* ===========================================================================
+   Teacher broadcast while live: compact top + full-screen class mode
+   (release 12). Scoped to the teacher's broadcast root; the student view is
+   untouched. The board keeps its 5:3 box everywhere so strokes map
+   one-to-one onto the students' boards.
+   =========================================================================== */
+
+/* --- Live, normal view -------------------------------------------------------
+   One row at the top of the stage: tabs, LIVE/REC/quality badges, room health,
+   Room diagnostics and Full screen. On the Whiteboard tab the camera is a tile
+   in the stage's top-right corner, so the board gets the whole stage width. */
+.live-room-broadcast--live {
+  --bc-top: 292px;
+  --bc-classbar-h: 34px;
+  --bc-cam-w: 168px;
+  --bc-cam-h: 95px;
+}
+.live-room-broadcast--live .live-room-broadcast-controls {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+.broadcast-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.live-room-broadcast-controls:has(.live-pip--docked) .broadcast-topbar {
+  min-height: var(--bc-cam-h);
+  padding-right: calc(var(--bc-cam-w) + var(--space-2));
+}
+.live-room-broadcast-controls:has(.live-pip--docked.live-pip--hidden) .broadcast-topbar {
+  min-height: 0;
+  padding-right: 84px;
+}
+.broadcast-topbar .live-stage-tabs { align-self: center; flex: 0 0 auto; }
+.broadcast-topbar .broadcast-status { flex: 0 0 auto; gap: var(--space-1); }
+.broadcast-topbar .live-room-health-strip { flex: 0 1 auto; }
+.broadcast-topbar .live-room-health-strip__items { gap: 0.3rem; }
+.broadcast-topbar .live-room-health-strip__item {
+  min-height: 26px;
+  padding: 0.18rem 0.5rem;
+  border-color: var(--color-on-ink-subtle);
+  background: transparent;
+  color: var(--color-on-ink-strong);
+}
+.broadcast-topbar .live-room-health-strip__label { color: var(--color-on-ink-strong); }
+/* A healthy check is its green dot; only problems spell out their status. */
+.broadcast-topbar .health-status--ok .live-room-health-strip__status,
+.broadcast-topbar .health-status--not-applicable .live-room-health-strip__status { display: none; }
+.broadcast-topbar .live-room-health-strip__quality { display: none; }
+.broadcast-topbar .live-room-health-console__toggle,
+.broadcast-fullscreen-toggle {
+  min-height: 30px;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--color-on-ink-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: 750;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.broadcast-topbar .live-room-health-console__toggle:hover { background: var(--color-on-ink-subtle); transform: none; }
+.broadcast-fullscreen-toggle {
+  border-color: #fff;
+  background: #fff;
+  color: var(--color-ink-stage-deep);
+}
+.broadcast-fullscreen-toggle:hover { background: var(--color-gold-100, #f6ecd2); }
+
+.live-room-broadcast--live .live-stage-body--board,
+.live-room-broadcast--live .live-stage-body--cam-hidden {
+  display: block;
+  position: static;
+}
+.live-room-broadcast--live .live-stage-body--board > .live-pip--docked {
+  position: absolute;
+  top: calc(var(--space-3) + var(--bc-classbar-h) + var(--space-2));
+  right: var(--space-3);
+  width: var(--bc-cam-w);
+  z-index: 3;
+}
+.live-room-broadcast--live .live-stage-body--board > .live-pip--docked.live-pip--hidden { width: auto; }
+
+/* The board: no "WHITEBOARD" title, compact tools that wrap rather than hide. */
+.live-room-broadcast--live .live-stage-surface--whiteboard .live-room-whiteboard { padding: var(--space-2); }
+.live-room-broadcast--live .live-room-whiteboard .live-panel-title { display: none; }
+.live-room-broadcast--live .whiteboard-toolbar { gap: 4px var(--space-1); padding: 0 0 var(--space-2); }
+.live-room-broadcast--live .whiteboard-toolbar-group { flex-wrap: nowrap; }
+.live-room-broadcast--live .whiteboard-toolbar .whiteboard-tool { padding-inline: 8px; }
+@media (min-width: 701px) {
+  .live-room-broadcast--live .live-room-broadcast-controls .live-stage-surface--whiteboard .whiteboard-canvas {
+    width: min(100%, calc((100vh - var(--bc-top)) * 5 / 3));
+    width: min(100%, calc((100dvh - var(--bc-top)) * 5 / 3));
+  }
+}
+.live-room-broadcast--live .broadcast-controls { margin-top: 0; gap: var(--space-2); }
+.broadcast-extras {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+/* --- Full-screen class mode --------------------------------------------------
+   The app menu and top bar disappear and the room takes the whole window (the
+   browser's own full screen is requested too). The class controls move up under
+   the status row; reactions and polls stay below the board (the stage scrolls);
+   chat keeps the side. */
+body:has(.live-room-broadcast--focus) .app-side,
+body:has(.live-room-broadcast--focus) .app-topbar,
+body:has(.live-room-broadcast--focus) .app-side-footer { display: none !important; }
+body:has(.live-room-broadcast--focus) .app-shell-layout { display: block; min-height: 100dvh; }
+body:has(.live-room-broadcast--focus) .app-main { width: 100%; max-width: none; margin: 0; }
+body:has(.live-room-broadcast--focus) .app-content {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: var(--space-2);
+}
+.live-room-broadcast--focus {
+  --bc-top: 302px;
+  --bc-room-h: calc(100dvh - 2 * var(--space-2));
+  min-height: 0;
+  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr) clamp(260px, 22vw, 360px);
+}
+.live-room-broadcast--focus.live-room-broadcast--dock-collapsed { grid-template-columns: minmax(0, 1fr) max-content; }
+@media (max-width: 720px) {
+  .live-room-broadcast--focus,
+  .live-room-broadcast--focus.live-room-broadcast--dock-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .live-room-broadcast--focus .live-room-broadcast-controls { height: auto; overflow: visible; }
+}
+.live-room-broadcast--focus > .live-room-health-console { margin-bottom: 0; }
+.live-room-broadcast--focus .live-room-broadcast-controls {
+  height: var(--bc-room-h);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.live-room-broadcast--focus .broadcast-classbar { order: 0; }
+.live-room-broadcast--focus .broadcast-topbar { order: 1; }
+.live-room-broadcast--focus .broadcast-controls { order: 2; }
+.live-room-broadcast--focus .live-stage-body { order: 3; flex: 0 0 auto; }
+.live-room-broadcast--focus .broadcast-extras { order: 4; padding-top: var(--space-3); }
+.live-room-broadcast--focus .broadcast-copy,
+.live-room-broadcast--focus .broadcast-capability-note { display: none; }
+@media (min-width: 701px) {
+  .live-room-broadcast--focus .live-room-broadcast-controls .live-stage-surface--whiteboard .whiteboard-canvas {
+    width: min(100%, calc((100vh - var(--bc-top)) * 5 / 3));
+    width: min(100%, calc((100dvh - var(--bc-top)) * 5 / 3));
+  }
+}
+.live-room-broadcast--focus .live-room-sidebars {
+  max-height: var(--bc-room-h);
+  overflow-y: auto;
+}
+
+/* Teacher poll composer: a card in the right column, under the chat panel. */
+.live-dock-poll {
+  align-self: start;
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+}
+.live-dock-poll .live-poll-composer { display: grid; gap: var(--space-2); }
+.live-dock-poll .live-poll-eyebrow {
+  font-family: var(--font-display, inherit);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.live-dock-poll input { width: 100%; box-sizing: border-box; }
+.live-dock--collapsed .live-dock-poll { display: none; }
+
+/* Class bar: which course is live (left) and Fullscreen in the stage's
+   top-right corner. The camera tile sits just below it. */
+.broadcast-classbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--bc-classbar-h);
+  min-width: 0;
+}
+.broadcast-classbar__info {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.broadcast-classbar__eyebrow {
+  flex: 0 0 auto;
+  color: var(--color-on-ink-muted, rgba(255, 255, 255, 0.7));
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.broadcast-classbar__title {
+  margin: 0;
+  overflow: hidden;
+  color: #fff;
+  font-family: var(--font-display, inherit);
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.broadcast-classbar .broadcast-fullscreen-toggle { flex: 0 0 auto; }

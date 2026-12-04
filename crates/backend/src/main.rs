@@ -4,10 +4,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use backend::auth::jwks::JwksCache;
-use backend::auth::local_login::LocalLoginConfig;
 use backend::auth::super_admin::SuperAdminConfig;
 use backend::auth::verify::Verifier;
 use backend::AppState;
+
+/// Read a required environment variable, naming it in the error.
+///
+/// `std::env::var(..)?` bubbles up a bare `environment variable not found`,
+/// which is identical for all ten required vars and tells an operator nothing
+/// about which one is missing.
+fn required_env(name: &str) -> anyhow::Result<String> {
+    std::env::var(name).map_err(|_| anyhow::anyhow!("{name} must be set"))
+}
+
+/// Strip whitespace and any trailing `/` from a configured origin.
+///
+/// `APP_ORIGIN=https://app.example.com/` passes the `https://` checks but then
+/// fails the `browser_origins.contains(..)` membership test, because
+/// `parse_browser_origins` canonicalizes its entries and this one was never
+/// canonicalized. Normalizing at the read site makes both sides comparable.
+fn normalize_origin(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -28,28 +46,6 @@ async fn main() -> anyhow::Result<()> {
     let app_env = std::env::var("APP_ENV").unwrap_or_else(|_| "production".into());
     let is_production = backend::auth::local_login::is_production(&app_env);
     tracing::info!(%app_env, is_production, "resolved runtime environment");
-
-    // Surface any verified-email exemption loudly at boot. This weakens the one
-    // check proving a caller owns the address they claim, so it must never sit
-    // in an environment unnoticed. UIDs are logged, not emails: a UID is not a
-    // credential and identifies exactly which account is exempt.
-    {
-        let allowlist = std::env::var("AUTH_UNVERIFIED_UID_ALLOWLIST").unwrap_or_default();
-        let uids: Vec<&str> = allowlist
-            .split(',')
-            .map(str::trim)
-            .filter(|entry| !entry.is_empty())
-            .collect();
-        if !uids.is_empty() {
-            tracing::warn!(
-                count = uids.len(),
-                uids = %uids.join(","),
-                "AUTH_UNVERIFIED_UID_ALLOWLIST is set: these Firebase UIDs skip the \
-                 verified-email requirement. Intended for test accounts that cannot \
-                 receive verification mail. Clear this variable to restore the default."
-            );
-        }
-    }
 
     if is_production
         && !std::env::var("AULALITE_MFA_ENFORCE")
@@ -76,6 +72,14 @@ async fn main() -> anyhow::Result<()> {
                 "SSO_SESSION_SECRET must contain at least 32 characters in production; it signs SSO, LTI, and MFA step-up sessions"
             );
         }
+        backend::services::invite_flags::validate_production_invite_config(
+            backend::services::invite_flags::invite_token_accept_enabled(),
+            std::env::var("INVITE_SESSION_SECRET").ok().as_deref(),
+            session_secret.as_deref(),
+        )
+        .map_err(|error| {
+            anyhow::anyhow!("invite token-accept configuration is invalid: {error}")
+        })?;
 
         backend::services::secret_box::validate_required_key().map_err(|error| {
             anyhow::anyhow!("AULALITE_DATA_ENCRYPTION_KEY configuration is invalid: {error}")
@@ -172,18 +176,21 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let project_id = std::env::var("FIREBASE_PROJECT_ID")?;
-    let issuer = std::env::var("FIREBASE_TOKEN_ISSUER")?;
-    let jwks_url = std::env::var("FIREBASE_JWKS_URL")?;
+    let project_id = required_env("FIREBASE_PROJECT_ID")?;
+    let issuer = required_env("FIREBASE_TOKEN_ISSUER")?;
+    let jwks_url = required_env("FIREBASE_JWKS_URL")?;
     let jwks = JwksCache::new(jwks_url, Duration::from_secs(3600));
     let verifier = Arc::new(Verifier::new(jwks, project_id, issuer));
 
-    let firebase_web_api_key = std::env::var("FIREBASE_WEB_API_KEY")?;
-    let app_origin = std::env::var("APP_ORIGIN")?;
-    let api_origin = std::env::var("API_ORIGIN").unwrap_or_else(|_| app_origin.clone());
+    let firebase_web_api_key = required_env("FIREBASE_WEB_API_KEY")?;
+    let app_origin = normalize_origin(&required_env("APP_ORIGIN")?);
+    let api_origin = std::env::var("API_ORIGIN")
+        .map(|o| normalize_origin(&o))
+        .unwrap_or_else(|_| app_origin.clone());
     let admin_origin = std::env::var("AULALITE_ADMIN_ORIGIN")
         .ok()
-        .filter(|origin| !origin.trim().is_empty());
+        .map(|origin| normalize_origin(&origin))
+        .filter(|origin| !origin.is_empty());
     let browser_origins = backend::parse_browser_origins(
         &std::env::var("AULALITE_BROWSER_ORIGINS").unwrap_or_else(|_| app_origin.clone()),
     )
@@ -233,6 +240,16 @@ async fn main() -> anyhow::Result<()> {
                 "AULALITE_SUPER_ADMIN_EMAILS must name at least one verified global identity in production"
             );
         }
+        if std::env::var("AULALITE_METRICS_TOKEN")
+            .ok()
+            .is_none_or(|t| t.trim().is_empty())
+        {
+            tracing::warn!(
+                "AULALITE_METRICS_TOKEN is unset: GET /metrics is served unauthenticated. \
+                 Set it (and send `Authorization: Bearer <token>` from the scraper) or \
+                 restrict the route at the proxy."
+            );
+        }
     }
     let promoted_super_admins = super_admins.promote_existing(&pool).await?;
     tracing::info!(
@@ -247,13 +264,13 @@ async fn main() -> anyhow::Result<()> {
     // Use separate object-store endpoints: server-side traffic stays on the
     // private Compose network, while presigned URLs must contain the public
     // browser-reachable host because that host is covered by the signature.
-    let s3_endpoint_url = std::env::var("S3_ENDPOINT_URL")?;
+    let s3_endpoint_url = required_env("S3_ENDPOINT_URL")?;
     let s3_internal_endpoint_url =
         std::env::var("S3_INTERNAL_ENDPOINT_URL").unwrap_or_else(|_| s3_endpoint_url.clone());
-    let s3_region = std::env::var("S3_REGION")?;
-    let bucket_name = std::env::var("S3_BUCKET")?;
-    let aws_access_key_id = std::env::var("AWS_ACCESS_KEY_ID")?;
-    let aws_secret_access_key = std::env::var("AWS_SECRET_ACCESS_KEY")?;
+    let s3_region = required_env("S3_REGION")?;
+    let bucket_name = required_env("S3_BUCKET")?;
+    let aws_access_key_id = required_env("AWS_ACCESS_KEY_ID")?;
+    let aws_secret_access_key = required_env("AWS_SECRET_ACCESS_KEY")?;
 
     // In production, refuse to boot with the shipped default object-store
     // credentials. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY double as RustFS's
@@ -325,6 +342,36 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(%bucket_name, "object storage bucket ready");
 
+    // Google Drive destination for class recordings. A malformed configuration
+    // stops startup, because recordings would otherwise quietly go somewhere
+    // else; Google being unreachable at boot only warns, so an outage there
+    // cannot take the API down.
+    let recording_drive = match backend::services::google_drive::GoogleDriveConfig::from_env()
+        .map_err(|e| anyhow::anyhow!("Google Drive recording storage: {e}"))?
+    {
+        Some(cfg) => {
+            let client = Arc::new(backend::services::google_drive::GoogleDriveClient::new(cfg));
+            match client.verify().await {
+                Ok(folder) => {
+                    tracing::info!(%folder, "class recordings upload to Google Drive")
+                }
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "Google Drive is configured for recordings but could not be reached; \
+                     recordings fail until it can (teachers can retry them)"
+                ),
+            }
+            Some(client)
+        }
+        None => {
+            tracing::info!(
+                %bucket_name,
+                "class recordings upload to object storage (Google Drive is not configured)"
+            );
+            None
+        }
+    };
+
     let mediamtx_http_url =
         std::env::var("MEDIAMTX_HTTP_URL").unwrap_or_else(|_| "http://mediamtx:9997".into());
     let mediamtx_public_webrtc_url = std::env::var("MEDIAMTX_PUBLIC_WEBRTC_URL")
@@ -386,12 +433,28 @@ async fn main() -> anyhow::Result<()> {
     //   the secret rotates on every restart, so operators must keep
     //   MediaMTX's `serverApiKey` in sync (or set MEDIAMTX_AUTH_SHARED_HEADER
     //   explicitly for stable local runs).
+    // The placeholder shipped in .env.example and as the docker-compose default.
+    const MEDIAMTX_PLACEHOLDER_SECRET: &str = "changeme-mediamtx-auth-shared-secret";
+
     let mediamtx_auth_shared_secret: Option<String> =
         match std::env::var("MEDIAMTX_AUTH_SHARED_HEADER")
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s != "changeme-mediamtx-auth-shared-secret")
+            .filter(|s| !s.is_empty())
         {
+            // Production: the shipped placeholder is public, so it is not a
+            // secret. Refuse to boot rather than accept it.
+            Some(s) if is_production && s == MEDIAMTX_PLACEHOLDER_SECRET => {
+                anyhow::bail!(
+                    "MEDIAMTX_AUTH_SHARED_HEADER must be set to a non-default value in production"
+                );
+            }
+            // Outside production the placeholder must be HONOURED, not rejected:
+            // docker-compose.yml hands MediaMTX that same literal in
+            // MTX_AUTHHTTPADDRESS (`?shared=...`). Filtering it out here made the
+            // backend mint a random per-process secret that MediaMTX could never
+            // match, so every publish auth callback 403'd and live classes did
+            // not work at all in the default local stack.
             Some(s) => Some(s),
             None if is_production => {
                 anyhow::bail!(
@@ -405,9 +468,10 @@ async fn main() -> anyhow::Result<()> {
                 rand::rng().fill_bytes(&mut buf);
                 let generated = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
                 tracing::warn!(
-                    "MEDIAMTX_AUTH_SHARED_HEADER unset/default; generated an ephemeral \
+                    "MEDIAMTX_AUTH_SHARED_HEADER unset; generated an ephemeral \
                  random secret for this process. MediaMTX must be configured with \
-                 the same value (set MEDIAMTX_AUTH_SHARED_HEADER for a stable secret). \
+                 the same value or every publish will be rejected (set \
+                 MEDIAMTX_AUTH_SHARED_HEADER for a stable secret). \
                  NON-PRODUCTION ONLY."
                 );
                 Some(generated)
@@ -564,174 +628,84 @@ async fn main() -> anyhow::Result<()> {
     let recorder: Arc<dyn backend::services::recording::RecorderTool> =
         Arc::new(backend::services::recording::RealFfmpegRecorder::new());
     let recordings_dir = std::env::var("RECORDINGS_DIR").unwrap_or_else(|_| "/recordings".into());
-    let local_login = LocalLoginConfig::from_env();
-    if local_login.is_enabled() {
-        tracing::warn!(
-            email = %local_login.email,
-            "local login bypass enabled; do not enable this in production"
-        );
-    }
 
-    // Reclaim live sessions whose PUBLISHER IS GENUINELY GONE.
-    //
-    // There is deliberately NO maximum live-class duration. This sweep never
-    // looks at how long a class has been running. It asks the media server
-    // whether a publisher is still present on each live session's path and
-    // only ends a session once the publisher has been CONTINUOUSLY absent for
-    // `PUBLISHER_GONE_GRACE_MINUTES`. A teacher who is still publishing is
-    // never ended by this loop, at any age.
-    //
-    // This replaces a wall-clock rule (`actual_started_at + duration + grace`)
-    // that force-ended healthy classes mid-lesson. Raising that deadline only
-    // moved the wall; keying on real disconnection removes it.
-    //
-    // Cadence is the SAMPLING RATE for `publisher_last_seen_at`, not a
-    // deadline check, so it must stay well under the confirmation window. At a
-    // coarser interval than the window, a publisher that dropped just before a
-    // tick would be ended having been absent for far less than the window --
-    // the window would stop meaning what it says.
+    // Auto-end overdue live sessions every 60s.
     let pool_for_sweep = pool.clone();
-    let mediamtx_for_sweep = mediamtx.clone();
+    let broker_for_sweep = live_room.clone();
     tokio::spawn(async move {
-        // `PathStatus` is the verdict the probe returns. The trait itself does
-        // NOT need importing: the value is an `Arc<dyn MediaMtxClient>`, so
-        // `path_status` resolves on the trait object directly.
-        use backend::services::mediamtx::PathStatus;
-
-        const SWEEP_INTERVAL_SECS: u64 = 60;
-        // A sampling loop can only honour the confirmation window if it
-        // samples several times inside it.
-        debug_assert!(
-            SWEEP_INTERVAL_SECS * 4
-                <= (backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES as u64) * 60,
-            "sweep must sample well inside the publisher-absence window"
-        );
-
-        let mut interval =
-            tokio::time::interval(std::time::Duration::from_secs(SWEEP_INTERVAL_SECS));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-
-            let candidates =
-                match backend::db::live_sessions::list_live_for_sweep(&pool_for_sweep).await {
-                    Ok(rows) => rows,
-                    Err(e) => {
-                        tracing::warn!(?e, "live sweep: could not list live sessions");
-                        continue;
-                    }
-                };
-
-            for candidate in candidates {
-                let session_id = candidate.id;
-
-                // Is a publisher on the path right now?
-                //
-                // `None` = INCONCLUSIVE. A transport error means the media
-                // server is unreachable or restarting, which says nothing
-                // about the teacher. Treating that as "gone" would end every
-                // live class on the platform the moment MediaMTX bounced, so
-                // an inconclusive probe leaves the absence clock untouched and
-                // waits for the next tick.
-                let publishing: Option<bool> = match candidate.main_path.as_deref() {
-                    Some(path) => match mediamtx_for_sweep.path_status(path).await {
-                        Ok(PathStatus::Active) => Some(true),
-                        Ok(PathStatus::Inactive) => Some(false),
-                        Err(e) => {
-                            tracing::warn!(
-                                ?e,
-                                %session_id,
-                                path,
-                                "live sweep: media server probe failed; \
-                                 leaving the absence clock untouched"
-                            );
-                            None
-                        }
-                    },
-                    // Live row with no path recorded: the teacher pressed
-                    // Start but never reached go-live, so nothing can be
-                    // publishing. Seeded from `actual_started_at` below, which
-                    // is what reclaims a room that never got on air.
-                    None => Some(false),
-                };
-
-                match publishing {
-                    // Publisher present: refresh the clock. The absence window
-                    // therefore only ever measures a genuine, CONTINUOUS
-                    // disconnection -- a blip that recovers before the next
-                    // tick resets it entirely.
-                    Some(true) => {
-                        if let Err(e) = backend::db::live_sessions::mark_publisher_seen(
-                            &pool_for_sweep,
-                            session_id,
-                        )
-                        .await
-                        {
-                            tracing::warn!(?e, %session_id, "live sweep: mark publisher seen failed");
+            // Warn BEFORE ending, so a class that is about to close says so
+            // while people can still act on it (the teacher can extend). Runs
+            // first in the same tick: `sweep_end_warnings` deliberately skips
+            // sessions already past their deadline, which `sweep_auto_end` is
+            // about to close anyway.
+            match backend::db::live_sessions::sweep_end_warnings(&pool_for_sweep).await {
+                Ok(warned) => {
+                    for (session_id, _tenant_id, auto_end_at) in warned {
+                        let event = backend::services::live_room::BrokerEvent::SessionEndingSoon {
+                            auto_end_at,
+                            seconds_remaining:
+                                backend::services::live_room::seconds_remaining_until(
+                                    auto_end_at,
+                                    chrono::Utc::now(),
+                                ),
+                        };
+                        if let Err(e) = broker_for_sweep.publish(session_id, event).await {
+                            tracing::warn!(?e, %session_id, "end-of-class warning publish failed");
                         }
                     }
-
-                    // Publisher absent: start the clock if this is the first
-                    // observation, then end the session only if the window has
-                    // fully elapsed. `end_if_publisher_gone` re-checks the
-                    // window inside the UPDATE, so a publisher that returned
-                    // between the probe and the write is not cut off.
-                    Some(false) => {
-                        if let Err(e) = backend::db::live_sessions::seed_publisher_absence(
-                            &pool_for_sweep,
-                            session_id,
-                        )
-                        .await
-                        {
-                            tracing::warn!(?e, %session_id, "live sweep: seed absence failed");
-                            continue;
-                        }
-
-                        match backend::db::live_sessions::end_if_publisher_gone(
-                            &pool_for_sweep,
-                            session_id,
-                            backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES,
-                        )
-                        .await
-                        {
-                            Ok(true) => {
-                                tracing::info!(
-                                    %session_id,
-                                    grace_minutes =
-                                        backend::db::live_sessions::PUBLISHER_GONE_GRACE_MINUTES,
-                                    "ended live session: publisher confirmed gone"
-                                );
-                                // Reconcile attendance: close any rows still
-                                // open (dropped sockets) so the final segment
-                                // is counted. The row's `actual_ended_at` is
-                                // now(), so finalize up to now() (None).
-                                if let Err(e) =
-                                    backend::db::attendance::finalize_open_for_session(
-                                        &pool_for_sweep,
-                                        session_id,
-                                        None,
-                                    )
-                                    .await
-                                {
-                                    tracing::warn!(
-                                        ?e,
-                                        %session_id,
-                                        "attendance finalize on sweep failed"
-                                    );
-                                }
-                            }
-                            // Absent, but still inside the window: leave it
-                            // live so a reconnecting teacher walks back into
-                            // the same class.
-                            Ok(false) => {}
-                            Err(e) => {
-                                tracing::warn!(?e, %session_id, "live sweep: end failed")
-                            }
-                        }
-                    }
-
-                    None => {}
                 }
+                Err(e) => tracing::warn!(?e, "sweep_end_warnings failed"),
+            }
+
+            match backend::db::live_sessions::sweep_auto_end(&pool_for_sweep).await {
+                Ok(ended) if !ended.is_empty() => {
+                    tracing::info!(count = ended.len(), "auto-ended overdue sessions");
+                    // Reconcile attendance for each auto-ended session: close any
+                    // rows still open (dropped sockets) so their final segment is
+                    // counted. `sweep_auto_end` sets actual_ended_at = now(), so we
+                    // finalize up to now() (passing None). Best-effort per session.
+                    for (session_id, _tenant_id) in ended {
+                        if let Err(e) = backend::db::attendance::finalize_open_for_session(
+                            &pool_for_sweep,
+                            session_id,
+                            None,
+                        )
+                        .await
+                        {
+                            tracing::warn!(?e, %session_id, "attendance finalize on sweep failed");
+                        }
+                        // Tell the room it is over, exactly as `end_class`
+                        // does. Without this an auto-ended class leaves every
+                        // connected client sitting in a room the server has
+                        // already closed: video stalls, chat silently stops
+                        // delivering, and nothing says why. Published BEFORE
+                        // the state clear so subscribers are notified while the
+                        // room is still coherent.
+                        if let Err(e) = broker_for_sweep
+                            .publish(
+                                session_id,
+                                backend::services::live_room::BrokerEvent::SessionEnded,
+                            )
+                            .await
+                        {
+                            tracing::warn!(?e, %session_id, "session-ended publish on sweep failed");
+                        }
+                        // Drop the room's Redis state (chat, presence, hand
+                        // raises, whiteboard strokes, breakout layout) exactly
+                        // as `end_class` does. Without this an auto-ended
+                        // session leaks every one of those keys forever, and a
+                        // rejoin would replay a finished class's state.
+                        if let Err(e) = broker_for_sweep.clear_room_state(session_id).await {
+                            tracing::warn!(?e, %session_id, "room state clear on sweep failed");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(?e, "sweep_auto_end failed"),
             }
         }
     });
@@ -771,6 +745,7 @@ async fn main() -> anyhow::Result<()> {
     let pool_for_recording = pool.clone();
     let storage_for_recording = storage.clone();
     let bucket_for_recording = bucket_name.clone();
+    let drive_for_recording = recording_drive.clone();
     let recorder_for_recording = recorder.clone();
     let recordings_dir_for_recording = recordings_dir.clone();
     tokio::spawn(async move {
@@ -824,6 +799,7 @@ async fn main() -> anyhow::Result<()> {
                             &pool_for_recording,
                             storage_for_recording.as_ref(),
                             &bucket_for_recording,
+                            drive_for_recording.as_deref(),
                             recorder_for_recording.as_ref(),
                             &recordings_dir_buf,
                             tenant_id,
@@ -851,6 +827,7 @@ async fn main() -> anyhow::Result<()> {
     // Recording retention janitor — every 24h.
     let pool_for_retention = pool.clone();
     let storage_for_retention = storage.clone();
+    let drive_for_retention = recording_drive.clone();
     let retention_days: i64 = std::env::var("LIVE_ROOM_RECORDING_RETENTION_DAYS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -863,6 +840,7 @@ async fn main() -> anyhow::Result<()> {
             match backend::services::recording::run_retention_janitor(
                 &pool_for_retention,
                 storage_for_retention.as_ref(),
+                drive_for_retention.as_deref(),
                 retention_days,
                 100,
             )
@@ -943,6 +921,7 @@ async fn main() -> anyhow::Result<()> {
         super_admins,
         storage,
         bucket_name,
+        recording_drive,
         mediamtx,
         jwt_signer,
         mediamtx_public_webrtc_url,
@@ -950,7 +929,6 @@ async fn main() -> anyhow::Result<()> {
         live_room,
         recorder,
         recordings_dir,
-        local_login,
         mediamtx_auth_shared_secret,
         stripe,
         stripe_webhook_secret,

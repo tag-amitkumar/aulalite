@@ -12,10 +12,16 @@
 //!
 //! The MediaMTX room key for a breakout is derived from the session's main path
 //! plus the breakout id (`<main_path>/breakout/<breakout_id_simple>`), a
-//! distinct path from the main room and the promoted-student paths. Assigned
-//! students re-subscribe their WHEP viewer to this key; on close they fall back
-//! to the main room. Read access is granted by the wildcard
-//! `<main_path>/breakout/*` permission added to the viewer JWT at join time.
+//! distinct path from the main room and the promoted-student paths. Read access
+//! is granted by the wildcard `<main_path>/breakout/*` permission added to the
+//! viewer JWT at join time.
+//!
+//! **Per-breakout media publishing is not implemented.** Nothing publishes a
+//! stream to a breakout path — `mediamtx_auth_publish_inner` only accepts the
+//! teacher's session nonce or a `.../student/<id>` path — so a breakout path
+//! never has a publisher. Breakouts are therefore roster/text scoping only:
+//! assigned students stay on the MAIN room feed, and `assignment_event` leaves
+//! `room_key` / `whep_url` empty on purpose so the client keeps the main video.
 
 use uuid::Uuid;
 
@@ -145,18 +151,30 @@ pub fn assign(
 /// The `BreakoutAssignment` event for a single user given the current layout.
 /// When the user is unassigned (or breakouts are closed) the assignment points
 /// back to the main room (`room_id = None`, empty key/url).
+///
+/// Assigned users also keep the main room's media: `room_key` and `whep_url`
+/// are deliberately empty because per-breakout publishing is not implemented
+/// (see the module docs) — a breakout MediaMTX path has no publisher, so
+/// pointing a student's WHEP viewer at it would black out their video. The
+/// client's `Some(url) if !url.is_empty()` guard falls back to the main feed
+/// for an empty url. `room_id` / `room_name` are still sent so the banner,
+/// roster and text scoping know which room the student belongs to.
+///
+/// `main_path` / `public_webrtc_url` are retained in the signature for the day
+/// a breakout publisher exists; `breakout_path` / `breakout_whep_url` already
+/// derive the paths a publisher would use.
 pub fn assignment_event(
     state: &BreakoutState,
     user_id: Uuid,
-    main_path: &str,
-    public_webrtc_url: &str,
+    _main_path: &str,
+    _public_webrtc_url: &str,
 ) -> BrokerEvent {
     match state.room_for(user_id) {
         Some(room) => BrokerEvent::BreakoutAssignment {
             user_id,
             room_id: Some(room.id),
-            room_key: breakout_path(main_path, room.id),
-            whep_url: breakout_whep_url(public_webrtc_url, main_path, room.id),
+            room_key: String::new(),
+            whep_url: String::new(),
             room_name: room.name.clone(),
         },
         None => BrokerEvent::BreakoutAssignment {
@@ -182,9 +200,10 @@ pub fn assigned_users(state: &BreakoutState) -> Vec<Uuid> {
 /// Persist `state` to the broker and broadcast the appropriate layout event
 /// (`BreakoutOpened` when transitioning into open, else `BreakoutUpdated`),
 /// then fan a targeted `BreakoutAssignment` to every assigned user so each
-/// re-subscribes their WHEP viewer to their room. The main-room participants do
-/// not need an assignment unless they were previously in a breakout — callers
-/// that move users out should pass them in `also_notify`.
+/// client learns which room it is in (the media feed stays on the main room —
+/// see `assignment_event`). The main-room participants do not need an
+/// assignment unless they were previously in a breakout — callers that move
+/// users out should pass them in `also_notify`.
 pub async fn commit_and_broadcast(
     broker: &dyn LiveRoomBroker,
     session_id: Uuid,
@@ -355,14 +374,20 @@ mod tests {
         let user = Uuid::new_v4();
         assign(&mut state, user, Some(room_id)).unwrap();
 
+        // Assigned user → room identity is carried, but the media fields stay
+        // empty so the client keeps the main-room feed (no breakout publisher).
         match assignment_event(&state, user, MAIN, WEBRTC) {
             BrokerEvent::BreakoutAssignment {
                 room_id: rid,
+                room_key,
                 whep_url,
+                room_name,
                 ..
             } => {
                 assert_eq!(rid, Some(room_id));
-                assert!(whep_url.ends_with("/whep"));
+                assert_eq!(room_name, "A");
+                assert!(room_key.is_empty());
+                assert!(whep_url.is_empty());
             }
             other => panic!("wrong event: {other:?}"),
         }

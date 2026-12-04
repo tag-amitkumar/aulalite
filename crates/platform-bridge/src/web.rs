@@ -264,9 +264,7 @@ fn firebase_auth_message(code: &str) -> Option<&'static str> {
         "auth/weak-password" => "that password is too short",
         "auth/requires-recent-login" => "please sign in again to continue",
         "auth/popup-closed-by-user" | "auth/cancelled-popup-request" => "the sign-in was cancelled",
-        "auth/operation-not-allowed" => {
-            "this sign-in method is not enabled for this workspace"
-        }
+        "auth/operation-not-allowed" => "this sign-in method is not enabled for this workspace",
         _ => return None,
     })
 }
@@ -276,9 +274,9 @@ impl From<JsValue> for BridgeError {
     /// `{:?}` put the RAW Rust debug of that object in front of the user --
     /// measured on the live login form, a wrong password rendered as
     /// `Sign in failed: io: JsValue(FirebaseError: Firebase: Error
-    /// (auth/invalid-credential))`. That is noise to a person and detail to an
-    /// attacker, and `Io` even prefixes it with "io: " because these are not
-    /// I/O failures at all.
+    /// (auth/invalid-credential)) ... at createErrorInternal (...)`. That is
+    /// noise to a person and reads like a broken connection, and `Io` even
+    /// prefixes it with "io: " because these are not I/O failures at all.
     ///
     /// Read the structured `code` instead and map it. Anything unrecognised
     /// becomes a neutral sentence -- never the debug dump.

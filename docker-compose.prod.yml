@@ -11,7 +11,9 @@
 #   * disables the RustFS web console;
 #   * caps per-container memory and rotates container logs (bounds node disk);
 #   * publishes only MediaMTX's ICE UDP listener; signalling and HLS stay behind
-#     Traefik, while a public additional host makes ICE candidates routable.
+#     Traefik, while a public additional host makes ICE candidates routable;
+#   * pins RUST_LOG so a .env copied from .env.example cannot raise production
+#     log verbosity (raise it deliberately with PROD_RUST_LOG).
 #
 # Provide real secrets (POSTGRES_PASSWORD, AWS_*, MEDIAMTX_AUTH_SHARED_HEADER,
 # JWT_RS256_PRIVATE_KEY_PEM, STRIPE_*, …) via the environment / Dokploy UI; never
@@ -81,14 +83,19 @@ services:
       AULALITE_RATE_LIMIT: "true"
       AULALITE_MFA_ENFORCE: "true"
       SSO_SESSION_SECRET: ${SSO_SESSION_SECRET:?set SSO_SESSION_SECRET (at least 32 characters)}
+      INVITE_TOKEN_ACCEPT: ${INVITE_TOKEN_ACCEPT:-}
+      INVITE_SESSION_SECRET: ${INVITE_SESSION_SECRET:-}
       AULALITE_DATA_ENCRYPTION_KEY: ${AULALITE_DATA_ENCRYPTION_KEY:?set a base64-encoded 32-byte data encryption key}
       AULALITE_DATA_ENCRYPTION_KEY_PREVIOUS: ${AULALITE_DATA_ENCRYPTION_KEY_PREVIOUS:-}
       RESEND_API_KEY: ${RESEND_API_KEY:?set the transactional email provider key}
       RESEND_FROM: ${RESEND_FROM:?set a verified transactional sender identity}
       MEDIAMTX_PUBLIC_WEBRTC_URL: ${MEDIAMTX_PUBLIC_WEBRTC_URL:?set the public HTTPS WebRTC signaling URL}
       MEDIAMTX_PUBLIC_HLS_URL: ${MEDIAMTX_PUBLIC_HLS_URL:?set the public HTTPS HLS URL}
-      LOCAL_LOGIN_BYPASS_ENABLED: "false"
-      LOCAL_AUDIT_SEED_ENABLED: "false"
+      # Deliberately NOT `${RUST_LOG:-...}`: that form resolves against the same
+      # .env as the base file, so a .env copied from .env.example (which ships
+      # `backend=debug`) would still win. The escape hatch uses a distinct name
+      # the template never sets, so raising verbosity is an explicit act.
+      RUST_LOG: ${PROD_RUST_LOG:-info,sqlx=warn}
     logging: *default-logging
     deploy:
       resources:

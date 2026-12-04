@@ -30,6 +30,15 @@
         <link rel="apple-touch-icon" sizes="256x256" href="/assets/brand/app-icon-256.png">
         <link rel="manifest" href="/manifest.webmanifest">
         <script src="/assets/app-bootstrap.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"></script>
+        <!-- Must load before the WASM app constructs any RTCPeerConnection: it
+             pins the live-class publish to a single constant-resolution H.264
+             encoding (MediaMTX cannot mux VP8 or a mid-stream resolution change
+             into HLS) and corrects Chromium's false "maybe" native-HLS claim. -->
+        <script src="/assets/h264-preference.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"></script>
+        <!-- Version-stamped like the bootstrap scripts. These two stylesheets are
+             hand-written (the dx build hashes only generated assets), so without
+             a query the CDN served a day-stale copy and shipped UI fixes simply
+             never reached the browser. -->
         <link rel="stylesheet" href="/assets/tokens.css?v=__AULALITE_RUNTIME_CONFIG_VERSION__">
         <link rel="stylesheet" href="/assets/components.css?v=__AULALITE_RUNTIME_CONFIG_VERSION__">
         <!-- Publishable Firebase/FCM settings are generated from container
@@ -53,6 +62,9 @@
         <script src="/assets/scorm-bridge.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"></script>
         <!-- Tiny facade for specialist browser features. The 413 KB HLS player
              is imported only when an HLS fallback surface actually mounts. -->
+        <!-- Versioned like the other bootstrap scripts. Without the query the
+             CDN cached this file for a day at a time and kept serving a stale
+             player long after a new build shipped. -->
         <script src="/assets/feature-loader.js?v=__AULALITE_RUNTIME_CONFIG_VERSION__"></script>
         <!-- Landing-page motion loads its self-hosted GSAP runtime only when
              the anonymous product page is actually present. -->

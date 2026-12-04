@@ -528,3 +528,24 @@ fn production_static_delivery_compresses_and_revalidates_workers() {
     assert!(dockerfile.contains("rewrite ^ /index.html break;"));
     assert!(dockerfile.contains("stale-while-revalidate=604800"));
 }
+
+#[test]
+fn dashboards_fill_the_content_area_in_both_stylesheet_copies() {
+    let shell = shell_asset("components.css");
+    let design = design_asset("components.css");
+    assert_eq!(
+        shell, design,
+        "the two components.css copies must stay identical"
+    );
+    for selector in [
+        ".app-content:has(.dashboard)",
+        ".app-content:has(.dashboard-state)",
+        ".app-content:has(.parent-dashboard-page)",
+        ".app-content:has(.platform-entry)",
+    ] {
+        assert!(
+            shell.contains(selector),
+            "missing full-area rule for {selector}"
+        );
+    }
+}

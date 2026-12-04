@@ -1,5 +1,61 @@
 use dioxus::prelude::*;
 
+// Decorative marketing artwork is inlined as `data:` SVG documents so the public
+// landing page issues no third-party image request: visitor IPs never reach an
+// external host, the page has no availability dependency on one, and the art is
+// byte-identical on every load.
+//
+// The palette mirrors the `--marketing-*` custom properties declared on
+// `.marketing-page` in `components.css` — ink `#0c1713`, green `#173d32` and
+// `#245f4d`, cream `#f1eee5`, paper `#faf8f1`, accent `#d8ff78` / `#bde852`,
+// coral `#ff9f76`, gold-on-dark `#e3c182` (the `--marketing-gold` token itself is
+// `#8f6322`, a light-surface ink that would vanish on these dark grounds). The
+// values are repeated literally rather than referenced because an `<img>`
+// pointing at a `data:` URL renders an isolated document that cannot read the
+// host page's custom properties. The marketing surface is theme-locked (nothing
+// under `.marketing-page` reacts to `[data-ui-theme]`), so one palette is correct
+// in both app themes; every frame these sit in is a dark green surface in light
+// and dark alike.
+//
+// `#` is percent-encoded as `%23` (it would otherwise start a URL fragment) and
+// `<` / `>` as `%3c` / `%3e`; no other character needs escaping here.
+
+/// Hero headline inset. Banded left-to-right so the wide pill crop stays legible.
+const HERO_INLINE_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 180'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='0' x2='1' y2='1'%3e%3cstop offset='0' stop-color='%23245f4d'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='360' height='180' fill='url(%23a)'/%3e%3ccircle cx='92' cy='96' r='78' fill='%23d8ff78' opacity='0.24'/%3e%3ccircle cx='236' cy='54' r='58' fill='%23ff9f76' opacity='0.26'/%3e%3cpath d='M 0 134 Q 90 76 180 118 T 360 92' fill='none' stroke='%23f1eee5' stroke-opacity='0.38' stroke-width='8'/%3e%3c/svg%3e";
+
+/// Hero stage: concentric rings over a lime bloom, read as a room in focus.
+const HERO_STAGE_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 1200'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='0' x2='0.65' y2='1'%3e%3cstop offset='0' stop-color='%23245f4d'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3cradialGradient id='b' cx='0.72' cy='0.22' r='0.66'%3e%3cstop offset='0' stop-color='%23d8ff78' stop-opacity='0.5'/%3e%3cstop offset='1' stop-color='%23d8ff78' stop-opacity='0'/%3e%3c/radialGradient%3e%3c/defs%3e%3crect width='1600' height='1200' fill='url(%23a)'/%3e%3crect width='1600' height='1200' fill='url(%23b)'/%3e%3ccircle cx='412' cy='906' r='318' fill='%23ff9f76' opacity='0.18'/%3e%3cg fill='none' stroke='%23f1eee5' stroke-opacity='0.22' stroke-width='6'%3e%3ccircle cx='812' cy='548' r='306'/%3e%3ccircle cx='812' cy='548' r='198'/%3e%3cpath d='M 132 1036 L 1468 1036'/%3e%3cpath d='M 132 286 L 706 286'/%3e%3c/g%3e%3crect x='692' y='428' width='240' height='240' rx='40' fill='%23d8ff78' opacity='0.3'/%3e%3c/svg%3e";
+
+/// Course context: three stacked lesson cards, the last one carrying the accent.
+const FEATURE_CONTEXT_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 800'%3e%3cdefs%3e%3clinearGradient id='a' x1='0.1' y1='0' x2='0.9' y2='1'%3e%3cstop offset='0' stop-color='%23173d32'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='1200' height='800' fill='url(%23a)'/%3e%3ccircle cx='1014' cy='176' r='210' fill='%23bde852' opacity='0.2'/%3e%3crect x='168' y='250' width='620' height='120' rx='26' fill='%23f1eee5' opacity='0.14'/%3e%3crect x='208' y='400' width='620' height='120' rx='26' fill='%23f1eee5' opacity='0.2'/%3e%3crect x='248' y='550' width='620' height='120' rx='26' fill='%23d8ff78' opacity='0.34'/%3e%3cpath d='M 168 180 L 560 180' stroke='%23ff9f76' stroke-width='10' stroke-linecap='round'/%3e%3c/svg%3e";
+
+/// Journey / Prepare: three schedule columns of unequal length.
+const JOURNEY_PREPARE_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1200'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='0' x2='0.4' y2='1'%3e%3cstop offset='0' stop-color='%23245f4d'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='1000' height='1200' fill='url(%23a)'/%3e%3cg fill='%23f1eee5'%3e%3crect x='140' y='300' width='160' height='620' rx='80' opacity='0.16'/%3e%3crect x='420' y='180' width='160' height='740' rx='80' opacity='0.24'/%3e%3crect x='700' y='420' width='160' height='500' rx='80' opacity='0.12'/%3e%3c/g%3e%3ccircle cx='500' cy='1020' r='72' fill='%23d8ff78' opacity='0.55'/%3e%3c/svg%3e";
+
+/// Journey / Teach: broadcast rings expanding from a single warm source.
+const JOURNEY_TEACH_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1200'%3e%3cdefs%3e%3clinearGradient id='a' x1='0.2' y1='0' x2='1' y2='1'%3e%3cstop offset='0' stop-color='%23173d32'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='1000' height='1200' fill='url(%23a)'/%3e%3cg fill='none' stroke='%23d8ff78' stroke-opacity='0.42'%3e%3ccircle cx='500' cy='980' r='170' stroke-width='14'/%3e%3ccircle cx='500' cy='980' r='320' stroke-width='10'/%3e%3ccircle cx='500' cy='980' r='470' stroke-width='6'/%3e%3c/g%3e%3ccircle cx='500' cy='980' r='64' fill='%23ff9f76' opacity='0.8'/%3e%3c/svg%3e";
+
+/// Journey / Respond: diagonal bands resolved by a single accent check stroke.
+const JOURNEY_RESPOND_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1200'%3e%3cdefs%3e%3clinearGradient id='a' x1='1' y1='0' x2='0' y2='1'%3e%3cstop offset='0' stop-color='%23245f4d'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='1000' height='1200' fill='url(%23a)'/%3e%3cg stroke='%23f1eee5' stroke-opacity='0.18' stroke-width='58' stroke-linecap='round'%3e%3cpath d='M -60 460 L 420 -20'/%3e%3cpath d='M -60 760 L 720 -20'/%3e%3cpath d='M 140 1240 L 1060 320'/%3e%3c/g%3e%3cpath d='M 360 760 L 470 870 L 700 640' fill='none' stroke='%23d8ff78' stroke-opacity='0.85' stroke-width='42' stroke-linecap='round' stroke-linejoin='round'/%3e%3c/svg%3e";
+
+/// Journey / Grow: rising columns under an accent trend line.
+const JOURNEY_GROW_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1200'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='1' x2='0.8' y2='0'%3e%3cstop offset='0' stop-color='%230c1713'/%3e%3cstop offset='1' stop-color='%23245f4d'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='1000' height='1200' fill='url(%23a)'/%3e%3cg fill='%23f1eee5' opacity='0.2'%3e%3crect x='130' y='840' width='150' height='250' rx='36'/%3e%3crect x='340' y='680' width='150' height='410' rx='36'/%3e%3crect x='550' y='500' width='150' height='590' rx='36'/%3e%3crect x='760' y='300' width='150' height='790' rx='36'/%3e%3c/g%3e%3cpath d='M 150 880 Q 480 700 850 340' fill='none' stroke='%23d8ff78' stroke-opacity='0.9' stroke-width='20' stroke-linecap='round'/%3e%3ccircle cx='850' cy='340' r='58' fill='%23ff9f76' opacity='0.85'/%3e%3c/svg%3e";
+
+/// Before the room opens: a calm horizon with one waiting marker off to the side.
+const STACK_BEFORE_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1400 1000'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='0' x2='0.5' y2='1'%3e%3cstop offset='0' stop-color='%23245f4d'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3cradialGradient id='b' cx='0.28' cy='0.3' r='0.6'%3e%3cstop offset='0' stop-color='%23e3c182' stop-opacity='0.4'/%3e%3cstop offset='1' stop-color='%23e3c182' stop-opacity='0'/%3e%3c/radialGradient%3e%3c/defs%3e%3crect width='1400' height='1000' fill='url(%23a)'/%3e%3crect width='1400' height='1000' fill='url(%23b)'/%3e%3cg fill='none' stroke='%23f1eee5' stroke-opacity='0.24' stroke-width='7'%3e%3cellipse cx='700' cy='620' rx='520' ry='190'/%3e%3cellipse cx='700' cy='620' rx='300' ry='110'/%3e%3c/g%3e%3ccircle cx='700' cy='620' r='96' fill='%23f1eee5' opacity='0.16'/%3e%3ccircle cx='1220' cy='620' r='46' fill='%23d8ff78' opacity='0.75'/%3e%3c/svg%3e";
+
+/// After the room closes: three offset waveforms, the recording left behind.
+const STACK_AFTER_ART: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1400 1000'%3e%3cdefs%3e%3clinearGradient id='a' x1='1' y1='0' x2='0.2' y2='1'%3e%3cstop offset='0' stop-color='%23173d32'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='1400' height='1000' fill='url(%23a)'/%3e%3ccircle cx='230' cy='210' r='230' fill='%23ff9f76' opacity='0.22'/%3e%3cg fill='none' stroke-linecap='round' stroke-width='12'%3e%3cpath d='M 120 520 Q 400 300 700 520 T 1280 520' stroke='%23f1eee5' stroke-opacity='0.28'/%3e%3cpath d='M 120 640 Q 400 420 700 640 T 1280 640' stroke='%23d8ff78' stroke-opacity='0.6'/%3e%3cpath d='M 120 760 Q 400 540 700 760 T 1280 760' stroke='%23f1eee5' stroke-opacity='0.16'/%3e%3c/g%3e%3c/svg%3e";
+
+/// Story medallion one — deep green with a lime crest.
+const STORY_PORTRAIT_ONE: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='0' x2='1' y2='1'%3e%3cstop offset='0' stop-color='%23245f4d'/%3e%3cstop offset='1' stop-color='%23173d32'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='240' height='240' fill='url(%23a)'/%3e%3ccircle cx='120' cy='96' r='52' fill='%23d8ff78' opacity='0.42'/%3e%3cpath d='M 34 240 Q 120 140 206 240 Z' fill='%23f1eee5' opacity='0.24'/%3e%3c/svg%3e";
+
+/// Story medallion two — darker ground with a coral crest.
+const STORY_PORTRAIT_TWO: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3e%3cdefs%3e%3clinearGradient id='a' x1='1' y1='0' x2='0' y2='1'%3e%3cstop offset='0' stop-color='%23173d32'/%3e%3cstop offset='1' stop-color='%230c1713'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='240' height='240' fill='url(%23a)'/%3e%3ccircle cx='120' cy='104' r='56' fill='%23faf8f1' opacity='0.28'/%3e%3cpath d='M 22 240 Q 120 132 218 240 Z' fill='%23ff9f76' opacity='0.5'/%3e%3c/svg%3e";
+
+/// Story medallion three — inverted ground with a gold crest.
+const STORY_PORTRAIT_THREE: &str = "data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3e%3cdefs%3e%3clinearGradient id='a' x1='0' y1='1' x2='1' y2='0'%3e%3cstop offset='0' stop-color='%230c1713'/%3e%3cstop offset='1' stop-color='%23245f4d'/%3e%3c/linearGradient%3e%3c/defs%3e%3crect width='240' height='240' fill='url(%23a)'/%3e%3ccircle cx='120' cy='100' r='54' fill='%23e3c182' opacity='0.42'/%3e%3cpath d='M 28 240 Q 120 136 212 240 Z' fill='%23f1eee5' opacity='0.2'/%3e%3c/svg%3e";
+
 #[component]
 pub fn Landing() -> Element {
     let mut active_panel = use_signal(|| 0usize);
@@ -41,7 +97,7 @@ pub fn Landing() -> Element {
                             "Live learning, "
                             span { class: "marketing-hero__inline-image", aria_hidden: "true",
                                 img {
-                                    src: "https://picsum.photos/seed/aulalite-classroom/360/180",
+                                    src: HERO_INLINE_ART,
                                     alt: "",
                                     width: "360",
                                     height: "180",
@@ -65,7 +121,7 @@ pub fn Landing() -> Element {
                     figure { class: "marketing-hero__visual", "data-motion-image": "true",
                         div { class: "marketing-hero__image-frame",
                             img {
-                                src: "https://picsum.photos/seed/aulalite-live-teaching/1600/1200",
+                                src: HERO_STAGE_ART,
                                 alt: "",
                                 width: "1600",
                                 height: "1200",
@@ -132,7 +188,7 @@ pub fn Landing() -> Element {
 
                         article { class: "marketing-feature marketing-feature--image", "data-motion-image": "true",
                             img {
-                                src: "https://picsum.photos/seed/aulalite-course-context/1200/800",
+                                src: FEATURE_CONTEXT_ART,
                                 alt: "",
                                 width: "1200",
                                 height: "800",
@@ -171,7 +227,7 @@ pub fn Landing() -> Element {
                             class: if *active_panel.read() == 0 { "marketing-accordion__panel is-active" } else { "marketing-accordion__panel" },
                             "data-accordion-panel": "true",
                             img {
-                                src: "https://picsum.photos/seed/aulalite-prepare/1000/1200",
+                                src: JOURNEY_PREPARE_ART,
                                 alt: "",
                                 width: "1000",
                                 height: "1200",
@@ -199,7 +255,7 @@ pub fn Landing() -> Element {
                             class: if *active_panel.read() == 1 { "marketing-accordion__panel is-active" } else { "marketing-accordion__panel" },
                             "data-accordion-panel": "true",
                             img {
-                                src: "https://picsum.photos/seed/aulalite-teach/1000/1200",
+                                src: JOURNEY_TEACH_ART,
                                 alt: "",
                                 width: "1000",
                                 height: "1200",
@@ -227,7 +283,7 @@ pub fn Landing() -> Element {
                             class: if *active_panel.read() == 2 { "marketing-accordion__panel is-active" } else { "marketing-accordion__panel" },
                             "data-accordion-panel": "true",
                             img {
-                                src: "https://picsum.photos/seed/aulalite-respond/1000/1200",
+                                src: JOURNEY_RESPOND_ART,
                                 alt: "",
                                 width: "1000",
                                 height: "1200",
@@ -255,7 +311,7 @@ pub fn Landing() -> Element {
                             class: if *active_panel.read() == 3 { "marketing-accordion__panel is-active" } else { "marketing-accordion__panel" },
                             "data-accordion-panel": "true",
                             img {
-                                src: "https://picsum.photos/seed/aulalite-grow/1000/1200",
+                                src: JOURNEY_GROW_ART,
                                 alt: "",
                                 width: "1000",
                                 height: "1200",
@@ -297,7 +353,7 @@ pub fn Landing() -> Element {
                             }
                             figure { class: "marketing-stack-card__visual", "data-motion-image": "true",
                                 img {
-                                    src: "https://picsum.photos/seed/aulalite-before-class/1400/1000",
+                                    src: STACK_BEFORE_ART,
                                     alt: "",
                                     width: "1400",
                                     height: "1000",
@@ -336,7 +392,7 @@ pub fn Landing() -> Element {
                             }
                             figure { class: "marketing-stack-card__visual marketing-stack-card__visual--warm", "data-motion-image": "true",
                                 img {
-                                    src: "https://picsum.photos/seed/aulalite-after-class/1400/1000",
+                                    src: STACK_AFTER_ART,
                                     alt: "",
                                     width: "1400",
                                     height: "1000",
@@ -351,9 +407,9 @@ pub fn Landing() -> Element {
                 section { class: "marketing-section marketing-testimonials", aria_label: "Customer stories",
                     div { class: "marketing-testimonials__shell", "data-carousel": "true",
                         div { class: "marketing-testimonials__portraits", aria_hidden: "true",
-                            img { src: "https://picsum.photos/seed/aulalite-tutor/240/240", alt: "", width: "240", height: "240", loading: "lazy" }
-                            img { src: "https://picsum.photos/seed/aulalite-director/240/240", alt: "", width: "240", height: "240", loading: "lazy" }
-                            img { src: "https://picsum.photos/seed/aulalite-coach/240/240", alt: "", width: "240", height: "240", loading: "lazy" }
+                            img { src: STORY_PORTRAIT_ONE, alt: "", width: "240", height: "240", loading: "lazy" }
+                            img { src: STORY_PORTRAIT_TWO, alt: "", width: "240", height: "240", loading: "lazy" }
+                            img { src: STORY_PORTRAIT_THREE, alt: "", width: "240", height: "240", loading: "lazy" }
                         }
                         div { class: "marketing-testimonials__content",
                             div { class: "marketing-quote-stage",
@@ -494,5 +550,70 @@ mod tests {
             html.contains("href=\"/signup\""),
             "signup path missing: {html}"
         );
+    }
+
+    #[test]
+    fn landing_art_is_self_hosted_and_needs_no_third_party_request() {
+        let mut vdom = VirtualDom::new(Landing);
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+
+        // No image on the public page may reach a third party: every `src` is
+        // either an inline document or an asset this deployment serves itself.
+        for (index, _) in html.match_indices("src=\"") {
+            let value = &html[index + 5..];
+            assert!(
+                value.starts_with("data:image/svg+xml,") || value.starts_with("/assets/"),
+                "off-origin image source on the marketing page: {html}"
+            );
+        }
+        assert_eq!(
+            html.matches("src=\"data:image/svg+xml,").count(),
+            12,
+            "all twelve decorative visuals must be inline SVG: {html}"
+        );
+    }
+
+    #[test]
+    fn decorative_art_is_percent_encoded_for_a_data_url() {
+        for art in [
+            HERO_INLINE_ART,
+            HERO_STAGE_ART,
+            FEATURE_CONTEXT_ART,
+            JOURNEY_PREPARE_ART,
+            JOURNEY_TEACH_ART,
+            JOURNEY_RESPOND_ART,
+            JOURNEY_GROW_ART,
+            STACK_BEFORE_ART,
+            STACK_AFTER_ART,
+            STORY_PORTRAIT_ONE,
+            STORY_PORTRAIT_TWO,
+            STORY_PORTRAIT_THREE,
+        ] {
+            assert!(
+                art.starts_with("data:image/svg+xml,%3csvg "),
+                "bad prefix: {art}"
+            );
+            assert!(art.ends_with("%3c/svg%3e"), "bad suffix: {art}");
+
+            // A literal `#` would truncate the URL at the fragment marker, and a
+            // literal `<`/`>`/`&`/`"` would not survive HTML attribute encoding.
+            for forbidden in ['#', '<', '>', '&', '"'] {
+                assert!(
+                    !art.contains(forbidden),
+                    "`{forbidden}` must be percent-encoded: {art}"
+                );
+            }
+
+            // Every `%` must begin one of the three escapes this module emits.
+            let known = art.matches("%23").count()
+                + art.matches("%3c").count()
+                + art.matches("%3e").count();
+            assert_eq!(
+                art.matches('%').count(),
+                known,
+                "unexpected percent escape in: {art}"
+            );
+        }
     }
 }

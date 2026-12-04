@@ -20,7 +20,7 @@ pub struct SubmissionsGradingTableProps {
 pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
     let api = props.api.clone();
     let aid = props.assignment.id.clone();
-    let submissions = use_resource(move || {
+    let mut submissions = use_resource(move || {
         let api = api.clone();
         let aid = aid.clone();
         async move { api::list_assignment_submissions(&api, &aid).await }
@@ -117,7 +117,13 @@ pub fn SubmissionsGradingTable(props: SubmissionsGradingTableProps) -> Element {
                     api: props.api.clone(),
                     assignment: props.assignment.clone(),
                     submission: s,
-                    on_close: move |_| selected.set(None),
+                    // Clear the (now stale) selection first, then refetch so the
+                    // row's status/grade/released badges reflect the save and a
+                    // second open re-seeds the modal from the stored values.
+                    on_close: move |_| {
+                        selected.set(None);
+                        submissions.restart();
+                    },
                 }
             }
         }

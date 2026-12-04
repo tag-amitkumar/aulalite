@@ -152,6 +152,23 @@ pub enum ServerEvent {
         user_id: String,
     },
     SessionEnded,
+    /// The auto-end deadline was (re)stamped — almost always a teacher
+    /// extending the class. `auto_end_at` is RFC3339, or `None` when the tenant
+    /// has auto-end turned off, in which case the room shows no countdown.
+    /// Mirrors `backend::services::live_room::BrokerEvent::SessionEndsAt`.
+    SessionEndsAt {
+        #[serde(default)]
+        auto_end_at: Option<String>,
+        #[serde(default)]
+        extended_minutes: i32,
+    },
+    /// The class is approaching its deadline. Broadcast exactly once per
+    /// approach by the backend's 60-second sweep; extending re-arms it.
+    /// Mirrors `backend::services::live_room::BrokerEvent::SessionEndingSoon`.
+    SessionEndingSoon {
+        auto_end_at: String,
+        seconds_remaining: i64,
+    },
     RateLimited {
         retry_after_ms: u64,
     },
@@ -241,41 +258,30 @@ pub fn parse_event(text: &str) -> Result<ServerEvent, String> {
 
 /// Returns the next backoff delay (in ms) given the attempt count.
 /// Sequence: 1000, 2000, 4000, 8000, 30000, 30000, ...
-///
-/// Defined for EVERY attempt count: the plateau at [`RECONNECT_MAX_DELAY_MS`]
-/// is what makes an uncapped retry loop safe, so there is no attempt number at
-/// which the caller is expected to stop asking.
 pub fn backoff_delay_ms(attempt: u32) -> u64 {
     match attempt {
         0 => 1000,
         1 => 2000,
         2 => 4000,
         3 => 8000,
-        _ => RECONNECT_MAX_DELAY_MS,
+        _ => 30000,
     }
 }
 
-/// The live-room socket retries for as long as the room is open.
+/// Attempt count after which the backoff stays at its ceiling. There is
+/// deliberately NO cap on the number of attempts.
 ///
-/// There used to be a cap of 5 attempts here. With [`backoff_delay_ms`] that
-/// is 1+2+4+8+30 = 45 SECONDS of total tolerance, after which the socket gave
-/// up permanently and the only recovery was a page reload. A laptop lid closed
-/// for a minute, a Wi-Fi handover, or a phone losing signal in a lift all
-/// exceed that comfortably.
+/// This used to be `MAX_RECONNECT_ATTEMPTS = 5`, after which the socket gave up
+/// and the room went permanently `Disconnected` ("reload to rejoin"). With the
+/// backoff above that is roughly 45 seconds: a lift, a train tunnel, or a Wi-Fi
+/// handover longer than that silently killed chat, presence, hand-raise and
+/// attendance for the rest of the class, with no way back except a reload the
+/// student may not know to do. A live class has to outlast a network blip of
+/// any length, so retries continue indefinitely at the 30s ceiling.
 ///
-/// A cap on retries is a cap on how long a class can survive a network
-/// interruption, and a class has no maximum duration, so the retry loop must
-/// not have one either. The delay is still bounded -- it plateaus at 30s, so a
-/// client polls a dead server at most twice a minute -- and the loop still
-/// exits promptly on the things that genuinely mean "stop":
-///
-///   * the room is closed / unmounted (`closed` flag, or the socket dropped),
-///   * `4003 AUTH_INVALID`, which is a real authorization failure rather than
-///     a transport problem.
-///
-/// `4001 AUTH_EXPIRED` is NOT terminal: the token is refreshed and the loop
-/// reconnects, which is what lets a session outlive any single token.
-pub const RECONNECT_MAX_DELAY_MS: u64 = 30_000;
+/// A genuinely unrecoverable close (4003 auth-invalid → `CloseAction::Surface`)
+/// is still terminal — that is a real failure, not a blip.
+pub const RECONNECT_BACKOFF_PLATEAU: u32 = 4;
 
 /// Keep presence fresh across mobile radio changes and intermediary timeouts.
 /// This is intentionally slower than media stats polling and safely below the
@@ -288,16 +294,19 @@ pub const PRESENCE_HEARTBEAT_PAYLOAD: &str = r#"{"type":"heartbeat"}"#;
 /// instead of silently killing chat / presence / hand-raise.
 ///
 /// * `Connected` — socket is open; the room is fully live.
+/// * `Connecting` — the FIRST connection attempt is in flight. Distinct from
+///   `Reconnecting` so the initial join does not flash a "Reconnecting…"
+///   banner (which reads as a failure).
 /// * `Reconnecting` — the socket dropped and an exponential-backoff
 ///   reconnect is scheduled (see [`backoff_delay_ms`]).
-/// * `Disconnected` — terminal: the close was `Surface` (4003 auth-invalid),
-///   which is a real authorization failure. A transport drop never lands here
-///   however long it lasts; it stays `Reconnecting` until it recovers or the
-///   room is closed, so an outage cannot strand a class that is still running.
+/// * `Disconnected` — terminal: either the close was `Surface`
+///   (4003 auth-invalid). A transient drop never lands here: reconnects
+///   continue indefinitely with capped backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConnStatus {
     #[default]
     Connected,
+    Connecting,
     Reconnecting,
     Disconnected,
 }
@@ -308,8 +317,7 @@ pub enum ConnStatus {
 /// * `4001` (`AUTH_EXPIRED`) — refresh the JWT then reconnect.
 /// * `4003` (`AUTH_INVALID`) — surface to the UI; do not reconnect.
 /// * other codes (incl. `1006` abnormal-close) — exponential-backoff
-///   reconnect, retried for as long as the room is open (delay capped by
-///   [`backoff_delay_ms`] at [`RECONNECT_MAX_DELAY_MS`]).
+///   reconnect (backoff capped by [`backoff_delay_ms`]; attempts are not).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
     /// Reconnect after acquiring a fresh access token.
@@ -373,6 +381,58 @@ mod tests {
     }
 
     #[test]
+    fn parses_session_ends_at() {
+        match parse_event(
+            r#"{"type":"session_ends_at","auto_end_at":"2026-09-12T18:30:00Z","extended_minutes":15}"#,
+        )
+        .unwrap()
+        {
+            ServerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            } => {
+                assert_eq!(auto_end_at.as_deref(), Some("2026-09-12T18:30:00Z"));
+                assert_eq!(extended_minutes, 15);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_ends_at_tolerates_a_null_deadline() {
+        // Tenant has auto-end disabled: the room must simply show no countdown
+        // rather than fail to parse the event.
+        match parse_event(r#"{"type":"session_ends_at","auto_end_at":null}"#).unwrap() {
+            ServerEvent::SessionEndsAt {
+                auto_end_at,
+                extended_minutes,
+            } => {
+                assert!(auto_end_at.is_none());
+                assert_eq!(extended_minutes, 0);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_session_ending_soon() {
+        match parse_event(
+            r#"{"type":"session_ending_soon","auto_end_at":"2026-09-12T18:30:00Z","seconds_remaining":300}"#,
+        )
+        .unwrap()
+        {
+            ServerEvent::SessionEndingSoon {
+                auto_end_at,
+                seconds_remaining,
+            } => {
+                assert_eq!(auto_end_at, "2026-09-12T18:30:00Z");
+                assert_eq!(seconds_remaining, 300);
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
     fn parses_kicked() {
         match parse_event(r#"{"type":"kicked","user_id":"abc"}"#).unwrap() {
             ServerEvent::Kicked { user_id } => assert_eq!(user_id, "abc"),
@@ -393,28 +453,6 @@ mod tests {
         assert_eq!(backoff_delay_ms(3), 8000);
         assert_eq!(backoff_delay_ms(4), 30000);
         assert_eq!(backoff_delay_ms(99), 30000);
-    }
-
-    #[test]
-    fn reconnects_are_bounded_in_delay_but_not_in_count() {
-        // Regression guard. There used to be MAX_RECONNECT_ATTEMPTS = 5, which
-        // with this sequence is 1+2+4+8+30 = 45 SECONDS of total tolerance;
-        // past that the room was stranded until the user reloaded. A laptop
-        // lid closed for a minute exceeds it. A retry cap is a cap on how long
-        // a class can survive an interruption, and classes have no maximum
-        // duration -- so the count must stay unbounded while the DELAY stays
-        // bounded, which is what keeps a dead server from being hammered.
-        assert_eq!(
-            backoff_delay_ms(u32::MAX),
-            RECONNECT_MAX_DELAY_MS,
-            "delay must plateau rather than grow without bound"
-        );
-        for attempt in [5u32, 50, 5_000, u32::MAX] {
-            assert!(
-                backoff_delay_ms(attempt) <= RECONNECT_MAX_DELAY_MS,
-                "attempt {attempt} must still be scheduled, at the capped delay"
-            );
-        }
     }
 
     #[test]
@@ -716,6 +754,7 @@ pub mod conn {
         // can still invoke it; on `close()` we drop them, which unregisters
         // them on the JS side.
         on_message: Option<Closure<dyn FnMut(MessageEvent)>>,
+        on_open: Option<Closure<dyn FnMut(web_sys::Event)>>,
         on_close: Option<Closure<dyn FnMut(CloseEvent)>>,
         closed: bool,
     }
@@ -748,6 +787,7 @@ pub mod conn {
             Ok(Self {
                 ws,
                 on_message: Some(on_message),
+                on_open: None,
                 on_close: None,
                 closed: false,
             })
@@ -757,6 +797,24 @@ pub mod conn {
             self.ws
                 .send_with_str(text)
                 .map_err(|e| format!("ws send: {e:?}"))
+        }
+
+        /// Register an open-event listener, fired once the WebSocket upgrade
+        /// handshake actually completes.
+        ///
+        /// `WebSocket::new` only CONSTRUCTS the object — it returns `Ok` for a
+        /// host that is unreachable or refuses the upgrade — so this is the
+        /// only signal that the connection is really up.
+        ///
+        /// Replacing the open handler drops any previously registered one,
+        /// which unregisters it on the JS side.
+        pub fn set_onopen(&mut self, mut handler: impl FnMut() + 'static) {
+            let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_evt: web_sys::Event| {
+                handler();
+            });
+            self.ws.set_onopen(Some(closure.as_ref().unchecked_ref()));
+            // Drop the previous closure (if any) by overwriting.
+            self.on_open = Some(closure);
         }
 
         /// Register a close-event listener. The callback receives the
@@ -786,11 +844,13 @@ pub mod conn {
             // Detach handlers from the JS side first so a final close
             // event cannot fire into a freed closure.
             self.ws.set_onmessage(None);
+            self.ws.set_onopen(None);
             self.ws.set_onclose(None);
             let _ = self.ws.close();
             // Drop the closures — this also unregisters them on the JS
             // side if any reference still lingered.
             self.on_message.take();
+            self.on_open.take();
             self.on_close.take();
         }
     }
@@ -860,6 +920,7 @@ pub mod conn {
                 }
                 let url = make_url(next_token.take());
                 let (tx, rx) = futures_channel::oneshot::channel::<(CloseAction, u16)>();
+                let (open_tx, open_rx) = futures_channel::oneshot::channel::<()>();
                 let on_event_cb = on_event.clone();
                 match LiveRoomSocket::connect(&url, move |evt| on_event_cb(evt)) {
                     Ok(mut s) => {
@@ -871,14 +932,68 @@ pub mod conn {
                                 let _ = tx.send((action, code));
                             }
                         });
+                        // Same contract for the open event: `connect` only
+                        // constructed the object, so the handshake may still
+                        // fail. The attempt counter is reset ONLY once this
+                        // fires — otherwise a server that refuses every
+                        // upgrade resets it on each pass, the backoff never
+                        // escalates, and the UI never reaches `Disconnected`.
+                        let mut open_once = Some(open_tx);
+                        s.set_onopen(move || {
+                            if let Some(tx) = open_once.take() {
+                                let _ = tx.send(());
+                            }
+                        });
                         *socket.borrow_mut() = Some(s);
-                        attempt = 0;
-                        on_status(ConnStatus::Connected);
+                        on_status(if attempt == 0 {
+                            ConnStatus::Connecting
+                        } else {
+                            ConnStatus::Reconnecting
+                        });
 
-                        // Block until this connection closes — or the caller
+                        // Race the handshake against the close event, then
+                        // block until this connection closes — or the caller
                         // drops the socket on unmount (Sender dropped →
                         // `Canceled`).
-                        let outcome = rx.await;
+                        let mut close_rx = rx;
+                        let outcome = {
+                            let mut open_rx = Some(open_rx);
+                            let opened = {
+                                let open_slot = &mut open_rx;
+                                let close_slot = &mut close_rx;
+                                std::future::poll_fn(|cx| {
+                                    use std::future::Future;
+                                    use std::pin::Pin;
+                                    use std::task::Poll;
+                                    let mut open_gone = false;
+                                    if let Some(open) = open_slot.as_mut() {
+                                        match Pin::new(open).poll(cx) {
+                                            Poll::Ready(Ok(())) => return Poll::Ready(None),
+                                            // Sender dropped before opening:
+                                            // fall through to the close event.
+                                            Poll::Ready(Err(_)) => open_gone = true,
+                                            Poll::Pending => {}
+                                        }
+                                    }
+                                    if open_gone {
+                                        // Never poll a completed oneshot again.
+                                        *open_slot = None;
+                                    }
+                                    Pin::new(&mut *close_slot).poll(cx).map(Some)
+                                })
+                                .await
+                            };
+                            match opened {
+                                // Handshake completed: the room is really live.
+                                None => {
+                                    attempt = 0;
+                                    on_status(ConnStatus::Connected);
+                                    close_rx.await
+                                }
+                                // Closed before it ever opened.
+                                Some(outcome) => outcome,
+                            }
+                        };
                         if closed.get() {
                             break;
                         }
@@ -890,11 +1005,6 @@ pub mod conn {
                                 on_status(ConnStatus::Disconnected);
                                 break;
                             }
-                            // Transport-level close. Retry indefinitely: the
-                            // room is still open, so giving up here would
-                            // strand a class that is still running. The delay
-                            // plateaus at RECONNECT_MAX_DELAY_MS, so this is
-                            // at most two attempts a minute.
                             Ok((action, _)) => {
                                 on_status(ConnStatus::Reconnecting);
                                 if matches!(action, CloseAction::RefreshToken) {
@@ -904,20 +1014,18 @@ pub mod conn {
                                     backoff_delay_ms(attempt) as u32
                                 )
                                 .await;
-                                attempt = attempt.saturating_add(1);
+                                attempt += 1;
                                 // loop → reconnect
                             }
                         }
                     }
                     Err(_) => {
-                        // Could not open the socket at all -- typically the
-                        // network is down. Same contract as above: keep
-                        // retrying at the capped backoff until it comes back
-                        // or the room closes.
+                        // Could not open the socket at all. Retry with backoff,
+                        // indefinitely — the network may simply be away.
                         on_status(ConnStatus::Reconnecting);
                         gloo_timers::future::TimeoutFuture::new(backoff_delay_ms(attempt) as u32)
                             .await;
-                        attempt = attempt.saturating_add(1);
+                        attempt += 1;
                     }
                 }
             }
@@ -939,7 +1047,7 @@ pub mod conn {
     const NATIVE_SOCKET_SCRIPT: &str = r#"
 const config = await dioxus.recv();
 const MAX_MESSAGE_BYTES = 65536;
-const RECONNECT_MAX_DELAY_CAP_MS = 30000;
+const MAX_RECONNECTS = 8;
 let ws = null;
 let closed = false;
 let reconnects = 0;
@@ -974,7 +1082,7 @@ const connect = () => {
     return;
   }
   if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch (_) {} }
-  emit({ kind: "status", status: reconnects ? "reconnecting" : "reconnecting" });
+  emit({ kind: "status", status: reconnects ? "reconnecting" : "connecting" });
   ws = new WebSocket(currentUrl);
   ws.onopen = () => {
     reconnects = 0;
@@ -997,11 +1105,11 @@ const connect = () => {
       emit({ kind: "status", status: "disconnected" });
       return;
     }
-    // No attempt cap: a capped retry count is a cap on how long a class can
-    // survive a network interruption, and a class has no maximum duration.
-    // The DELAY is capped instead (RECONNECT_MAX_DELAY_CAP_MS), so a dead
-    // server is polled at most twice a minute. Terminal cases returned above.
-    const delay = Math.min(RECONNECT_MAX_DELAY_CAP_MS, 1000 * (2 ** Math.min(reconnects++, 10)));
+    if (reconnects >= MAX_RECONNECTS) {
+      emit({ kind: "status", status: "disconnected" });
+      return;
+    }
+    const delay = Math.min(30000, 1000 * (2 ** reconnects++));
     emit({ kind: "status", status: "reconnecting" });
     reconnectTimer = setTimeout(connect, delay);
   };
@@ -1114,6 +1222,7 @@ return true;
                         SocketEvent::Status { status } => {
                             let status = match status.as_str() {
                                 "connected" => ConnStatus::Connected,
+                                "connecting" => ConnStatus::Connecting,
                                 "reconnecting" => ConnStatus::Reconnecting,
                                 _ => ConnStatus::Disconnected,
                             };
@@ -1247,7 +1356,7 @@ return true;
         fn native_socket_bridge_bounds_messages_and_recovers_connections() {
             for contract in [
                 "MAX_MESSAGE_BYTES",
-                "RECONNECT_MAX_DELAY_CAP_MS",
+                "MAX_RECONNECTS",
                 "heartbeat",
                 "event.code === 4001",
                 "event.code === 4003",

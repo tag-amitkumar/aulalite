@@ -11,7 +11,6 @@ use sqlx::PgPool;
 use crate::auth::{
     identity::IdentityScope,
     jit_provision::{ensure_enterprise_user, ensure_user_with_self_service, ProvisionError},
-    local_login::LocalLoginConfig,
     super_admin::SuperAdminConfig,
     verify::Verifier,
 };
@@ -28,8 +27,24 @@ pub const TENANT_HEADER: &str = "x-aulalite-tenant";
 pub struct AuthState {
     pub pool: PgPool,
     pub verifier: Arc<Verifier>,
-    pub local_login: LocalLoginConfig,
     pub super_admins: SuperAdminConfig,
+}
+
+/// Resolve a bearer that is not a Firebase ID token: first a self-signed
+/// enterprise-SSO session, then an invite session (token-accept sign-in).
+/// Each path is available only when its own secret is configured.
+fn resolve_server_session(
+    token: &str,
+    sso_secret: Option<&str>,
+    invite_secret: Option<&str>,
+) -> Option<crate::services::oidc::VerifiedSession> {
+    sso_secret
+        .and_then(|secret| crate::services::oidc::verify_session_token(secret, token))
+        .or_else(|| {
+            invite_secret.and_then(|secret| {
+                crate::services::invite_session::verify_invite_session(secret, token)
+            })
+        })
 }
 
 pub async fn require_auth(
@@ -44,28 +59,33 @@ pub async fn require_auth(
         match state.verifier.verify(&token).await {
             Ok(claims) => (claims, IdentityScope::Global, true, false),
             Err(verify_err) => {
-                // 1) local-login bypass token (dev only)
-                if let Some(c) = state.local_login.claims_for_token(&token) {
-                    (c, IdentityScope::Global, false, false)
-                } else if let Some(secret) = crate::services::oidc::session_secret_from_env() {
-                    // 2) self-signed enterprise-SSO session token (HS256)
-                    let session = crate::services::oidc::verify_session_token(&secret, &token)
-                        .ok_or_else(|| {
-                            tracing::debug!(error = %verify_err, "bearer token rejected");
-                            ApiError::Unauthorized("invalid bearer token".into())
-                        })?;
-                    (
-                        session.claims,
-                        session.identity_scope,
-                        false,
-                        session.mfa_verified,
-                    )
-                } else {
+                let session = resolve_server_session(
+                    &token,
+                    crate::services::oidc::session_secret_from_env().as_deref(),
+                    crate::services::invite_session::invite_session_secret_from_env().as_deref(),
+                )
+                .ok_or_else(|| {
                     tracing::debug!(error = %verify_err, "bearer token rejected");
-                    return Err(ApiError::Unauthorized("invalid bearer token".into()));
-                }
+                    ApiError::Unauthorized("invalid bearer token".into())
+                })?;
+                (
+                    session.claims,
+                    session.identity_scope,
+                    false,
+                    session.mfa_verified,
+                )
             }
         };
+
+    // A temporary invite session (token-accept) is only for an email with no
+    // real login yet. Once one exists (claimed, or created since the session
+    // was minted) the session is superseded: the person signs in normally.
+    if !is_firebase_identity && claims.sub.starts_with("invite-") {
+        let email = claims.email.as_deref().unwrap_or_default();
+        if crate::handlers::invite_accept::has_real_global_account(&state.pool, email).await? {
+            return Err(ApiError::Unauthorized("invite_session_superseded".into()));
+        }
+    }
 
     let user = match identity_scope {
         IdentityScope::Global => {
@@ -237,6 +257,14 @@ pub(crate) fn map_provision_error(err: ProvisionError) -> ApiError {
         ProvisionError::IdentityScopeConflict => {
             ApiError::Unauthorized("identity_scope_conflict".into())
         }
+        // 409, not 401/500: the token is valid and re-authenticating changes
+        // nothing. The email already belongs to another platform-global
+        // account, and only an operator (or an explicit account-linking flow)
+        // can resolve that — so give the SPA a code it can explain instead of
+        // an opaque 500 the user can never get past.
+        ProvisionError::EmailAlreadyLinked => {
+            ApiError::Conflict(crate::auth::jit_provision::EMAIL_ALREADY_LINKED.into())
+        }
         err @ ProvisionError::Db(_) => {
             ApiError::Internal(format!("user provisioning failed: {err}"))
         }
@@ -390,8 +418,53 @@ mod tests {
         requested_tenant_id, resolve_self_service_signup, should_require_mfa_step_up,
         TENANT_HEADER,
     };
+    use crate::auth::identity::IdentityScope;
     use crate::auth::jit_provision::ProvisionError;
     use crate::error::ApiError;
+
+    #[test]
+    fn invite_session_resolves_as_global_verified_identity() {
+        let token = crate::services::invite_session::mint_invite_session(
+            "invite-secret",
+            "invitee@example.test",
+            None,
+        )
+        .unwrap();
+        let s = super::resolve_server_session(&token, Some("sso-secret"), Some("invite-secret"))
+            .expect("invite session accepted");
+        assert_eq!(s.claims.email.as_deref(), Some("invitee@example.test"));
+        assert_eq!(s.claims.email_verified, Some(true));
+        assert!(s.claims.sub.starts_with("invite-"));
+        assert!(matches!(s.identity_scope, IdentityScope::Global));
+        assert!(!s.mfa_verified);
+        // Also accepted when SSO is not configured at all.
+        assert!(super::resolve_server_session(&token, None, Some("invite-secret")).is_some());
+        // Never accepted without the invite secret.
+        assert!(super::resolve_server_session(&token, Some("invite-secret"), None).is_none());
+    }
+
+    #[test]
+    fn sso_session_still_resolves_and_garbage_is_rejected() {
+        let sso = crate::services::oidc::mint_session_token(
+            "sso-secret",
+            "enterprise-sso-x",
+            "e@example.test",
+            None,
+            IdentityScope::Global,
+            true,
+        )
+        .unwrap();
+        let s = super::resolve_server_session(&sso, Some("sso-secret"), Some("invite-secret"))
+            .expect("sso session accepted");
+        assert!(s.mfa_verified);
+        assert!(super::resolve_server_session(
+            "garbage",
+            Some("sso-secret"),
+            Some("invite-secret")
+        )
+        .is_none());
+        assert!(super::resolve_server_session(&sso, None, None).is_none());
+    }
 
     static MFA_ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -493,6 +566,14 @@ mod tests {
         assert!(matches!(
             map_provision_error(ProvisionError::EmailNotVerified),
             ApiError::Unauthorized(message) if message == "email_verification_required"
+        ));
+    }
+
+    #[test]
+    fn duplicate_platform_email_maps_to_an_actionable_conflict() {
+        assert!(matches!(
+            map_provision_error(ProvisionError::EmailAlreadyLinked),
+            ApiError::Conflict(message) if message == "email_already_linked"
         ));
     }
 

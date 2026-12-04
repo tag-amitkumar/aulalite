@@ -19,12 +19,12 @@ pub mod trace_scrub;
 use std::sync::Arc;
 
 use axum::http::{header, HeaderValue, Method};
+use axum::response::IntoResponse;
 use axum::{middleware, routing::get, Router};
 use sqlx::PgPool;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::auth::local_login::LocalLoginConfig;
 use crate::auth::middleware::{require_auth, AuthState};
 use crate::auth::verify::Verifier;
 
@@ -43,6 +43,9 @@ pub struct AppState {
     pub super_admins: crate::auth::super_admin::SuperAdminConfig,
     pub storage: Arc<dyn crate::storage::S3Client>,
     pub bucket_name: String,
+    /// Google Drive destination for class recordings (`GOOGLE_DRIVE_*`).
+    /// `None`: recordings go to the object store, as before.
+    pub recording_drive: Option<Arc<crate::services::google_drive::GoogleDriveClient>>,
     pub mediamtx: Arc<dyn crate::services::mediamtx::MediaMtxClient>,
     pub jwt_signer: Arc<crate::services::mediamtx::JwtSigner>,
     pub mediamtx_public_webrtc_url: String,
@@ -50,7 +53,6 @@ pub struct AppState {
     pub live_room: Arc<dyn crate::services::live_room::LiveRoomBroker>,
     pub recorder: Arc<dyn crate::services::recording::RecorderTool>,
     pub recordings_dir: String,
-    pub local_login: LocalLoginConfig,
     /// Shared-secret required on the MediaMTX → backend auth callback.
     /// Set via `MEDIAMTX_AUTH_SHARED_HEADER` env. When `Some`, the
     /// `/v1/mediamtx/auth/publish` handler requires either an
@@ -84,52 +86,80 @@ pub fn router(state: AppState) -> Router {
     let auth_state = AuthState {
         pool: state.pool.clone(),
         verifier: state.verifier.clone(),
-        local_login: state.local_login.clone(),
         super_admins: state.super_admins.clone(),
     };
 
-    let mut public = Router::new()
-        .route("/healthz", get(handlers::health::healthz))
-        // Unauthenticated Prometheus scrape endpoint (network-restricted at the
-        // proxy/firewall, like /healthz). Emits only method/route-template/status
-        // labels — no tenant data or secrets.
-        .route("/metrics", get(crate::services::metrics::metrics_handler));
+    let mut public = Router::new().route("/healthz", get(handlers::health::healthz));
 
-    // Dev-only routes — registered ONLY when their gating flag is true at
-    // startup. The handlers also have runtime guards (defence-in-depth), but
-    // not registering them keeps the routes invisible to scanners in prod.
-    if state.local_login.is_enabled() {
-        public = public.merge(handlers::dev_login::routes(
-            handlers::dev_login::DevLoginState {
-                pool: state.pool.clone(),
-                config: state.local_login.clone(),
-            },
-        ));
-    }
-    let audit_seed_enabled = env_bool("LOCAL_AUDIT_SEED_ENABLED");
-    if audit_seed_enabled && state.local_login.is_enabled() {
-        public = public.merge(handlers::dev_seed::routes(
-            handlers::dev_seed::DevSeedState {
-                pool: state.pool.clone(),
-                config: state.local_login.clone(),
-                enabled: audit_seed_enabled,
-            },
-        ));
-    }
+    // Prometheus scrape endpoint. It emits only method/route-template/status
+    // labels — no tenant data or secrets — but it does expose traffic shape and
+    // route inventory, and nothing in the compose/Dokploy deployment actually
+    // firewalls it (an earlier comment here claimed otherwise; it was wrong).
+    //
+    // When AULALITE_METRICS_TOKEN is set, the endpoint requires a matching
+    // `Authorization: Bearer <token>` and 404s otherwise, so an unauthenticated
+    // scan cannot even tell it exists. When the var is unset the endpoint stays
+    // open, which keeps dev, tests and any existing scrape config working;
+    // main.rs warns at boot if it is unset in production.
+    public = match std::env::var("AULALITE_METRICS_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        Some(token) => {
+            let expected = std::sync::Arc::new(token);
+            public.route(
+                "/metrics",
+                get(move |headers: axum::http::HeaderMap| {
+                    let expected = expected.clone();
+                    async move {
+                        let presented = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.strip_prefix("Bearer "))
+                            .unwrap_or("");
+                        if ct_eq(presented.as_bytes(), expected.as_bytes()) {
+                            crate::services::metrics::metrics_handler().await
+                        } else {
+                            axum::http::StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                }),
+            )
+        }
+        None => public.route("/metrics", get(crate::services::metrics::metrics_handler)),
+    };
+
     // Enterprise SSO (OIDC): unauthenticated /v1/sso/:slug/start + /callback.
     // Merged into the stateless `public` router because public_routes bakes in
-    // its own SsoState (Router<()>), exactly like dev_login::routes.
+    // its own SsoState (Router<()>).
     public = public.merge(handlers::sso::public_routes(handlers::sso::SsoState {
         pool: state.pool.clone(),
         app_origin: state.app_origin.clone(),
         api_origin: state.api_origin.clone(),
         session_secret: crate::services::oidc::session_secret_from_env(),
     }));
+    // Token-accept sign-in: exchanges an emailed invite token for a short-lived
+    // invite session. Unauthenticated by design (the token is the credential).
+    public = public.merge(handlers::invite_accept::public_routes(
+        handlers::invite_accept::InviteAcceptState {
+            pool: state.pool.clone(),
+            session_secret: crate::services::invite_session::invite_session_secret_from_env(),
+        },
+    ));
     let authed = Router::new()
         .route("/v1/me", get(handlers::me::me))
         .route(
             "/v1/me/workspaces",
             axum::routing::get(handlers::me::my_workspaces),
+        )
+        .route(
+            "/v1/me/organization",
+            axum::routing::get(handlers::me::my_organization),
+        )
+        .route(
+            "/v1/me/select-role",
+            axum::routing::post(handlers::me::select_role),
         )
         .route(
             "/v1/me/courses",
@@ -152,7 +182,15 @@ pub fn router(state: AppState) -> Router {
             "/v1/me/transcript",
             axum::routing::get(handlers::me::my_transcript),
         )
+        // Relink an invite identity to the invitee's real Firebase account.
+        .merge(handlers::me::claim_identity_routes(
+            handlers::me::ClaimIdentityState {
+                pool: state.pool.clone(),
+                verifier: state.verifier.clone(),
+            },
+        ))
         .merge(handlers::courses::routes())
+        .merge(handlers::subjects::routes())
         .merge(handlers::modules::routes())
         .merge(handlers::lessons::routes())
         .merge(handlers::progress::routes())
@@ -173,6 +211,7 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::parent::routes())
         .merge(handlers::platform::routes())
         .merge(handlers::member_invitations::routes())
+        .merge(handlers::org_enrollment::routes())
         .merge(handlers::analytics::routes())
         .merge(handlers::notifications::routes())
         .merge(handlers::search::routes())
@@ -195,6 +234,20 @@ pub fn router(state: AppState) -> Router {
         .merge(handlers::lti::admin_routes())
         .merge(handlers::mfa::routes())
         .merge(handlers::sso::admin_routes())
+        .merge(handlers::erp_foundation::routes())
+        .merge(handlers::erp_admissions::routes())
+        .merge(handlers::erp_finance::routes())
+        .merge(handlers::erp_hr::routes())
+        .merge(handlers::erp_timetable::routes())
+        .merge(handlers::erp_exams::routes())
+        .merge(handlers::erp_campus::routes())
+        .merge(handlers::erp_comms::routes())
+        .merge(handlers::erp_ai_gateway::routes())
+        .merge(handlers::erp_learn_ai::routes())
+        .merge(handlers::erp_live_ai::routes())
+        .merge(handlers::erp_engage::routes())
+        .merge(handlers::erp_predict::routes())
+        .merge(handlers::erp_optimize::routes())
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(state.clone());
 
@@ -224,6 +277,11 @@ pub fn router(state: AppState) -> Router {
         // LTI 1.3 (Tool side): unauthenticated OIDC third-party login init +
         // launch (each validates the platform id_token against its JWKS).
         .merge(handlers::lti::public_routes())
+        // Class recording playback. A <video> element cannot send the bearer
+        // token, so this sits outside require_auth and checks the short-lived,
+        // per-viewer, per-recording token that the authenticated
+        // `GET /v1/sessions/{id}/recording` issued.
+        .merge(handlers::recording_stream::routes())
         .with_state(state.clone());
 
     // CORS: lock to the explicit application + admin origins. The API is on a
@@ -259,19 +317,25 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .merge(public)
         .merge(authed)
-        .merge(mediamtx_callbacks)
-        .layer(cors)
-        .layer(security_headers);
+        .merge(mediamtx_callbacks);
 
-    // Opt-in global API rate limiter (AULALITE_RATE_LIMIT=on). Applied here so
-    // it wraps every route but stays INSIDE the trace layer below, so throttled
-    // (429) requests are still logged. `None` (the default) installs nothing.
+    // Opt-in global API rate limiter (AULALITE_RATE_LIMIT=on). Applied BEFORE
+    // `cors` so that CorsLayer ends up OUTSIDE the limiter. That ordering
+    // matters twice over: CorsLayer short-circuits the browser's OPTIONS
+    // preflight itself, so preflights no longer consume the caller's budget,
+    // and a throttled 429 still travels back out through CorsLayer, so it
+    // carries `Access-Control-Allow-Origin` and the SPA can actually read the
+    // status and `Retry-After` instead of seeing an opaque network error.
+    // Still INSIDE the trace layer below, so throttled requests remain logged.
+    // `None` (the default) installs nothing.
     if let Some(rl) = state.rate_limit.clone() {
         app = app.layer(axum::middleware::from_fn_with_state(
             rl,
             crate::services::rate_limit::rate_limit,
         ));
     }
+
+    app = app.layer(cors).layer(security_headers);
 
     // Metrics timing layer: records per-route request count + duration into the
     // process-global registry exposed at GET /metrics. Installed on the merged
@@ -296,17 +360,6 @@ pub fn router(state: AppState) -> Router {
 
 pub fn router_for_tests() -> Router {
     Router::new().route("/healthz", get(handlers::health::healthz))
-}
-
-fn env_bool(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
 }
 
 pub fn parse_browser_origins(raw: &str) -> Result<Vec<String>, String> {
@@ -340,6 +393,20 @@ pub fn parse_browser_origins(raw: &str) -> Result<Vec<String>, String> {
     Ok(origins)
 }
 
+/// Constant-time byte equality for shared secrets. Compares SHA-256 digests so
+/// the fold always runs over a fixed 32 bytes and the loop leaks neither the
+/// secret's length nor the position of the first differing byte.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    let da = Sha256::digest(a);
+    let db = Sha256::digest(b);
+    let mut diff = 0u8;
+    for (x, y) in da.iter().zip(db.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn cors_layer(browser_origins: &[String]) -> CorsLayer {
     let origins: Option<Vec<HeaderValue>> = browser_origins
         .iter()
@@ -364,6 +431,10 @@ fn cors_layer(browser_origins: &[String]) -> CorsLayer {
                 crate::request_trace::request_id_header(),
             ])
             .expose_headers([crate::request_trace::request_id_header()])
+            // Let browsers cache the preflight for 10 minutes. Without this the
+            // browser default is a few seconds, so an active SPA session issues
+            // an OPTIONS for nearly every request.
+            .max_age(std::time::Duration::from_secs(600))
             .allow_credentials(true),
         None => {
             tracing::warn!(
@@ -427,5 +498,22 @@ mod tests {
         );
         assert!(parse_browser_origins("https://example.com/path").is_err());
         assert!(parse_browser_origins("").is_err());
+    }
+
+    /// The demo seed endpoint and the local-login (mock authentication)
+    /// bypass are removed: the router must not register either. Needles are
+    /// assembled at runtime so this test's own text cannot match itself.
+    #[test]
+    fn dev_routes_removed() {
+        let source = include_str!("lib.rs");
+        for module in ["dev_login", "dev_seed"] {
+            let needle = [module, "::routes"].concat();
+            assert!(
+                !source.contains(&needle),
+                "router still registers {needle}"
+            );
+        }
+        let seed_flag = ["LOCAL_AUDIT", "_SEED_ENABLED"].concat();
+        assert!(!source.contains(&seed_flag), "{seed_flag} is still read");
     }
 }

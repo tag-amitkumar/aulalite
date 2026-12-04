@@ -18,7 +18,23 @@ pub enum ProvisionError {
     AccountDisabled,
     #[error("identity_scope_conflict")]
     IdentityScopeConflict,
+    /// A DIFFERENT platform-global account already owns this verified email.
+    /// Merging the two identities is a security decision for an operator (or an
+    /// explicit account-linking flow), never something provisioning may do
+    /// implicitly, so this always fails closed with an actionable code instead
+    /// of surfacing the unique violation as an opaque 500.
+    #[error("email_already_linked")]
+    EmailAlreadyLinked,
 }
+
+/// Machine-readable code the SPA matches on when a second identity presents an
+/// email that already belongs to a platform-global account.
+pub const EMAIL_ALREADY_LINKED: &str = "email_already_linked";
+
+/// Partial unique index enforcing one platform-global account per email
+/// (migration `20260716000075_tenant_scoped_enterprise_identities.sql`).
+/// Tenant-scoped enterprise identities are excluded from it by construction.
+const GLOBAL_EMAIL_UNIQUE_INDEX: &str = "users_global_email_unique";
 
 #[derive(Debug, Clone)]
 pub struct ProvisionedUser {
@@ -38,7 +54,7 @@ pub async fn ensure_user(
 /// Provision an authenticated identity and, when explicitly enabled by the
 /// Firebase authentication path, create its first academy workspace.
 ///
-/// Keep self-service opt-in at the call site: SSO, LTI, local-login fixtures,
+/// Keep self-service opt-in at the call site: SSO, LTI,
 /// and other synthetic identities also use [`ensure_user`] but must never
 /// become academy owners merely because they lack a membership.
 pub async fn ensure_user_with_self_service(
@@ -54,11 +70,94 @@ pub async fn ensure_user_with_self_service(
     // cannot create/update a user or mutate any invitation state.
     let email = verified_email(claims)?.to_string();
 
+    // Fast path. Provisioning runs in middleware on EVERY authenticated
+    // request, and the full path below is a users UPDATE plus two invitation
+    // sweeps that filter on `lower(email)` (no index serves that predicate).
+    // When the identity is already provisioned, unchanged and recently seen,
+    // none of that work can change anything, so one SELECT is enough.
+    //
+    // Tradeoff: an invitation created while its recipient is already signed in
+    // is picked up on their next request after the freshness window rather than
+    // immediately. Any change to the token's email or display name, a disabled
+    // account, or a scope conflict all fall through to the full path below,
+    // which keeps the refresh and the AccountDisabled/IdentityScopeConflict
+    // classification intact. The self-service signup path is excluded: it also
+    // has a workspace to provision.
+    if !self_service_enabled {
+        let cached = fresh_global_user(pool, &claims.sub, &email, claims.name.as_deref()).await?;
+        if let Some(user) = cached {
+            return Ok(user);
+        }
+    }
+
     // The user upsert and the parent-invitation acceptance share one tx so the
     // acceptance sees the just-created user. `email` here comes from the
     // verified token claims (see the `ok_or(MissingEmail)` above).
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+
+    // Token-accept: an invitee who accepted under a temporary invite identity
+    // (`invite-<sha256(email)>`) and now signs in with a real login for the
+    // same verified email takes that account over: its enrollments and
+    // memberships follow. This makes a missed or late claim-identity harmless
+    // (closed tab, expired invite session, a login that existed beforehand).
+    // Both credentials prove control of the same inbox, so no trust is added.
+    if !claims.sub.starts_with("invite-") {
+        sqlx::query(
+            "UPDATE users SET firebase_uid = $1
+              WHERE firebase_uid = $2
+                AND deleted_at IS NULL
+                AND identity_kind = 'global'
+                AND identity_tenant_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM users taken WHERE taken.firebase_uid = $1)",
+        )
+        .bind(&claims.sub)
+        .bind(crate::services::invite_session::invite_firebase_uid(&email))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // Re-created login: someone signed up, deleted their Firebase login before
+    // doing anything (or support deleted it), and signed up again. Firebase
+    // issues a new UID for the same verified email, and the untouched old row
+    // would otherwise refuse them forever with `email_already_linked`. Hand
+    // that row to the new login ONLY when it was never used for anything:
+    // no organization or course membership of any status, no parent link, no
+    // personal workspace, no second factor, not a platform admin. Anything
+    // with real data still fails closed below; accounts are never merged.
+    // Both logins prove control of the same verified inbox.
+    if !claims.sub.starts_with("invite-") {
+        let taken_over = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE users u SET firebase_uid = $1
+              WHERE u.email = $2::citext
+                AND u.firebase_uid <> $1
+                AND u.firebase_uid NOT LIKE 'invite-%'
+                AND u.deleted_at IS NULL
+                AND u.identity_kind = 'global'
+                AND u.identity_tenant_id IS NULL
+                AND NOT u.is_platform_admin
+                AND NOT EXISTS (SELECT 1 FROM users taken WHERE taken.firebase_uid = $1)
+                AND NOT EXISTS (SELECT 1 FROM tenant_memberships m WHERE m.user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM course_memberships c WHERE c.user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM parent_links p
+                                 WHERE p.parent_user_id = u.id OR p.student_user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.personal_owner_user_id = u.id)
+                AND NOT EXISTS (SELECT 1 FROM user_mfa f WHERE f.user_id = u.id)
+              RETURNING u.id",
+        )
+        .bind(&claims.sub)
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(user_id) = taken_over {
+            tracing::info!(
+                user_id = %user_id,
+                firebase_uid = %claims.sub,
+                "unused account with this verified email handed to the new login"
+            );
+        }
+    }
+
+    let upserted = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
         r#"
         INSERT INTO users (firebase_uid, email, display_name, last_seen_at)
         VALUES ($1, $2, $3, now())
@@ -76,7 +175,25 @@ pub async fn ensure_user_with_self_service(
     .bind(&email)
     .bind(claims.name.as_deref())
     .fetch_optional(&mut *tx)
-    .await?;
+    .await;
+
+    // A second Firebase UID presenting an email an existing platform-global
+    // account already owns trips `users_global_email_unique`. That is a real,
+    // permanent conflict — not a transient DB fault — so name it instead of
+    // letting it surface as an unexplained 500 the user can never get past.
+    let row = match upserted {
+        Ok(row) => row,
+        Err(error) if is_global_email_conflict(&error) => {
+            // The failed statement has already aborted `tx`; nothing else can
+            // run inside it, so roll back before resolving the other side of
+            // the conflict on a clean connection.
+            if let Err(rollback_error) = tx.rollback().await {
+                tracing::debug!(error = %rollback_error, "rollback after email conflict failed");
+            }
+            return Err(report_global_email_conflict(pool, &claims.sub, &email).await);
+        }
+        Err(error) => return Err(ProvisionError::Db(error)),
+    };
 
     let Some(row) = row else {
         return Err(classify_identity_conflict(&mut tx, &claims.sub).await?);
@@ -195,6 +312,47 @@ pub async fn ensure_user_with_self_service(
     })
 }
 
+/// How long a `last_seen_at` stamp keeps the fast path in
+/// [`ensure_user_with_self_service`] eligible.
+const PROVISION_FRESHNESS: &str = "5 minutes";
+
+/// The already-provisioned global identity for `firebase_uid`, but ONLY when it
+/// is live, recently seen, and its email/display name already match the token —
+/// i.e. when the full provisioning transaction would be a no-op.
+async fn fresh_global_user(
+    pool: &PgPool,
+    firebase_uid: &str,
+    email: &str,
+    display_name: Option<&str>,
+) -> Result<Option<ProvisionedUser>, ProvisionError> {
+    let row: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, firebase_uid, email::text, display_name
+          FROM users
+         WHERE firebase_uid = $1
+           AND deleted_at IS NULL
+           AND identity_kind = 'global'
+           AND identity_tenant_id IS NULL
+           AND email::text = $2
+           AND ($3::text IS NULL OR display_name = $3)
+           AND last_seen_at > now() - $4::interval
+        "#,
+    )
+    .bind(firebase_uid)
+    .bind(email)
+    .bind(display_name)
+    .bind(PROVISION_FRESHNESS)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|row| ProvisionedUser {
+        user_id: row.0,
+        firebase_uid: row.1,
+        email: row.2,
+        display_name: row.3,
+    }))
+}
+
 /// Provision an identity asserted by an organization-controlled OIDC or LTI
 /// provider. It deliberately does *not* consume email invitations, parent
 /// links, or self-service workspace creation: the asserted email is trusted
@@ -247,6 +405,53 @@ pub async fn ensure_enterprise_user(
     })
 }
 
+/// True when `error` is the unique violation on [`GLOBAL_EMAIL_UNIQUE_INDEX`],
+/// i.e. another platform-global account already owns this email address.
+fn is_global_email_conflict(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db_error) = error else {
+        return false;
+    };
+    if !db_error.is_unique_violation() {
+        return false;
+    }
+    // Postgres reports the index name in the CONSTRAINT field for a unique
+    // violation; fall back to the message for drivers/servers that omit it.
+    db_error.constraint() == Some(GLOBAL_EMAIL_UNIQUE_INDEX)
+        || db_error.message().contains(GLOBAL_EMAIL_UNIQUE_INDEX)
+}
+
+/// Log both sides of a platform-global email collision and classify it. The
+/// lookup is best-effort: the classification must not depend on it.
+async fn report_global_email_conflict(
+    pool: &PgPool,
+    firebase_uid: &str,
+    email: &str,
+) -> ProvisionError {
+    let existing_user_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id
+          FROM users
+         WHERE lower(email::text) = lower($1)
+           AND identity_tenant_id IS NULL
+        "#,
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::debug!(%error, "could not resolve the conflicting account id");
+        None
+    });
+    tracing::warn!(
+        firebase_uid = %firebase_uid,
+        existing_user_id = ?existing_user_id,
+        "JIT provisioning refused: this verified email already belongs to another \
+         platform-global account. Sign in with the original provider, or have an \
+         operator reconcile the two identities; accounts are never merged implicitly."
+    );
+    ProvisionError::EmailAlreadyLinked
+}
+
 async fn classify_identity_conflict(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     firebase_uid: &str,
@@ -273,42 +478,6 @@ fn workspace_name(claims: &FirebaseClaims, email: &str) -> String {
     format!("{owner}'s academy")
 }
 
-/// Firebase UIDs exempted from the `email_verified` requirement.
-///
-/// Read once from `AUTH_UNVERIFIED_UID_ALLOWLIST` (comma-separated). Empty by
-/// default, which is the normal production posture.
-///
-/// WHY UIDs AND NOT EMAILS. The verification check is the only thing proving a
-/// caller owns the address they claim, and two paths hand out privileges from
-/// that address alone -- `accept_pending_for_email` (tenant role from an
-/// invitation) and `parent::accept_pending_for_email` (access to a child's
-/// record). With self-service signup open, an EMAIL allowlist -- or simply
-/// deleting the check -- would let anyone register a victim's address and
-/// inherit whatever was invited to it. A Firebase UID is minted by Firebase for
-/// an account that already exists and cannot be chosen by the caller, so
-/// exempting a UID grants nothing to anyone who does not already control that
-/// account.
-///
-/// This exists because these test accounts cannot complete email verification:
-/// the project has no Admin SDK credential to set `emailVerified`, and the
-/// original fixtures used `@example.test`, a reserved non-routable domain that
-/// can never receive the verification mail.
-static UNVERIFIED_UID_ALLOWLIST: std::sync::LazyLock<std::collections::HashSet<String>> =
-    std::sync::LazyLock::new(|| {
-        std::env::var("AUTH_UNVERIFIED_UID_ALLOWLIST")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|entry| !entry.is_empty())
-            .map(str::to_string)
-            .collect()
-    });
-
-/// Whether this Firebase UID may skip the verified-email requirement.
-fn uid_is_allowlisted(sub: &str) -> bool {
-    !sub.is_empty() && UNVERIFIED_UID_ALLOWLIST.contains(sub)
-}
-
 fn verified_email(claims: &FirebaseClaims) -> Result<&str, ProvisionError> {
     let email = claims
         .email
@@ -316,7 +485,7 @@ fn verified_email(claims: &FirebaseClaims) -> Result<&str, ProvisionError> {
         .map(str::trim)
         .filter(|email| !email.is_empty())
         .ok_or(ProvisionError::MissingEmail)?;
-    if claims.email_verified != Some(true) && !uid_is_allowlisted(&claims.sub) {
+    if claims.email_verified != Some(true) {
         return Err(ProvisionError::EmailNotVerified);
     }
     Ok(email)
@@ -324,7 +493,10 @@ fn verified_email(claims: &FirebaseClaims) -> Result<&str, ProvisionError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{verified_email, workspace_name, ProvisionError};
+    use super::{
+        is_global_email_conflict, verified_email, workspace_name, ProvisionError,
+        EMAIL_ALREADY_LINKED,
+    };
     use crate::auth::verify::FirebaseClaims;
 
     fn claims(email: Option<&str>, email_verified: Option<bool>) -> FirebaseClaims {
@@ -340,20 +512,6 @@ mod tests {
             iat: 0,
             auth_time: None,
         }
-    }
-
-    #[test]
-    fn allowlist_is_empty_by_default_and_exempts_nobody() {
-        // The default posture: with no env var set, nothing is exempt. Guards
-        // against the allowlist silently becoming a blanket bypass.
-        assert!(
-            !super::uid_is_allowlisted("uid"),
-            "an unset allowlist must exempt nothing"
-        );
-        assert!(
-            !super::uid_is_allowlisted(""),
-            "an empty subject must never match, even if the list is misconfigured"
-        );
     }
 
     #[test]
@@ -386,6 +544,22 @@ mod tests {
             verified_email(&claims(Some("  person@example.test  "), Some(true))).unwrap(),
             "person@example.test"
         );
+    }
+
+    #[test]
+    fn duplicate_email_variant_exposes_a_stable_machine_readable_code() {
+        assert_eq!(
+            ProvisionError::EmailAlreadyLinked.to_string(),
+            EMAIL_ALREADY_LINKED
+        );
+    }
+
+    #[test]
+    fn non_database_errors_are_never_email_conflicts() {
+        assert!(!is_global_email_conflict(&sqlx::Error::RowNotFound));
+        assert!(!is_global_email_conflict(&sqlx::Error::Protocol(
+            "users_global_email_unique".into()
+        )));
     }
 
     #[test]

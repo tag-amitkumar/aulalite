@@ -233,6 +233,10 @@ async fn register_package(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or(parsed.launch_href);
+    // The href becomes part of an object key under the package prefix, so it
+    // must stay inside it — reject traversal, absolute paths and URLs whether
+    // they came from the request body or from the manifest.
+    let launch_href = validate_launch_href(&launch_href)?;
 
     let row = db::scorm::insert(
         &s.pool,
@@ -299,6 +303,17 @@ async fn launch(
     // key (strip the .zip filename, append the package id as the extraction dir).
     let base_key = extracted_base_key(&asset.object_key, pkg.id);
     let launch_object = join_key(&base_key, &pkg.launch_href);
+    // Package extraction is not implemented yet (roadmap Phase 6), so this
+    // prefix is normally empty. Presigning a missing key hands the learner a
+    // URL that 404s inside the player iframe with no explanation; fail with a
+    // clear, actionable error instead.
+    match s.storage.head_object(&launch_object).await {
+        Ok(_) => {}
+        Err(crate::storage::StorageError::NotFound(_)) => {
+            return Err(ApiError::BadRequest("scorm_package_not_extracted".into()));
+        }
+        Err(e) => return Err(ApiError::Internal(format!("scorm launch head: {e}"))),
+    }
     let launch_url = s
         .storage
         .presigned_get_url(&launch_object, LAUNCH_TTL)
@@ -386,13 +401,17 @@ fn parse_manifest(xml: &str) -> Option<ParsedManifest> {
 /// ambiguous (the most permissive runtime for legacy content).
 fn detect_version(xml: &str) -> String {
     let lower = xml.to_ascii_lowercase();
-    // Explicit `schemaversion` is authoritative when present.
-    if let Some(v) = attr_value(&lower, "schemaversion") {
-        if v.contains("2004") || v.contains("1.3") {
-            return "2004".to_string();
+    // Conformant manifests carry it as an ELEMENT
+    // (`<schemaversion>1.2</schemaversion>`); read that first, then the
+    // attribute form. Both are authoritative over the document-wide sniff.
+    if let Some(v) = element_text(&lower, "schemaversion") {
+        if let Some(version) = classify_schema_version(&v) {
+            return version;
         }
-        if v.contains("1.2") {
-            return "1.2".to_string();
+    }
+    if let Some(v) = attr_value(&lower, "schemaversion") {
+        if let Some(version) = classify_schema_version(&v) {
+            return version;
         }
     }
     // Otherwise sniff well-known 2004 markers; default to 1.2 (most permissive).
@@ -400,6 +419,30 @@ fn detect_version(xml: &str) -> String {
         return "2004".to_string();
     }
     "1.2".to_string()
+}
+
+/// Map a `schemaversion` value onto the runtime label, or None when it says
+/// nothing useful.
+fn classify_schema_version(value: &str) -> Option<String> {
+    if value.contains("2004") || value.contains("1.3") {
+        return Some("2004".to_string());
+    }
+    if value.contains("1.2") {
+        return Some("1.2".to_string());
+    }
+    None
+}
+
+/// Text content of the first `<name>…</name>` element in an already-lowercased
+/// document, trimmed. Returns None when the element is absent or empty.
+fn element_text(lower_xml: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}");
+    let start = lower_xml.find(&open)?;
+    let after_tag = start + lower_xml[start..].find('>')? + 1;
+    let rest = &lower_xml[after_tag..];
+    let end = rest.find('<')?;
+    let text = rest[..end].trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// Find the `href` of the first `<resource ...>` element (the launch resource).
@@ -475,17 +518,61 @@ fn extracted_base_key(zip_object_key: &str, package_id: Uuid) -> String {
     }
 }
 
+/// Maximum accepted launch href length (object keys are capped well below the
+/// S3 1024-byte limit once the package prefix is prepended).
+const MAX_LAUNCH_HREF_LEN: usize = 512;
+
+/// Validate a launch href before it is stored: it is later joined onto the
+/// package's object-key prefix, so it must be a relative, in-prefix path — no
+/// `..` segment, no absolute path, no scheme, no control characters.
+fn validate_launch_href(href: &str) -> Result<String, ApiError> {
+    let trimmed = href.trim();
+    let invalid = |reason: &str| ApiError::Validation(format!("launch_href_invalid: {reason}"));
+    if trimmed.is_empty() {
+        return Err(invalid("empty"));
+    }
+    if trimmed.len() > MAX_LAUNCH_HREF_LEN {
+        return Err(invalid("too long"));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(invalid("control character"));
+    }
+    if trimmed.starts_with('/') {
+        return Err(invalid("absolute path"));
+    }
+    if trimmed.contains('\\') {
+        return Err(invalid("backslash"));
+    }
+    // A scheme (`https:`, `file:`) or an authority would escape the bucket
+    // prefix entirely. Any `:` before the first `/` is a scheme-ish prefix.
+    let path_only = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let before_slash = path_only.split('/').next().unwrap_or(path_only);
+    if before_slash.contains(':') {
+        return Err(invalid("scheme or drive letter"));
+    }
+    if path_only.split('/').any(|seg| seg == "..") {
+        return Err(invalid("parent directory segment"));
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Join a base key and a relative href into a single object key, normalizing
-/// slashes and stripping any leading "./" or "/".
+/// slashes, stripping any leading "./" or "/", and dropping "." / ".."
+/// segments so an already-stored bad row cannot escape the package prefix.
 fn join_key(base: &str, href: &str) -> String {
     let href = href.trim_start_matches("./").trim_start_matches('/');
     // Drop any query/fragment for the object lookup (the player re-applies them
     // against base_url client-side).
     let href = href.split(['?', '#']).next().unwrap_or(href);
+    let cleaned = href
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .collect::<Vec<_>>()
+        .join("/");
     if base.is_empty() {
-        href.to_string()
+        cleaned
     } else {
-        format!("{}/{}", base.trim_end_matches('/'), href)
+        format!("{}/{}", base.trim_end_matches('/'), cleaned)
     }
 }
 
@@ -583,6 +670,53 @@ mod tests {
             join_key("t/scorm-1", "page.html?x=1#a"),
             "t/scorm-1/page.html"
         );
+    }
+
+    #[test]
+    fn schemaversion_element_beats_a_stray_2004() {
+        // Conformant 1.2 manifest that merely MENTIONS 2004 elsewhere.
+        let xml = r#"<manifest>
+            <metadata><schemaversion>1.2</schemaversion></metadata>
+            <resources>
+              <resource href="2004-course/index.html"></resource>
+            </resources>
+          </manifest>"#;
+        assert_eq!(detect_version(xml), "1.2");
+    }
+
+    #[test]
+    fn schemaversion_attribute_form_still_works() {
+        let xml = r#"<manifest schemaversion="2004 3rd Edition"></manifest>"#;
+        assert_eq!(detect_version(xml), "2004");
+    }
+
+    #[test]
+    fn launch_href_rejects_escapes() {
+        for bad in [
+            "../../etc/passwd",
+            "/absolute/index.html",
+            "https://evil.test/x.html",
+            "a/../../b.html",
+            r"c:\windows\index.html",
+            "",
+            "   ",
+        ] {
+            assert!(
+                validate_launch_href(bad).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+        let ok = validate_launch_href(" shared/launch.html ").expect("relative href");
+        assert_eq!(ok, "shared/launch.html");
+    }
+
+    #[test]
+    fn join_key_drops_traversal_segments() {
+        assert_eq!(
+            join_key("t/scorm-1", "a/../../b.html"),
+            "t/scorm-1/a/b.html"
+        );
+        assert_eq!(join_key("t/scorm-1", "./a//b.html"), "t/scorm-1/a/b.html");
     }
 
     #[test]

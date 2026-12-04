@@ -164,6 +164,27 @@ Dokploy UI.
 > `/v3/config/global/get` (port 9997). The Dokploy production stack does not
 > publish 9997 on the host, but if it was ever exposed, rotate the secret.
 
+### Live room "Failed to fetch" troubleshooting (media DNS)
+
+The browser reaches `live.elementors.guru` (WHIP/WHEP) and
+`stream.elementors.guru` (HLS) **directly** — only signalling goes over HTTPS;
+media itself rides UDP `8189`. When one of these hostnames has no public DNS
+record, users see nothing more actionable than `Couldn't connect to the video
+stream (media server not reachable at …)` and the console shows
+`TypeError: Failed to fetch` (issue #39: the `live.elementors.guru` record was
+missing while every other host resolved). Diagnosis:
+
+```powershell
+Resolve-DnsName live.elementors.guru    # NXDOMAIN ⇒ users cannot join classes
+Resolve-DnsName stream.elementors.guru
+```
+
+Remediation: create the missing A/AAAA (or CNAME) record per step 4, add the
+matching TLS domain in Dokploy's Domains UI, and redeploy. `ops/preflight.ps1`
+resolves both hostnames from `ops/dokploy.env.example` before every release and
+fails with this same guidance (pass `-SkipMediaDns` to bypass on an offline
+workstation).
+
 ### Application data-key rotation
 
 TOTP seeds and tenant OIDC client secrets are AES-256-GCM encrypted before

@@ -150,6 +150,29 @@ pub fn routes() -> Router<AppState> {
 /// integration tests can drive the endpoints under StubAuth.
 #[doc(hidden)]
 pub fn router_for_tests(pool: PgPool) -> Router {
+    test_router(TestState {
+        pool,
+        mailer: None,
+        app_origin: "http://localhost".into(),
+    })
+}
+
+/// Like [`router_for_tests`] but owner invitations are sent through `mailer`
+/// (both `INVITE_TOKEN_ACCEPT` states).
+#[doc(hidden)]
+pub fn router_for_tests_with_mailer(
+    pool: PgPool,
+    mailer: crate::services::invite_delivery::InviteMailer,
+    app_origin: String,
+) -> Router {
+    test_router(TestState {
+        pool,
+        mailer: Some(mailer),
+        app_origin,
+    })
+}
+
+fn test_router(state: TestState) -> Router {
     Router::new()
         .route(
             "/v1/platform/tenants",
@@ -171,12 +194,14 @@ pub fn router_for_tests(pool: PgPool) -> Router {
             "/v1/platform/tenants/{id}/pending-owner-invitation",
             routing::patch(replace_pending_owner_invitation_t),
         )
-        .with_state(TestState { pool })
+        .with_state(state)
 }
 
 #[derive(Clone)]
 struct TestState {
     pool: PgPool,
+    mailer: Option<crate::services::invite_delivery::InviteMailer>,
+    app_origin: String,
 }
 
 // ===========================================================================
@@ -197,7 +222,10 @@ async fn create_tenant(
 ) -> Result<Json<TenantSummaryDto>, ApiError> {
     create_inner(
         &s.pool,
-        Some(s.email_link_sender.as_ref()),
+        Some(&crate::services::invite_delivery::InviteMailer::from_env(
+            s.email_link_sender.clone(),
+            s.email_notifier.clone(),
+        )),
         &s.app_origin,
         &ctx,
         b,
@@ -239,7 +267,10 @@ async fn replace_pending_owner_invitation(
 ) -> Result<Json<PendingOwnerInvitationDto>, ApiError> {
     replace_pending_owner_invitation_inner(
         &s.pool,
-        Some(s.email_link_sender.as_ref()),
+        Some(&crate::services::invite_delivery::InviteMailer::from_env(
+            s.email_link_sender.clone(),
+            s.email_notifier.clone(),
+        )),
         &s.app_origin,
         &ctx,
         id,
@@ -264,7 +295,7 @@ async fn create_tenant_t(
     Extension(ctx): Extension<RequestContext>,
     Json(b): Json<CreateTenantBody>,
 ) -> Result<Json<TenantSummaryDto>, ApiError> {
-    create_inner(&s.pool, None, "http://localhost", &ctx, b).await
+    create_inner(&s.pool, s.mailer.as_ref(), &s.app_origin, &ctx, b).await
 }
 
 async fn patch_tenant_status_t(
@@ -299,7 +330,15 @@ async fn replace_pending_owner_invitation_t(
     Path(id): Path<Uuid>,
     Json(body): Json<ReplacePendingOwnerInvitationBody>,
 ) -> Result<Json<PendingOwnerInvitationDto>, ApiError> {
-    replace_pending_owner_invitation_inner(&s.pool, None, "http://localhost", &ctx, id, body).await
+    replace_pending_owner_invitation_inner(
+        &s.pool,
+        s.mailer.as_ref(),
+        &s.app_origin,
+        &ctx,
+        id,
+        body,
+    )
+    .await
 }
 
 // ===========================================================================
@@ -319,7 +358,7 @@ async fn list_inner(
 
 async fn create_inner(
     pool: &PgPool,
-    email_sender: Option<&dyn crate::services::invitations::EmailLinkSender>,
+    mailer: Option<&crate::services::invite_delivery::InviteMailer>,
     app_origin: &str,
     ctx: &RequestContext,
     b: CreateTenantBody,
@@ -348,12 +387,16 @@ async fn create_inner(
         }
     };
 
-    if let Some(sender) = email_sender {
-        let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
-        sender
-            .send_invite(admin_email, &continue_url)
-            .await
-            .map_err(|error| ApiError::Internal(format!("email send failed: {error}")))?;
+    if let Some(mailer) = mailer {
+        send_owner_invite(
+            pool,
+            mailer,
+            app_origin,
+            ctx.user_id,
+            tenant_id,
+            admin_email,
+        )
+        .await?;
     }
 
     // Re-read the summary for the response (member_count = 0, plan_id = None on
@@ -462,7 +505,7 @@ fn map_owner_recovery_error(error: sqlx::Error) -> ApiError {
 
 async fn replace_pending_owner_invitation_inner(
     pool: &PgPool,
-    email_sender: Option<&dyn crate::services::invitations::EmailLinkSender>,
+    mailer: Option<&crate::services::invite_delivery::InviteMailer>,
     app_origin: &str,
     ctx: &RequestContext,
     tenant_id: Uuid,
@@ -483,12 +526,8 @@ async fn replace_pending_owner_invitation_inner(
         .await
         .map_err(map_pending_owner_invitation_error)?;
 
-    if let Some(sender) = email_sender {
-        let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
-        sender
-            .send_invite(email, &continue_url)
-            .await
-            .map_err(|error| ApiError::Internal(format!("email send failed: {error}")))?;
+    if let Some(mailer) = mailer {
+        send_owner_invite(pool, mailer, app_origin, ctx.user_id, tenant_id, email).await?;
     }
 
     Ok(Json(PendingOwnerInvitationDto {
@@ -496,6 +535,47 @@ async fn replace_pending_owner_invitation_inner(
         email: row.email,
         created_at: row.created_at,
     }))
+}
+
+/// Email the pending owner (academy administrator) invitation of `tenant_id`.
+/// Flag off: the Firebase email link, as before. Flag on: a fresh invite
+/// token is issued for that pending invitation and the contextual
+/// "administer {org}" email carries it.
+async fn send_owner_invite(
+    pool: &PgPool,
+    mailer: &crate::services::invite_delivery::InviteMailer,
+    app_origin: &str,
+    actor_user_id: Uuid,
+    tenant_id: Uuid,
+    email: &str,
+) -> Result<(), ApiError> {
+    let raw_token = if mailer.token_accept {
+        db::platform::issue_owner_invitation_token(pool, actor_user_id, tenant_id, email)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+    } else {
+        None
+    };
+    let continue_url = format!("{}/accept-invite", app_origin.trim_end_matches('/'));
+    mailer
+        .deliver(
+            pool,
+            app_origin,
+            email,
+            &continue_url,
+            raw_token.as_deref(),
+            crate::services::invite_email::InviteEmailKind::Admin,
+            &crate::services::invite_delivery::InviteFacts {
+                tenant_id,
+                inviter_user_id: actor_user_id,
+                course_id: None,
+                student_user_id: None,
+                role: Some("org_owner".into()),
+                expires_at: None,
+            },
+        )
+        .await
+        .map_err(|error| ApiError::Internal(format!("email send failed: {error}")))
 }
 
 fn valid_email(email: &str) -> bool {

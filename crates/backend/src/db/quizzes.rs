@@ -239,6 +239,12 @@ pub async fn count_submitted_attempts(
 /// N+1 (list_questions + list_my_attempts per quiz) on the course quiz list;
 /// it also avoids deserializing answer-key prompts server-side just to count
 /// them.
+///
+/// `best_score`/`best_max` come from ONE attempt (`DISTINCT ON`, ranked by
+/// ratio) rather than two independent `MAX()`es: a quiz's question set (and
+/// therefore its total points) can change between attempts, so taking the max
+/// of each column separately can pair a score with a `max_points` from a
+/// different attempt and understate the percentage.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct QuizListStats {
     pub quiz_id: Uuid,
@@ -257,21 +263,30 @@ pub async fn list_stats_for_course(
         "SELECT q.id AS quiz_id,
                 COUNT(qq.id) AS question_count,
                 COALESCE(a.submitted_count, 0) AS my_submitted_attempts,
-                a.best_score AS my_best_score,
-                a.best_max AS my_best_max
+                b.best_score AS my_best_score,
+                b.best_max AS my_best_max
            FROM quizzes q
            LEFT JOIN quiz_questions qq ON qq.quiz_id = q.id
            LEFT JOIN (
-                SELECT quiz_id,
-                       COUNT(*) AS submitted_count,
-                       MAX(score_points) AS best_score,
-                       MAX(max_points) AS best_max
+                SELECT quiz_id, COUNT(*) AS submitted_count
                   FROM quiz_attempts
                  WHERE user_id = $2 AND submitted_at IS NOT NULL
                  GROUP BY quiz_id
            ) a ON a.quiz_id = q.id
+           LEFT JOIN (
+                SELECT DISTINCT ON (quiz_id)
+                       quiz_id,
+                       score_points AS best_score,
+                       max_points AS best_max
+                  FROM quiz_attempts
+                 WHERE user_id = $2 AND submitted_at IS NOT NULL
+                 ORDER BY quiz_id,
+                          (score_points::numeric / NULLIF(max_points, 0))
+                              DESC NULLS LAST,
+                          submitted_at DESC
+           ) b ON b.quiz_id = q.id
           WHERE q.course_id = $1
-          GROUP BY q.id, a.submitted_count, a.best_score, a.best_max",
+          GROUP BY q.id, a.submitted_count, b.best_score, b.best_max",
     )
     .bind(course_id)
     .bind(user_id)
@@ -382,19 +397,33 @@ pub async fn attempt_answers(
 
 /// Staff rollup: per-student best score on one quiz:
 /// (user_id, display_name, email, attempts, best_score, best_max).
+///
+/// `best_score`/`best_max` are read off ONE attempt (`DISTINCT ON`, ranked by
+/// ratio) — see `list_stats_for_course` for why two independent `MAX()`es are
+/// wrong once a quiz's question set changes between attempts.
 pub async fn quiz_student_summary(
     conn: &mut PgConnection,
     quiz_id: Uuid,
 ) -> sqlx::Result<Vec<(Uuid, Option<String>, String, i64, Option<i32>, Option<i32>)>> {
     sqlx::query_as(
-        "SELECT qa.user_id, u.display_name, u.email::text, \
-                count(*) AS attempts, \
-                max(qa.score_points) AS best_score, \
-                max(qa.max_points) AS best_max \
-         FROM quiz_attempts qa \
-         JOIN users u ON u.id = qa.user_id \
-         WHERE qa.quiz_id = $1 AND qa.submitted_at IS NOT NULL \
-         GROUP BY qa.user_id, u.display_name, u.email \
+        "SELECT a.user_id, u.display_name, u.email::text, \
+                a.attempts, b.best_score, b.best_max \
+         FROM ( \
+              SELECT user_id, count(*) AS attempts \
+                FROM quiz_attempts \
+               WHERE quiz_id = $1 AND submitted_at IS NOT NULL \
+               GROUP BY user_id \
+         ) a \
+         JOIN users u ON u.id = a.user_id \
+         LEFT JOIN ( \
+              SELECT DISTINCT ON (user_id) \
+                     user_id, score_points AS best_score, max_points AS best_max \
+                FROM quiz_attempts \
+               WHERE quiz_id = $1 AND submitted_at IS NOT NULL \
+               ORDER BY user_id, \
+                        (score_points::numeric / NULLIF(max_points, 0)) DESC NULLS LAST, \
+                        submitted_at DESC \
+         ) b ON b.user_id = a.user_id \
          ORDER BY u.display_name NULLS LAST, u.email",
     )
     .bind(quiz_id)

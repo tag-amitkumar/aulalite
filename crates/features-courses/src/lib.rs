@@ -1,20 +1,28 @@
 //! Phase 1a feature crate: courses, modules, lessons, enrollment, schedule.
 //! Real screens added in subsequent tasks.
+// `doc_overindented_list_items` and `too_many_arguments` are allowed here for
+// the same reason they are in `backend`: the crate documents multi-argument
+// hooks with aligned `*` lists, and a few WebRTC/session entry points genuinely
+// take more than seven parameters. Both only surface on the wasm32 target,
+// which CI does not currently lint — see docs/audit-followups.md.
 #![allow(
     dead_code,
     non_snake_case,
     clippy::doc_lazy_continuation,
+    clippy::doc_overindented_list_items,
     clippy::redundant_locals,
+    clippy::too_many_arguments,
     clippy::type_complexity
 )]
 
 pub mod a11y;
-pub use a11y::{use_focus_trap, FocusTrap, SkipToContent, MAIN_CONTENT_ID};
+pub use a11y::{SkipToContent, MAIN_CONTENT_ID};
 pub mod accept_invite;
 pub mod active_session;
 pub mod announcements;
 pub mod api;
 pub mod app_shell;
+pub mod class_time;
 pub mod code_modal;
 pub mod command_palette;
 pub mod course_builder;
@@ -26,9 +34,12 @@ pub mod course_progress;
 pub mod dashboard;
 pub mod error_messages;
 pub mod file_asset_image;
+pub mod first_name_prompt;
 pub mod invite_modal;
+pub mod leave_warning;
 pub mod lesson_editor;
 pub mod onboarding_wizard;
+pub mod org_overview;
 pub mod quiz_editor;
 pub mod quiz_list;
 pub mod quiz_take;
@@ -54,6 +65,7 @@ pub mod locale_switcher;
 pub use locale_switcher::LocaleSwitcher;
 pub mod peer_review;
 pub mod scorm_player;
+pub mod student_profile;
 pub use scorm_player::{ScormPlayer, ScormTab};
 pub mod security_settings;
 pub use security_settings::SecuritySettings;
@@ -90,15 +102,26 @@ pub mod live_room_view;
 pub mod live_room_whiteboard;
 pub mod markdown;
 pub mod notification_bell;
-pub use live_room_shell::{should_poll_for_start, CallerRole, LiveRoomShell, SessionStatus};
+pub use live_room_shell::{CallerRole, LiveRoomShell, SessionStatus};
 pub mod assignment_list;
 pub mod attendance_panel;
+pub mod erp_admissions;
+pub mod erp_campus_ops;
+pub mod erp_comms;
+pub mod erp_exams;
+pub mod erp_finance;
+pub mod erp_foundation;
+pub mod erp_people;
+pub mod erp_smart_ai;
+pub mod erp_smart_engage;
+pub mod erp_smart_learn;
+pub mod erp_smart_ops;
+pub mod erp_smart_predict;
+pub mod erp_timetable;
 pub mod live_room_audio_publisher;
 pub mod live_room_chat;
-pub mod live_room_capture;
 pub mod live_room_devices;
 pub mod live_room_hand_raise;
-pub mod live_room_ice;
 pub mod live_room_polls;
 pub mod live_room_prejoin;
 pub mod live_room_presence;

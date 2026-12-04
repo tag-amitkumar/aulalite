@@ -222,7 +222,8 @@ pub async fn insert_invitation(
     .bind(course_id)
     .bind(email)
     .bind(role)
-    .bind(token)
+    // Only the hash is stored: the raw token mints a session (token-accept).
+    .bind(crate::services::invite_token::hash_invite_token(token))
     .bind(expires_at)
     .bind(created_by)
     .fetch_one(&mut **tx)
@@ -295,7 +296,7 @@ pub async fn lookup_invitation_bypass_rls(
         "SELECT invitation_id, tenant_id, course_id, email::text, role, status, expires_at
                FROM lookup_invitation_by_token($1)",
     )
-    .bind(token)
+    .bind(crate::services::invite_token::hash_invite_token(token))
     .fetch_optional(pool)
     .await?;
     Ok(row.map(

@@ -17,6 +17,9 @@
 //! escaped per RFC 4180: a value is wrapped in double-quotes and its inner
 //! double-quotes doubled whenever it contains a comma, quote, CR, or LF. This
 //! defends against display names like `Doe, Jane` corrupting the column layout.
+//! Fields that would otherwise be read as a spreadsheet formula (a leading `=`,
+//! `+`, `-`, `@`, TAB or CR) are additionally prefixed with `'` so an
+//! IdP-supplied display name cannot execute in the grader's spreadsheet.
 use axum::extract::{Extension, Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -32,13 +35,24 @@ fn is_org_admin(ctx: &RequestContext) -> bool {
     ctx.can_manage_organization()
 }
 
-/// RFC 4180 field escaping: quote the field (doubling any embedded quotes) iff
-/// it contains a character that would otherwise break the row/column framing.
+/// RFC 4180 field escaping plus spreadsheet-formula neutralization.
+///
+/// A cell whose first character is `=`, `+`, `-`, `@`, TAB or CR is interpreted
+/// as a formula by Excel / Sheets / LibreOffice (CSV injection), and
+/// `display_name` / `email` originate from the IdP profile the user controls.
+/// Such a value is prefixed with a single quote so the spreadsheet stores it as
+/// text; the result is then quoted (doubling any embedded quotes) iff it
+/// contains a character that would otherwise break the row/column framing.
 fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
+    let neutralized = if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{field}")
     } else {
         field.to_string()
+    };
+    if neutralized.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
     }
 }
 
@@ -196,6 +210,23 @@ mod tests {
         assert!(csv.contains("\"Doe, \"\"Jane\"\"\n\""));
         // Numeric columns are never quoted.
         assert!(csv.contains(",605,2\r\n"));
+    }
+
+    #[test]
+    fn neutralizes_spreadsheet_formulas() {
+        assert_eq!(csv_escape("=1+1"), "'=1+1");
+        assert_eq!(csv_escape("@SUM(A1)"), "'@SUM(A1)");
+        // A neutralized field that also needs framing is still quoted.
+        assert_eq!(csv_escape("=cmd,x"), "\"'=cmd,x\"");
+        // Ordinary values are untouched.
+        assert_eq!(csv_escape("Jane Doe"), "Jane Doe");
+
+        let csv = rows_to_csv(&[row(Some("=HYPERLINK(\"http://evil\")"), None, 1, 0, false)]);
+        let data_line = csv.lines().nth(1).unwrap();
+        assert!(
+            !data_line.starts_with('='),
+            "formula must not lead the cell: {data_line}"
+        );
     }
 
     #[test]

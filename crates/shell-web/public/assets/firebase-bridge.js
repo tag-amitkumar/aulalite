@@ -81,8 +81,9 @@
       // That is not cosmetic: the auth bootstrap treats a null token as
       // anonymous and redirects to /login, so every page load and every hard
       // navigation bounced a signed-in Firebase user back to the login screen.
-      // It stayed hidden while the local-login bypass was on, because that path
-      // reads a token out of localStorage synchronously and returned first.
+      // It stayed hidden while only the local-login bypass was usable, because
+      // that path reads a token out of localStorage synchronously and returned
+      // first.
       //
       // Wait for the restore to settle before answering. `authStateReady()`
       // exists from SDK 9.17; the listener below is the equivalent for older

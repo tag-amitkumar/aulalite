@@ -119,6 +119,12 @@ pub fn AdminHome() -> Element {
                     member_meta,
                 )}
                 {admin_card(
+                    "/admin/enrollments",
+                    "Enrollments",
+                    "Enroll students in published courses by enrollment number and review enrollment records.",
+                    None,
+                )}
+                {admin_card(
                     "/admin/integrations",
                     "Integrations",
                     "Manage API keys, webhooks, SSO, and LTI setup.",
@@ -134,6 +140,12 @@ pub fn AdminHome() -> Element {
                     "/admin/files",
                     "Files",
                     "Browse file assets uploaded in this tenant.",
+                    None,
+                )}
+                {admin_card(
+                    "/admin/erp",
+                    "ERP console",
+                    "Campuses, admissions, fees, staff, timetable, exams, and campus services.",
                     None,
                 )}
                 {admin_card(

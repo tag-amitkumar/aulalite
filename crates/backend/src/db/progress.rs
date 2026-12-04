@@ -101,38 +101,75 @@ pub async fn first_incomplete_lesson(
     .await
 }
 
+/// One course row of `GET /v1/me/progress`.
+///
+/// `total`/`completed` already fold published module-attached quizzes into
+/// the lesson counts — the same item definition the single-course progress
+/// screen uses — and `resume_*` is the first incomplete lesson.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MyCourseProgressRow {
+    pub course_id: Uuid,
+    pub slug: String,
+    pub title: String,
+    pub total: i64,
+    pub completed: i64,
+    pub last_activity: Option<chrono::DateTime<chrono::Utc>>,
+    pub resume_lesson_id: Option<Uuid>,
+    pub resume_lesson_title: Option<String>,
+}
+
 /// Per-course progress rows for every published course the user is an
-/// active student of: (course_id, slug, title, total, completed,
-/// last_activity).
+/// active student of.
+///
+/// Lesson counts, published module-quiz counts and the resume point are all
+/// resolved in this one statement via `LEFT JOIN LATERAL`: the handler used
+/// to issue three extra round trips per enrolled course.
 pub async fn my_course_progress(
     conn: &mut PgConnection,
     user_id: Uuid,
     tenant_id: Uuid,
-) -> sqlx::Result<
-    Vec<(
-        Uuid,
-        String,
-        String,
-        i64,
-        i64,
-        Option<chrono::DateTime<chrono::Utc>>,
-    )>,
-> {
+) -> sqlx::Result<Vec<MyCourseProgressRow>> {
     sqlx::query_as(
-        "SELECT c.id, c.slug, c.title, \
-                count(l.id) AS total, \
-                count(lc.lesson_id) AS completed, \
-                max(lc.completed_at) AS last_activity \
+        "SELECT c.id AS course_id, c.slug, c.title, \
+                p.lesson_total + qz.quiz_total AS total, \
+                p.lesson_completed + qz.quiz_completed AS completed, \
+                p.last_activity, \
+                r.lesson_id AS resume_lesson_id, \
+                r.lesson_title AS resume_lesson_title \
          FROM course_memberships cm \
          JOIN courses c ON c.id = cm.course_id \
-         LEFT JOIN lessons l ON l.course_id = c.id \
-         LEFT JOIN lesson_completions lc \
-             ON lc.lesson_id = l.id AND lc.user_id = cm.user_id \
+         LEFT JOIN LATERAL ( \
+              SELECT count(l.id) AS lesson_total, \
+                     count(lc.lesson_id) AS lesson_completed, \
+                     max(lc.completed_at) AS last_activity \
+                FROM lessons l \
+                LEFT JOIN lesson_completions lc \
+                       ON lc.lesson_id = l.id AND lc.user_id = cm.user_id \
+               WHERE l.course_id = c.id \
+         ) p ON TRUE \
+         LEFT JOIN LATERAL ( \
+              SELECT count(DISTINCT q.id) AS quiz_total, \
+                     count(DISTINCT qa.quiz_id) AS quiz_completed \
+                FROM quizzes q \
+                LEFT JOIN quiz_attempts qa \
+                       ON qa.quiz_id = q.id AND qa.user_id = cm.user_id \
+                      AND qa.submitted_at IS NOT NULL \
+               WHERE q.course_id = c.id AND q.module_id IS NOT NULL \
+                 AND q.status = 'published' \
+         ) qz ON TRUE \
+         LEFT JOIN LATERAL ( \
+              SELECT l.id AS lesson_id, l.title AS lesson_title \
+                FROM lessons l \
+                JOIN modules m ON m.id = l.module_id \
+               WHERE l.course_id = c.id AND NOT EXISTS ( \
+                     SELECT 1 FROM lesson_completions lc \
+                      WHERE lc.lesson_id = l.id AND lc.user_id = cm.user_id) \
+               ORDER BY m.sort_order, l.sort_order LIMIT 1 \
+         ) r ON TRUE \
          WHERE cm.user_id = $1 AND cm.tenant_id = $2 \
            AND cm.status = 'active' AND cm.role = 'student' \
            AND c.status = 'published' \
-         GROUP BY c.id, c.slug, c.title \
-         ORDER BY max(lc.completed_at) DESC NULLS LAST, c.title",
+         ORDER BY p.last_activity DESC NULLS LAST, c.title",
     )
     .bind(user_id)
     .bind(tenant_id)
@@ -141,19 +178,34 @@ pub async fn my_course_progress(
 }
 
 /// Teacher view: per-student completion counts for a course:
-/// (user_id, display_name, email, completed).
+/// (user_id, display_name, email, completed_lessons, completed_module_quizzes).
+///
+/// The quiz count repeats the definition of
+/// `db::quizzes::completed_module_quiz_count` (a published module-attached
+/// quiz with at least one submitted attempt) so the roster rollup counts the
+/// same items as the student's own progress screen instead of lessons only.
 pub async fn course_student_progress(
     conn: &mut PgConnection,
     course_id: Uuid,
-) -> sqlx::Result<Vec<(Uuid, Option<String>, String, i64)>> {
+) -> sqlx::Result<Vec<(Uuid, Option<String>, String, i64, i64)>> {
     sqlx::query_as(
-        "SELECT cm.user_id, u.display_name, u.email::text, count(lc.lesson_id) AS completed \
+        "SELECT cm.user_id, u.display_name, u.email::text, \
+                count(lc.lesson_id) AS completed, \
+                COALESCE(mq.quiz_completed, 0) AS quiz_completed \
          FROM course_memberships cm \
          JOIN users u ON u.id = cm.user_id \
          LEFT JOIN lesson_completions lc \
              ON lc.user_id = cm.user_id AND lc.course_id = cm.course_id \
+         LEFT JOIN ( \
+              SELECT qa.user_id, count(DISTINCT q.id) AS quiz_completed \
+                FROM quizzes q \
+                JOIN quiz_attempts qa ON qa.quiz_id = q.id \
+               WHERE q.course_id = $1 AND q.module_id IS NOT NULL \
+                 AND q.status = 'published' AND qa.submitted_at IS NOT NULL \
+               GROUP BY qa.user_id \
+         ) mq ON mq.user_id = cm.user_id \
          WHERE cm.course_id = $1 AND cm.role = 'student' AND cm.status = 'active' \
-         GROUP BY cm.user_id, u.display_name, u.email \
+         GROUP BY cm.user_id, u.display_name, u.email, mq.quiz_completed \
          ORDER BY u.display_name NULLS LAST, u.email",
     )
     .bind(course_id)

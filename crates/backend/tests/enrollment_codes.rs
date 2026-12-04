@@ -42,8 +42,8 @@ async fn course_for(pool: &sqlx::PgPool, tenant: uuid::Uuid, owner: uuid::Uuid) 
         .await
         .unwrap();
     let id: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO courses (tenant_id, slug, title, owner_user_id)
-         VALUES ($1, $2, 'C', $3) RETURNING id",
+        "INSERT INTO courses (tenant_id, slug, title, owner_user_id, status)
+         VALUES ($1, $2, 'C', $3, 'published') RETURNING id",
     )
     .bind(tenant)
     .bind(format!("c-{}", uuid::Uuid::new_v4()))

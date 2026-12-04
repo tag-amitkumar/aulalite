@@ -36,8 +36,8 @@ use crate::error::ApiError;
 use crate::services::oidc;
 use crate::AppState;
 
-/// State for the UNAUTHENTICATED SSO router. Mirrors `DevLoginState`: it carries
-/// only what the public start/callback handlers need.
+/// State for the UNAUTHENTICATED SSO router. It carries only what the public
+/// start/callback handlers need.
 #[derive(Clone)]
 pub struct SsoState {
     pub pool: PgPool,
@@ -226,14 +226,21 @@ async fn callback(
 
     let firebase_uid = oidc::sso_firebase_uid(login.tenant_id, &cfg.issuer, &claims.sub);
 
+    // Several IdPs never emit `email_verified` at all. A tenant may opt in to
+    // trusting its own provider's asserted address in that case; the default is
+    // still to require the claim. See `resolve_email_verification`.
+    let (email_verified, asserted_email_trusted) =
+        resolve_email_verification(claims.email_verified, cfg.trust_asserted_email);
+
     // JIT-provision the global user row (mirrors local-login/dev-login).
     let provision_claims = FirebaseClaims {
         sub: firebase_uid.clone(),
         email: Some(email.to_string()),
-        // Preserve the provider's assertion exactly. JIT provisioning requires
-        // an explicit `true`; treating an omitted claim as verified would let an
-        // unverified address claim email-based tenant/course invitations.
-        email_verified: claims.email_verified,
+        // Preserve the provider's assertion exactly unless this connection has
+        // opted in above. JIT provisioning requires an explicit `true`; treating
+        // an omitted claim as verified by default would let an unverified
+        // address claim email-based tenant/course invitations.
+        email_verified,
         name: claims.name.clone(),
         picture: None,
         aud: oidc::SSO_SESSION_AUD.into(),
@@ -251,11 +258,40 @@ async fn callback(
     .await
     {
         Ok(user) => user,
-        Err(crate::auth::jit_provision::ProvisionError::MissingEmail)
-        | Err(crate::auth::jit_provision::ProvisionError::EmailNotVerified) => {
+        Err(crate::auth::jit_provision::ProvisionError::MissingEmail) => {
             return Ok(sso_error_redirect(
                 &state.app_origin,
                 "sso_verified_email_required",
+            ));
+        }
+        Err(crate::auth::jit_provision::ProvisionError::EmailNotVerified) => {
+            // The IdP asserted an address but did not assert
+            // `email_verified: true` (some IdPs omit the claim entirely, others
+            // assert `false`). Name it in the log and in a distinct SPA code,
+            // otherwise an admin's test login fails with no way to tell which
+            // claim was missing — and name the per-connection opt-in that
+            // resolves the omitted-claim case.
+            tracing::warn!(
+                tenant_id = %login.tenant_id,
+                issuer = %cfg.issuer,
+                email_verified = ?claims.email_verified,
+                trust_asserted_email = cfg.trust_asserted_email,
+                "SSO id_token carries no email_verified:true claim; rejecting sign-in"
+            );
+            return Ok(sso_error_redirect(
+                &state.app_origin,
+                "sso_email_not_verified",
+            ));
+        }
+        Err(crate::auth::jit_provision::ProvisionError::EmailAlreadyLinked) => {
+            tracing::warn!(
+                tenant_id = %login.tenant_id,
+                issuer = %cfg.issuer,
+                "SSO sign-in refused: asserted email already belongs to another account"
+            );
+            return Ok(sso_error_redirect(
+                &state.app_origin,
+                crate::auth::jit_provision::EMAIL_ALREADY_LINKED,
             ));
         }
         Err(crate::auth::jit_provision::ProvisionError::SeatLimitReached) => {
@@ -268,6 +304,35 @@ async fn callback(
             return Err(crate::auth::middleware::map_provision_error(error));
         }
     };
+
+    if asserted_email_trusted {
+        // The tenant chose to accept an address its IdP never marked verified.
+        // Record it where an org admin can see it, and keep the login working
+        // if the audit write itself fails (the access decision is already made).
+        tracing::warn!(
+            tenant_id = %login.tenant_id,
+            issuer = %cfg.issuer,
+            user_id = %user.user_id,
+            "SSO accepted an asserted email with no email_verified claim \
+             (trust_asserted_email is enabled for this connection)"
+        );
+        if let Err(error) = db::sso::record_asserted_email_trusted(
+            &state.pool,
+            login.tenant_id,
+            user.user_id,
+            &cfg.issuer,
+            email,
+        )
+        .await
+        {
+            tracing::error!(
+                %error,
+                tenant_id = %login.tenant_id,
+                user_id = %user.user_id,
+                "could not audit a trusted SSO email assertion"
+            );
+        }
+    }
 
     // Ensure the user is an ACTIVE member of the tenant (default role student).
     let activation = db::sso::ensure_enterprise_tenant_membership(
@@ -298,6 +363,24 @@ async fn callback(
     .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     Ok(sso_success_redirect(&state.app_origin, &token))
+}
+
+/// Decide the `email_verified` value handed to JIT provisioning, and report
+/// whether the per-connection opt-in was what made the sign-in possible.
+///
+/// The opt-in applies ONLY when the IdP omits the claim entirely — the case
+/// several providers never emit. An explicit `email_verified: false` is the IdP
+/// actively asserting the address is unverified, and `trust_asserted_email` is
+/// deliberately not allowed to override that.
+fn resolve_email_verification(
+    asserted: Option<bool>,
+    trust_asserted_email: bool,
+) -> (Option<bool>, bool) {
+    if trust_asserted_email && asserted.is_none() {
+        (Some(true), true)
+    } else {
+        (asserted, false)
+    }
 }
 
 /// Resolve a tenant's public slug for the admin-facing SSO login URL. This is
@@ -366,6 +449,10 @@ pub struct SsoConfigDto {
     pub jwks_url: String,
     pub enabled: bool,
     pub has_client_secret: bool,
+    /// Whether this connection accepts an asserted email from an IdP that never
+    /// sends `email_verified`. Reflects what is actually STORED, so an admin can
+    /// see that a requested change did not take effect.
+    pub trust_asserted_email: bool,
     /// The org-admin-shareable login URL for end users.
     pub login_url: String,
 }
@@ -382,6 +469,12 @@ pub struct UpsertSsoConfig {
     pub token_url: String,
     pub jwks_url: String,
     pub enabled: bool,
+    /// Per-tenant security trade-off: accept the IdP's asserted email when it
+    /// sends no `email_verified` claim. Omitted leaves the stored choice alone
+    /// (like `client_secret`), so a client that predates this field cannot
+    /// silently reset a deliberate decision.
+    #[serde(default)]
+    pub trust_asserted_email: Option<bool>,
 }
 
 const MAX_CLIENT_SECRET_BYTES: usize = 8 * 1024;
@@ -412,6 +505,7 @@ async fn config_dto(
         jwks_url: cfg.jwks_url.clone(),
         enabled: cfg.enabled,
         has_client_secret: cfg.has_client_secret,
+        trust_asserted_email: cfg.trust_asserted_email,
         login_url: format!("{}/v1/sso/{}/start", app_origin.trim_end_matches('/'), slug),
     })
 }
@@ -472,6 +566,7 @@ async fn put_config(
     let cfg = db::sso::upsert_config(
         &s.pool,
         tenant,
+        ctx.user_id,
         body.issuer.trim(),
         body.client_id.trim(),
         secret,
@@ -479,6 +574,7 @@ async fn put_config(
         body.token_url.trim(),
         body.jwks_url.trim(),
         body.enabled,
+        body.trust_asserted_email,
     )
     .await
     .map_err(|e| {
@@ -552,6 +648,66 @@ mod tests {
             loc,
             "https://app.example.com/sso/finish?error=access%20denied"
         );
+    }
+
+    #[test]
+    fn strict_connections_forward_the_provider_assertion_unchanged() {
+        assert_eq!(resolve_email_verification(None, false), (None, false));
+        assert_eq!(
+            resolve_email_verification(Some(false), false),
+            (Some(false), false)
+        );
+        assert_eq!(
+            resolve_email_verification(Some(true), false),
+            (Some(true), false)
+        );
+    }
+
+    #[test]
+    fn trusting_connections_accept_only_an_omitted_claim() {
+        // The case this setting exists for: the IdP never sends the claim.
+        assert_eq!(resolve_email_verification(None, true), (Some(true), true));
+        // An explicit `false` is the IdP asserting the address is NOT verified;
+        // the opt-in must never override that.
+        assert_eq!(
+            resolve_email_verification(Some(false), true),
+            (Some(false), false)
+        );
+        // Already verified: nothing was trusted on the tenant's behalf.
+        assert_eq!(
+            resolve_email_verification(Some(true), true),
+            (Some(true), false)
+        );
+    }
+
+    #[test]
+    fn upsert_body_without_the_flag_leaves_the_stored_choice_untouched() {
+        let body: UpsertSsoConfig = serde_json::from_str(
+            r#"{
+                "issuer": "https://idp.example.com",
+                "client_id": "client",
+                "authorize_url": "https://idp.example.com/authorize",
+                "token_url": "https://idp.example.com/token",
+                "jwks_url": "https://idp.example.com/jwks",
+                "enabled": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(body.trust_asserted_email, None);
+
+        let explicit: UpsertSsoConfig = serde_json::from_str(
+            r#"{
+                "issuer": "https://idp.example.com",
+                "client_id": "client",
+                "authorize_url": "https://idp.example.com/authorize",
+                "token_url": "https://idp.example.com/token",
+                "jwks_url": "https://idp.example.com/jwks",
+                "enabled": true,
+                "trust_asserted_email": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(explicit.trust_asserted_email, Some(true));
     }
 
     #[test]

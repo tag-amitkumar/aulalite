@@ -8,8 +8,24 @@ FROM rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    pkg-config libssl-dev ca-certificates binaryen git \
+    pkg-config libssl-dev ca-certificates curl xz-utils git \
     && rm -rf /var/lib/apt/lists/*
+
+# Binaryen (wasm-opt) from upstream, NOT from apt.
+#
+# Debian bookworm ships wasm-opt 108 (2022). The WASM that Rust 1.94 emits uses
+# features that old a binaryen cannot parse, so `dx build --release` died with
+# "wasm-opt failed with status code exit status: 1" and then "Failed to hash
+# asset ... shell-web_bg.wasm: No such file or directory" — the optimiser had
+# already deleted its input. Pinned by version for reproducibility; bump
+# deliberately alongside the Rust toolchain.
+ARG BINARYEN_VERSION=132
+RUN curl -fsSL -o /tmp/binaryen.tar.gz \
+      "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+    && tar -xzf /tmp/binaryen.tar.gz -C /opt \
+    && rm /tmp/binaryen.tar.gz \
+    && ln -sf "/opt/binaryen-version_${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/wasm-opt \
+    && wasm-opt --version
 
 # design-system pulls dioxus-kinetics from a PUBLIC GitHub repo (anonymous fetch,
 # no credentials). The git CLI is kept for cargo's fetch.
@@ -30,23 +46,6 @@ RUN rustup target add wasm32-unknown-unknown
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo install dioxus-cli --version 0.7.9 --locked
 
-# Peak-memory tunable for the WORKSPACE compile below.
-#
-# Each concurrent rustc on this release profile (codegen-units=1) can hold well
-# over a gigabyte. On a host with little free RAM the WSL2/Docker VM gets
-# OOM-killed mid-compile and BuildKit's gRPC stream dies with
-# "failed to receive status: rpc error: ... EOF", which reads like a Docker bug
-# rather than the memory problem it is. Such a host builds with:
-#   docker compose build --build-arg CARGO_BUILD_JOBS=2 frontend
-#
-# Declared HERE, after the dioxus-cli install, on purpose: an ARG above that
-# step would invalidate its expensive cached layer for every host that
-# overrides the value. dioxus-cli keeps the default job count from the ENV
-# above -- it is compiled once and then cached, whereas the workspace compile
-# below re-runs on every source change and is the one that actually OOMs.
-ARG CARGO_BUILD_JOBS=4
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
-
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 COPY tools/ tools/
@@ -57,7 +56,19 @@ COPY migrations/ migrations/
 # `require("path")`) that are safe in browsers but produce noisy esbuild errors
 # before Dioxus falls back to copying. Keep those files out of the optimizer and
 # restore them verbatim into the final static bundle.
+# Resolve and download the dependency graph in its own layer. `kinetics` is a
+# git dependency, and nothing cached /usr/local/cargo/git, so every build
+# re-cloned it from scratch. `dx build` shells out to `cargo metadata`, which
+# blocks on that clone, and dx gives up after its own fixed retry budget with
+# "cargo metadata took too long to respond" — a build failure caused purely by a
+# cold cache. Fetching here has no such timeout, and the git cache mount below
+# keeps the clone across builds.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo fetch --locked
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target \
     mkdir -p /tmp/mediapipe-wasm-js && \
     mv crates/shell-web/public/vendor/mediapipe/wasm/*_internal.js /tmp/mediapipe-wasm-js/ && \
@@ -72,6 +83,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM nginxinc/nginx-unprivileged:alpine@sha256:85bcbc6b2edd325462560c597d784ecee415024f1c6a004e53ac5f202b8ca561
 COPY --from=builder /tmp/frontend-dist/ /usr/share/nginx/html/
 COPY --chmod=0555 crates/shell-web/docker-entrypoint.d/40-aulalite-runtime-config.sh /docker-entrypoint.d/40-aulalite-runtime-config.sh
+COPY --chmod=0555 crates/shell-web/docker-entrypoint.d/41-aulalite-media-csp.sh /docker-entrypoint.d/41-aulalite-media-csp.sh
 
 # Write the site config as root at build time, then drop back to the image's
 # unprivileged `nginx` user for runtime. Only the generated runtime config and
@@ -79,14 +91,27 @@ COPY --chmod=0555 crates/shell-web/docker-entrypoint.d/40-aulalite-runtime-confi
 USER root
 RUN cp /usr/share/nginx/html/index.html /usr/share/nginx/html/index.template.html && \
     touch /usr/share/nginx/html/runtime-config.js && \
+    printf 'map $host $aulalite_media_origins {\n    default "";\n}\n' \
+      > /etc/nginx/conf.d/00-aulalite-media-origins.conf && \
     chown nginx:nginx \
       /usr/share/nginx/html/index.html \
-      /usr/share/nginx/html/runtime-config.js && \
+      /usr/share/nginx/html/runtime-config.js \
+      /etc/nginx/conf.d/00-aulalite-media-origins.conf && \
     cat <<'EOF' > /etc/nginx/conf.d/default.conf
 map $http_upgrade $connection_upgrade {
     default upgrade;
     '' close;
 }
+
+# Re-resolve the backend through Docker's embedded DNS instead of pinning the
+# address nginx saw at startup. With a literal `proxy_pass http://backend:8080`
+# nginx resolves once; recreating ONLY the backend container gives it a new IP
+# and every /v1 request then fails with "connection refused" (a Cloudflare 502)
+# until this container is reloaded. A variable in proxy_pass forces a lookup
+# through `resolver`, cached for `valid=`. The `proxy_pass` below carries no URI
+# part, so the original request URI is forwarded unchanged, exactly as before.
+resolver 127.0.0.11 valid=10s ipv6=off;
+resolver_timeout 5s;
 
 # Never write query strings or bearer/invitation secrets to container logs.
 # `$uri` is query-free; the map also removes the one secret-bearing path
@@ -113,6 +138,47 @@ server {
     listen 3000;
     root /usr/share/nginx/html;
     index index.html;
+
+    # Bootstrap scripts must never be held by a CDN edge. The generic `\.js$`
+    # rule below marks every script public/max-age=86400, which had Cloudflare
+    # serving a day-stale feature-loader.js — new builds were invisible through
+    # the tunnel while the origin served the right file. The `?v=` query in
+    # index.html handles cache-busting for clients; this makes the edge honest
+    # for anything that requests the bare path.
+    location = /assets/feature-loader.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+    location = /assets/app-bootstrap.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+    location = /assets/h264-preference.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+    location = /assets/blur-bridge.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+    # The auth bridge decides whether a page load is signed in. A day-stale
+    # copy at the edge kept serving the version that reported every Firebase
+    # session as signed out on reload, after the fix had shipped.
+    location = /assets/firebase-bridge.js {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+    # Same for the hand-written stylesheets: the dx build content-hashes only the
+    # assets it generates, so these two keep a stable path and an edge will hold
+    # them for a day unless told otherwise.
+    location = /assets/components.css {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
+    location = /assets/tokens.css {
+        add_header Cache-Control "no-store, must-revalidate" always;
+        try_files $uri =404;
+    }
     client_header_timeout 15s;
     client_body_timeout 30s;
     client_max_body_size 3m;
@@ -139,23 +205,7 @@ server {
     # scripts stay disabled. Production startup separately requires HTTPS media
     # endpoints; broad HTTPS/WSS connect/media sources accommodate customer
     # Firebase and MediaMTX hostnames without weakening script execution.
-    #
-    # static.cloudflareinsights.com is Cloudflare's Web Analytics beacon. The
-    # zone has automatic injection enabled, so the EDGE rewrites every HTML
-    # response to add <script src="https://static.cloudflareinsights.com/
-    # beacon.min.js/...">. Our origin never emits it -- verified by diffing the
-    # origin and edge HTML, and note a plain curl does NOT reproduce it:
-    # Cloudflare only injects when the request looks like a browser navigation
-    # (Accept: text/html + a browser UA).
-    #
-    # Without this entry the injected script is blocked, which cost twice: a
-    # script-src-elem violation logged on EVERY page load for every visitor --
-    # noise that would mask a real CSP failure -- and Web Analytics silently
-    # collecting nothing while appearing to be on. Allowlisting reconciles the
-    # policy with what the account is already configured to do. The alternative
-    # is to turn injection off (Cloudflare dashboard -> Web Analytics), which
-    # needs no code change; do that instead if the beacon is unwanted.
-    add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com https://static.cloudflareinsights.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; worker-src 'self' blob:; frame-src 'self' https: blob:; manifest-src 'self'; form-action 'self'" always;
+    add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss: $aulalite_media_origins; media-src 'self' blob: https: $aulalite_media_origins; worker-src 'self' blob:; frame-src 'self' https: blob:; manifest-src 'self'; form-action 'self'" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -167,7 +217,7 @@ server {
     # non-frameable. Tenant-specific LMS allowlists remain enforced by the
     # signed LTI issuer/client/deployment checks before this route is reached.
     location = /lti/landing {
-        add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors https:; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com https://static.cloudflareinsights.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; worker-src 'self' blob:; frame-src 'self' https: blob:; manifest-src 'self'; form-action 'self'" always;
+        add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors https:; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss: $aulalite_media_origins; media-src 'self' blob: https: $aulalite_media_origins; worker-src 'self' blob:; frame-src 'self' https: blob:; manifest-src 'self'; form-action 'self'" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         add_header Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), fullscreen=(self), geolocation=()" always;
@@ -192,7 +242,8 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 75s;
         proxy_send_timeout 75s;
-        proxy_pass http://backend:8080;
+        set $aulalite_backend "backend:8080";
+        proxy_pass http://$aulalite_backend;
     }
 
     # Live-room WebSockets can sit idle for long stretches. Isolate their long
@@ -209,7 +260,8 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
-        proxy_pass http://backend:8080;
+        set $aulalite_backend "backend:8080";
+        proxy_pass http://$aulalite_backend;
     }
 
     # Deployment-specific publishable config is regenerated on every container

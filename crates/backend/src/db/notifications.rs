@@ -226,9 +226,20 @@ pub struct DeliveryFilter {
 }
 
 /// Register (or refresh) a push device token for `user_id` in `tenant_id`.
-/// `token` is globally UNIQUE: a re-register upserts in place, refreshing
-/// `last_seen_at` and re-homing the token to the current (user, tenant) so a
-/// shared device that switches accounts is handled cleanly.
+/// `token` is globally UNIQUE, so a re-register upserts in place and refreshes
+/// `last_seen_at`; a shared device that switches USERS within the same tenant
+/// is re-homed cleanly.
+///
+/// LIMITATION: re-homing across TENANTS does not work. The `tenant_isolation`
+/// policy on `device_tokens` keys solely on `app.tenant_id` and has no
+/// `WITH CHECK`, so the conflicting row owned by the previous tenant is
+/// invisible to this tx and the `ON CONFLICT (token) DO UPDATE` cannot see or
+/// update it. Registering the same browser subscription from a second
+/// workspace therefore surfaces as a 500 rather than moving the token; the
+/// workaround is to revoke it from the first workspace. The real fix is a
+/// migration replacing the global `device_tokens_token_key` with
+/// `UNIQUE (tenant_id, token)` and a matching `ON CONFLICT (tenant_id, token)`
+/// target here.
 pub async fn register_device_token(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -243,9 +254,8 @@ pub async fn register_device_token(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO device_tokens (tenant_id, user_id, token, platform, label, user_agent, revoked_at)
          VALUES ($1, $2, $3, $4, $5, $6, NULL)
-         ON CONFLICT (token) DO UPDATE
-            SET tenant_id = EXCLUDED.tenant_id,
-                user_id = EXCLUDED.user_id,
+         ON CONFLICT (tenant_id, token) DO UPDATE
+            SET user_id = EXCLUDED.user_id,
                 platform = EXCLUDED.platform,
                 label = EXCLUDED.label,
                 user_agent = EXCLUDED.user_agent,
@@ -537,6 +547,38 @@ pub async fn set_preferences(
             SET email_enabled = EXCLUDED.email_enabled,
                 push_enabled = EXCLUDED.push_enabled,
                 in_app_enabled = EXCLUDED.in_app_enabled,
+                updated_at = now()
+         RETURNING user_id, email_enabled, push_enabled, in_app_enabled, updated_at",
+    )
+    .bind(user_id)
+    .bind(email_enabled)
+    .bind(push_enabled)
+    .bind(in_app_enabled)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Apply a partial preference patch in a single statement. An absent field
+/// keeps whatever is stored (or the all-on default when the row is being
+/// created), so two concurrent patches of different channels can no longer
+/// clobber one another the way a read-then-write across two pool connections
+/// did. Global table (no tenant GUC needed).
+pub async fn patch_preferences(
+    pool: &PgPool,
+    user_id: Uuid,
+    email_enabled: Option<bool>,
+    push_enabled: Option<bool>,
+    in_app_enabled: Option<bool>,
+) -> sqlx::Result<PrefRow> {
+    let row = sqlx::query_as::<_, PrefRow>(
+        "INSERT INTO notification_preferences
+            (user_id, email_enabled, push_enabled, in_app_enabled, updated_at)
+         VALUES ($1, COALESCE($2, true), COALESCE($3, true), COALESCE($4, true), now())
+         ON CONFLICT (user_id) DO UPDATE
+            SET email_enabled = COALESCE($2, notification_preferences.email_enabled),
+                push_enabled = COALESCE($3, notification_preferences.push_enabled),
+                in_app_enabled = COALESCE($4, notification_preferences.in_app_enabled),
                 updated_at = now()
          RETURNING user_id, email_enabled, push_enabled, in_app_enabled, updated_at",
     )

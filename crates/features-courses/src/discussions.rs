@@ -228,6 +228,13 @@ pub struct DiscussionsProps {
     /// Staff (course owner / teacher / TA / org-admin) get pin / lock / delete
     /// controls; everyone enrolled can open threads and reply.
     pub is_teacher: bool,
+    /// The viewer's user id. Authors may delete their own thread/reply
+    /// (`handlers::discussions` only requires staff when the caller is not the
+    /// author), so the affordance is shown for their own posts. Optional so
+    /// call sites that have no `UserContext` keep compiling; without it only
+    /// staff see Delete.
+    #[props(default)]
+    pub current_user_id: Option<String>,
 }
 
 #[component]
@@ -235,6 +242,7 @@ pub fn Discussions(props: DiscussionsProps) -> Element {
     let api = api::use_api();
     let course_id = props.course_id.clone();
     let is_teacher = props.is_teacher;
+    let current_user_id = props.current_user_id.clone();
 
     // None = the list view; Some(thread_id) = the thread detail view.
     let mut open_thread = use_signal(|| Option::<String>::None);
@@ -255,6 +263,7 @@ pub fn Discussions(props: DiscussionsProps) -> Element {
                 api: api.clone(),
                 thread_id,
                 is_teacher,
+                current_user_id: current_user_id.clone(),
                 on_back: move |_| {
                     open_thread.set(None);
                     threads.restart();
@@ -464,6 +473,8 @@ struct ThreadViewProps {
     api: ApiContext,
     thread_id: String,
     is_teacher: bool,
+    #[props(default)]
+    current_user_id: Option<String>,
     on_back: EventHandler<()>,
 }
 
@@ -472,6 +483,7 @@ fn ThreadView(props: ThreadViewProps) -> Element {
     let api = props.api.clone();
     let thread_id = props.thread_id.clone();
     let is_teacher = props.is_teacher;
+    let current_user_id = props.current_user_id.clone();
     let on_back = props.on_back;
     let mut toast = use_toast_sender();
 
@@ -489,9 +501,16 @@ fn ThreadView(props: ThreadViewProps) -> Element {
         Some(Ok(data)) => {
             let thread = data.thread.clone();
             let posts = data.posts.clone();
-            let children = group_children(&posts);
+            // Built once and shared by reference-count: every `PostNode` used to
+            // deep-clone the whole adjacency map (and again per child), which is
+            // quadratic in the size of an unpaginated thread.
+            let children = std::rc::Rc::new(group_children(&posts));
             let top_level = children.get(&None).cloned().unwrap_or_default();
             let locked = thread.locked;
+            // The backend lets an author delete their own thread; staff can
+            // delete anyone's.
+            let viewer = current_user_id.as_deref();
+            let can_delete_thread = is_teacher || viewer == Some(thread.author_user_id.as_str());
             let author = thread_author_label(&thread);
             let when = format_ts(&thread.created_at);
 
@@ -577,19 +596,21 @@ fn ThreadView(props: ThreadViewProps) -> Element {
                         span { "{when}" }
                     }
                     { render_markdown(&thread.body_md) }
-                    if is_teacher {
+                    if can_delete_thread {
                         div { class: "discussion-thread__staff-actions",
-                            Button {
-                                label: pin_label.to_string(),
-                                variant: ButtonVariant::Ghost,
-                                button_type: "button".to_string(),
-                                on_click: on_toggle_pin,
-                            }
-                            Button {
-                                label: lock_label.to_string(),
-                                variant: ButtonVariant::Ghost,
-                                button_type: "button".to_string(),
-                                on_click: on_toggle_lock,
+                            if is_teacher {
+                                Button {
+                                    label: pin_label.to_string(),
+                                    variant: ButtonVariant::Ghost,
+                                    button_type: "button".to_string(),
+                                    on_click: on_toggle_pin,
+                                }
+                                Button {
+                                    label: lock_label.to_string(),
+                                    variant: ButtonVariant::Ghost,
+                                    button_type: "button".to_string(),
+                                    on_click: on_toggle_lock,
+                                }
                             }
                             Button {
                                 label: "Delete thread".to_string(),
@@ -614,6 +635,7 @@ fn ThreadView(props: ThreadViewProps) -> Element {
                             child_map: children.clone(),
                             depth: 0,
                             is_teacher,
+                            current_user_id: current_user_id.clone(),
                             locked,
                             on_changed: move |_| detail.restart(),
                         }
@@ -665,9 +687,13 @@ struct PostNodeProps {
     post: PostDto,
     // NB: not `children` — that name is reserved by Dioxus `#[derive(Props)]`
     // for the special `Element` slot, so the adjacency map needs another name.
-    child_map: std::collections::HashMap<Option<String>, Vec<PostDto>>,
+    // Shared via `Rc` so passing it down a deep tree is a refcount bump rather
+    // than a full copy of every post at every node.
+    child_map: std::rc::Rc<std::collections::HashMap<Option<String>, Vec<PostDto>>>,
     depth: usize,
     is_teacher: bool,
+    #[props(default)]
+    current_user_id: Option<String>,
     locked: bool,
     on_changed: EventHandler<()>,
 }
@@ -680,6 +706,7 @@ fn PostNode(props: PostNodeProps) -> Element {
     let children = props.child_map.clone();
     let depth = props.depth;
     let is_teacher = props.is_teacher;
+    let current_user_id = props.current_user_id.clone();
     let locked = props.locked;
     let on_changed = props.on_changed;
     let mut toast = use_toast_sender();
@@ -693,6 +720,10 @@ fn PostNode(props: PostNodeProps) -> Element {
         .unwrap_or_default();
     // Cap visual nesting indent so deep chains don't run off the edge.
     let indent_depth = depth.min(6);
+    // `delete_post` only requires course staff when the caller is not the
+    // author, so authors get the affordance for their own replies.
+    let is_post_author = current_user_id.as_deref() == Some(post.author_user_id.as_str());
+    let can_delete = is_teacher || is_post_author;
 
     let on_delete = {
         let api = api.clone();
@@ -738,7 +769,7 @@ fn PostNode(props: PostNodeProps) -> Element {
                             on_click: move |_| { let cur = *show_reply.read(); show_reply.set(!cur); },
                         }
                     }
-                    if is_teacher {
+                    if can_delete {
                         Button {
                             label: "Delete".to_string(),
                             variant: ButtonVariant::Ghost,
@@ -768,6 +799,7 @@ fn PostNode(props: PostNodeProps) -> Element {
                     child_map: children.clone(),
                     depth: depth + 1,
                     is_teacher,
+                    current_user_id: current_user_id.clone(),
                     locked,
                     on_changed: on_changed,
                 }

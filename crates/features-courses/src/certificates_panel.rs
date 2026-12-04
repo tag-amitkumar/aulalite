@@ -11,7 +11,9 @@
 
 use crate::api::{self, ApiError, CertificateDto};
 use design_system::kinetics_ui::{CertificateCard, DataTable, DataTableColumn, DataTableRow};
-use design_system::{Button, ButtonVariant, EmptyState, SkeletonCard};
+use design_system::{
+    use_toast_sender, Button, ButtonVariant, EmptyState, SkeletonCard, ToastLevel, ToastSender,
+};
 use dioxus::prelude::*;
 
 /// "12 June 2026" from an RFC3339 timestamp; raw string when parsing fails.
@@ -147,6 +149,9 @@ pub struct CourseCertificatesTabProps {
 #[component]
 pub fn CourseCertificatesTab(props: CourseCertificatesTabProps) -> Element {
     let cx = api::use_api();
+    // `staff_table` is a plain fn, not a component, so it can't call the hook
+    // itself — hand it the sender so Issue/Revoke can report failures.
+    let toast = use_toast_sender();
     let course_id = props.course_id.clone();
     let list = use_resource({
         let cx = cx.clone();
@@ -166,7 +171,7 @@ pub fn CourseCertificatesTab(props: CourseCertificatesTabProps) -> Element {
                 description: "Students appear here once they finish every lesson and graded quiz; you approve and issue each certificate.".to_string(),
             }
         },
-        Some(Ok(rows)) => staff_table(&course_id, rows, cx.clone(), move || {
+        Some(Ok(rows)) => staff_table(&course_id, rows, cx.clone(), toast, move || {
             let mut list = list;
             list.restart()
         }),
@@ -186,6 +191,7 @@ fn staff_table(
     course_id: &str,
     rows: &[CertificateDto],
     cx: api::ApiContext,
+    toast: ToastSender,
     refresh: impl Fn() + Clone + 'static,
 ) -> Element {
     let columns = vec![
@@ -240,9 +246,22 @@ fn staff_table(
                             let course_id = course_id.clone();
                             let user_id = user_id.clone();
                             let refresh = refresh.clone();
+                            let mut toast = toast;
                             spawn(async move {
-                                if api::revoke_certificate(&cx, &course_id, &user_id).await.is_ok() {
-                                    refresh();
+                                match api::revoke_certificate(&cx, &course_id, &user_id).await {
+                                    Ok(_) => {
+                                        toast.push(
+                                            ToastLevel::Success,
+                                            "Certificate revoked",
+                                            "The credential no longer verifies.",
+                                        );
+                                        refresh();
+                                    }
+                                    Err(err) => toast.push(
+                                        ToastLevel::Danger,
+                                        "Could not revoke certificate",
+                                        format!("{err}"),
+                                    ),
                                 }
                             });
                         },
@@ -256,9 +275,22 @@ fn staff_table(
                             let course_id = course_id.clone();
                             let user_id = user_id.clone();
                             let refresh = refresh.clone();
+                            let mut toast = toast;
                             spawn(async move {
-                                if api::issue_certificate(&cx, &course_id, &user_id).await.is_ok() {
-                                    refresh();
+                                match api::issue_certificate(&cx, &course_id, &user_id).await {
+                                    Ok(_) => {
+                                        toast.push(
+                                            ToastLevel::Success,
+                                            "Certificate issued",
+                                            "The student can now download and share it.",
+                                        );
+                                        refresh();
+                                    }
+                                    Err(err) => toast.push(
+                                        ToastLevel::Danger,
+                                        "Could not issue certificate",
+                                        format!("{err}"),
+                                    ),
                                 }
                             });
                         },
@@ -445,6 +477,9 @@ mod ssr_tests {
     #[test]
     fn staff_table_offers_issue_revoke_per_status() {
         fn app() -> Element {
+            // `staff_table` only needs a sender; build one straight from a local
+            // queue signal rather than mounting a ToastProvider in the harness.
+            let toast = ToastSender(use_signal(design_system::ToastQueue::new));
             let rows = vec![cert("eligible"), cert("issued"), cert("revoked")];
             staff_table(
                 "co1",
@@ -453,6 +488,7 @@ mod ssr_tests {
                     base_url: String::new(),
                     id_token: String::new(),
                 },
+                toast,
                 || {},
             )
         }

@@ -22,12 +22,72 @@ pub struct ScheduleViewProps {
     pub on_reschedule: EventHandler<String>,
 }
 
-/// Format a raw session timestamp as e.g. "Jun 17, 2026 10:39 PM", falling
-/// back to the raw string when parsing fails (same pattern as shell-web's
-/// `parent_home::format_ts`). Backend timestamps sometimes arrive without a
-/// zone (e.g. "2026-06-17T22:39:04.5996892"), which is not valid RFC3339, so
-/// we also try a naive-datetime parse before giving up.
+/// Format a raw session timestamp for display, falling back to the raw string
+/// when parsing fails (same pattern as shell-web's `parent_home::format_ts`).
+///
+/// On wasm the instant is rendered in the VIEWER'S LOCAL timezone, so `/schedule`,
+/// the course Sessions tab and the calendar agenda all agree on the hour (see
+/// `format_session_ts_local`). Off-wasm (SSR/tests) — and whenever the browser
+/// cannot resolve the instant — we fall back to [`format_session_ts_utc`].
 pub(crate) fn format_session_ts(raw: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(local) = format_session_ts_local(raw) {
+            return local;
+        }
+    }
+    format_session_ts_utc(raw)
+}
+
+/// Render `raw` in the browser's local timezone, e.g. "Jun 17, 2026 10:39 PM".
+///
+/// Deliberately rebuilds the SAME shape [`format_session_ts_utc`] produces from
+/// the local clock fields rather than using `toLocaleString`: the only thing that
+/// should change between the SSR pass and the hydrated browser render is the
+/// zone, never the format (a locale string would swap `/schedule` and the
+/// dashboard over to "6/17/2026, 10:39:04 PM" and add seconds to an agenda).
+/// Returns `None` when the instant cannot be resolved so the caller can fall
+/// back to the UTC humanizer.
+#[cfg(target_arch = "wasm32")]
+fn format_session_ts_local(raw: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // Zone-less backend timestamps (e.g. "2026-06-17T22:39:04.5996892") are UTC
+    // instants, but ECMAScript parses that shape as LOCAL time — normalize with
+    // chrono first so `Date` can't misread the instant by the viewer's offset.
+    let normalized = if chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
+        raw.to_string()
+    } else {
+        let naive = raw.parse::<chrono::NaiveDateTime>().ok()?;
+        format!("{}Z", naive.format("%Y-%m-%dT%H:%M:%S%.f"))
+    };
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(&normalized));
+    if d.get_time().is_nan() {
+        return None;
+    }
+    // `get_month()` is 0-based; every other getter here is already local-zone.
+    let month = *MONTHS.get(d.get_month() as usize)?;
+    let day = d.get_date();
+    let year = d.get_full_year();
+    let hour24 = d.get_hours();
+    let minute = d.get_minutes();
+    let meridiem = if hour24 < 12 { "AM" } else { "PM" };
+    let hour12 = if hour24.is_multiple_of(12) {
+        12
+    } else {
+        hour24 % 12
+    };
+    Some(format!(
+        "{month} {day}, {year} {hour12}:{minute:02} {meridiem}"
+    ))
+}
+
+/// Humanize a raw session timestamp in its own zone, e.g. "Jun 17, 2026 10:39 PM".
+/// Backend timestamps sometimes arrive without a zone (e.g.
+/// "2026-06-17T22:39:04.5996892"), which is not valid RFC3339, so we also try a
+/// naive-datetime parse before giving up. This is the SSR / non-browser path.
+pub(crate) fn format_session_ts_utc(raw: &str) -> String {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
         return dt.format("%b %-d, %Y %-I:%M %p").to_string();
     }
@@ -168,19 +228,22 @@ mod tests {
         assert!(matches!(entry_tone("queued", false), BadgeTone::Neutral));
     }
 
+    // The browser path (`format_session_ts_local`) renders in the viewer's own
+    // zone and can only be exercised on wasm; this pins the SSR/native fallback,
+    // which is what `format_session_ts` resolves to off-wasm.
     #[test]
-    fn format_session_ts_humanizes_rfc3339_and_naive() {
+    fn format_session_ts_utc_humanizes_rfc3339_and_naive() {
         assert_eq!(
-            format_session_ts("2026-06-17T22:39:04Z"),
+            format_session_ts_utc("2026-06-17T22:39:04Z"),
             "Jun 17, 2026 10:39 PM"
         );
         // Zone-less backend timestamps (not valid RFC3339) still humanize.
         assert_eq!(
-            format_session_ts("2026-06-17T22:39:04.5996892"),
+            format_session_ts_utc("2026-06-17T22:39:04.5996892"),
             "Jun 17, 2026 10:39 PM"
         );
         // Unparseable input falls back to the raw string.
-        assert_eq!(format_session_ts("soon"), "soon");
+        assert_eq!(format_session_ts_utc("soon"), "soon");
     }
 
     #[test]

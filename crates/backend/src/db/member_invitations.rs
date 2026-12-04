@@ -34,6 +34,72 @@ pub struct InvitationRow {
     pub created_by: Option<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub accepted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Organization-entered enrollment number (student invitations only).
+    pub enrollment_number: Option<String>,
+    /// The raw invite token, present only on the row returned by creation
+    /// (the database stores its SHA-256 hash). Never serialized.
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub raw_token: Option<String>,
+}
+
+/// A tenant invitation found by its invite token. Tenant invitations have no
+/// expiry column: they stay valid while `status = 'pending'`.
+#[derive(Debug, Clone)]
+pub struct LookedUpTenantInvite {
+    pub invitation_id: Uuid,
+    pub tenant_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Find a tenant invitation by the raw invite token (hashed before matching),
+/// bypassing RLS through the `lookup_tenant_invitation_by_token` definer.
+pub async fn lookup_tenant_invitation_by_token(
+    pool: &PgPool,
+    raw: &str,
+) -> sqlx::Result<Option<LookedUpTenantInvite>> {
+    let row: Option<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT invitation_id, tenant_id, email::text, role, status, created_at
+               FROM lookup_tenant_invitation_by_token($1)",
+    )
+    .bind(crate::services::invite_token::hash_invite_token(raw))
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(invitation_id, tenant_id, email, role, status, created_at)| LookedUpTenantInvite {
+            invitation_id,
+            tenant_id,
+            email,
+            role,
+            status,
+            created_at,
+        },
+    ))
+}
+
+/// Give the invitation a fresh token (storing only its hash) and return the
+/// raw token. Re-issuing an invite therefore invalidates the previous link.
+async fn rotate_token(
+    tx: &mut Transaction<'_, Postgres>,
+    invitation_id: Uuid,
+) -> sqlx::Result<String> {
+    let raw = crate::db::enrollments::generate_invitation_token();
+    sqlx::query("UPDATE tenant_invitations SET token = $1 WHERE id = $2")
+        .bind(crate::services::invite_token::hash_invite_token(&raw))
+        .bind(invitation_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(raw)
 }
 
 /// Result of atomically reserving a seat with a tenant invitation.
@@ -44,6 +110,9 @@ pub enum SeatReservationOutcome {
     Reserved(InvitationRow),
     /// The tenant uses blocking overages and has no unreserved seat left.
     SeatLimitReached,
+    /// The requested enrollment number already identifies a member or a
+    /// pending invitation of this organization.
+    EnrollmentNumberTaken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,10 +123,10 @@ pub enum RevokeInvitationOutcome {
 }
 
 const INVITATION_SELECT: &str = "SELECT id, tenant_id, email::text AS email, role, status, \
-     created_by, created_at, accepted_at FROM tenant_invitations";
+     created_by, created_at, accepted_at, enrollment_number FROM tenant_invitations";
 
 const INVITATION_RETURNING: &str = "id, tenant_id, email::text AS email, role, status, \
-     created_by, created_at, accepted_at";
+     created_by, created_at, accepted_at, enrollment_number";
 
 /// Create a pending invitation only when the tenant has capacity for another
 /// reserved seat.
@@ -67,12 +136,20 @@ const INVITATION_RETURNING: &str = "id, tenant_id, email::text AS email, role, s
 /// emails cannot both observe and reserve the final seat. An existing pending
 /// invite is returned before the capacity check: retrying the same request is
 /// idempotent and does not reserve another seat.
+///
+/// `issue_token` (= `INVITE_TOKEN_ACCEPT`): give the invitation a fresh
+/// accept token, returned once in `raw_token`. Off, no token is written, as
+/// before the feature. A retry only rotates the token of a pending row with
+/// the requested role: a role conflict is answered by the caller without
+/// touching the row (privileged rows are trigger-protected).
 pub async fn create_invitation_with_seat_reservation(
     pool: &PgPool,
     tenant_id: Uuid,
     email: &str,
     role: &str,
     created_by: Uuid,
+    enrollment_number: Option<&str>,
+    issue_token: bool,
 ) -> sqlx::Result<SeatReservationOutcome> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.user_id', $1, true)")
@@ -103,8 +180,20 @@ pub async fn create_invitation_with_seat_reservation(
     .fetch_optional(&mut *tx)
     .await?
     {
+        let mut existing = existing;
+        if issue_token && existing.role == role {
+            existing.raw_token = Some(rotate_token(&mut tx, existing.id).await?);
+        }
         tx.commit().await?;
         return Ok(SeatReservationOutcome::Reserved(existing));
+    }
+
+    // The number check shares the tenant lock with every other number writer.
+    if let Some(number) = enrollment_number {
+        if crate::db::org_enrollment::number_in_use(&mut tx, tenant_id, number, None).await? {
+            tx.rollback().await?;
+            return Ok(SeatReservationOutcome::EnrollmentNumberTaken);
+        }
     }
 
     let usage = crate::db::seats::seat_usage_in_tx(&mut tx, tenant_id).await?;
@@ -115,17 +204,21 @@ pub async fn create_invitation_with_seat_reservation(
         return Ok(SeatReservationOutcome::SeatLimitReached);
     }
 
-    let invitation = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO tenant_invitations (tenant_id, email, role, created_by)
-         VALUES ($1, $2, $3, $4)
+    let mut invitation = sqlx::query_as::<_, InvitationRow>(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO tenant_invitations (tenant_id, email, role, created_by, enrollment_number)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING {INVITATION_RETURNING}"
     )))
     .bind(tenant_id)
     .bind(email)
     .bind(role)
     .bind(created_by)
+    .bind(enrollment_number)
     .fetch_one(&mut *tx)
     .await?;
+    if issue_token {
+        invitation.raw_token = Some(rotate_token(&mut tx, invitation.id).await?);
+    }
 
     tx.commit().await?;
     Ok(SeatReservationOutcome::Reserved(invitation))

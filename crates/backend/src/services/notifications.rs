@@ -34,7 +34,7 @@ fn provider_http_client() -> reqwest::Client {
 /// Replacements are applied in order with `&` FIRST so the entities introduced
 /// by the later replacements (e.g. `&lt;`) are not themselves re-escaped:
 ///   `&` -> `&amp;`, `<` -> `&lt;`, `>` -> `&gt;`, `"` -> `&quot;`, `'` -> `&#x27;`
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -49,20 +49,40 @@ fn html_escape(s: &str) -> String {
 /// so it stays usable as a link target. We deliberately do NOT escape `'` here
 /// (the attribute is double-quoted) and we keep everything else verbatim. `&`
 /// is escaped FIRST for the same reason as in [`html_escape`].
-fn html_attr_escape(s: &str) -> String {
+pub(crate) fn html_attr_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-/// Build the escaped (subject, html) pair for a transactional notification
-/// email from the user/teacher-controlled `title`/`body`/`link`.
+/// Max characters kept in an email `Subject` header.
+const MAX_EMAIL_SUBJECT_LEN: usize = 200;
+
+/// Sanitize a notification title for use as a MIME `Subject` header: fold CR/LF
+/// (the only header-injection vector here) to spaces and bound the length.
+///
+/// Deliberately NOT HTML-escaped. A subject header is not an HTML context, so
+/// escaping it does not prevent anything — it only delivers literal entities
+/// (`&#x27;`, `&amp;`) to the reader, and ordinary course/thread titles contain
+/// apostrophes and ampersands. The HTML *body* escaping is unaffected.
+fn email_subject(title: &str) -> String {
+    let single_line: String = title
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .take(MAX_EMAIL_SUBJECT_LEN)
+        .collect();
+    single_line.trim().to_string()
+}
+
+/// Build the (subject, html) pair for a transactional notification email from
+/// the user/teacher-controlled `title`/`body`/`link`.
 ///
 /// Pure + side-effect-free so it can be unit-tested without a DB. Every value
 /// interpolated into the returned HTML is escaped: `title`/`body` are HTML text
 /// content (`html_escape`); `link` is placed inside an `href="…"` attribute
-/// (`html_attr_escape`). The returned subject is escaped for defense in depth.
+/// (`html_attr_escape`). The subject is header-sanitised, not HTML-escaped (see
+/// `email_subject`).
 fn build_email_subject_html(
     title: &str,
     body: Option<&str>,
@@ -78,7 +98,7 @@ fn build_email_subject_html(
         (None, Some(l)) => format!("<p><a href=\"{l}\">View</a></p>"),
         (None, None) => format!("<p>{esc_title}</p>"),
     };
-    (esc_title, html)
+    (email_subject(title), html)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -287,13 +307,58 @@ fn required(value: Option<String>, name: &'static str) -> Result<String, FcmConf
         .ok_or(FcmConfigError::MissingField(name))
 }
 
+/// Normalize a notification link into a SAME-APP RELATIVE path usable as a push
+/// deep link, or `None` when the value cannot be trusted as one.
+///
+/// Every production caller builds its link from the configured `APP_ORIGIN`
+/// (`format!("{origin}/courses/{id}/announcements")` and friends), so the value
+/// that arrives here is almost always absolute. We keep the path (and query) and
+/// drop the origin: the push client always opens OUR app, so a path can never
+/// navigate the user off-site, and a dangerous scheme (`javascript:`, `data:`)
+/// is rejected outright by the scheme check. An already-relative link is passed
+/// through, except a protocol-relative `//host/...`, which would resolve to a
+/// foreign origin.
+///
+/// (The previous `/app/`-only allow-list dropped the link from 100% of real
+/// pushes, because no caller can produce a value starting with `/app/`.)
+///
+/// This feeds the `data.link` payload ONLY. `webpush.fcm_options.link` needs an
+/// absolute https URL — see `webpush_click_link`; do not merge the two.
 fn safe_push_link(link: Option<&str>) -> Option<String> {
     let link = link.map(str::trim).filter(|value| !value.is_empty())?;
-    if link.starts_with("/app/") || link == "/" {
-        Some(link.to_string())
-    } else {
-        None
+    match reqwest::Url::parse(link) {
+        Ok(url) => {
+            if !matches!(url.scheme(), "http" | "https") {
+                return None;
+            }
+            let mut path = url.path().to_string();
+            if let Some(query) = url.query() {
+                path.push('?');
+                path.push_str(query);
+            }
+            Some(path)
+        }
+        // Not absolute: accept a plain rooted path, reject `//host/...`.
+        Err(_) if link.starts_with('/') && !link.starts_with("//") => Some(link.to_string()),
+        Err(_) => None,
     }
+}
+
+/// The value for `webpush.fcm_options.link`, or `None` when we have nothing FCM
+/// will accept there.
+///
+/// This is deliberately NOT `safe_push_link`: FCM HTTP v1 requires an absolute
+/// **https** URL in `fcm_options.link` and rejects the WHOLE message with
+/// `INVALID_ARGUMENT` when the value is relative or plain http — which would
+/// turn a merely link-less push into an undelivered one. A relative deep link is
+/// therefore omitted here; the client still receives it in `data.link`.
+fn webpush_click_link(link: Option<&str>) -> Option<String> {
+    let link = link.map(str::trim).filter(|value| !value.is_empty())?;
+    let url = reqwest::Url::parse(link).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    Some(url.to_string())
 }
 
 fn build_fcm_message(
@@ -312,9 +377,11 @@ fn build_fcm_message(
         "notification": { "title": title, "body": body },
         "data": data,
     });
-    if let Some(link) = safe_link {
+    // `fcm_options.link` must be an absolute https URL or FCM rejects the whole
+    // send; `data.link` above carries the same-app path for native clients.
+    if let Some(click) = webpush_click_link(link) {
         message["webpush"] = serde_json::json!({
-            "fcm_options": { "link": link }
+            "fcm_options": { "link": click }
         });
     }
     serde_json::json!({ "message": message })
@@ -788,14 +855,16 @@ pub async fn notify(
             Ok(Some(to)) => {
                 // The plain-text part stays RAW: plain text needs no HTML escaping.
                 let text = body.unwrap_or("");
-                // The HTML part + subject interpolate user/teacher-controlled
-                // content (notification title + body, and a link inside an href
-                // attr), so they MUST be escaped before interpolation to close
-                // the HTML-injection seam (e.g. a `grade_released` event carrying
-                // a crafted assignment title). See `build_email_subject_html`.
-                let (esc_subject, html) = build_email_subject_html(title, body, link);
+                // The HTML part interpolates user/teacher-controlled content
+                // (notification title + body, and a link inside an href attr),
+                // so it MUST be escaped before interpolation to close the
+                // HTML-injection seam (e.g. a `grade_released` event carrying a
+                // crafted assignment title). The subject is a header, not an
+                // HTML context: it is CR/LF-stripped and length-bounded only.
+                // See `build_email_subject_html`.
+                let (subject, html) = build_email_subject_html(title, body, link);
                 let (status, error_message) =
-                    match email.send_email(&to, &esc_subject, &html, text).await {
+                    match email.send_email(&to, &subject, &html, text).await {
                         Ok(()) => ("sent", None),
                         Err(e) => {
                             tracing::warn!(error = %e, %user_id, "notify: send_email failed");
@@ -1014,9 +1083,41 @@ mod tests {
             safe_push_link(Some("/app/courses")),
             Some("/app/courses".into())
         );
-        assert_eq!(safe_push_link(Some("https://app.example.com/x")), None);
+        // Callers emit `/courses/...`, not `/app/...`; both must survive.
+        assert_eq!(
+            safe_push_link(Some("/courses/5/announcements")),
+            Some("/courses/5/announcements".into())
+        );
         assert_eq!(safe_push_link(Some("javascript:alert(1)")), None);
+        assert_eq!(safe_push_link(Some("data:text/html,<b>x</b>")), None);
         assert_eq!(safe_push_link(Some("   ")), None);
+        assert_eq!(safe_push_link(None), None);
+    }
+
+    #[test]
+    fn safe_push_link_reduces_absolute_app_urls_to_a_path() {
+        // Every production caller interpolates APP_ORIGIN, so this is the shape
+        // that actually reaches the push builder.
+        assert_eq!(
+            safe_push_link(Some(
+                "https://app.example.com/app/courses/1/assignments/2/submission"
+            )),
+            Some("/app/courses/1/assignments/2/submission".into())
+        );
+        // The query string is part of the deep link and must be preserved.
+        assert_eq!(
+            safe_push_link(Some("https://app.example.com/courses/1?tab=announcements")),
+            Some("/courses/1?tab=announcements".into())
+        );
+        // A foreign origin cannot navigate the user off-app: only the path
+        // survives, so the push still opens our own client.
+        assert_eq!(
+            safe_push_link(Some("https://evil.example/steal")),
+            Some("/steal".into())
+        );
+        // …and a protocol-relative link, which WOULD resolve to a foreign
+        // origin in a browser, is rejected outright.
+        assert_eq!(safe_push_link(Some("//evil.example/steal")), None);
     }
 
     #[test]
@@ -1026,6 +1127,42 @@ mod tests {
         assert_eq!(value["message"]["notification"]["title"], "Title");
         assert!(value["message"]["data"].as_object().unwrap().is_empty());
         assert!(value["message"].get("webpush").is_none());
+    }
+
+    #[test]
+    fn fcm_message_keeps_path_in_data_and_absolute_url_in_webpush() {
+        // The shape every production caller produces: an APP_ORIGIN-absolute URL.
+        let value = build_fcm_message(
+            "tok",
+            "Title",
+            "Body",
+            Some("https://app.example.com/courses/1/announcements"),
+        );
+        let msg = &value["message"];
+        // Native clients route on the same-app path…
+        assert_eq!(msg["data"]["link"], "/courses/1/announcements");
+        // …but FCM only accepts an absolute https URL here and rejects the whole
+        // send otherwise, so the origin must survive on this field.
+        assert_eq!(
+            msg["webpush"]["fcm_options"]["link"],
+            "https://app.example.com/courses/1/announcements"
+        );
+    }
+
+    #[test]
+    fn fcm_message_omits_webpush_link_for_a_relative_deep_link() {
+        // A relative link cannot go in `fcm_options.link` (INVALID_ARGUMENT),
+        // but it must still reach the client through `data.link`.
+        let value = build_fcm_message("tok", "Title", "Body", Some("/courses/1/announcements"));
+        let msg = &value["message"];
+        assert_eq!(msg["data"]["link"], "/courses/1/announcements");
+        assert!(msg.get("webpush").is_none());
+
+        // Plain http is rejected by FCM too, so it is omitted the same way.
+        let insecure = build_fcm_message("tok", "T", "B", Some("http://localhost:8080/courses/1"));
+        let insecure_msg = &insecure["message"];
+        assert_eq!(insecure_msg["data"]["link"], "/courses/1");
+        assert!(insecure_msg.get("webpush").is_none());
     }
 
     #[test]
@@ -1118,12 +1255,9 @@ mod tests {
             html.contains("&lt;b&gt;x&lt;/b&gt;"),
             "title not escaped: {html}"
         );
-        // Subject is escaped too.
-        assert!(
-            !subject.contains("<b>x</b>"),
-            "raw markup leaked into subject: {subject}"
-        );
-        assert_eq!(subject, "&lt;b&gt;x&lt;/b&gt;");
+        // The SUBJECT is a MIME header, not an HTML context: it carries the
+        // title verbatim so the reader never sees literal entities.
+        assert_eq!(subject, "<b>x</b>");
     }
 
     #[test]
@@ -1134,10 +1268,30 @@ mod tests {
             html.contains("&quot;quoted&quot;"),
             "quote not escaped in html: {html}"
         );
+        assert_eq!(subject, "a \"quoted\" title");
+    }
+
+    #[test]
+    fn email_subject_is_unescaped_but_header_safe() {
+        // Apostrophes and ampersands are ordinary in course/thread titles and
+        // must reach the inbox as themselves, not as `&#x27;` / `&amp;`.
+        let (subject, _html) =
+            build_email_subject_html("New announcement: Kim's R&D lab", None, None);
+        assert_eq!(subject, "New announcement: Kim's R&D lab");
+
+        // CR/LF are folded so a crafted title cannot inject a header.
+        let (injected, _html) =
+            build_email_subject_html("Subject\r\nBcc: attacker@example.test", None, None);
         assert!(
-            subject.contains("&quot;quoted&quot;"),
-            "quote not escaped in subject: {subject}"
+            !injected.contains('\r') && !injected.contains('\n'),
+            "header not folded: {injected}"
         );
+        assert_eq!(injected, "Subject  Bcc: attacker@example.test");
+
+        // Overlong titles are bounded.
+        let long = "x".repeat(500);
+        let (bounded, _html) = build_email_subject_html(&long, None, None);
+        assert_eq!(bounded.chars().count(), MAX_EMAIL_SUBJECT_LEN);
     }
 
     #[test]

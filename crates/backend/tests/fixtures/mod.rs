@@ -24,6 +24,27 @@ pub async fn pool() -> PgPool {
         .unwrap()
 }
 
+/// A pool whose connections run as the production runtime role
+/// (`aulalite_app`). The fixture pool connects as the schema owner, which
+/// bypasses RLS and the ownership triggers, so it cannot catch statements
+/// production would reject.
+#[allow(dead_code)]
+pub async fn runtime_role_pool() -> PgPool {
+    let url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://aulalite:changeme@localhost:55432/aulalite".into());
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE aulalite_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap()
+}
+
 pub async fn create_tenant(pool: &PgPool) -> Uuid {
     let slug = format!("t-{}", Uuid::new_v4());
     // Integration fixtures intentionally model a pre-ownership legacy shell;
@@ -129,6 +150,15 @@ pub async fn stub_middleware(
 }
 
 /// Build an axum Router that wraps `app_router` with stub-auth middleware.
+///
+/// NOT AUTHZ COVERAGE. `stub_middleware` injects a fully populated
+/// `RequestContext` directly into the request extensions, so
+/// `auth::middleware::require_auth` never runs — and neither do the CORS,
+/// security-header, x-request-id or rate-limit layers `backend::router`
+/// installs. A test built on this asserts handler behaviour GIVEN an
+/// authenticated caller; it says nothing about whether a route is actually
+/// behind the auth layer in the real composition root. Route-level
+/// auth/middleware wiring needs a test that builds `backend::router(state)`.
 pub fn build_test_app(app_router: Router, stub: StubAuth) -> Router {
     app_router.layer(middleware::from_fn_with_state(stub, stub_middleware))
 }
@@ -149,6 +179,43 @@ pub async fn bind_test_server(router: Router, auth: StubAuth) -> std::net::Socke
         axum::serve(listener, app).await.unwrap();
     });
     addr
+}
+
+/// An invite mailer with the `INVITE_TOKEN_ACCEPT` decision injected, plus
+/// the two recording mocks behind it (Firebase link sender, Resend notifier).
+#[allow(dead_code)]
+pub fn test_invite_mailer(
+    token_accept: bool,
+) -> (
+    backend::services::invite_delivery::InviteMailer,
+    std::sync::Arc<backend::services::invitations::mock::MockEmailLinkSender>,
+    std::sync::Arc<backend::services::notifications::mock::MockEmailNotifier>,
+) {
+    let link =
+        std::sync::Arc::new(backend::services::invitations::mock::MockEmailLinkSender::new());
+    let notifier =
+        std::sync::Arc::new(backend::services::notifications::mock::MockEmailNotifier::new());
+    (
+        backend::services::invite_delivery::InviteMailer {
+            link_sender: link.clone(),
+            notifier: notifier.clone(),
+            token_accept,
+        },
+        link,
+        notifier,
+    )
+}
+
+/// The raw invite token from the accept URL in a composed email's text part.
+#[allow(dead_code)]
+pub fn accept_token_from(text: &str) -> String {
+    let start =
+        text.find("/accept-invite/").expect("accept url in email") + "/accept-invite/".len();
+    text[start..]
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap()
+        .to_string()
 }
 
 /// Fire an HTTP request against the test app, return (status, json body).

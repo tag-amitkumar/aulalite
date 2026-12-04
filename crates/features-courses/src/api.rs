@@ -102,20 +102,124 @@ fn try_refresh() -> Option<RefreshFn> {
     REFRESH.with(|r| r.borrow().clone())
 }
 
-/// Acquire a fresh access token via the registered refresher. Used by the
-/// live-room socket reconnect loop when the server closes the WebSocket with
-/// `4001 AUTH_EXPIRED`. Returns `None` if no refresher is registered (e.g.
-/// in tests/non-wasm) or the refresh failed.
+// ---------------------------------------------------------------------------
+// Shared in-flight refresh
+// ---------------------------------------------------------------------------
+// When a page fires N parallel requests with an expired token, each used to
+// get its own 401 and each independently called the refresher — N token
+// reads plus 2N HTTP round-trips, with a rotating-refresh backend this is a
+// login-loss race. The shared slot below lets the FIRST 401 start one
+// refresh that every concurrent 401 awaits.
+
+#[cfg(target_arch = "wasm32")]
+mod shared_refresh {
+    use std::cell::Cell;
+
+    struct Inflight {
+        finished: std::rc::Rc<Cell<bool>>,
+        outcome: std::rc::Rc<std::cell::RefCell<Option<Result<String, String>>>>,
+    }
+
+    thread_local! {
+        static INFLIGHT: std::cell::RefCell<Option<Inflight>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Refresh the access token, deduplicating concurrent callers onto a
+    /// single in-flight refresh. Single-threaded wasm: waiters poll a shared
+    /// flag while one driver task awaits the refresher.
+    pub(super) async fn refresh_shared() -> Result<String, String> {
+        let participants = INFLIGHT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(inflight) = slot.as_ref() {
+                return Some((inflight.finished.clone(), inflight.outcome.clone()));
+            }
+            let refresh = super::try_refresh()?;
+            let finished = std::rc::Rc::new(Cell::new(false));
+            let outcome: std::rc::Rc<std::cell::RefCell<Option<Result<String, String>>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let driver_outcome = outcome.clone();
+            let driver_finished = finished.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = refresh().await;
+                *driver_outcome.borrow_mut() = Some(result);
+                driver_finished.set(true);
+            });
+            let inflight = Inflight { finished, outcome };
+            let handles = (inflight.finished.clone(), inflight.outcome.clone());
+            *slot = Some(inflight);
+            Some(handles)
+        });
+        let Some((finished, outcome)) = participants else {
+            // No refresher registered (tests / anonymous).
+            return Err("no auth refresher".into());
+        };
+        while !finished.get() {
+            gloo_timers::future::TimeoutFuture::new(5).await;
+        }
+        let result = outcome.borrow().clone();
+        // Clear the slot so the NEXT expiry starts a fresh refresh instead of
+        // handing out this already-consumed token forever.
+        INFLIGHT.with(|slot| *slot.borrow_mut() = None);
+        match result {
+            Some(result) => result,
+            None => Err("refresh lost".into()),
+        }
+    }
+}
+
+/// Refresh the access token via the shared in-flight slot. Used by the
+/// live-room socket reconnect loop on `4001 AUTH_EXPIRED` and by the 401
+/// retry path in both fetch impls. Returns `None` if no refresher is
+/// registered (e.g. in tests/non-wasm) or the refresh failed.
 #[cfg(target_arch = "wasm32")]
 pub async fn refresh_access_token() -> Option<String> {
-    let f = try_refresh()?;
-    f().await.ok()
+    shared_refresh::refresh_shared().await.ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn refresh_access_token() -> Option<String> {
-    let f = try_refresh()?;
-    f().await.ok()
+    refresh_shared_native().await.ok()
+}
+
+/// Native counterpart of the wasm shared refresh. `tokio::sync::Mutex`
+/// serializes the burst so concurrent 401s run ONE refresh, and a short
+/// result cache lets every waiter of that burst reuse it. The window expires
+/// so the NEXT real expiry re-refreshes instead of handing out a stale token.
+#[cfg(not(target_arch = "wasm32"))]
+async fn refresh_shared_native() -> Result<String, String> {
+    use std::time::{Duration, Instant};
+
+    static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static LAST_REFRESH: std::sync::Mutex<Option<(Instant, Result<String, String>)>> =
+        std::sync::Mutex::new(None);
+
+    const BURST_WINDOW: Duration = Duration::from_secs(5);
+
+    let cached = |guard: &Option<(Instant, Result<String, String>)>| {
+        guard
+            .as_ref()
+            .filter(|(at, result)| result.is_ok() && at.elapsed() < BURST_WINDOW)
+            .and_then(|(_, result)| result.clone().ok())
+    };
+
+    if let Some(token) = LAST_REFRESH.lock().ok().and_then(|g| cached(&g)) {
+        return Ok(token);
+    }
+    let _guard = REFRESH_LOCK.lock().await;
+    // Double-check: another task may have refreshed while we waited on the
+    // lock.
+    if let Some(token) = LAST_REFRESH.lock().ok().and_then(|g| cached(&g)) {
+        return Ok(token);
+    }
+    let result = match try_refresh() {
+        Some(refresh) => refresh().await,
+        None => Err("no auth refresher".into()),
+    };
+    if let Ok(guard) = LAST_REFRESH.lock() {
+        let mut guard = guard;
+        *guard = Some((Instant::now(), result.clone()));
+    }
+    result
 }
 
 /// Base URL for the backend on native (desktop/mobile) targets. The web build
@@ -232,13 +336,12 @@ mod web_impl {
         // First attempt with whatever token ApiContext currently holds.
         match do_fetch::<T>(cx, method, path, body_str.clone()).await {
             Err(ApiError::Status(401, _)) => {
-                // Try once to refresh the token and retry. If no refresher is
+                // Refresh once through the SHARED in-flight slot (concurrent
+                // 401s await one refresh) and retry. If no refresher is
                 // registered, surface the 401 as-is.
-                let refresher = match super::try_refresh() {
-                    Some(f) => f,
-                    None => return Err(ApiError::Status(401, "unauthorized".into())),
-                };
-                let new_token = refresher().await.map_err(|e| ApiError::Status(401, e))?;
+                let new_token = super::shared_refresh::refresh_shared()
+                    .await
+                    .map_err(|e| ApiError::Status(401, e))?;
                 let retried_cx = ApiContext {
                     base_url: cx.base_url.clone(),
                     id_token: new_token,
@@ -413,15 +516,13 @@ mod native_impl {
         };
 
         // First attempt with whatever token ApiContext currently holds. On 401,
-        // refresh once via the registered RefreshFn and retry — same logic as
-        // the wasm path.
+        // refresh once through the SHARED in-flight slot and retry — same
+        // logic as the wasm path.
         match do_fetch::<T>(cx, method, path, body_str.clone()).await {
             Err(ApiError::Status(401, _)) => {
-                let refresher = match super::try_refresh() {
-                    Some(f) => f,
-                    None => return Err(ApiError::Status(401, "unauthorized".into())),
-                };
-                let new_token = refresher().await.map_err(|e| ApiError::Status(401, e))?;
+                let new_token = super::refresh_shared_native()
+                    .await
+                    .map_err(|e| ApiError::Status(401, e))?;
                 let retried_cx = ApiContext {
                     base_url: cx.base_url.clone(),
                     id_token: new_token,
@@ -902,71 +1003,6 @@ pub fn api_error_body_contains(err: &ApiError, needle: &str) -> bool {
     matches!(err, ApiError::Status(_, body) if body.contains(needle))
 }
 
-// --- Local-only login bypass for browser checklist testing ---
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct DevLoginProfileDto {
-    pub name: String,
-    pub email: String,
-    pub display_name: String,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct DevLoginConfigDto {
-    pub enabled: bool,
-    pub profiles: Vec<DevLoginProfileDto>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct DevLoginResponseDto {
-    pub id_token: String,
-}
-
-#[derive(serde::Serialize)]
-pub struct DevLoginRequest<'a> {
-    pub profile: &'a str,
-}
-
-pub async fn get_dev_login_config(ctx: &ApiContext) -> Result<DevLoginConfigDto, ApiError> {
-    fetch_json(ctx, "GET", "/v1/dev/login/config", None::<&()>).await
-}
-
-pub async fn dev_login(ctx: &ApiContext, profile: &str) -> Result<DevLoginResponseDto, ApiError> {
-    fetch_json(
-        ctx,
-        "POST",
-        "/v1/dev/login",
-        Some(&DevLoginRequest { profile }),
-    )
-    .await
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct LocalLoginResponse {
-    pub id_token: String,
-}
-
-#[derive(serde::Serialize)]
-struct LocalLoginRequest<'a> {
-    email: &'a str,
-    password: &'a str,
-}
-
-pub async fn local_login(
-    ctx: &ApiContext,
-    email: &str,
-    password: &str,
-) -> Result<LocalLoginResponse, String> {
-    fetch_json::<LocalLoginResponse>(
-        ctx,
-        "POST",
-        "/v1/auth/local-login",
-        Some(&LocalLoginRequest { email, password }),
-    )
-    .await
-    .map_err(|e| e.to_string())
-}
-
 /// Dioxus hook that reads the Signal-wrapped ApiContext from context and
 /// returns a fresh clone. The call is repeated each render so it stays
 /// reactive inside Dioxus components.
@@ -985,6 +1021,15 @@ pub struct MyCourseDto {
     pub status: String,
     pub role: String,
     pub next_session_at: Option<String>,
+    #[serde(default)]
+    pub subject_name: Option<String>,
+    #[serde(default)]
+    pub teacher_names: Vec<String>,
+    /// Regular class time "HH:MM" (24h). Default for older payloads.
+    #[serde(default)]
+    pub class_start_time: Option<String>,
+    #[serde(default)]
+    pub class_end_time: Option<String>,
 }
 
 pub async fn list_my_courses(ctx: &ApiContext) -> Result<Vec<MyCourseDto>, ApiError> {
@@ -1004,6 +1049,22 @@ pub struct ScheduleEntryDto {
 
 pub async fn list_my_schedule(ctx: &ApiContext) -> Result<Vec<ScheduleEntryDto>, ApiError> {
     fetch_json(ctx, "GET", "/v1/me/schedule", None::<&()>).await
+}
+
+/// `GET /v1/me/schedule?days=N` — sessions from now through N days ahead
+/// (backend accepts 1..=180).
+pub async fn list_my_schedule_days(
+    ctx: &ApiContext,
+    days: u32,
+) -> Result<Vec<ScheduleEntryDto>, ApiError> {
+    let days = days.clamp(1, 180);
+    fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/me/schedule?days={days}"),
+        None::<&()>,
+    )
+    .await
 }
 
 // --- Phase 1.5: /v1/courses CRUD ---
@@ -1029,6 +1090,19 @@ pub struct CourseDto {
     #[serde(default)]
     pub self_enrollment_enabled: bool,
     pub created_at: String,
+    /// Regular class time "HH:MM" (24h); None when not set.
+    #[serde(default)]
+    pub class_start_time: Option<String>,
+    #[serde(default)]
+    pub class_end_time: Option<String>,
+    /// Optional subject of the organization (default for older payloads).
+    #[serde(default)]
+    pub subject_id: Option<String>,
+    #[serde(default)]
+    pub subject_name: Option<String>,
+    /// Display names of the course's active assigned teachers.
+    #[serde(default)]
+    pub teacher_names: Vec<String>,
 }
 
 /// Mirrors the backend `CourseSyllabusDto` from
@@ -1111,6 +1185,14 @@ pub async fn list_courses(ctx: &ApiContext) -> Result<Vec<CourseDto>, ApiError> 
 pub struct CreateCourseBody<'a> {
     pub title: &'a str,
     pub description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<&'a str>,
+    /// Organization admins only: an active teacher to assign.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teacher_user_id: Option<&'a str>,
+    /// `draft` (server default) or `published`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'a str>,
 }
 
 #[derive(serde::Serialize, Default)]
@@ -1131,6 +1213,12 @@ pub struct PatchCourseBody<'a> {
     /// Catalog self-enrollment toggle (teacher/org-admin only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_enrollment_enabled: Option<bool>,
+    /// Double-Option: omitted = leave alone, Some(None) = clear, Some(Some) = set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<Option<&'a str>>,
+    /// Organization admins only: add an active teacher to the course.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teacher_user_id: Option<&'a str>,
 }
 
 #[derive(serde::Serialize)]
@@ -1209,6 +1297,37 @@ pub async fn patch_course(
         "PATCH",
         &format!("/v1/courses/{course_id}"),
         Some(body),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+struct ClassTimeBody<'a> {
+    start: &'a str,
+    end: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct PatchClassTimeBody<'a> {
+    // Always serialized: null clears the class time.
+    class_time: Option<ClassTimeBody<'a>>,
+}
+
+/// Set (`Some((start, end))`, "HH:MM") or clear (`None`) a course's regular
+/// class time via `PATCH /v1/courses/{id}`.
+pub async fn set_course_class_time(
+    ctx: &ApiContext,
+    course_id: &str,
+    time: Option<(&str, &str)>,
+) -> Result<CourseDto, ApiError> {
+    let body = PatchClassTimeBody {
+        class_time: time.map(|(start, end)| ClassTimeBody { start, end }),
+    };
+    fetch_json(
+        ctx,
+        "PATCH",
+        &format!("/v1/courses/{course_id}"),
+        Some(&body),
     )
     .await
 }
@@ -1567,6 +1686,48 @@ pub async fn accept_invitation(ctx: &ApiContext, token: &str) -> Result<Redeemed
     .await
 }
 
+/// `POST /v1/invitations/accept-session` result: either a short-lived invite
+/// session (`session_token`) or `already_registered` for an email that
+/// already has an AulaLite account.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct AcceptSessionDto {
+    #[serde(default)]
+    pub session_token: Option<String>,
+    pub email: String,
+    #[serde(default)]
+    pub already_registered: bool,
+    /// `course` | `member` | `parent`: only course invitations are accepted
+    /// by token; the others are accepted on the first authenticated call.
+    #[serde(default)]
+    pub invite_kind: String,
+}
+
+/// Exchange an emailed invite token for an invite session (no auth needed).
+pub async fn accept_invite_session(
+    ctx: &ApiContext,
+    token: &str,
+) -> Result<AcceptSessionDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/invitations/accept-session",
+        Some(&serde_json::json!({ "token": token })),
+    )
+    .await
+}
+
+/// Relink the invite identity behind `ctx` (an invite session) to the
+/// person's new Firebase account.
+pub async fn claim_identity(ctx: &ApiContext, firebase_id_token: &str) -> Result<(), ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/me/claim-identity",
+        Some(&serde_json::json!({ "firebase_id_token": firebase_id_token })),
+    )
+    .await
+}
+
 pub async fn redeem_enrollment_code(ctx: &ApiContext, code: &str) -> Result<RedeemedDto, ApiError> {
     #[derive(serde::Serialize)]
     struct Body<'a> {
@@ -1739,6 +1900,35 @@ pub struct AuditListResponseDto {
     pub events: Vec<AuditEventDto>,
 }
 
+// --- Tenant live-class end policy ---
+//
+// Column defaults and CHECK bounds from
+// `migrations/20260912000008_live_class_end_control.sql`. They live here so the
+// admin form, the serde defaults below, and anything else that validates the
+// policy all read the same numbers.
+
+/// Default grace period past a class's scheduled duration, in minutes.
+pub const DEFAULT_LIVE_AUTO_END_GRACE_MINUTES: i32 = 30;
+/// Default "warn participants this many minutes before the end", in minutes.
+pub const DEFAULT_LIVE_END_WARNING_MINUTES: i32 = 5;
+/// Inclusive upper bound on the grace period (`tenants` CHECK 0..480).
+pub const MAX_LIVE_AUTO_END_GRACE_MINUTES: i32 = 480;
+/// Inclusive upper bound on the warning lead time (`tenants` CHECK 0..60).
+/// `0` means "never warn".
+pub const MAX_LIVE_END_WARNING_MINUTES: i32 = 60;
+
+fn default_live_auto_end_enabled() -> bool {
+    true
+}
+
+fn default_live_auto_end_grace_minutes() -> i32 {
+    DEFAULT_LIVE_AUTO_END_GRACE_MINUTES
+}
+
+fn default_live_end_warning_minutes() -> i32 {
+    DEFAULT_LIVE_END_WARNING_MINUTES
+}
+
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
 pub struct TenantDto {
     pub id: String,
@@ -1747,7 +1937,20 @@ pub struct TenantDto {
     pub status: String,
     pub recording_default: bool,
     pub recording_retention_days: i32,
+    /// Live-class end policy. All three carry serde defaults that mirror the
+    /// migration's column defaults, so a backend deployed before the
+    /// live-end-control migration (which omits these keys entirely) still
+    /// decodes into the same policy the database would have applied.
+    #[serde(default = "default_live_auto_end_enabled")]
+    pub live_auto_end_enabled: bool,
+    #[serde(default = "default_live_auto_end_grace_minutes")]
+    pub live_auto_end_grace_minutes: i32,
+    #[serde(default = "default_live_end_warning_minutes")]
+    pub live_end_warning_minutes: i32,
     pub created_at: String,
+    /// One of educational_institution | coaching_centre | independent_tutor | other.
+    #[serde(default)]
+    pub organization_type: String,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -1758,6 +1961,9 @@ pub struct MembershipDto {
     pub role: String,
     pub status: String,
     pub joined_at: String,
+    /// Organization-entered enrollment number (students only).
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -1777,6 +1983,16 @@ pub struct PatchTenantBody {
     pub recording_default: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recording_retention_days: Option<i32>,
+    /// Live-class end policy. Omitted from the payload when `None`, so a
+    /// caller that only edits the name (onboarding) never touches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_auto_end_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_auto_end_grace_minutes: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_end_warning_minutes: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_type: Option<String>,
 }
 
 pub async fn patch_my_tenant(
@@ -1924,10 +2140,6 @@ pub struct CourseRecordingListItemDto {
     pub duration_seconds: i32,
     pub processing_status: String,
     pub has_playback: bool,
-    /// Some(false) when the stored MP4 has no video stream, so the list can say
-    /// so before anyone opens it. None = never probed; rendered as normal.
-    #[serde(default)]
-    pub has_video: Option<bool>,
 }
 
 pub async fn list_course_recordings(
@@ -2064,6 +2276,21 @@ pub struct StartNowResponseDto {
     pub recording_enabled: bool,
     pub transport_mode: String,
     pub status: String,
+    /// Authoritative automatic-end deadline (RFC3339), or `None` when this
+    /// session will never auto-end (tenant policy disabled, or the session is
+    /// not live yet). Additive: a backend that predates the live-end-control
+    /// migration omits it and the client reads `None`.
+    ///
+    /// NOTE: today's backend `StartNowResponse` does not serialize this — the
+    /// deadline is only stamped at go-live, so it arrives on the go-live and
+    /// join responses. Do not drive a countdown off this field until the
+    /// backend populates it; `None` here does not mean "never auto-ends".
+    #[serde(default)]
+    pub auto_end_at: Option<String>,
+    /// Running total of minutes this session has been extended by. Same caveat
+    /// as `auto_end_at`: not yet populated by the start-now response.
+    #[serde(default)]
+    pub extended_minutes: i32,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -2080,14 +2307,6 @@ pub struct ActiveSessionInfoDto {
     pub title: String,
     pub starts_at: String,
     pub transport_mode: String,
-    /// Whether the teacher's stream is actually flowing on the media server.
-    /// Gates the student-facing "Live now" badge; see the backend
-    /// `ActiveSessionInfo::stream_ready`.
-    ///
-    /// Defaulted so a backend that predates the field cannot make the badge
-    /// appear: absent means "not confirmed live".
-    #[serde(default)]
-    pub stream_ready: bool,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
@@ -2127,6 +2346,58 @@ pub async fn get_active_session(
 ) -> Result<ActiveSessionResponseDto, ApiError> {
     let path = format!("/v1/courses/{course_id}/active-session");
     fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+// --- Live class end control: extend an in-progress class ---
+//
+// A live class carries an authoritative `auto_end_at`. Course staff can push
+// that deadline forward instead of watching the sweep close the room mid-
+// sentence. The backend is authoritative for authz and the ceiling; the
+// constant below only lets the UI stop a doomed request before the round trip.
+
+/// Total minutes a single session may be extended by, matching the
+/// `live_sessions.extended_minutes` CHECK (0..480). The backend answers 422
+/// (not 500) when a request would push the total past this.
+pub const MAX_EXTENSION_MINUTES: i32 = 480;
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct ExtendSessionBody {
+    pub minutes: i32,
+}
+
+/// Response of `POST /v1/sessions/{id}/extend`. `auto_end_at` is RFC3339 and
+/// is `None` only when the session has no automatic-end deadline at all
+/// (tenant auto-end disabled); `extended_minutes` is the running per-session
+/// total, not the delta just applied.
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+pub struct ExtendedDto {
+    #[serde(default)]
+    pub auto_end_at: Option<String>,
+    #[serde(default)]
+    pub extended_minutes: i32,
+}
+
+/// `POST /v1/sessions/{session_id}/extend` — push the automatic end of a live
+/// class forward by `minutes`, clearing any "ending soon" warning so the next
+/// approach warns again. Course-staff only (same authz as end-class), so
+/// callers should treat `ApiError::Status(403, _)` as "not permitted" and
+/// `ApiError::Status(422, _)` as "past the extension ceiling" rather than as
+/// a hard failure.
+///
+/// Named `extend_session` to match the call site in
+/// `live_room_view::SessionEndWarning`, which is the only consumer.
+pub async fn extend_session(
+    ctx: &ApiContext,
+    session_id: &str,
+    minutes: i32,
+) -> Result<ExtendedDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        &format!("/v1/sessions/{session_id}/extend"),
+        Some(&ExtendSessionBody { minutes }),
+    )
+    .await
 }
 
 // --- Phase 2: session attendance report (staff-only) ---
@@ -2499,28 +2770,269 @@ pub struct InvitationDto {
     pub role: String,
     pub status: String,
     pub created_at: String,
+    /// Organization-entered enrollment number (student invitations only).
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
+    /// Create response only: `Some(false)` = the invitation was saved but its
+    /// email could not be sent. Absent on list rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_sent: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
 pub struct CreateMemberInvitationBody {
     pub email: String,
     pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enrollment_number: Option<String>,
 }
 
 /// `POST /v1/admin/member-invitations` — invite a tenant member with the given
-/// role. The backend seat-checks first and returns 409 `seat_limit_reached`
-/// when the tenant is at/over its seat cap (only enforced when overage behavior
-/// is "block").
+/// role (students may carry the organization's enrollment number). The backend
+/// seat-checks first and returns 409 `seat_limit_reached` when the tenant is
+/// at/over its seat cap (only enforced when overage behavior is "block").
 pub async fn create_member_invitation(
     ctx: &ApiContext,
     email: &str,
     role: &str,
+    enrollment_number: Option<&str>,
 ) -> Result<InvitationDto, ApiError> {
     let body = CreateMemberInvitationBody {
         email: email.trim().to_string(),
         role: role.to_string(),
+        enrollment_number: enrollment_number
+            .map(str::trim)
+            .filter(|number| !number.is_empty())
+            .map(str::to_string),
     };
     fetch_json(ctx, "POST", "/v1/admin/member-invitations", Some(&body)).await
+}
+
+// --- Resonance: subjects, organization profile, role sign-in, enrollment ---
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct SubjectDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// `GET /v1/subjects` — the organization's subjects, alphabetical.
+pub async fn list_subjects(ctx: &ApiContext) -> Result<Vec<SubjectDto>, ApiError> {
+    fetch_json(ctx, "GET", "/v1/subjects", None::<&()>).await
+}
+
+#[derive(serde::Serialize)]
+struct CreateSubjectBody<'a> {
+    name: &'a str,
+}
+
+/// `POST /v1/subjects` — create (or reuse, by case-insensitive name) a subject.
+pub async fn create_subject(ctx: &ApiContext, name: &str) -> Result<SubjectDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/subjects",
+        Some(&CreateSubjectBody { name: name.trim() }),
+    )
+    .await
+}
+
+/// The signed-in user's active organization (every role's dashboard).
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct MyOrganizationDto {
+    pub tenant_id: String,
+    pub name: String,
+    pub slug: String,
+    pub status: String,
+    pub organization_type: String,
+    pub role: String,
+    /// The caller's own enrollment number (students), if assigned.
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
+}
+
+pub async fn get_my_organization(ctx: &ApiContext) -> Result<MyOrganizationDto, ApiError> {
+    fetch_json(ctx, "GET", "/v1/me/organization", None::<&()>).await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct SelectedRoleDto {
+    pub tenant_id: String,
+    pub tenant_name: String,
+    pub role: String,
+}
+
+#[derive(serde::Serialize)]
+struct SelectRoleBody<'a> {
+    role: &'a str,
+}
+
+/// `POST /v1/me/select-role` — the server checks the chosen sign-in portal
+/// (`teacher` | `student` | `organization`) against the account's real
+/// memberships and returns the matching workspace, or 403 `role_mismatch`.
+pub async fn select_role(ctx: &ApiContext, role: &str) -> Result<SelectedRoleDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/me/select-role",
+        Some(&SelectRoleBody { role }),
+    )
+    .await
+}
+
+/// The account's real roles from a `role_mismatch` rejection, if `err` is one.
+pub fn role_mismatch_roles(err: &ApiError) -> Option<Vec<String>> {
+    let ApiError::Status(403, body) = err else {
+        return None;
+    };
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value["error"] != "role_mismatch" {
+        return None;
+    }
+    Some(
+        value["actual_roles"]
+            .as_array()?
+            .iter()
+            .filter_map(|role| role.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+#[derive(serde::Serialize)]
+struct SetEnrollmentNumberBody<'a> {
+    /// Serialized as `null` to clear the number.
+    enrollment_number: Option<&'a str>,
+}
+
+/// `PUT /v1/admin/tenant/memberships/{user_id}/enrollment-number` — set or
+/// clear (None) a student's enrollment number.
+pub async fn set_enrollment_number(
+    ctx: &ApiContext,
+    user_id: &str,
+    enrollment_number: Option<&str>,
+) -> Result<MembershipDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PUT",
+        &format!("/v1/admin/tenant/memberships/{user_id}/enrollment-number"),
+        Some(&SetEnrollmentNumberBody {
+            enrollment_number: enrollment_number
+                .map(str::trim)
+                .filter(|number| !number.is_empty()),
+        }),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+pub struct EnrollByNumberBody<'a> {
+    pub course_id: &'a str,
+    pub enrollment_number: &'a str,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct EnrollmentResultDto {
+    pub course_id: String,
+    pub course_title: String,
+    pub enrollment_number: String,
+    #[serde(default)]
+    pub student_name: Option<String>,
+    pub student_email: String,
+    /// `enrolled`, `re_enrolled` or `pending_sign_up`.
+    pub state: String,
+}
+
+/// `POST /v1/admin/enrollments` — enroll a student in a published course by
+/// enrollment number.
+pub async fn enroll_by_number(
+    ctx: &ApiContext,
+    course_id: &str,
+    enrollment_number: &str,
+) -> Result<EnrollmentResultDto, ApiError> {
+    fetch_json(
+        ctx,
+        "POST",
+        "/v1/admin/enrollments",
+        Some(&EnrollByNumberBody {
+            course_id,
+            enrollment_number: enrollment_number.trim(),
+        }),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub struct EnrollmentRecordDto {
+    pub course_id: String,
+    pub course_title: String,
+    pub course_status: String,
+    #[serde(default)]
+    pub student_user_id: Option<String>,
+    #[serde(default)]
+    pub student_name: Option<String>,
+    pub student_email: String,
+    #[serde(default)]
+    pub enrollment_number: Option<String>,
+    /// `active`, `removed` or `pending_sign_up`.
+    pub status: String,
+    pub enrolled_at: String,
+    #[serde(default)]
+    pub enrolled_by_name: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+/// `GET /v1/admin/enrollments[?course_id=]` — enrollment records, newest first.
+pub async fn list_enrollment_records(
+    ctx: &ApiContext,
+    course_id: Option<&str>,
+) -> Result<Vec<EnrollmentRecordDto>, ApiError> {
+    let path = match course_id {
+        Some(id) => format!("/v1/admin/enrollments?course_id={id}"),
+        None => "/v1/admin/enrollments".to_string(),
+    };
+    fetch_json(ctx, "GET", &path, None::<&()>).await
+}
+
+/// Human message for an enrollment / enrollment-number API failure.
+pub fn enrollment_error_message(err: &ApiError) -> String {
+    const MESSAGES: [(&str, &str); 7] = [
+        (
+            "course_not_published",
+            "This course is not published. Publish it before enrolling students.",
+        ),
+        (
+            "already_enrolled",
+            "This student is already enrolled in this course.",
+        ),
+        ("already_course_staff", "This person teaches this course."),
+        (
+            "student_not_found",
+            "No student with this enrollment number in your organization.",
+        ),
+        (
+            "student_suspended",
+            "This student's membership is suspended.",
+        ),
+        (
+            "invalid_enrollment_number",
+            "Enrollment numbers use letters, digits and - / _ . (max 40).",
+        ),
+        (
+            "enrollment_number_taken",
+            "Another student in your organization already has this enrollment number.",
+        ),
+    ];
+    if let ApiError::Status(_, body) = err {
+        for (code, message) in MESSAGES {
+            if body.contains(code) {
+                return message.to_string();
+            }
+        }
+    }
+    "Something went wrong. Please try again.".to_string()
 }
 
 /// `GET /v1/admin/member-invitations` — list pending member invitations.
@@ -2840,6 +3352,10 @@ pub struct PreferencesDto {
     pub density: String,
     #[serde(default)]
     pub tour_dismissed: bool,
+    /// The name the dashboard greets the user by (the first word only).
+    /// `None` until they answer "What should we call you?".
+    #[serde(default)]
+    pub first_name: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -2850,6 +3366,17 @@ struct PreferencesPatchBody {
     density: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tour_dismissed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_name: Option<String>,
+}
+
+fn first_name_patch(name: &str) -> PreferencesPatchBody {
+    PreferencesPatchBody {
+        theme: None,
+        density: None,
+        tour_dismissed: None,
+        first_name: Some(name.to_string()),
+    }
 }
 
 /// `GET /v1/me/preferences` — the caller's persisted UI preferences.
@@ -2868,6 +3395,7 @@ pub async fn patch_my_preferences(
         theme,
         density,
         tour_dismissed: None,
+        first_name: None,
     };
     fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
 }
@@ -2878,8 +3406,21 @@ pub async fn dismiss_tour(ctx: &ApiContext) -> Result<PreferencesDto, ApiError> 
         theme: None,
         density: None,
         tour_dismissed: Some(true),
+        first_name: None,
     };
     fetch_json(ctx, "PATCH", "/v1/me/preferences", Some(&body)).await
+}
+
+/// `PATCH /v1/me/preferences` — save the name the dashboard greets the user
+/// by. The server keeps only its first word and rejects an email address.
+pub async fn save_my_first_name(ctx: &ApiContext, name: &str) -> Result<PreferencesDto, ApiError> {
+    fetch_json(
+        ctx,
+        "PATCH",
+        "/v1/me/preferences",
+        Some(&first_name_patch(name)),
+    )
+    .await
 }
 
 // --- Lesson progress (learning-suite Cycle 2) ---
@@ -3883,14 +4424,19 @@ pub async fn get_notification_delivery(
 pub const ADMIN_API_KEY_SCOPES: &[&str] =
     &["read", "courses:read", "roster:read", "grades:read", "*"];
 
+/// Must stay in sync with `backend::handlers::webhooks::SUPPORTED_EVENTS`.
+///
+/// The backend rejects a subscription naming an event it cannot emit, so any
+/// name listed here that has no producer would offer the admin a checkbox whose
+/// subscription is refused at save time (and previously, before the event list
+/// was trimmed to its real producers, one that saved fine and then silently
+/// never delivered). Add a name here only when its `emit_event` call site
+/// exists.
 pub const ADMIN_WEBHOOK_EVENTS: &[&str] = &[
-    "course.created",
-    "course.updated",
-    "course.published",
-    "enrollment.created",
-    "assignment.published",
-    "submission.graded",
     "announcement.created",
+    "assignment.published",
+    "course.created",
+    "enrollment.created",
 ];
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
@@ -4376,6 +4922,120 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accept_session_dto_decodes_both_shapes() {
+        let minted: AcceptSessionDto = serde_json::from_str(
+            r#"{"session_token":"jwt","email":"a@x.test","invite_kind":"course"}"#,
+        )
+        .unwrap();
+        assert_eq!(minted.invite_kind, "course");
+        assert_eq!(minted.session_token.as_deref(), Some("jwt"));
+        assert_eq!(minted.email, "a@x.test");
+        assert!(!minted.already_registered);
+
+        let existing: AcceptSessionDto =
+            serde_json::from_str(r#"{"already_registered":true,"email":"a@x.test"}"#).unwrap();
+        assert!(existing.already_registered);
+        assert_eq!(existing.session_token, None);
+    }
+
+    #[test]
+    fn role_mismatch_roles_parses_actual_roles() {
+        let err = ApiError::Status(
+            403,
+            r#"{"error":"role_mismatch","actual_roles":["student"]}"#.into(),
+        );
+        assert_eq!(role_mismatch_roles(&err), Some(vec!["student".to_string()]));
+        let none = ApiError::Status(403, r#"{"error":"role_mismatch","actual_roles":[]}"#.into());
+        assert_eq!(role_mismatch_roles(&none), Some(Vec::new()));
+        assert_eq!(
+            role_mismatch_roles(&ApiError::Status(403, r#"{"error":"forbidden"}"#.into())),
+            None
+        );
+        assert_eq!(role_mismatch_roles(&ApiError::Network("down".into())), None);
+    }
+
+    #[test]
+    fn enrollment_error_message_maps_codes() {
+        let status = |code: u16, body: &str| ApiError::Status(code, body.into());
+        assert_eq!(
+            enrollment_error_message(&status(
+                409,
+                r#"{"error":"conflict: course_not_published"}"#
+            )),
+            "This course is not published. Publish it before enrolling students."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(409, r#"{"error":"conflict: already_enrolled"}"#)),
+            "This student is already enrolled in this course."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(
+                409,
+                r#"{"error":"conflict: already_course_staff"}"#
+            )),
+            "This person teaches this course."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(422, r#"{"error":"validation: student_not_found"}"#)),
+            "No student with this enrollment number in your organization."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(409, r#"{"error":"conflict: student_suspended"}"#)),
+            "This student's membership is suspended."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(
+                422,
+                r#"{"error":"validation: invalid_enrollment_number"}"#
+            )),
+            "Enrollment numbers use letters, digits and - / _ . (max 40)."
+        );
+        assert_eq!(
+            enrollment_error_message(&status(
+                409,
+                r#"{"error":"conflict: enrollment_number_taken"}"#
+            )),
+            "Another student in your organization already has this enrollment number."
+        );
+        assert_eq!(
+            enrollment_error_message(&ApiError::Network("down".into())),
+            "Something went wrong. Please try again."
+        );
+    }
+
+    #[test]
+    fn course_dto_tolerates_missing_new_fields() {
+        let old = r#"{"id":"c1","slug":"s","title":"T","description":null,"status":"draft",
+            "cover_asset_id":null,"owner_user_id":"u1","created_at":"2026-01-01T00:00:00Z"}"#;
+        let dto: CourseDto = serde_json::from_str(old).unwrap();
+        assert_eq!(dto.subject_id, None);
+        assert_eq!(dto.subject_name, None);
+        assert!(dto.teacher_names.is_empty());
+
+        let new = r#"{"id":"c1","slug":"s","title":"T","description":null,"status":"unpublished",
+            "cover_asset_id":null,"owner_user_id":"u1","created_at":"2026-01-01T00:00:00Z",
+            "subject_id":"s1","subject_name":"Physics","teacher_names":["Tara"]}"#;
+        let dto: CourseDto = serde_json::from_str(new).unwrap();
+        assert_eq!(dto.subject_name.as_deref(), Some("Physics"));
+        assert_eq!(dto.teacher_names, vec!["Tara".to_string()]);
+    }
+
+    #[test]
+    fn create_course_body_omits_unset_optional_fields() {
+        let body = CreateCourseBody {
+            title: "T",
+            description: None,
+            subject_id: None,
+            teacher_user_id: None,
+            status: Some("published"),
+        };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "title": "T", "description": null, "status": "published" })
+        );
+    }
+
+    #[test]
     fn ownership_confirmation_bodies_match_backend_contracts() {
         let transfer = TransferOwnershipBody {
             new_owner_user_id: "user-2".into(),
@@ -4424,6 +5084,8 @@ mod tests {
             syllabus_md: None,
             grading_policy_md: None,
             self_enrollment_enabled: None,
+            subject_id: None,
+            teacher_user_id: None,
         };
         assert_eq!(
             serde_json::to_value(&omitted).unwrap(),
@@ -4438,6 +5100,8 @@ mod tests {
             syllabus_md: None,
             grading_policy_md: None,
             self_enrollment_enabled: None,
+            subject_id: None,
+            teacher_user_id: None,
         };
         assert_eq!(
             serde_json::to_value(&cleared).unwrap(),
@@ -4662,6 +5326,21 @@ mod tests {
         assert_eq!(dto.role, "teacher");
         assert_eq!(dto.status, "pending");
         assert_eq!(dto.created_at, "2026-05-29T00:00:00Z");
+        assert_eq!(dto.email_sent, None);
+    }
+
+    #[test]
+    fn member_invitation_dto_decodes_email_sent() {
+        let json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "email": "teach@example.com",
+            "role": "teacher",
+            "status": "pending",
+            "created_at": "2026-05-29T00:00:00Z",
+            "email_sent": false
+        });
+        let dto: InvitationDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.email_sent, Some(false));
     }
 
     #[test]
@@ -4669,10 +5348,24 @@ mod tests {
         let body = CreateMemberInvitationBody {
             email: "teach@example.com".into(),
             role: "teacher".into(),
+            enrollment_number: None,
         };
         assert_eq!(
             serde_json::to_value(&body).unwrap(),
             serde_json::json!({ "email": "teach@example.com", "role": "teacher" })
+        );
+        let student = CreateMemberInvitationBody {
+            email: "stu@example.com".into(),
+            role: "student".into(),
+            enrollment_number: Some("RES-001".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&student).unwrap(),
+            serde_json::json!({
+                "email": "stu@example.com",
+                "role": "student",
+                "enrollment_number": "RES-001"
+            })
         );
     }
 
@@ -5129,6 +5822,147 @@ mod tests {
     }
 
     #[test]
+    fn extend_session_body_serializes_minutes_only() {
+        let body = ExtendSessionBody { minutes: 15 };
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({ "minutes": 15 })
+        );
+    }
+
+    #[test]
+    fn extended_dto_decodes_contract_shape_and_null_deadline() {
+        let json = serde_json::json!({
+            "auto_end_at": "2026-09-12T11:30:00Z",
+            "extended_minutes": 25
+        });
+        let dto: ExtendedDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.auto_end_at.as_deref(), Some("2026-09-12T11:30:00Z"));
+        assert_eq!(dto.extended_minutes, 25);
+
+        // A tenant with auto-end disabled has no deadline to report.
+        let json = serde_json::json!({ "auto_end_at": null, "extended_minutes": 0 });
+        let dto: ExtendedDto = serde_json::from_value(json).unwrap();
+        assert!(dto.auto_end_at.is_none());
+        assert_eq!(dto.extended_minutes, 0);
+
+        // Older backend: neither key present.
+        let dto: ExtendedDto = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(dto, ExtendedDto::default());
+    }
+
+    #[test]
+    fn extension_ceiling_matches_the_extended_minutes_check() {
+        // `live_sessions.extended_minutes` is CHECK (0..480); a client-side
+        // ceiling that drifted above it would turn a 422 into a 500.
+        assert_eq!(MAX_EXTENSION_MINUTES, 480);
+    }
+
+    #[test]
+    fn tenant_dto_defaults_live_end_policy_when_backend_omits_it() {
+        // Backend deployed before the live-end-control migration.
+        let json = serde_json::json!({
+            "id": "t-1",
+            "slug": "acme",
+            "name": "Acme Inc",
+            "status": "active",
+            "recording_default": true,
+            "recording_retention_days": 90,
+            "created_at": "2026-05-29T00:00:00Z"
+        });
+        let dto: TenantDto = serde_json::from_value(json).unwrap();
+        assert!(dto.live_auto_end_enabled);
+        assert_eq!(dto.live_auto_end_grace_minutes, 30);
+        assert_eq!(dto.live_end_warning_minutes, 5);
+
+        // Explicit values win, including the "never warn" zero and the
+        // "never auto-end" flag.
+        let json = serde_json::json!({
+            "id": "t-1",
+            "slug": "acme",
+            "name": "Acme Inc",
+            "status": "active",
+            "recording_default": true,
+            "recording_retention_days": 90,
+            "live_auto_end_enabled": false,
+            "live_auto_end_grace_minutes": 0,
+            "live_end_warning_minutes": 0,
+            "created_at": "2026-05-29T00:00:00Z"
+        });
+        let dto: TenantDto = serde_json::from_value(json).unwrap();
+        assert!(!dto.live_auto_end_enabled);
+        assert_eq!(dto.live_auto_end_grace_minutes, 0);
+        assert_eq!(dto.live_end_warning_minutes, 0);
+    }
+
+    #[test]
+    fn patch_tenant_body_omits_unset_live_policy_fields() {
+        let omitted = PatchTenantBody::default();
+        assert_eq!(
+            serde_json::to_value(&omitted).unwrap(),
+            serde_json::json!({})
+        );
+
+        // A name-only patch (onboarding) must not silently rewrite the policy.
+        let name_only = PatchTenantBody {
+            name: Some("Acme Inc".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&name_only).unwrap(),
+            serde_json::json!({ "name": "Acme Inc" })
+        );
+
+        let policy = PatchTenantBody {
+            live_auto_end_enabled: Some(true),
+            live_auto_end_grace_minutes: Some(45),
+            live_end_warning_minutes: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&policy).unwrap(),
+            serde_json::json!({
+                "live_auto_end_enabled": true,
+                "live_auto_end_grace_minutes": 45,
+                "live_end_warning_minutes": 0
+            })
+        );
+    }
+
+    #[test]
+    fn start_now_response_tolerates_missing_end_control_fields() {
+        let json = serde_json::json!({
+            "session_id": "s-1",
+            "series_id": "ser-1",
+            "title": "Algebra",
+            "starts_at": "2026-09-12T09:00:00Z",
+            "duration_minutes": 60,
+            "recording_enabled": true,
+            "transport_mode": "webrtc",
+            "status": "live"
+        });
+        let dto: StartNowResponseDto = serde_json::from_value(json).unwrap();
+        assert!(dto.auto_end_at.is_none());
+        assert_eq!(dto.extended_minutes, 0);
+
+        let json = serde_json::json!({
+            "session_id": "s-1",
+            "series_id": "ser-1",
+            "title": "Algebra",
+            "starts_at": "2026-09-12T09:00:00Z",
+            "duration_minutes": 60,
+            "recording_enabled": true,
+            "transport_mode": "webrtc",
+            "status": "live",
+            "auto_end_at": "2026-09-12T10:30:00Z",
+            "extended_minutes": 10
+        });
+        let dto: StartNowResponseDto = serde_json::from_value(json).unwrap();
+        assert_eq!(dto.auto_end_at.as_deref(), Some("2026-09-12T10:30:00Z"));
+        assert_eq!(dto.extended_minutes, 10);
+    }
+
+    #[test]
     fn api_error_body_contains_matches_status_bodies() {
         let err = ApiError::Status(400, "{\"error\":\"mfa_required\"}".into());
         assert!(api_error_body_contains(&err, "mfa_required"));
@@ -5169,5 +6003,31 @@ mod native_tests {
         assert_eq!(normalized_workspace_id("   "), None);
         assert_eq!(normalized_workspace_id("not-a-uuid"), None);
         assert_eq!(normalized_workspace_id(&"a".repeat(20_000)), None);
+    }
+
+    #[test]
+    fn preferences_dto_reads_the_saved_first_name() {
+        let saved: PreferencesDto = serde_json::from_str(
+            r#"{"theme":"system","density":"comfortable","tour_dismissed":true,"first_name":"Shivam"}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.first_name.as_deref(), Some("Shivam"));
+
+        let unset: PreferencesDto = serde_json::from_str(
+            r#"{"theme":"system","density":"comfortable","tour_dismissed":false,"first_name":null}"#,
+        )
+        .unwrap();
+        assert_eq!(unset.first_name, None);
+
+        // A backend that predates the field still decodes.
+        let older: PreferencesDto =
+            serde_json::from_str(r#"{"theme":"dark","density":"compact"}"#).unwrap();
+        assert_eq!(older.first_name, None);
+    }
+
+    #[test]
+    fn first_name_patch_sends_only_the_name() {
+        let body = serde_json::to_value(first_name_patch("Shivam Singh")).unwrap();
+        assert_eq!(body, serde_json::json!({ "first_name": "Shivam Singh" }));
     }
 }

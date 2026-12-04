@@ -41,7 +41,7 @@ jobs:
       # so dtolnay/rust-toolchain auto-honours it. We name the components anyway
       # to be explicit and resilient if the file ever moves.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
           components: rustfmt
@@ -60,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
           components: clippy
@@ -71,6 +71,15 @@ jobs:
           key: clippy
       - name: cargo clippy --workspace -- -D warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The native pass above never type-checks the `cfg(target_arch = "wasm32")`
+      # branches, which is where most of the frontend actually lives — so lints
+      # (and errors) in the real browser build went unseen. `--all-targets` is
+      # omitted deliberately: the frontend crates have no wasm test harness.
+      - name: cargo clippy (wasm32) -- -D warnings
+        run: |
+          cargo clippy --target wasm32-unknown-unknown \
+            -p shell-web -p features-courses -p features-auth \
+            -p design-system -p platform-bridge -- -D warnings
 
   # ---------------------------------------------------------------------------
   # 3a) Fast unit tests — NO Postgres.
@@ -86,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2
@@ -133,7 +142,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2
@@ -265,7 +274,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
           targets: wasm32-unknown-unknown
@@ -362,7 +371,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2
@@ -433,6 +442,8 @@ jobs:
       - name: Validate standalone Dokploy model
         # Dokploy reads this one file, injects its domain/network labels, and
         # builds it from a fresh Git clone on every selected-branch push.
+        # ops/dokploy.env.example intentionally ships every value blank, so
+        # EVERY ${VAR:?}-required variable must be supplied here.
         env:
           POSTGRES_PASSWORD: ci-owner-password
           POSTGRES_RUNTIME_PASSWORD: ci-runtime-password
@@ -440,7 +451,11 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ci-object-store-secret
           FIREBASE_PROJECT_ID: ci-firebase-project
           FIREBASE_WEB_API_KEY: ci-publishable-web-key
+          FIREBASE_TOKEN_ISSUER: https://securetoken.google.com/ci-firebase-project
+          FIREBASE_AUTH_DOMAIN: ci-firebase-project.firebaseapp.com
           JWT_RS256_PRIVATE_KEY_PEM: ci-not-a-real-private-key
+          DATABASE_URL: postgresql://aulalite_app:ci-runtime-password@postgres:5432/aulalite
+          MIGRATION_DATABASE_URL: postgresql://aulalite:ci-owner-password@postgres:5432/aulalite
           MEDIAMTX_ADDITIONAL_HOSTS: 192.0.2.10
           MEDIAMTX_AUTH_SHARED_HEADER: ci-media-auth-secret
           STRIPE_SECRET_KEY: sk_test_ci_only
@@ -474,7 +489,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master @ 2026-09-12
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@v2

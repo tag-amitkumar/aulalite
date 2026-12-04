@@ -1,16 +1,17 @@
 // crates/features-courses/src/breakout_rooms.rs
-//! Live breakout rooms for the live room — a teacher panel (create rooms +
-//! auto-split + assign participants + open/close) and a student banner that
-//! auto-rejoins the assigned sub-room.
+//! Live breakout rooms for the live room — a teacher panel (auto-split +
+//! assign participants + open/close) and a student banner that auto-rejoins
+//! the assigned sub-room.
 //!
 //! Breakouts are ephemeral, driven entirely over the live-room socket (mirrors
-//! polls/reactions): the teacher sends `create_breakouts` / `assign_breakout` /
-//! `open_breakouts` / `close_breakouts`, and the server fans `breakout_opened` /
-//! `breakout_updated` / `breakout_closed` back to the room plus a targeted
-//! `breakout_assignment` to each assigned participant. This module owns the
-//! client-side breakout state machine (`BreakoutClientState`) plus the two
-//! components; the views translate socket events into `apply_*` calls and
-//! forward the button callbacks onto the socket.
+//! polls/reactions): the teacher sends `auto_split_breakouts` /
+//! `assign_breakout` / `open_breakouts` / `close_breakouts`, and the server
+//! fans `breakout_opened` / `breakout_updated` / `breakout_closed` back to the
+//! room plus a targeted `breakout_assignment` to each assigned participant.
+//! This module owns the client-side breakout state machine
+//! (`BreakoutClientState`) plus the two components; the views translate socket
+//! events into `apply_*` calls and forward the button callbacks onto the
+//! socket.
 
 use design_system::SelectOption;
 use dioxus::prelude::*;
@@ -160,8 +161,6 @@ pub struct BreakoutPanelProps {
     pub participants: Vec<(String, String)>,
     /// Fires with the desired room count for an auto-split.
     pub on_auto_split: EventHandler<usize>,
-    /// Fires with the list of room names to create (manual setup).
-    pub on_create: EventHandler<Vec<String>>,
     /// Fires with `(user_id, room_id_or_empty)` — empty `room_id` returns the
     /// user to the main room.
     pub on_assign: EventHandler<(String, String)>,
@@ -416,7 +415,6 @@ mod tests {
                     state: BreakoutClientState::default(),
                     participants: vec![("u1".into(), "Ada".into())],
                     on_auto_split: move |_| {},
-                    on_create: move |_| {},
                     on_assign: move |_| {},
                     on_open: move |_| {},
                     on_close: move |_| {},
@@ -436,7 +434,6 @@ mod tests {
                     state: s,
                     participants: vec![("u1".into(), "Ada".into())],
                     on_auto_split: move |_| {},
-                    on_create: move |_| {},
                     on_assign: move |_| {},
                     on_open: move |_| {},
                     on_close: move |_| {},

@@ -23,6 +23,12 @@ pub struct CourseRow {
     pub self_enrollment_enabled: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Optional subject of the same organization (migration 20261104000093).
+    pub subject_id: Option<Uuid>,
+    /// Regular class time, wall-clock in the academy's timezone (migration
+    /// 20261105000097). Both set or both NULL (DB CHECK).
+    pub class_start_time: Option<chrono::NaiveTime>,
+    pub class_end_time: Option<chrono::NaiveTime>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -36,8 +42,9 @@ pub struct CourseAccessRow {
 /// anywhere we'd otherwise hand-write `*`.
 const COURSE_COLS: &str = "id, tenant_id, slug, title, description, status, visibility, \
      cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, self_enrollment_enabled, \
-     created_at, updated_at";
+     created_at, updated_at, subject_id, class_start_time, class_end_time";
 
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_course(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -45,11 +52,13 @@ pub async fn insert_course(
     title: &str,
     description: Option<&str>,
     owner_user_id: Uuid,
+    subject_id: Option<Uuid>,
+    status: &str,
 ) -> sqlx::Result<CourseRow> {
     sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
-            (tenant_id, slug, title, description, owner_user_id)
-         VALUES ($1, $2, $3, $4, $5)
+            (tenant_id, slug, title, description, owner_user_id, subject_id, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING {COURSE_COLS}"
     )))
     .bind(tenant_id)
@@ -57,8 +66,111 @@ pub async fn insert_course(
     .bind(title)
     .bind(description)
     .bind(owner_user_id)
+    .bind(subject_id)
+    .bind(status)
     .fetch_one(&mut **tx)
     .await
+}
+
+/// Display data a course list/detail shows beside the row itself.
+#[derive(Debug, Clone, Default)]
+pub struct CourseExtras {
+    pub subject_name: Option<String>,
+    pub teacher_names: Vec<String>,
+}
+
+/// Subject names and active assigned teachers for `course_ids`, in one round
+/// trip each. Runs inside the caller's tenant-scoped transaction.
+pub async fn course_extras(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_ids: &[Uuid],
+) -> sqlx::Result<std::collections::HashMap<Uuid, CourseExtras>> {
+    let mut extras: std::collections::HashMap<Uuid, CourseExtras> = course_ids
+        .iter()
+        .map(|id| (*id, CourseExtras::default()))
+        .collect();
+    if course_ids.is_empty() {
+        return Ok(extras);
+    }
+    let subjects: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT c.id, s.name
+           FROM courses c
+           JOIN subjects s ON s.id = c.subject_id AND s.tenant_id = c.tenant_id
+          WHERE c.tenant_id = $1 AND c.id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(course_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (course_id, name) in subjects {
+        if let Some(entry) = extras.get_mut(&course_id) {
+            entry.subject_name = Some(name);
+        }
+    }
+    let teachers: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT cm.course_id, COALESCE(NULLIF(btrim(u.display_name), ''), u.email::text)
+           FROM course_memberships cm
+           JOIN users u ON u.id = cm.user_id
+          WHERE cm.tenant_id = $1
+            AND cm.course_id = ANY($2)
+            AND cm.role = 'teacher'
+            AND cm.status = 'active'
+          ORDER BY 2",
+    )
+    .bind(tenant_id)
+    .bind(course_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (course_id, name) in teachers {
+        if let Some(entry) = extras.get_mut(&course_id) {
+            entry.teacher_names.push(name);
+        }
+    }
+    Ok(extras)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AssignTeacherOutcome {
+    Assigned,
+    /// The user is not an active teacher of this organization.
+    NotATeacher,
+}
+
+/// Add `teacher_user_id` as an active teacher of the course. Assignment only
+/// adds a teacher; nobody is removed. Runs in the caller's tenant-scoped tx.
+pub async fn assign_course_teacher(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    course_id: Uuid,
+    teacher_user_id: Uuid,
+) -> sqlx::Result<AssignTeacherOutcome> {
+    let is_teacher: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM tenant_memberships
+             WHERE tenant_id = $1 AND user_id = $2
+               AND role = 'teacher' AND status = 'active'
+         )",
+    )
+    .bind(tenant_id)
+    .bind(teacher_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !is_teacher {
+        return Ok(AssignTeacherOutcome::NotATeacher);
+    }
+    sqlx::query(
+        "INSERT INTO course_memberships (course_id, user_id, tenant_id, role, status)
+         VALUES ($1, $2, $3, 'teacher', 'active')
+         ON CONFLICT (course_id, user_id) DO UPDATE
+            SET role = 'teacher', status = 'active'",
+    )
+    .bind(course_id)
+    .bind(teacher_user_id)
+    .bind(tenant_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(AssignTeacherOutcome::Assigned)
 }
 
 pub async fn insert_owner_membership(
@@ -167,6 +279,9 @@ pub struct UpdateCourse<'a> {
     pub syllabus_md: Option<Option<&'a str>>,
     pub grading_policy_md: Option<Option<&'a str>>,
     pub self_enrollment_enabled: Option<bool>,
+    pub subject_id: Option<Option<Uuid>>,
+    /// None = leave as-is, Some(None) = clear, Some(Some((start, end))) = set.
+    pub class_time: Option<Option<(chrono::NaiveTime, chrono::NaiveTime)>>,
 }
 
 pub async fn update_course(
@@ -183,6 +298,9 @@ pub async fn update_course(
                 syllabus_md       = CASE WHEN $7 THEN $8 ELSE syllabus_md END,
                 grading_policy_md = CASE WHEN $9 THEN $10 ELSE grading_policy_md END,
                 self_enrollment_enabled = COALESCE($11, self_enrollment_enabled),
+                subject_id        = CASE WHEN $12 THEN $13 ELSE subject_id END,
+                class_start_time  = CASE WHEN $14 THEN $15 ELSE class_start_time END,
+                class_end_time    = CASE WHEN $14 THEN $16 ELSE class_end_time END,
                 updated_at        = now()
           WHERE id = $1
         RETURNING {COURSE_COLS}"
@@ -198,6 +316,11 @@ pub async fn update_course(
     .bind(u.grading_policy_md.is_some())
     .bind(u.grading_policy_md.flatten())
     .bind(u.self_enrollment_enabled)
+    .bind(u.subject_id.is_some())
+    .bind(u.subject_id.flatten())
+    .bind(u.class_time.is_some())
+    .bind(u.class_time.flatten().map(|(start, _)| start))
+    .bind(u.class_time.flatten().map(|(_, end)| end))
     .fetch_optional(&mut **tx)
     .await
 }
@@ -238,7 +361,7 @@ pub async fn list_catalog(
     sqlx::query_as(
         "SELECT c.id, c.slug, c.title, c.description, c.cover_asset_id,
                 u.display_name AS owner_name,
-                (cm.status = 'active') AS enrolled
+                COALESCE(cm.status = 'active', false) AS enrolled
            FROM courses c
            LEFT JOIN users u ON u.id = c.owner_user_id
            LEFT JOIN course_memberships cm
@@ -564,13 +687,17 @@ async fn selected_tenant_for_user_tx(
 /// Deep-copy a course into a brand-new DRAFT course owned by `owner_user_id`.
 ///
 /// Copies (with fresh UUIDs + remapped FKs): the course row, its modules, its
-/// lessons (including video/file-bundle asset references and lesson body), its
-/// assignments (course- and lesson-attached), and its quizzes + quiz_questions.
+/// lessons (body, video asset reference, drip `release_at`) and their
+/// prerequisite edges, its assignments (course- and lesson-attached), and its
+/// quizzes + quiz_questions.
 /// RESETS everything learner-scoped: NO enrollments/memberships (only the new
 /// owner is added by the caller), NO submissions, NO grades, NO quiz attempts,
 /// NO lesson progress, NO certificates. The new course is always `draft` and
 /// every assignment/quiz is reset to `draft` (unpublished) so the teacher can
-/// re-publish deliberately.
+/// re-publish deliberately. Lesson-attached `file_assets` bundles are NOT
+/// copied either: those rows own a storage object each, and re-pointing a
+/// second row at the same key would make either course's delete orphan or
+/// destroy the other's download. The teacher re-uploads them on the copy.
 ///
 /// Runs entirely inside the caller's tenant-scoped tx; the caller must have set
 /// `app.tenant_id`/`app.user_id` first (RLS). Returns the new `CourseRow`.
@@ -587,9 +714,11 @@ pub async fn duplicate_course(
     let new_course = sqlx::query_as::<_, CourseRow>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO courses
             (tenant_id, slug, title, description, status, visibility,
-             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md)
+             cover_asset_id, owner_user_id, syllabus_md, grading_policy_md, subject_id,
+             class_start_time, class_end_time)
          SELECT $1, $2, $3, description, 'draft', visibility,
-                cover_asset_id, $4, syllabus_md, grading_policy_md
+                cover_asset_id, $4, syllabus_md, grading_policy_md, subject_id,
+                class_start_time, class_end_time
            FROM courses
           WHERE id = $5
          RETURNING {COURSE_COLS}"
@@ -630,9 +759,10 @@ pub async fn duplicate_course(
         module_remap.insert(*old_id, new_id);
     }
 
-    // 3) Lessons — remap module_id; carry body, asset refs, sort, type, and
-    //    published_at. live_session_id is intentionally DROPPED (live sessions
-    //    belong to the original course's schedule, not the copy).
+    // 3) Lessons — remap module_id; carry body, asset refs, sort, type,
+    //    published_at and the drip gate (release_at). live_session_id is
+    //    intentionally DROPPED (live sessions belong to the original course's
+    //    schedule, not the copy).
     #[allow(clippy::type_complexity)]
     let source_lessons: Vec<(
         Uuid,
@@ -643,8 +773,10 @@ pub async fn duplicate_course(
         Option<Uuid>,
         i32,
         Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
     )> = sqlx::query_as(
-        "SELECT id, module_id, type, title, body_md, video_asset_id, sort_order, published_at
+        "SELECT id, module_id, type, title, body_md, video_asset_id, sort_order,
+                published_at, release_at
            FROM lessons WHERE course_id = $1 ORDER BY module_id, sort_order",
     )
     .bind(source_course_id)
@@ -653,8 +785,17 @@ pub async fn duplicate_course(
 
     let mut lesson_remap: std::collections::HashMap<Uuid, Uuid> =
         std::collections::HashMap::with_capacity(source_lessons.len());
-    for (old_id, old_module_id, type_, title, body_md, video_asset_id, sort_order, published_at) in
-        &source_lessons
+    for (
+        old_id,
+        old_module_id,
+        type_,
+        title,
+        body_md,
+        video_asset_id,
+        sort_order,
+        published_at,
+        release_at,
+    ) in &source_lessons
     {
         // A lesson's module must have been copied above; skip orphans defensively.
         let Some(&new_module_id) = module_remap.get(old_module_id) else {
@@ -663,8 +804,8 @@ pub async fn duplicate_course(
         let new_id: Uuid = sqlx::query_scalar(
             "INSERT INTO lessons
                 (tenant_id, course_id, module_id, type, title, body_md,
-                 video_asset_id, sort_order, published_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+                 video_asset_id, sort_order, published_at, release_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
         )
         .bind(tenant_id)
         .bind(new_course_id)
@@ -675,9 +816,53 @@ pub async fn duplicate_course(
         .bind(video_asset_id)
         .bind(sort_order)
         .bind(published_at)
+        .bind(release_at)
         .fetch_one(&mut **tx)
         .await?;
         lesson_remap.insert(*old_id, new_id);
+    }
+
+    // 3b) Prerequisite edges between copied lessons. Both endpoints must have
+    //     been copied; edges pointing at a lesson outside this course (or at a
+    //     skipped orphan) are dropped rather than left dangling. One set-based
+    //     INSERT ... SELECT unnest() so a large course stays a single
+    //     round-trip.
+    if !lesson_remap.is_empty() {
+        let source_lesson_ids: Vec<Uuid> = lesson_remap.keys().copied().collect();
+        let source_edges: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT lesson_id, required_lesson_id
+               FROM lesson_prerequisites
+              WHERE lesson_id = ANY($1::uuid[])",
+        )
+        .bind(&source_lesson_ids)
+        .fetch_all(&mut **tx)
+        .await?;
+
+        let mut edge_lessons: Vec<Uuid> = Vec::with_capacity(source_edges.len());
+        let mut edge_required: Vec<Uuid> = Vec::with_capacity(source_edges.len());
+        for (lesson_id, required_lesson_id) in &source_edges {
+            let Some(&new_lesson_id) = lesson_remap.get(lesson_id) else {
+                continue;
+            };
+            let Some(&new_required_id) = lesson_remap.get(required_lesson_id) else {
+                continue;
+            };
+            edge_lessons.push(new_lesson_id);
+            edge_required.push(new_required_id);
+        }
+
+        if !edge_lessons.is_empty() {
+            sqlx::query(
+                "INSERT INTO lesson_prerequisites (tenant_id, lesson_id, required_lesson_id)
+                 SELECT $1::uuid, l, r
+                   FROM unnest($2::uuid[], $3::uuid[]) AS t(l, r)",
+            )
+            .bind(tenant_id)
+            .bind(&edge_lessons)
+            .bind(&edge_required)
+            .execute(&mut **tx)
+            .await?;
+        }
     }
 
     // 4) Assignments — remap optional lesson_id; reset status to draft
@@ -828,15 +1013,40 @@ pub async fn duplicate_course(
     Ok(new_course)
 }
 
-/// Allowed status transitions: draft → published → archived. Never backward.
+/// Only a published course accepts NEW student enrollments (code redemption,
+/// student invitations, bulk import, catalog and enroll-by-number). Existing
+/// enrollments, staff assignment and course access are unaffected.
+pub fn accepts_student_enrollment(status: &str) -> bool {
+    status == "published"
+}
+
+/// Allowed status transitions: draft → published → archived, plus
+/// published ⇄ unpublished (and unpublished → archived). Never back to draft.
 pub fn is_valid_status_transition(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
         ("draft", "draft")
             | ("published", "published")
+            | ("unpublished", "unpublished")
             | ("archived", "archived")
             | ("draft", "published")
+            | ("published", "unpublished")
+            | ("unpublished", "published")
             | ("published", "archived")
+            | ("unpublished", "archived")
             | ("draft", "archived")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepts_student_enrollment;
+
+    #[test]
+    fn only_published_courses_accept_new_student_enrollments() {
+        assert!(accepts_student_enrollment("published"));
+        for status in ["draft", "unpublished", "archived", ""] {
+            assert!(!accepts_student_enrollment(status), "{status:?}");
+        }
+    }
 }

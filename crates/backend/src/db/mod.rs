@@ -27,6 +27,7 @@ pub mod mfa;
 pub mod modules;
 pub mod notes;
 pub mod notifications;
+pub mod org_enrollment;
 pub mod organization;
 pub mod parent;
 pub mod peer_review;
@@ -43,6 +44,7 @@ pub mod seats;
 pub mod secret_migration;
 pub mod session_feedback;
 pub mod sso;
+pub mod subjects;
 pub mod submissions;
 pub mod transcripts;
 pub mod usage_limits;
@@ -96,6 +98,15 @@ fn pool_env_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
         .unwrap_or(default.clamp(min, max))
 }
 
+/// Apply every migration embedded from `migrations/` at compile time.
+///
+/// Build note: the set is baked into the binary by `sqlx::migrate!`, so adding
+/// a `.sql` file is only picked up when this crate is actually recompiled.
+/// Under a Docker build with a cached `target/` mount, a commit that touches
+/// nothing but `migrations/` can leave cargo with no Rust input to invalidate —
+/// it reuses the previous binary and the new migration silently never ships.
+/// If a migration you added is not in `_sqlx_migrations` after a deploy, verify
+/// the backend binary was rebuilt before looking anywhere else.
 pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::migrate!("../../migrations").run(pool).await?;
     Ok(())

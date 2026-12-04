@@ -81,16 +81,6 @@ pub trait RecorderTool: Send + Sync {
 
     /// Probe duration in seconds via ffprobe.
     async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError>;
-
-    /// Whether the produced MP4 actually carries a video stream.
-    ///
-    /// It usually does, but not always: `remux_to_mp4` runs `-c copy`, and the
-    /// MP4 muxer cannot carry every codec MediaMTX might have recorded. A VP8
-    /// publish (what this app produced before it started preferring H.264)
-    /// remuxes to an audio-only MP4 -- ffmpeg drops the track and still exits
-    /// 0, so nothing upstream notices. Recording the answer lets the UI say
-    /// "audio only" instead of showing a black rectangle that plays sound.
-    async fn probe_has_video_stream(&self, path: &Path) -> Result<bool, RecorderError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,9 +90,6 @@ pub enum RecorderCall {
         output: PathBuf,
     },
     ProbeDuration {
-        path: PathBuf,
-    },
-    ProbeHasVideo {
         path: PathBuf,
     },
 }
@@ -115,7 +102,6 @@ pub enum RecorderCall {
 pub struct MockRecorderTool {
     pub calls: Arc<Mutex<Vec<RecorderCall>>>,
     pub duration_seconds: Arc<Mutex<i32>>,
-    pub has_video: Arc<Mutex<bool>>,
 }
 
 impl MockRecorderTool {
@@ -123,16 +109,11 @@ impl MockRecorderTool {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
             duration_seconds: Arc::new(Mutex::new(60)),
-            has_video: Arc::new(Mutex::new(true)),
         }
     }
 
     pub fn set_duration_seconds(&self, s: i32) {
         *self.duration_seconds.lock().unwrap() = s;
-    }
-
-    pub fn set_has_video(&self, v: bool) {
-        *self.has_video.lock().unwrap() = v;
     }
 
     pub fn calls(&self) -> Vec<RecorderCall> {
@@ -162,13 +143,6 @@ impl RecorderTool for MockRecorderTool {
         });
         Ok(*self.duration_seconds.lock().unwrap())
     }
-
-    async fn probe_has_video_stream(&self, path: &Path) -> Result<bool, RecorderError> {
-        self.record(RecorderCall::ProbeHasVideo {
-            path: path.to_path_buf(),
-        });
-        Ok(*self.has_video.lock().unwrap())
-    }
 }
 
 #[derive(Clone, Default)]
@@ -180,50 +154,255 @@ impl RealFfmpegRecorder {
     }
 }
 
+/// What one recorded segment holds, as far as joining segments is concerned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SegmentLayout {
+    pub has_video: bool,
+    pub has_audio: bool,
+    /// Sample rate and channel count of the first audio stream.
+    pub audio: Option<(u32, u32)>,
+    pub duration_seconds: f64,
+}
+
+async fn probe_layout(path: &Path) -> Result<SegmentLayout, RecorderError> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        streams: Vec<ProbeStream>,
+        format: Option<ProbeFormat>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ProbeStream {
+        codec_type: Option<String>,
+        sample_rate: Option<String>,
+        channels: Option<u32>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ProbeFormat {
+        duration: Option<String>,
+    }
+    let output = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,sample_rate,channels:format=duration",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .await
+        .map_err(|e| RecorderError::Io(format!("spawn ffprobe: {e}")))?;
+    if !output.status.success() {
+        return Err(RecorderError::FfprobeFailed(
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        ));
+    }
+    let probe: Probe = serde_json::from_slice(&output.stdout)
+        .map_err(|e| RecorderError::FfprobeFailed(format!("parse layout: {e}")))?;
+    let kind = |k: &str| {
+        probe
+            .streams
+            .iter()
+            .any(|s| s.codec_type.as_deref() == Some(k))
+    };
+    let audio = probe
+        .streams
+        .iter()
+        .find(|s| s.codec_type.as_deref() == Some("audio"))
+        .and_then(|s| Some((s.sample_rate.as_deref()?.parse().ok()?, s.channels?)));
+    Ok(SegmentLayout {
+        has_video: kind("video"),
+        has_audio: kind("audio"),
+        audio,
+        duration_seconds: probe
+            .format
+            .and_then(|f| f.duration)
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0.0),
+    })
+}
+
+/// ffmpeg arguments that rewrite one segment into the recording's common
+/// layout: video first, then audio, whichever of them the recording has.
+///
+/// MediaMTX writes a publish's tracks in the order it negotiated them, and a
+/// teacher whose tab reloads or reconnects mid-class publishes again with that
+/// order free to change. The concat demuxer pairs streams by POSITION, so it
+/// spliced the second part's video into the first part's audio track and vice
+/// versa: the recording came out about twice as long as the class and broken
+/// after the join (seen on real classes at 167-190% of their length).
+///
+/// A part lacking a track the others have (an audio-only broadcast that later
+/// gained a camera, or the reverse) gets a stand-in so every part still has the
+/// same layout: silence like the other parts' audio, or a tiny black picture
+/// whose H.264 parameter sets travel in-band, so a player crossing the join
+/// never decodes one part's frames with the other's settings. Real tracks are
+/// only ever copied, never re-encoded.
+pub fn normalize_segment_args(
+    segment: &Path,
+    layout: &SegmentLayout,
+    want_video: bool,
+    want_audio: bool,
+    audio: (u32, u32),
+    target: &Path,
+) -> Vec<std::ffi::OsString> {
+    fn push(args: &mut Vec<std::ffi::OsString>, parts: &[&str]) {
+        args.extend(parts.iter().map(std::ffi::OsString::from));
+    }
+    let mut inputs: Vec<std::ffi::OsString> =
+        vec!["-y".into(), "-i".into(), segment.as_os_str().into()];
+    let mut outputs: Vec<std::ffi::OsString> = Vec::new();
+    let duration = format!("{:.3}", layout.duration_seconds.max(0.1));
+    let mut next_input = 1;
+    if want_video {
+        if layout.has_video {
+            push(&mut outputs, &["-map", "0:v:0", "-c:v", "copy"]);
+        } else {
+            push(
+                &mut inputs,
+                &[
+                    "-f",
+                    "lavfi",
+                    "-t",
+                    duration.as_str(),
+                    "-i",
+                    "color=c=black:s=320x180:r=5",
+                ],
+            );
+            let map = format!("{next_input}:v:0");
+            push(
+                &mut outputs,
+                &[
+                    "-map",
+                    map.as_str(),
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-tune",
+                    "stillimage",
+                    "-profile:v",
+                    "baseline",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-x264-params",
+                    "repeat-headers=1",
+                ],
+            );
+            next_input += 1;
+        }
+    }
+    if want_audio {
+        if layout.has_audio {
+            push(&mut outputs, &["-map", "0:a:0", "-c:a", "copy"]);
+        } else {
+            let (rate, channels) = audio;
+            let layout_name = if channels == 1 { "mono" } else { "stereo" };
+            let silence = format!("anullsrc=r={rate}:cl={layout_name}");
+            push(
+                &mut inputs,
+                &[
+                    "-f",
+                    "lavfi",
+                    "-t",
+                    duration.as_str(),
+                    "-i",
+                    silence.as_str(),
+                ],
+            );
+            let map = format!("{next_input}:a:0");
+            push(
+                &mut outputs,
+                &["-map", map.as_str(), "-c:a", "libopus", "-b:a", "24k"],
+            );
+        }
+    }
+    inputs.extend(outputs);
+    push(&mut inputs, &["-f", "mp4"]);
+    inputs.push(target.as_os_str().into());
+    inputs
+}
+
+async fn run_ffmpeg(args: &[std::ffi::OsString]) -> Result<(), RecorderError> {
+    let status = tokio::process::Command::new("ffmpeg")
+        .args(args)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| RecorderError::Io(format!("spawn ffmpeg: {e}")))?;
+    if !status.status.success() {
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        let tail = if stderr.len() > 1000 {
+            let mut start = stderr.len() - 1000;
+            while !stderr.is_char_boundary(start) {
+                start += 1;
+            }
+            stderr[start..].to_string()
+        } else {
+            stderr.to_string()
+        };
+        return Err(RecorderError::FfmpegFailed(tail));
+    }
+    Ok(())
+}
+
+/// Bring every segment of a multi-part recording to one layout (see
+/// [`normalize_segment_args`]), returning the rewritten parts in order.
+async fn normalize_segments(
+    segments: &[PathBuf],
+    work: &Path,
+) -> Result<Vec<PathBuf>, RecorderError> {
+    let mut layouts = Vec::with_capacity(segments.len());
+    for segment in segments {
+        layouts.push(probe_layout(segment).await?);
+    }
+    let want_video = layouts.iter().any(|l| l.has_video);
+    let want_audio = layouts.iter().any(|l| l.has_audio);
+    let audio = layouts.iter().find_map(|l| l.audio).unwrap_or((48_000, 2));
+    let mut parts = Vec::with_capacity(segments.len());
+    for (index, (segment, layout)) in segments.iter().zip(&layouts).enumerate() {
+        let target = work.join(format!("part-{index:05}.mp4"));
+        run_ffmpeg(&normalize_segment_args(
+            segment, layout, want_video, want_audio, audio, &target,
+        ))
+        .await?;
+        parts.push(target);
+    }
+    Ok(parts)
+}
+
 #[async_trait]
 impl RecorderTool for RealFfmpegRecorder {
     async fn remux_to_mp4(&self, segments: &[PathBuf], output: &Path) -> Result<(), RecorderError> {
-        let manifest_text = concat_list_for(segments);
-        let manifest_path = std::env::temp_dir().join(format!(
-            "aulalite-concat-{}.txt",
-            uuid::Uuid::new_v4().simple()
-        ));
-        tokio::fs::write(&manifest_path, &manifest_text)
-            .await
-            .map_err(|e| RecorderError::Io(format!("write manifest: {e}")))?;
-
-        let status = tokio::process::Command::new("ffmpeg")
-            .arg("-y")
-            .arg("-f")
-            .arg("concat")
-            .arg("-safe")
-            .arg("0")
-            .arg("-i")
-            .arg(&manifest_path)
-            .arg("-c")
-            .arg("copy")
-            .arg(output)
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| RecorderError::Io(format!("spawn ffmpeg: {e}")))?;
-
-        let _ = tokio::fs::remove_file(&manifest_path).await;
-
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr);
-            let tail = if stderr.len() > 1000 {
-                let start = stderr.len() - 1000;
-                stderr[start..].to_string()
-            } else {
-                stderr.to_string()
-            };
-            return Err(RecorderError::FfmpegFailed(tail));
+        // An uninterrupted broadcast is one segment and needs no joining. A
+        // class with several (the teacher reconnected) is first brought to one
+        // stream layout so the parts join like with like.
+        if segments.len() > 1 {
+            let work = std::env::temp_dir()
+                .join(format!("aulalite-remux-{}", uuid::Uuid::new_v4().simple()));
+            tokio::fs::create_dir_all(&work)
+                .await
+                .map_err(|e| RecorderError::Io(format!("create remux dir: {e}")))?;
+            let joined = async {
+                let parts = normalize_segments(segments, &work).await?;
+                concat_copy(&parts, output).await
+            }
+            .await;
+            let _ = tokio::fs::remove_dir_all(&work).await;
+            return joined;
         }
-        Ok(())
+        concat_copy(segments, output).await
     }
 
     async fn probe_duration_seconds(&self, path: &Path) -> Result<i32, RecorderError> {
+        self.probe_duration(path).await
+    }
+}
+
+impl RealFfmpegRecorder {
+    async fn probe_duration(&self, path: &Path) -> Result<i32, RecorderError> {
         let output = tokio::process::Command::new("ffprobe")
             .arg("-v")
             .arg("error")
@@ -246,41 +425,186 @@ impl RecorderTool for RealFfmpegRecorder {
             .map_err(|e| RecorderError::FfprobeFailed(format!("parse duration: {e}")))?;
         Ok(secs.max(0.0).round() as i32)
     }
+}
 
-    async fn probe_has_video_stream(&self, path: &Path) -> Result<bool, RecorderError> {
-        // `-select_streams v` restricts the listing to video streams, so an
-        // audio-only file prints nothing at all and a file with video prints
-        // one codec name per stream. Checking for non-empty output is therefore
-        // the whole test -- no parsing, and no dependence on the codec name.
-        let output = tokio::process::Command::new("ffprobe")
-            .arg("-v")
-            .arg("error")
-            .arg("-select_streams")
-            .arg("v")
-            .arg("-show_entries")
-            .arg("stream=codec_name")
-            .arg("-of")
-            .arg("default=nw=1:nk=1")
-            .arg(path)
-            .output()
-            .await
-            .map_err(|e| RecorderError::Io(format!("spawn ffprobe: {e}")))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(RecorderError::FfprobeFailed(stderr.to_string()));
+/// Join already-compatible MP4/fMP4 files with the concat demuxer, copying
+/// every stream (no re-encode).
+async fn concat_copy(segments: &[PathBuf], output: &Path) -> Result<(), RecorderError> {
+    let manifest_path = std::env::temp_dir().join(format!(
+        "aulalite-concat-{}.txt",
+        uuid::Uuid::new_v4().simple()
+    ));
+    tokio::fs::write(&manifest_path, concat_list_for(segments))
+        .await
+        .map_err(|e| RecorderError::Io(format!("write manifest: {e}")))?;
+    let args: Vec<std::ffi::OsString> = vec![
+        "-y".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        manifest_path.as_os_str().into(),
+        "-c".into(),
+        "copy".into(),
+        output.as_os_str().into(),
+    ];
+    let result = run_ffmpeg(&args).await;
+    let _ = tokio::fs::remove_file(&manifest_path).await;
+    result
+}
+
+/// How often a long remux or upload refreshes its recording row's
+/// `processing_updated_at`. The sweep fails rows untouched for 15 minutes as
+/// orphans of a crashed worker; a multi-hour class uploading to Google Drive
+/// over a home uplink can legitimately take longer than that.
+const PROCESSING_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Run `work` while keeping the recording row visibly alive (see
+/// [`PROCESSING_HEARTBEAT`]). A failed heartbeat is only logged: the work
+/// itself decides the outcome.
+async fn with_heartbeat<T>(
+    pool: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+    recording_id: uuid::Uuid,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    let mut ticker = tokio::time::interval(PROCESSING_HEARTBEAT);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await; // the first tick completes immediately
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = ticker.tick() => {
+                if let Err(e) = touch_processing(pool, tenant_id, recording_id).await {
+                    tracing::warn!(error = %e, %recording_id, "recording heartbeat failed");
+                }
+            }
         }
-        Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    }
+}
+
+async fn touch_processing(
+    pool: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+    recording_id: uuid::Uuid,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| format!("tx begin: {e}"))?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("set_config: {e}"))?;
+    db_rec::touch_processing(&mut tx, recording_id)
+        .await
+        .map_err(|e| format!("touch: {e}"))?;
+    tx.commit().await.map_err(|e| format!("tx commit: {e}"))
+}
+
+/// The name a recording gets in Google Drive, where the Drive's owner manages
+/// it: the course and when the class started, e.g.
+/// `Audit Course - 2026-09-29 18-23 UTC.mp4`, never a storage key. Characters
+/// file systems reject are replaced.
+pub fn recording_file_name(
+    course_title: &str,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let cleaned: String = course_title
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(80)
+        .collect();
+    let title = cleaned.trim().trim_matches('.').trim();
+    let title = if title.is_empty() {
+        "Class recording"
+    } else {
+        title
+    };
+    format!("{title} - {}.mp4", started_at.format("%Y-%m-%d %H-%M UTC"))
+}
+
+/// Course title for a session, read under the session's tenant. Only used to
+/// name the Drive file, so any failure falls back to a generic name.
+async fn course_title_for(
+    pool: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+    session_id: uuid::Uuid,
+) -> String {
+    let lookup = async {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+            .bind(tenant_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let title: Option<String> = sqlx::query_scalar(
+            "SELECT c.title FROM live_sessions ls JOIN courses c ON c.id = ls.course_id
+              WHERE ls.id = $1 AND ls.tenant_id = $2",
+        )
+        .bind(session_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(title)
+    };
+    match lookup.await {
+        Ok(Some(title)) => title,
+        Ok(None) => String::new(),
+        Err(e) => {
+            tracing::warn!(error = %e, %session_id, "course title lookup for recording name failed");
+            String::new()
+        }
+    }
+}
+
+/// Where a finished recording's MP4 ended up: the `file_assets.bucket` /
+/// `object_key` pair. For Google Drive the bucket is
+/// `google-drive:<folder id>` and the key is the Drive file id.
+struct StoredRecording {
+    bucket: String,
+    object_key: String,
+}
+
+/// Best-effort removal of an uploaded recording whose database finalization
+/// failed, from whichever store holds it.
+async fn discard_stored(
+    storage: &dyn S3Client,
+    drive: Option<&crate::services::google_drive::GoogleDriveClient>,
+    stored: &StoredRecording,
+) {
+    if crate::services::google_drive::is_drive_bucket(&stored.bucket) {
+        match drive {
+            Some(drive) => {
+                if let Err(e) = drive.delete_file(&stored.object_key).await {
+                    tracing::warn!(error = %e, file_id = %stored.object_key, "failed to delete unfinalized Drive recording");
+                }
+            }
+            None => {
+                tracing::warn!(file_id = %stored.object_key, "unfinalized Drive recording left behind: Drive is not configured")
+            }
+        }
+    } else if let Err(delete_error) = storage.delete_object(&stored.object_key).await {
+        tracing::warn!(?delete_error, key = %stored.object_key, "failed to delete unfinalized recording object");
     }
 }
 
 /// Processes one ended session: insert pending → remux → upload → mark available.
-/// Returns Ok(Some(recording_id)) on success, Ok(None) if session is too short
-/// or another sweep already won the race, Err on processing failure.
+/// The MP4 goes to Google Drive when `drive` is configured, otherwise to the
+/// object store. Returns Ok(Some(recording_id)) on success, Ok(None) if session
+/// is too short or another sweep already won the race, Err on processing failure.
 #[allow(clippy::too_many_arguments)]
 pub async fn process_one_session(
     pool: &sqlx::PgPool,
     storage: &dyn S3Client,
     bucket: &str,
+    drive: Option<&crate::services::google_drive::GoogleDriveClient>,
     recorder: &dyn RecorderTool,
     recordings_dir: &std::path::Path,
     tenant_id: uuid::Uuid,
@@ -361,7 +685,14 @@ pub async fn process_one_session(
     // Step 4: remux to tmp MP4.
     let tmp_mp4 =
         std::env::temp_dir().join(format!("aulalite-recording-{}.mp4", session_id.simple()));
-    if let Err(e) = recorder.remux_to_mp4(&segments, &tmp_mp4).await {
+    if let Err(e) = with_heartbeat(
+        pool,
+        tenant_id,
+        row.id,
+        recorder.remux_to_mp4(&segments, &tmp_mp4),
+    )
+    .await
+    {
         mark_failed(pool, row.id, tenant_id, &format!("ffmpeg: {e}")).await;
         return Err(e);
     }
@@ -372,22 +703,6 @@ pub async fn process_one_session(
         Err(e) => {
             mark_failed(pool, row.id, tenant_id, &format!("ffprobe: {e}")).await;
             return Err(e);
-        }
-    };
-
-    // Step 5b: does the remuxed file actually have a picture in it?
-    //
-    // Non-fatal by design. A recording with sound but no video is still worth
-    // keeping and is exactly what we want to LABEL rather than reject, and a
-    // probe that fails should not throw away a finished upload. `None` means
-    // "not determined", which the UI renders as an ordinary recording -- so the
-    // worst case of a failed probe is the pre-existing behaviour, never a
-    // healthy recording mislabelled as audio-only.
-    let has_video = match recorder.probe_has_video_stream(&tmp_mp4).await {
-        Ok(v) => Some(v),
-        Err(e) => {
-            tracing::warn!(?e, ?session_id, "video-stream probe failed; leaving unknown");
-            None
         }
     };
 
@@ -403,18 +718,20 @@ pub async fn process_one_session(
         return Err(RecorderError::Io(e));
     }
 
-    // Step 7: read MP4 + upload.
-    let mp4_bytes = match tokio::fs::read(&tmp_mp4).await {
-        Ok(b) => b,
+    // Step 7: size the MP4, then stream it to the object store.
+    //
+    // Only the metadata is read here. A two-hour class remuxes to 1-3 GB and
+    // the janitor can process several sessions back to back, so buffering the
+    // whole file into a Vec<u8> before uploading risked OOM-ing the container.
+    let mp4_size = match tokio::fs::metadata(&tmp_mp4).await {
+        Ok(m) => m.len() as i64,
         Err(e) => {
-            mark_failed(pool, row.id, tenant_id, &format!("read mp4: {e}")).await;
+            mark_failed(pool, row.id, tenant_id, &format!("stat mp4: {e}")).await;
             return Err(RecorderError::Io(e.to_string()));
         }
     };
 
     let asset_id = uuid::Uuid::new_v4();
-    let key = recording_object_key(tenant_id, asset_id, chrono::Utc::now());
-    let mp4_size = mp4_bytes.len() as i64;
 
     // Reserve exact bytes before the object-store write. The reservation is a
     // short DB transaction and prevents concurrent recording workers from both
@@ -441,16 +758,71 @@ pub async fn process_one_session(
         }
     }
 
-    if let Err(e) = storage.put_object(&key, mp4_bytes, "video/mp4").await {
-        if let Err(release_error) =
-            crate::db::usage_limits::release_recording_reservation(pool, tenant_id, row.id).await
-        {
-            tracing::warn!(?release_error, recording_id = %row.id, "failed to release recording quota reservation");
+    // Upload, streamed from disk in bounded chunks: to the configured Google
+    // Drive folder, otherwise to the object store. Either way the file stays
+    // private; viewers only ever reach it through the authenticated stream.
+    let stored = match drive {
+        Some(drive) => {
+            let course_title = course_title_for(pool, tenant_id, session_id).await;
+            let metadata = crate::services::google_drive::UploadMetadata {
+                name: recording_file_name(&course_title, started_at),
+                mime_type: "video/mp4".into(),
+                description: Some(format!("AulaLite class recording, session {session_id}.")),
+                app_properties: [
+                    ("aulalite_tenant", tenant_id.to_string()),
+                    ("aulalite_session", session_id.to_string()),
+                    ("aulalite_recording", row.id.to_string()),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect(),
+            };
+            with_heartbeat(
+                pool,
+                tenant_id,
+                row.id,
+                drive.upload_file(&tmp_mp4, &metadata),
+            )
+            .await
+            .map(|(file, folder)| StoredRecording {
+                bucket: format!(
+                    "{}{folder}",
+                    crate::services::google_drive::DRIVE_BUCKET_PREFIX
+                ),
+                object_key: file.id,
+            })
+            .map_err(|e| format!("google drive upload: {e}"))
         }
-        let _ = tokio::fs::remove_file(&tmp_mp4).await;
-        mark_failed(pool, row.id, tenant_id, &format!("s3 put: {e}")).await;
-        return Err(RecorderError::Io(e.to_string()));
-    }
+        None => {
+            let key = recording_object_key(tenant_id, asset_id, chrono::Utc::now());
+            with_heartbeat(
+                pool,
+                tenant_id,
+                row.id,
+                storage.put_object_file(&key, &tmp_mp4, "video/mp4"),
+            )
+            .await
+            .map(|()| StoredRecording {
+                bucket: bucket.to_string(),
+                object_key: key,
+            })
+            .map_err(|e| format!("s3 put: {e}"))
+        }
+    };
+    let stored = match stored {
+        Ok(stored) => stored,
+        Err(reason) => {
+            if let Err(release_error) =
+                crate::db::usage_limits::release_recording_reservation(pool, tenant_id, row.id)
+                    .await
+            {
+                tracing::warn!(?release_error, recording_id = %row.id, "failed to release recording quota reservation");
+            }
+            let _ = tokio::fs::remove_file(&tmp_mp4).await;
+            mark_failed(pool, row.id, tenant_id, &reason).await;
+            return Err(RecorderError::Io(reason));
+        }
+    };
 
     // Step 8: validate the still-current plan, insert the file_asset, consume
     // the reservation, and mark available in one atomic DB transaction.
@@ -495,14 +867,14 @@ pub async fn process_one_session(
         .bind(asset_id)
         .bind(tenant_id)
         .bind(owner_user_id)
-        .bind(bucket)
-        .bind(&key)
+        .bind(&stored.bucket)
+        .bind(&stored.object_key)
         .bind(mp4_size)
         .bind(row.id)
         .execute(&mut *tx)
         .await
         .map_err(|e| RecorderError::Io(format!("insert file_asset: {e}")))?;
-        db_rec::mark_available(&mut tx, row.id, asset_id, duration, has_video)
+        db_rec::mark_available(&mut tx, row.id, asset_id, duration)
             .await
             .map_err(|e| RecorderError::Io(format!("mark_available: {e}")))?;
         crate::db::usage_limits::consume_recording_reservation(&mut tx, row.id)
@@ -529,9 +901,7 @@ pub async fn process_one_session(
         // The DB mutation did not complete, so the object must not remain as
         // untracked/billable storage. Deletion and reservation release are
         // independently best-effort and loudly observable.
-        if let Err(delete_error) = storage.delete_object(&key).await {
-            tracing::warn!(?delete_error, %key, "failed to delete unfinalized recording object");
-        }
+        discard_stored(storage, drive, &stored).await;
         if let Err(release_error) =
             crate::db::usage_limits::release_recording_reservation(pool, tenant_id, row.id).await
         {
@@ -677,6 +1047,7 @@ fn enumerate_session_segments(
 pub async fn run_retention_janitor(
     pool: &sqlx::PgPool,
     storage: &dyn S3Client,
+    drive: Option<&crate::services::google_drive::GoogleDriveClient>,
     default_retention_days: i64,
     batch_limit: i64,
 ) -> Result<u64, RecorderError> {
@@ -709,7 +1080,22 @@ pub async fn run_retention_janitor(
                 result
             };
             if let Some(asset) = asset_opt {
-                let _ = storage.delete_object(&asset.object_key).await;
+                if crate::services::google_drive::is_drive_bucket(&asset.bucket) {
+                    // Keep the rows until Drive confirms the file is gone:
+                    // pruning them first would strand the file in the owner's
+                    // Drive with nothing left pointing at it. The next pass
+                    // retries.
+                    let Some(drive) = drive else {
+                        tracing::warn!(%recording_id, "recording is in Google Drive but Drive is not configured; not pruning it");
+                        continue;
+                    };
+                    if let Err(e) = drive.delete_file(&asset.object_key).await {
+                        tracing::warn!(error = %e, %recording_id, "Drive recording delete failed; retrying next pass");
+                        continue;
+                    }
+                } else {
+                    let _ = storage.delete_object(&asset.object_key).await;
+                }
             }
 
             // Mark file_asset pruned (separate tx with tenant context).
@@ -770,6 +1156,27 @@ mod tests {
     }
 
     #[test]
+    fn recording_files_are_named_after_the_course_and_class_time() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 9, 29, 18, 23, 5)
+            .unwrap();
+        assert_eq!(
+            recording_file_name("Audit Course", at),
+            "Audit Course - 2026-09-29 18-23 UTC.mp4"
+        );
+        // Path separators and characters Windows rejects never reach the name;
+        // a title that is nothing but those still names the file.
+        assert_eq!(
+            recording_file_name("Maths: Unit 1/2 <draft>?", at),
+            "Maths- Unit 1-2 -draft-- - 2026-09-29 18-23 UTC.mp4"
+        );
+        assert_eq!(
+            recording_file_name("  ..  ", at),
+            "Class recording - 2026-09-29 18-23 UTC.mp4"
+        );
+    }
+
+    #[test]
     fn concat_list_for_simple_segments() {
         let segs = vec![
             PathBuf::from("/recordings/aula/x/y/z/seg1.mp4"),
@@ -816,6 +1223,183 @@ mod tests {
         assert!((video_offset_seconds(msg, started) - 0.5).abs() < 1e-9);
     }
 
+    fn layout(video: bool, audio: bool) -> SegmentLayout {
+        SegmentLayout {
+            has_video: video,
+            has_audio: audio,
+            audio: audio.then_some((48_000, 2)),
+            duration_seconds: 12.5,
+        }
+    }
+
+    fn args_text(args: &[std::ffi::OsString]) -> String {
+        args.iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn a_complete_segment_is_only_reordered_never_reencoded() {
+        let args = args_text(&normalize_segment_args(
+            Path::new("/rec/seg.mp4"),
+            &layout(true, true),
+            true,
+            true,
+            (48_000, 2),
+            Path::new("/tmp/part.mp4"),
+        ));
+        assert_eq!(
+            args,
+            "-y -i /rec/seg.mp4 -map 0:v:0 -c:v copy -map 0:a:0 -c:a copy -f mp4 /tmp/part.mp4"
+        );
+    }
+
+    #[test]
+    fn a_segment_without_audio_gets_matching_silence() {
+        let args = args_text(&normalize_segment_args(
+            Path::new("/rec/seg.mp4"),
+            &layout(true, false),
+            true,
+            true,
+            (48_000, 1),
+            Path::new("/tmp/part.mp4"),
+        ));
+        assert!(args.contains("-map 0:v:0 -c:v copy"), "{args}");
+        assert!(
+            args.contains("-f lavfi -t 12.500 -i anullsrc=r=48000:cl=mono"),
+            "{args}"
+        );
+        assert!(args.contains("-map 1:a:0 -c:a libopus"), "{args}");
+    }
+
+    #[test]
+    fn a_segment_without_video_gets_a_black_picture_with_in_band_parameters() {
+        let args = args_text(&normalize_segment_args(
+            Path::new("/rec/seg.mp4"),
+            &layout(false, true),
+            true,
+            true,
+            (48_000, 2),
+            Path::new("/tmp/part.mp4"),
+        ));
+        assert!(
+            args.contains("-f lavfi -t 12.500 -i color=c=black"),
+            "{args}"
+        );
+        assert!(args.contains("-map 1:v:0 -c:v libx264"), "{args}");
+        assert!(args.contains("repeat-headers=1"), "{args}");
+        // Video first, then the segment's own audio, copied.
+        assert!(
+            args.find("1:v:0").unwrap() < args.find("0:a:0 -c:a copy").unwrap(),
+            "{args}"
+        );
+    }
+
+    /// Joins real fMP4 files with real ffmpeg when it is installed (it is in
+    /// the backend image and the test image); skipped otherwise.
+    #[tokio::test]
+    async fn segments_with_swapped_or_missing_tracks_join_into_the_full_class() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, args: &[&str]| {
+            let path = dir.path().join(name);
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y"])
+                .args(args)
+                .args(["-movflags", "frag_keyframe+empty_moov", "-f", "mp4"])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "fixture {name}");
+            path
+        };
+        let tone = |secs: &str| format!("sine=frequency=440:sample_rate=48000:duration={secs}");
+        let picture = |secs: &str| format!("testsrc=size=320x240:rate=25:duration={secs}");
+        // Part 1: audio track first. Part 2 (the teacher republished): video
+        // first. Part 3: the camera never came back, audio only.
+        let first = make(
+            "a.mp4",
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                &tone("3"),
+                "-f",
+                "lavfi",
+                "-i",
+                &picture("3"),
+                "-map",
+                "0:a",
+                "-map",
+                "1:v",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "libopus",
+            ],
+        );
+        let second = make(
+            "b.mp4",
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                &tone("4"),
+                "-f",
+                "lavfi",
+                "-i",
+                &picture("4"),
+                "-map",
+                "1:v",
+                "-map",
+                "0:a",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "libopus",
+            ],
+        );
+        let third = make(
+            "c.mp4",
+            &["-f", "lavfi", "-i", &tone("2"), "-c:a", "libopus"],
+        );
+
+        let recorder = RealFfmpegRecorder::new();
+        let out = dir.path().join("joined.mp4");
+        recorder
+            .remux_to_mp4(&[first.clone(), second.clone()], &out)
+            .await
+            .unwrap();
+        let joined = probe_layout(&out).await.unwrap();
+        assert!(joined.has_video && joined.has_audio);
+        assert!(
+            (joined.duration_seconds - 7.0).abs() < 0.5,
+            "swapped track order must not stretch the recording: {}s",
+            joined.duration_seconds
+        );
+
+        let out = dir.path().join("joined-3.mp4");
+        recorder
+            .remux_to_mp4(&[first, second, third], &out)
+            .await
+            .unwrap();
+        let joined = probe_layout(&out).await.unwrap();
+        assert!(joined.has_video && joined.has_audio);
+        assert!(
+            (joined.duration_seconds - 9.0).abs() < 0.6,
+            "an audio-only part is kept: {}s",
+            joined.duration_seconds
+        );
+    }
+
     #[tokio::test]
     async fn mock_recorder_remux_writes_stub_file() {
         let recorder = MockRecorderTool::new();
@@ -842,88 +1426,6 @@ mod tests {
             .unwrap();
         let dur = recorder.probe_duration_seconds(&out).await.unwrap();
         assert_eq!(dur, 120);
-    }
-
-    #[tokio::test]
-    async fn mock_recorder_reports_configured_video_presence() {
-        let recorder = MockRecorderTool::new();
-        let tmp = tempfile::tempdir().unwrap();
-        let out = tmp.path().join("out.mp4");
-
-        // Default is "has video" -- the overwhelmingly common case, and the
-        // safe default if a caller forgets to configure it.
-        assert!(recorder.probe_has_video_stream(&out).await.unwrap());
-
-        recorder.set_has_video(false);
-        assert!(!recorder.probe_has_video_stream(&out).await.unwrap());
-        assert!(
-            recorder
-                .calls()
-                .iter()
-                .any(|c| matches!(c, RecorderCall::ProbeHasVideo { .. })),
-            "the probe must be observable so pipeline tests can assert it ran"
-        );
-    }
-
-    #[tokio::test]
-    async fn real_ffprobe_distinguishes_audio_only_from_video() {
-        // Guards the actual contract the UI depends on: `-select_streams v`
-        // prints nothing for an audio-only file. Generates both files with
-        // ffmpeg so it tests the real tool, not a stubbed answer. Skipped where
-        // ffmpeg is unavailable so the suite stays runnable off the container.
-        if tokio::process::Command::new("ffprobe")
-            .arg("-version")
-            .output()
-            .await
-            .is_err()
-        {
-            eprintln!("skipping: ffprobe not on PATH");
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let with_video = tmp.path().join("av.mp4");
-        let audio_only = tmp.path().join("a.mp4");
-
-        let gen = |args: Vec<String>| async move {
-            tokio::process::Command::new("ffmpeg")
-                .args(args)
-                .output()
-                .await
-                .expect("ffmpeg run")
-        };
-        gen(vec![
-            "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=1",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
-            "-c:v", "libx264", "-c:a", "aac", "-shortest",
-        ]
-        .into_iter()
-        .map(String::from)
-        .chain(std::iter::once(with_video.to_string_lossy().into_owned()))
-        .collect())
-        .await;
-        gen(vec![
-            "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac",
-        ]
-        .into_iter()
-        .map(String::from)
-        .chain(std::iter::once(audio_only.to_string_lossy().into_owned()))
-        .collect())
-        .await;
-
-        let recorder = RealFfmpegRecorder::new();
-        if with_video.exists() {
-            assert!(
-                recorder.probe_has_video_stream(&with_video).await.unwrap(),
-                "a file with a video stream must probe true"
-            );
-        }
-        if audio_only.exists() {
-            assert!(
-                !recorder.probe_has_video_stream(&audio_only).await.unwrap(),
-                "an audio-only file must probe false -- this is the exact shape \
-                 of the pre-H.264 recordings the UI has to label"
-            );
-        }
     }
 
     #[tokio::test]

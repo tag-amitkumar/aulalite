@@ -58,6 +58,21 @@ pub struct AllocationDto {
     pub comment_md: Option<String>,
 }
 
+/// Mirrors the backend `ReviewedSubmissionDto`: the work a reviewer has been
+/// allocated. Carries NO author identity by construction — the backend never
+/// sends one, so the reviewer side stays blind whatever the `anonymous` flag
+/// says.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+pub struct ReviewedSubmissionDto {
+    pub submission_id: String,
+    #[serde(default)]
+    pub text_answer: Option<String>,
+    #[serde(default)]
+    pub attachment_asset_ids: Vec<String>,
+    #[serde(default)]
+    pub submitted_at: Option<String>,
+}
+
 #[derive(serde::Serialize)]
 struct SubmitReviewBody {
     scores: serde_json::Value,
@@ -68,10 +83,26 @@ struct SubmitReviewBody {
 // API client
 // ---------------------------------------------------------------------------
 
-/// `GET /v1/assignments/{aid}/peer-review` (config) — we fetch it via the
-/// reviewer queue + received endpoints; this convenience reads the summary for
-/// staff. There is no standalone GET-config route, so callers infer config
-/// presence from the queue/received responses (404 → not configured).
+/// `GET /v1/assignments/{aid}/peer-review` — the stored config, or `None` when
+/// peer review has never been configured for this assignment. Staff-only.
+///
+/// The staff form MUST hydrate from this before it can save: the PUT is a full
+/// replace, so a form still holding its mount-time defaults silently resets the
+/// stored `reviews_per_student` / `anonymous`.
+pub async fn fetch_config(
+    ctx: &ApiContext,
+    assignment_id: &str,
+) -> Result<Option<PeerReviewConfigDto>, ApiError> {
+    api::fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/assignments/{assignment_id}/peer-review"),
+        None::<&()>,
+    )
+    .await
+}
+
+/// `GET /v1/assignments/{aid}/peer-review/mine` — the reviewer's own queue.
 pub async fn fetch_my_queue(
     ctx: &ApiContext,
     assignment_id: &str,
@@ -114,16 +145,26 @@ pub async fn fetch_summary(
 }
 
 /// `PUT /v1/assignments/{aid}/peer-review` — staff create/replace config.
+///
+/// The backend REPLACES the whole row (`ON CONFLICT ... DO UPDATE SET` every
+/// column) and defaults the absent members of `ConfigInput` to `None`, so the
+/// fields this form does not expose — `rubric_id` and `due_at` — have to be
+/// echoed back explicitly. Omitting them NULLs the rubric wiring and the review
+/// deadline on every save; callers pass the values `fetch_config` returned.
 pub async fn put_config(
     ctx: &ApiContext,
     assignment_id: &str,
     reviews_per_student: i32,
     anonymous: bool,
+    rubric_id: Option<&str>,
+    due_at: Option<&str>,
 ) -> Result<PeerReviewConfigDto, ApiError> {
     #[derive(serde::Serialize)]
-    struct Body {
+    struct Body<'a> {
         reviews_per_student: i32,
         anonymous: bool,
+        rubric_id: Option<&'a str>,
+        due_at: Option<&'a str>,
     }
     api::fetch_json(
         ctx,
@@ -132,6 +173,8 @@ pub async fn put_config(
         Some(&Body {
             reviews_per_student,
             anonymous,
+            rubric_id,
+            due_at,
         }),
     )
     .await
@@ -173,9 +216,74 @@ pub async fn submit_review(
     .await
 }
 
+/// `GET /v1/peer-review/allocations/{id}/submission` — the work this reviewer
+/// was allocated. Authorized to the ASSIGNED REVIEWER only; `GET
+/// /v1/submissions/{id}` would 403 them (author or course staff only).
+pub async fn fetch_reviewed_submission(
+    ctx: &ApiContext,
+    allocation_id: &str,
+) -> Result<ReviewedSubmissionDto, ApiError> {
+    api::fetch_json(
+        ctx,
+        "GET",
+        &format!("/v1/peer-review/allocations/{allocation_id}/submission"),
+        None::<&()>,
+    )
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Mount-time defaults for the staff config form, used only when the assignment
+/// has no stored config yet.
+const DEFAULT_REVIEWS_PER_STUDENT: i32 = 2;
+const DEFAULT_ANONYMOUS: bool = true;
+
+/// The `(reviews_per_student, anonymous)` the staff form should show: the
+/// stored config when peer review is already configured, the defaults
+/// otherwise. `reviews_per_student` is clamped to the same 1..=10 range the
+/// input and the backend enforce so a hand-written row can't produce a form
+/// whose save is rejected.
+fn config_form_seed(cfg: Option<&PeerReviewConfigDto>) -> (i32, bool) {
+    match cfg {
+        Some(c) => (c.reviews_per_student.clamp(1, 10), c.anonymous),
+        None => (DEFAULT_REVIEWS_PER_STUDENT, DEFAULT_ANONYMOUS),
+    }
+}
+
+/// The config fields the staff form never shows — `(rubric_id, due_at)` — kept
+/// verbatim so the next PUT can echo them back. The PUT is a full replace, so
+/// dropping them here is how a save silently clears the rubric wiring and the
+/// review deadline.
+fn config_passthrough(cfg: Option<&PeerReviewConfigDto>) -> (Option<String>, Option<String>) {
+    match cfg {
+        Some(c) => (c.rubric_id.clone(), c.due_at.clone()),
+        None => (None, None),
+    }
+}
+
+/// The written answer of a reviewed submission, trimmed; `None` when the
+/// student turned in attachments only (or an all-whitespace body).
+fn submission_text(work: &ReviewedSubmissionDto) -> Option<String> {
+    let text = work.text_answer.as_deref()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// True when the submission read failed only because the peer-review window has
+/// closed. The backend closes the READING window with the reviewing one (a 422
+/// `peer_review_closed`), which is an expected end-state for every allocation on
+/// the page — not something to shout at the student in a red error box.
+fn is_review_window_closed(err: &ApiError) -> bool {
+    match err {
+        ApiError::Status(422, body) => body.contains("peer_review_closed"),
+        _ => false,
+    }
+}
 
 /// "Jun 14, 2026 10:39 PM" from RFC3339; the raw string when parsing fails.
 fn format_ts(raw: &str) -> String {
@@ -241,10 +349,45 @@ pub fn PeerReview(props: PeerReviewProps) -> Element {
 #[component]
 fn StaffPeerReview(assignment_id: String) -> Element {
     let api = api::use_api();
-    let mut reviews_per = use_signal(|| 2i32);
-    let mut anonymous = use_signal(|| true);
+    let mut reviews_per = use_signal(|| DEFAULT_REVIEWS_PER_STUDENT);
+    let mut anonymous = use_signal(|| DEFAULT_ANONYMOUS);
+    // The PUT is a full replace, so saving before the stored config has loaded
+    // would overwrite `reviews_per_student` / `anonymous` with the mount-time
+    // defaults. Save stays disabled until `hydrated` flips.
+    let mut hydrated = use_signal(|| false);
+    // Not editable here, but the PUT replaces the whole row, so they have to
+    // ride along on every save or they are silently cleared.
+    let mut rubric_id = use_signal(|| Option::<String>::None);
+    let mut due_at = use_signal(|| Option::<String>::None);
+    let mut config_error = use_signal(|| Option::<String>::None);
     let mut busy = use_signal(|| false);
     let mut toast = use_toast_sender();
+
+    let mut config_load = use_future({
+        let api = api.clone();
+        let assignment_id = assignment_id.clone();
+        move || {
+            let api = api.clone();
+            let assignment_id = assignment_id.clone();
+            async move {
+                match fetch_config(&api, &assignment_id).await {
+                    Ok(cfg) => {
+                        let (n, anon) = config_form_seed(cfg.as_ref());
+                        let (rubric, due) = config_passthrough(cfg.as_ref());
+                        reviews_per.set(n);
+                        anonymous.set(anon);
+                        rubric_id.set(rubric);
+                        due_at.set(due);
+                        config_error.set(None);
+                        hydrated.set(true);
+                    }
+                    // Leave `hydrated` false: we do not know what is stored, so
+                    // saving could clobber it.
+                    Err(e) => config_error.set(Some(format!("{e}"))),
+                }
+            }
+        }
+    });
 
     let mut summary = use_resource({
         let api = api.clone();
@@ -264,9 +407,21 @@ fn StaffPeerReview(assignment_id: String) -> Element {
             let assignment_id = assignment_id.clone();
             let n = *reviews_per.read();
             let anon = *anonymous.read();
+            // Echoed back unchanged; the PUT replaces every column.
+            let rubric = rubric_id.read().clone();
+            let due = due_at.read().clone();
             busy.set(true);
             spawn(async move {
-                match put_config(&api, &assignment_id, n, anon).await {
+                match put_config(
+                    &api,
+                    &assignment_id,
+                    n,
+                    anon,
+                    rubric.as_deref(),
+                    due.as_deref(),
+                )
+                .await
+                {
                     Ok(_) => toast.push(
                         ToastLevel::Success,
                         "Peer review enabled",
@@ -309,6 +464,11 @@ fn StaffPeerReview(assignment_id: String) -> Element {
         }
     };
 
+    let config_error_msg = config_error.read().clone();
+    let loading_config = !*hydrated.read() && config_error_msg.is_none();
+    // Until the stored config is in hand, editing and saving are both locked.
+    let form_locked = *busy.read() || !*hydrated.read();
+
     rsx! {
         div { class: "peer-review peer-review--staff motion-page",
             Card {
@@ -316,6 +476,23 @@ fn StaffPeerReview(assignment_id: String) -> Element {
                     h3 { "Peer review" }
                     p { class: "muted",
                         "Each turned-in submission is assigned to N distinct reviewers (never the author)."
+                    }
+                    if let Some(err) = config_error_msg.as_ref() {
+                        p { class: "error",
+                            "Couldn't load the saved configuration: {err}. Saving is disabled so it isn't overwritten."
+                        }
+                        Button {
+                            label: "Retry".to_string(),
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button".to_string(),
+                            on_click: move |_| {
+                                config_error.set(None);
+                                config_load.restart();
+                            },
+                        }
+                    }
+                    if loading_config {
+                        p { class: "muted", "Loading the saved configuration…" }
                     }
                     label { class: "peer-review__field",
                         span { "Reviews per student" }
@@ -325,7 +502,7 @@ fn StaffPeerReview(assignment_id: String) -> Element {
                             min: "1",
                             max: "10",
                             value: "{reviews_per}",
-                            disabled: *busy.read(),
+                            disabled: form_locked,
                             oninput: move |e| {
                                 if let Ok(v) = e.value().parse::<i32>() {
                                     reviews_per.set(v.clamp(1, 10));
@@ -337,7 +514,7 @@ fn StaffPeerReview(assignment_id: String) -> Element {
                         input {
                             r#type: "checkbox",
                             checked: *anonymous.read(),
-                            disabled: *busy.read(),
+                            disabled: form_locked,
                             onchange: move |e| anonymous.set(e.checked()),
                         }
                         span { "Hide reviewer identity from the author (anonymous)" }
@@ -347,7 +524,7 @@ fn StaffPeerReview(assignment_id: String) -> Element {
                             label: "Save configuration".to_string(),
                             variant: ButtonVariant::Primary,
                             button_type: "button".to_string(),
-                            disabled: *busy.read(),
+                            disabled: form_locked,
                             on_click: on_save_config,
                         }
                         Button {
@@ -539,6 +716,19 @@ fn ReviewerQueueItem(props: ReviewerQueueItemProps) -> Element {
     let mut error = use_signal(|| Option::<String>::None);
     let mut toast = use_toast_sender();
 
+    // The work under review. It cannot come from `GET /v1/submissions/{id}`
+    // (that authorizes the author or course staff only), so it comes from the
+    // peer-review-scoped read, authorized to THIS reviewer's allocation.
+    let work = use_resource({
+        let api = api.clone();
+        let allocation_id = alloc.id.clone();
+        move || {
+            let api = api.clone();
+            let allocation_id = allocation_id.clone();
+            async move { fetch_reviewed_submission(&api, &allocation_id).await }
+        }
+    });
+
     let on_submit = {
         let api = api.clone();
         let allocation_id = alloc.id.clone();
@@ -587,10 +777,27 @@ fn ReviewerQueueItem(props: ReviewerQueueItemProps) -> Element {
                         Badge { label: "To do".to_string(), tone: BadgeTone::Warning }
                     }
                 }
-                a {
-                    class: "peer-review-row__open",
-                    href: "/submissions/{alloc.submission_id}",
-                    "Open the submission"
+                // Rendered inline. The old "Open the submission" anchor pointed
+                // at `/submissions/{id}`, a route that does not exist (it fell
+                // through to the not-found catch-all), and even a real route
+                // would 403 a peer.
+                match &*work.read_unchecked() {
+                    Some(Ok(sub)) => rsx! {
+                        ReviewedWorkBody { work: sub.clone() }
+                    },
+                    Some(Err(e)) if is_review_window_closed(e) => rsx! {
+                        p { class: "muted", "Peer review has closed for this assignment." }
+                    },
+                    Some(Err(e)) => rsx! {
+                        div { class: "system-state system-state--error",
+                            "Couldn't load the submission: {e}"
+                        }
+                    },
+                    None => rsx! {
+                        div { class: "system-state system-state--loading",
+                            SkeletonLine { width: "90%".to_string() }
+                        }
+                    },
                 }
                 label { class: "peer-review__field",
                     span { "Overall score" }
@@ -624,6 +831,36 @@ fn ReviewerQueueItem(props: ReviewerQueueItemProps) -> Element {
                         disabled: *submitting.read(),
                         on_click: on_submit,
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The allocated submission, rendered inline in the reviewer queue. The payload
+/// carries no author identity at all, so nothing here can leak one whichever way
+/// the config's `anonymous` flag is set.
+#[component]
+fn ReviewedWorkBody(work: ReviewedSubmissionDto) -> Element {
+    let when = work.submitted_at.as_deref().map(format_ts);
+    let text = submission_text(&work);
+    let has_text = text.is_some();
+    let attachments = work.attachment_asset_ids.len();
+
+    rsx! {
+        div { class: "peer-review-row__work",
+            if let Some(when) = when {
+                p { class: "peer-review-row__meta muted", "Submitted {when}" }
+            }
+            if let Some(text) = text.as_ref() {
+                { render_markdown(text) }
+            }
+            if !has_text {
+                p { class: "muted", "This submission has no written answer." }
+            }
+            if attachments > 0 {
+                p { class: "muted",
+                    "{attachments} file attachment(s) — attachments aren't available to peer reviewers."
                 }
             }
         }
@@ -690,5 +927,84 @@ mod tests {
     fn format_ts_falls_back_on_bad_input() {
         assert_eq!(format_ts("not-a-date"), "not-a-date");
         assert_ne!(format_ts("2026-06-14T10:00:00Z"), "2026-06-14T10:00:00Z");
+    }
+
+    fn config(reviews_per_student: i32, anonymous: bool) -> PeerReviewConfigDto {
+        PeerReviewConfigDto {
+            assignment_id: "a".into(),
+            course_id: "c".into(),
+            reviews_per_student,
+            rubric_id: None,
+            anonymous,
+            due_at: None,
+        }
+    }
+
+    #[test]
+    fn config_form_seed_uses_defaults_when_unconfigured() {
+        assert_eq!(
+            config_form_seed(None),
+            (DEFAULT_REVIEWS_PER_STUDENT, DEFAULT_ANONYMOUS)
+        );
+    }
+
+    #[test]
+    fn config_form_seed_hydrates_from_stored_config() {
+        // The whole point of the GET: a stored `anonymous: false` must survive
+        // into the form, or the next save silently flips it back to the default.
+        assert_eq!(config_form_seed(Some(&config(4, false))), (4, false));
+    }
+
+    #[test]
+    fn config_form_seed_clamps_to_the_accepted_range() {
+        assert_eq!(config_form_seed(Some(&config(0, true))), (1, true));
+        assert_eq!(config_form_seed(Some(&config(99, true))), (10, true));
+    }
+
+    /// The PUT replaces the whole row, so the two fields the form never shows
+    /// have to survive the round trip; losing them here is how a save wipes the
+    /// rubric wiring and the peer-review deadline.
+    #[test]
+    fn config_passthrough_carries_the_fields_the_form_cannot_edit() {
+        assert_eq!(config_passthrough(None), (None, None));
+        let mut stored = config(2, true);
+        stored.rubric_id = Some("rub-1".into());
+        stored.due_at = Some("2026-06-20T23:59:00Z".into());
+        assert_eq!(
+            config_passthrough(Some(&stored)),
+            (
+                Some("rub-1".to_string()),
+                Some("2026-06-20T23:59:00Z".to_string())
+            )
+        );
+    }
+
+    fn work(text_answer: Option<&str>) -> ReviewedSubmissionDto {
+        ReviewedSubmissionDto {
+            submission_id: "s".into(),
+            text_answer: text_answer.map(str::to_string),
+            attachment_asset_ids: Vec::new(),
+            submitted_at: None,
+        }
+    }
+
+    #[test]
+    fn closed_review_window_is_not_reported_as_a_failure() {
+        let closed = ApiError::Status(422, "validation: peer_review_closed".into());
+        let missing = ApiError::Status(404, String::new());
+        let offline = ApiError::Network("down".into());
+        assert!(is_review_window_closed(&closed));
+        assert!(!is_review_window_closed(&missing));
+        assert!(!is_review_window_closed(&offline));
+    }
+
+    #[test]
+    fn submission_text_trims_and_drops_empty_bodies() {
+        assert_eq!(
+            submission_text(&work(Some("  hello  "))),
+            Some("hello".to_string())
+        );
+        assert_eq!(submission_text(&work(Some("   \n "))), None);
+        assert_eq!(submission_text(&work(None)), None);
     }
 }

@@ -36,6 +36,12 @@ pub struct SsoConfig {
     pub token_url: String,
     pub jwks_url: String,
     pub enabled: bool,
+    /// Per-connection opt-in: accept the IdP's asserted address when the
+    /// provider never sends an `email_verified` claim at all. FALSE (the
+    /// default) keeps the strict behaviour of requiring the claim. This is a
+    /// deliberate per-tenant security trade-off — the tenant vouches for its
+    /// own IdP — so every use is audit-logged by the callback handler.
+    pub trust_asserted_email: bool,
 }
 
 /// Secret-free view used by the org-admin settings surface. Keeping this as a
@@ -49,6 +55,9 @@ pub struct SsoConfigMetadata {
     pub jwks_url: String,
     pub enabled: bool,
     pub has_client_secret: bool,
+    /// See [`SsoConfig::trust_asserted_email`]. Reported so the admin surface
+    /// shows the effective stored choice rather than what was requested.
+    pub trust_asserted_email: bool,
 }
 
 /// Set the tenant GUC the RLS policy depends on, inside `tx`.
@@ -63,7 +72,17 @@ async fn set_tenant(
     Ok(())
 }
 
-type ConfigTuple = (Uuid, String, String, String, String, String, String, bool);
+type ConfigTuple = (
+    Uuid,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+);
 
 pub(crate) fn secret_context(tenant_id: Uuid) -> String {
     format!("tenant-sso:{tenant_id}:client-secret")
@@ -86,6 +105,7 @@ fn config_from_tuple(t: ConfigTuple) -> sqlx::Result<SsoConfig> {
         token_url: t.5,
         jwks_url: t.6,
         enabled: t.7,
+        trust_asserted_email: t.8,
     })
 }
 
@@ -93,9 +113,18 @@ const SELECT_COLS: &str =
     "tenant_id, issuer, client_id, client_secret, authorize_url, token_url, jwks_url, enabled";
 const SELECT_METADATA_COLS: &str =
     "issuer, client_id, authorize_url, token_url, jwks_url, enabled, client_secret <> ''";
+
+/// Reads the per-connection "trust asserted email" choice WITHOUT requiring the
+/// column to exist: `to_jsonb(row) ->> 'absent_key'` is NULL, so a database that
+/// has not yet applied the `trust_asserted_email` migration resolves to the
+/// strict default (FALSE) instead of failing the query. Requires the
+/// `tenant_sso_configs` relation to be aliased `c` in the surrounding query.
+const TRUST_ASSERTED_EMAIL_COL: &str =
+    "COALESCE((to_jsonb(c) ->> 'trust_asserted_email')::boolean, false)";
+
 type ConfigMetadataTuple = (String, String, String, String, String, bool, bool);
 
-fn metadata_from_tuple(t: ConfigMetadataTuple) -> SsoConfigMetadata {
+fn metadata_from_tuple(t: ConfigMetadataTuple, trust_asserted_email: bool) -> SsoConfigMetadata {
     SsoConfigMetadata {
         issuer: t.0,
         client_id: t.1,
@@ -104,7 +133,125 @@ fn metadata_from_tuple(t: ConfigMetadataTuple) -> SsoConfigMetadata {
         jwks_url: t.4,
         enabled: t.5,
         has_client_secret: t.6,
+        trust_asserted_email,
     }
+}
+
+/// True when the `trust_asserted_email` column exists. The setting is a
+/// per-tenant security trade-off introduced after this table shipped, so both
+/// the read and the write paths must behave sensibly on a database that has not
+/// applied the migration yet (see `docs/audit-followups.md`).
+async fn trust_asserted_email_supported(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pg_attribute
+              WHERE attrelid = 'tenant_sso_configs'::regclass
+                AND attname = 'trust_asserted_email'
+                AND attnum > 0
+                AND NOT attisdropped
+         )",
+    )
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Apply the requested "trust asserted email" choice and return the value that
+/// is actually stored. `None` leaves the stored choice untouched, mirroring
+/// `client_secret`, so a client that predates this field cannot silently reset a
+/// deliberate security decision.
+///
+/// A real change is recorded in `audit_events` inside the SAME transaction as
+/// the change itself: this is the tenant accepting a weaker email guarantee, and
+/// an audit row that can be lost independently of the change is worse than none.
+async fn apply_trust_asserted_email(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    actor_user_id: Uuid,
+    requested: Option<bool>,
+) -> sqlx::Result<bool> {
+    if !trust_asserted_email_supported(tx).await? {
+        if requested == Some(true) {
+            tracing::warn!(
+                %tenant_id,
+                "SSO trust_asserted_email requested but the tenant_sso_configs column is \
+                 missing; the strict default stays in force until the migration is applied"
+            );
+        }
+        return Ok(false);
+    }
+
+    let value = match requested {
+        Some(value) => value,
+        None => {
+            return sqlx::query_scalar(
+                "SELECT trust_asserted_email FROM tenant_sso_configs WHERE tenant_id = $1",
+            )
+            .bind(tenant_id)
+            .fetch_one(&mut **tx)
+            .await;
+        }
+    };
+
+    let updated = sqlx::query(
+        "UPDATE tenant_sso_configs
+            SET trust_asserted_email = $2,
+                updated_at = now()
+          WHERE tenant_id = $1
+            AND trust_asserted_email IS DISTINCT FROM $2",
+    )
+    .bind(tenant_id)
+    .bind(value)
+    .execute(&mut **tx)
+    .await?;
+
+    if updated.rows_affected() > 0 {
+        crate::db::audit::emit_audit_event(
+            tx,
+            tenant_id,
+            actor_user_id,
+            "sso.trust_asserted_email.change",
+            "tenant",
+            tenant_id,
+            Some(serde_json::json!({ "trust_asserted_email": value })),
+        )
+        .await?;
+        tracing::info!(
+            %tenant_id,
+            trust_asserted_email = value,
+            "tenant SSO connection changed its asserted-email trust setting"
+        );
+    }
+
+    Ok(value)
+}
+
+/// Audit one sign-in that relied on [`SsoConfig::trust_asserted_email`], i.e.
+/// where the IdP sent no `email_verified` claim and the tenant's opt-in accepted
+/// the asserted address anyway. Best-effort at the call site: a login already
+/// granted must not be failed because its audit row could not be written.
+pub async fn record_asserted_email_trusted(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    issuer: &str,
+    email: &str,
+) -> sqlx::Result<()> {
+    let mut tx = begin_with_context(pool, user_id, Some(tenant_id)).await?;
+    crate::db::audit::emit_audit_event(
+        &mut tx,
+        tenant_id,
+        user_id,
+        "sso.asserted_email_trusted",
+        "user",
+        user_id,
+        Some(serde_json::json!({ "issuer": issuer, "email": email })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Org-admin upsert of the tenant's OIDC config. Tenant-scoped.
@@ -112,6 +259,7 @@ fn metadata_from_tuple(t: ConfigMetadataTuple) -> SsoConfigMetadata {
 pub async fn upsert_config(
     pool: &PgPool,
     tenant_id: Uuid,
+    actor_user_id: Uuid,
     issuer: &str,
     client_id: &str,
     client_secret: Option<&str>,
@@ -119,6 +267,7 @@ pub async fn upsert_config(
     token_url: &str,
     jwks_url: &str,
     enabled: bool,
+    trust_asserted_email: Option<bool>,
 ) -> sqlx::Result<SsoConfigMetadata> {
     let encrypted_secret = client_secret
         .map(|client_secret| {
@@ -183,8 +332,12 @@ pub async fn upsert_config(
         .fetch_one(&mut *tx)
         .await?
     };
+    // Written separately so the statements above keep working on a database
+    // that has not applied the `trust_asserted_email` migration yet.
+    let trust_asserted_email =
+        apply_trust_asserted_email(&mut tx, tenant_id, actor_user_id, trust_asserted_email).await?;
     tx.commit().await?;
-    Ok(metadata_from_tuple(row))
+    Ok(metadata_from_tuple(row, trust_asserted_email))
 }
 
 /// Fetch secret-free tenant config for the owner/admin settings path.
@@ -194,14 +347,17 @@ pub async fn get_config_metadata(
 ) -> sqlx::Result<Option<SsoConfigMetadata>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant_id).await?;
-    let row: Option<ConfigMetadataTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {SELECT_METADATA_COLS} FROM tenant_sso_configs WHERE tenant_id = $1"
-    )))
-    .bind(tenant_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let row: Option<(String, String, String, String, String, bool, bool, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_METADATA_COLS}, {TRUST_ASSERTED_EMAIL_COL}
+               FROM tenant_sso_configs c
+              WHERE tenant_id = $1"
+        )))
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(row.map(metadata_from_tuple))
+    Ok(row.map(|r| metadata_from_tuple((r.0, r.1, r.2, r.3, r.4, r.5, r.6), r.7)))
 }
 
 /// Resolve an ENABLED OIDC config by the tenant's slug, cross-tenant. Used by
@@ -216,7 +372,7 @@ pub async fn get_enabled_config_by_slug(
 ) -> sqlx::Result<Option<SsoConfig>> {
     let mut tx = begin_system_context(pool).await?;
     let row: Option<ConfigTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {SELECT_COLS}
+        "SELECT {SELECT_COLS}, {TRUST_ASSERTED_EMAIL_COL}
            FROM tenant_sso_configs c
            JOIN tenants t ON t.id = c.tenant_id
           WHERE t.slug = $1
@@ -238,7 +394,7 @@ pub async fn get_enabled_config_by_tenant(
 ) -> sqlx::Result<Option<SsoConfig>> {
     let mut tx = begin_system_context(pool).await?;
     let row: Option<ConfigTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {SELECT_COLS}
+        "SELECT {SELECT_COLS}, {TRUST_ASSERTED_EMAIL_COL}
            FROM tenant_sso_configs c
           WHERE tenant_id = $1
             AND enabled = true

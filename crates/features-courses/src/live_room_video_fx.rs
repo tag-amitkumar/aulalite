@@ -65,37 +65,31 @@ mod imp {
         }
     }
 
-    /// Start FX on `stream` in `mode`. Returns the processed stream, or the
-    /// caller's own stream when FX is unavailable, so the caller always has a
-    /// stream to publish.
-    ///
-    /// Every fallback returns `same_stream(stream)`, NOT `stream.clone()`: the
-    /// latter is the DOM's `MediaStream.clone()`, which returns a detached
-    /// stream of cloned tracks. The caller publishes what we return while also
-    /// holding `stream` for teardown, so handing back copies meant stopping one
-    /// never stopped the other and the camera stayed open.
+    /// Start FX on `stream` in `mode`. Returns the processed stream, or a clone
+    /// of the original when FX is unavailable so the caller always has a stream
+    /// to publish.
     pub async fn start(stream: &MediaStream, mode: &str, bg_url: &str) -> MediaStream {
         let Some(obj) = blur_obj() else {
-            return crate::live_room_ice::same_stream(stream);
+            return stream.clone();
         };
         let args = js_sys::Array::new();
         args.push(stream);
         args.push(&JsValue::from_str(mode));
         args.push(&JsValue::from_str(bg_url));
         let Some(ret) = call(&obj, "start", &args) else {
-            return crate::live_room_ice::same_stream(stream);
+            return stream.clone();
         };
         // `start()` resolves to a Promise<MediaStream>.
         let resolved = match ret.dyn_into::<js_sys::Promise>() {
             Ok(p) => match JsFuture::from(p).await {
                 Ok(v) => v,
-                Err(_) => return crate::live_room_ice::same_stream(stream),
+                Err(_) => return stream.clone(),
             },
             Err(v) => v,
         };
         resolved
             .dyn_into::<MediaStream>()
-            .unwrap_or_else(|_| crate::live_room_ice::same_stream(stream))
+            .unwrap_or_else(|_| stream.clone())
     }
 
     /// True when a pipeline is currently running (the bridge's `start()` has
